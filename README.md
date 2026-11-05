@@ -55,6 +55,21 @@ SCREENSHOTS=1 npx playwright test screenshots   # UI screenshots → screenshots
 
 `test:chrome` shows a Chrome window for a minute or two (side panels and hidden background tabs only exist in a visible browser), so run it when you're not using the computer. It uses a throwaway profile, not your own.
 
+## Tested models
+
+Results from November 2026.
+
+| Test | Model | Result |
+|---|---|---|
+| Unit + e2e (`npm test`, `npm run test:e2e`) | Built-in mock LLM (OpenAI-compatible, scripted replies) | 17/17 and 14/14. Checks the extension itself (snapshots, clicks, typing, network log, files, tab picker, dialogs), not model quality |
+| Real websites (`real-sites`) | Ollama `qwen3:8b` (8.2B, Q4_K_M), `num_ctx` 16384, thinking on | Wikipedia, Naver, httpbin form and GitHub passed every run. Hacker News passed 6 of 8 runs; the failures were the model's choices (clicking the link next to the right one, or telling the user to click instead of clicking). 15–90 s per task |
+| Same, thinking off | Ollama `qwen3:8b` | 3/5 (Wikipedia and Hacker News failed). Thinking is therefore on by default for new Ollama connections |
+| Installed Google Chrome (`LLM=1 npm run test:chrome`) | Ollama `qwen3:8b`, thinking on | httpbin form and Naver search done in a hidden background tab, user's tab never switched: passed |
+
+Test machine: Apple M5 Max, 128 GB RAM, macOS 26.7 · Ollama 0.40.14 · Google Chrome 156 · Playwright 1.64 (Chrome for Testing 156).
+
+Not yet tried with a real model: LM Studio, Unsloth Studio, llama.cpp server, vLLM, OpenAI, Anthropic, Gemini, OpenRouter, and vision models (screenshots). Their request/response formats are covered by unit tests and the OpenAI-compatible path by the mock server, but how well those models drive the browser is untested. Bigger models should make fewer wrong choices than an 8B model.
+
 ## Project layout
 
 ```
