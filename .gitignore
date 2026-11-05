@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.zip
+test-results/
+playwright-report/
+.DS_Store
+screenshots/
+!tests/e2e/fixtures/folder/node_modules/

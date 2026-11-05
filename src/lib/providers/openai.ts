@@ -1,0 +1,115 @@
+import type { ChatMessage, ChatResult, LLMClient, ProviderConfig, ToolDef } from './types';
+import { LLMError } from './types';
+import { fetchJson, genId, parseArgs, stripThink, trimSlash } from './util';
+
+/** Converts our messages to the OpenAI chat-completions format. */
+export function toOpenAIMessages(messages: ChatMessage[]) {
+  const out: any[] = [];
+  let pendingImages: string[] = [];
+  const flushImages = () => {
+    if (!pendingImages.length) return;
+    out.push({
+      role: 'user',
+      content: [
+        { type: 'text', text: '(Screenshot of the current page attached for the previous tool result.)' },
+        ...pendingImages.map((url) => ({ type: 'image_url', image_url: { url } })),
+      ],
+    });
+    pendingImages = [];
+  };
+  for (const m of messages) {
+    if (m.role !== 'tool') flushImages();
+    switch (m.role) {
+      case 'system':
+        out.push({ role: 'system', content: m.content });
+        break;
+      case 'user':
+        out.push(
+          m.images?.length
+            ? {
+                role: 'user',
+                content: [
+                  { type: 'text', text: m.content },
+                  ...m.images.map((url) => ({ type: 'image_url', image_url: { url } })),
+                ],
+              }
+            : { role: 'user', content: m.content },
+        );
+        break;
+      case 'assistant':
+        out.push({
+          role: 'assistant',
+          content: m.content || (m.toolCalls?.length ? null : ''),
+          ...(m.toolCalls?.length
+            ? {
+                tool_calls: m.toolCalls.map((c) => ({
+                  id: c.id,
+                  type: 'function',
+                  function: { name: c.name, arguments: JSON.stringify(c.arguments) },
+                })),
+              }
+            : {}),
+        });
+        break;
+      case 'tool':
+        // OpenAI tool messages can't carry images; they are sent right after as a user message.
+        out.push({ role: 'tool', tool_call_id: m.toolCallId, content: m.content });
+        if (m.images?.length) pendingImages.push(...m.images);
+        break;
+    }
+  }
+  flushImages();
+  return out;
+}
+
+export function toOpenAITools(tools: ToolDef[]) {
+  return tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
+}
+
+export function parseOpenAIResponse(body: any): ChatResult {
+  const msg = body?.choices?.[0]?.message ?? {};
+  const raw = typeof msg.content === 'string' ? msg.content : Array.isArray(msg.content) ? msg.content.map((p: any) => p.text ?? '').join('') : '';
+  const { content, reasoning } = stripThink(raw);
+  const toolCalls = (msg.tool_calls ?? []).map((c: any) => ({
+    id: c.id || genId(),
+    name: c.function?.name ?? '',
+    arguments: parseArgs(c.function?.arguments),
+  }));
+  return { content, toolCalls, reasoning: msg.reasoning_content || msg.reasoning || reasoning };
+}
+
+export class OpenAIClient implements LLMClient {
+  constructor(private cfg: ProviderConfig) {}
+
+  private headers() {
+    const h: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.cfg.apiKey) h.Authorization = `Bearer ${this.cfg.apiKey}`;
+    if (this.cfg.baseUrl.includes('openrouter.ai')) {
+      h['X-Title'] = 'Browser Pilot';
+    }
+    return h;
+  }
+
+  async chat(messages: ChatMessage[], tools: ToolDef[], signal?: AbortSignal): Promise<ChatResult> {
+    const body: any = {
+      model: this.cfg.model,
+      messages: toOpenAIMessages(messages),
+      stream: false,
+    };
+    if (tools.length) body.tools = toOpenAITools(tools);
+    if (this.cfg.temperature != null) body.temperature = this.cfg.temperature;
+    const res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/chat/completions`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(body),
+      signal,
+    });
+    return parseOpenAIResponse(res);
+  }
+
+  async listModels(signal?: AbortSignal): Promise<string[]> {
+    const res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/models`, { headers: this.headers(), signal, timeoutMs: 8000 });
+    if (!Array.isArray(res?.data)) throw new LLMError(`${this.cfg.baseUrl} 는 OpenAI 호환 API 응답이 아닙니다. 주소(보통 …/v1로 끝남)를 확인하세요.`);
+    return res.data.map((m: any) => m.id).filter(Boolean).sort();
+  }
+}

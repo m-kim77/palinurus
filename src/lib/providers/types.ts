@@ -1,0 +1,62 @@
+export type ProviderKind = 'ollama' | 'openai' | 'anthropic';
+
+export interface ProviderConfig {
+  id: string;
+  name: string;
+  kind: ProviderKind;
+  /** Ollama: http://localhost:11434 · OpenAI-compatible: …/v1 · Anthropic: https://api.anthropic.com */
+  baseUrl: string;
+  apiKey?: string;
+  model: string;
+  /** Send screenshots to the model (vision models only). */
+  vision?: boolean;
+  /** Ollama only: context window. Ollama's default is too small for page snapshots. */
+  numCtx?: number;
+  /** Ollama only: enable "thinking" for reasoning models (slower). */
+  think?: boolean;
+  temperature?: number;
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export type ChatMessage =
+  | { role: 'system'; content: string }
+  | { role: 'user'; content: string; images?: string[] }
+  | { role: 'assistant'; content: string; toolCalls?: ToolCall[] }
+  | { role: 'tool'; toolCallId: string; name: string; content: string; images?: string[] };
+
+export interface JSONSchema {
+  type: string;
+  properties?: Record<string, JSONSchema & { description?: string; enum?: unknown[] }>;
+  required?: string[];
+  items?: JSONSchema;
+  description?: string;
+  enum?: unknown[];
+}
+
+export interface ToolDef {
+  name: string;
+  description: string;
+  parameters: JSONSchema;
+}
+
+export interface ChatResult {
+  content: string;
+  toolCalls: ToolCall[];
+  reasoning?: string;
+}
+
+export interface LLMClient {
+  chat(messages: ChatMessage[], tools: ToolDef[], signal?: AbortSignal): Promise<ChatResult>;
+  listModels(signal?: AbortSignal): Promise<string[]>;
+}
+
+export class LLMError extends Error {
+  constructor(message: string, public status?: number) {
+    super(message);
+  }
+}

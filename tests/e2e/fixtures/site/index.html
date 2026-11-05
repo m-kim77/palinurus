@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Test Shop Login</title>
+<style>body{font-family:sans-serif;max-width:600px;margin:40px auto} .spacer{height:1600px} label{display:block;margin:8px 0}</style></head>
+<body>
+  <h1>Test Shop</h1>
+  <nav><a href="/page2.html">Search page</a></nav>
+  <form id="login">
+    <label>Email <input id="email" name="email" type="email"></label>
+    <label>Password <input id="password" name="password" type="password"></label>
+    <label><input id="remember" type="checkbox"> Remember me</label>
+    <label>Country
+      <select id="country"><option value="">Choose…</option><option value="kr">Korea</option><option value="us">United States</option></select>
+    </label>
+    <button type="submit">Log in</button>
+  </form>
+  <p id="result"></p>
+  <div class="spacer"></div>
+  <button id="far" onclick="document.getElementById('result').textContent='Far button clicked'">Far away button</button>
+  <script>
+    document.getElementById('login').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const body = {
+        email: document.getElementById('email').value,
+        password: document.getElementById('password').value,
+        remember: document.getElementById('remember').checked,
+        country: document.getElementById('country').value,
+      };
+      const res = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await res.json();
+      document.getElementById('result').textContent = data.ok ? `Welcome ${data.email}` : 'Login failed';
+    });
+  </script>
+</body>
+</html>

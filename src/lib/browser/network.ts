@@ -1,0 +1,309 @@
+import { debuggerManager } from './debugger';
+
+export interface NetEntry {
+  key: string;
+  requestId: string;
+  tabId: number;
+  /** Agent action that triggered this request, if any. */
+  actionId?: number;
+  actionLabel?: string;
+  method: string;
+  url: string;
+  resourceType: string;
+  startedAt: number;
+  endedAt?: number;
+  requestHeaders: Record<string, string>;
+  postData?: string;
+  status?: number;
+  statusText?: string;
+  responseHeaders?: Record<string, string>;
+  mimeType?: string;
+  encodedSize?: number;
+  responseBody?: string;
+  responseBodyBase64?: boolean;
+  bodyNote?: string;
+  failed?: boolean;
+  errorText?: string;
+  redirectedTo?: string;
+  fromCache?: boolean;
+}
+
+export interface ActionMark {
+  id: number;
+  label: string;
+  startedAt: number;
+}
+
+const BODY_TYPES = new Set(['XHR', 'Fetch', 'Document', 'EventSource', 'WebSocket', 'Other']);
+const MAX_BODY = 256 * 1024;
+const MAX_ENTRIES = 3000;
+/** Requests that start up to this long after an action finishes are attributed to it. */
+const ACTION_TAIL_MS = 2500;
+
+type Listener = () => void;
+
+export class NetworkLog {
+  entries: NetEntry[] = [];
+  actions: ActionMark[] = [];
+  recording = true;
+  private byKey = new Map<string, NetEntry>();
+  private redirects = new Map<string, number>();
+  private current: { mark: ActionMark; until: number } | null = null;
+  private listeners = new Set<Listener>();
+  private notifyScheduled = false;
+  private inflight = new Map<number, Set<string>>();
+  private nextActionId = 1;
+  /** *ExtraInfo events may arrive before the main event; buffer them. */
+  private extraReq = new Map<string, Record<string, string>>();
+  private extraRes = new Map<string, Record<string, string>>();
+
+  constructor() {
+    debuggerManager.onEvent((tabId, method, params) => this.handle(tabId, method, params));
+  }
+
+  subscribe(l: Listener) {
+    this.listeners.add(l);
+    return () => {
+      this.listeners.delete(l);
+    };
+  }
+
+  private notify() {
+    if (this.notifyScheduled) return;
+    this.notifyScheduled = true;
+    setTimeout(() => {
+      this.notifyScheduled = false;
+      for (const l of this.listeners) l();
+    }, 100);
+  }
+
+  beginAction(label: string): number {
+    const mark = { id: this.nextActionId++, label, startedAt: Date.now() };
+    this.actions.push(mark);
+    this.current = { mark, until: Infinity };
+    this.notify();
+    return mark.id;
+  }
+
+  endAction(id: number) {
+    if (this.current?.mark.id === id) this.current.until = Date.now() + ACTION_TAIL_MS;
+  }
+
+  inflightCount(tabId: number) {
+    return this.inflight.get(tabId)?.size ?? 0;
+  }
+
+  clear() {
+    this.entries = [];
+    this.actions = [];
+    this.byKey.clear();
+    this.redirects.clear();
+    this.extraReq.clear();
+    this.extraRes.clear();
+    this.notify();
+  }
+
+  private track(tabId: number, requestId: string, on: boolean) {
+    let set = this.inflight.get(tabId);
+    if (!set) this.inflight.set(tabId, (set = new Set()));
+    if (on) set.add(requestId);
+    else set.delete(requestId);
+  }
+
+  private keyFor(requestId: string) {
+    const n = this.redirects.get(requestId) ?? 0;
+    return n ? `${requestId}#${n}` : requestId;
+  }
+
+  private handle(tabId: number, method: string, p: any) {
+    switch (method) {
+      case 'Network.requestWillBeSent': {
+        if (p.redirectResponse) {
+          const prev = this.byKey.get(this.keyFor(p.requestId));
+          if (prev) {
+            prev.status = p.redirectResponse.status;
+            prev.statusText = p.redirectResponse.statusText;
+            prev.responseHeaders = p.redirectResponse.headers;
+            prev.mimeType = p.redirectResponse.mimeType;
+            prev.redirectedTo = p.request.url;
+            prev.endedAt = Date.now();
+          }
+          this.redirects.set(p.requestId, (this.redirects.get(p.requestId) ?? 0) + 1);
+        }
+        this.track(tabId, p.requestId, true);
+        if (!this.recording) return;
+        if (p.request.url.startsWith('data:')) return;
+        const now = Date.now();
+        const act = this.current && now <= this.current.until ? this.current.mark : undefined;
+        const entry: NetEntry = {
+          key: this.keyFor(p.requestId),
+          requestId: p.requestId,
+          tabId,
+          actionId: act?.id,
+          actionLabel: act?.label,
+          method: p.request.method,
+          url: p.request.url,
+          resourceType: p.type ?? 'Other',
+          startedAt: now,
+          requestHeaders: { ...(p.request.headers ?? {}), ...(this.extraReq.get(p.requestId) ?? {}) },
+          postData: p.request.postData,
+        };
+        this.extraReq.delete(p.requestId);
+        if (p.request.hasPostData && !p.request.postData) {
+          debuggerManager
+            .send(tabId, 'Network.getRequestPostData', { requestId: p.requestId })
+            .then((r: any) => {
+              entry.postData = r.postData;
+              this.notify();
+            })
+            .catch(() => {});
+        }
+        this.byKey.set(entry.key, entry);
+        this.entries.push(entry);
+        if (this.entries.length > MAX_ENTRIES) {
+          const removed = this.entries.splice(0, this.entries.length - MAX_ENTRIES);
+          for (const r of removed) this.byKey.delete(r.key);
+        }
+        this.notify();
+        break;
+      }
+      case 'Network.requestWillBeSentExtraInfo': {
+        const e = this.byKey.get(this.keyFor(p.requestId));
+        if (e && p.headers) e.requestHeaders = { ...e.requestHeaders, ...p.headers };
+        else if (p.headers) this.extraReq.set(p.requestId, p.headers);
+        break;
+      }
+      case 'Network.responseReceived': {
+        const e = this.byKey.get(this.keyFor(p.requestId));
+        if (!e) return;
+        e.status = p.response.status;
+        e.statusText = p.response.statusText;
+        // Raw headers from ExtraInfo (incl. Set-Cookie) win over the filtered ones.
+        e.responseHeaders = { ...(p.response.headers ?? {}), ...(e.responseHeaders ?? {}), ...(this.extraRes.get(p.requestId) ?? {}) };
+        this.extraRes.delete(p.requestId);
+        e.mimeType = p.response.mimeType;
+        e.fromCache = p.response.fromDiskCache || p.response.fromServiceWorker;
+        this.notify();
+        break;
+      }
+      case 'Network.responseReceivedExtraInfo': {
+        const e = this.byKey.get(this.keyFor(p.requestId));
+        if (e && e.status != null && p.headers) e.responseHeaders = { ...(e.responseHeaders ?? {}), ...p.headers };
+        else if (p.headers) this.extraRes.set(p.requestId, p.headers);
+        break;
+      }
+      case 'Network.loadingFinished': {
+        this.track(tabId, p.requestId, false);
+        const e = this.byKey.get(this.keyFor(p.requestId));
+        if (!e) return;
+        e.endedAt = Date.now();
+        e.encodedSize = p.encodedDataLength;
+        if (BODY_TYPES.has(e.resourceType) && (p.encodedDataLength ?? 0) <= MAX_BODY * 4) {
+          debuggerManager
+            .send(tabId, 'Network.getResponseBody', { requestId: p.requestId })
+            .then((r: any) => {
+              const body: string = r.body ?? '';
+              e.responseBodyBase64 = r.base64Encoded;
+              if (body.length > MAX_BODY) {
+                e.responseBody = body.slice(0, MAX_BODY);
+                e.bodyNote = `잘림 (${body.length.toLocaleString()}자 중 ${MAX_BODY.toLocaleString()}자)`;
+              } else e.responseBody = body;
+              this.notify();
+            })
+            .catch(() => {
+              e.bodyNote = '본문을 가져올 수 없음';
+            });
+        } else if (!BODY_TYPES.has(e.resourceType)) {
+          e.bodyNote = `${e.resourceType} 본문은 저장하지 않음`;
+        }
+        this.notify();
+        break;
+      }
+      case 'Network.loadingFailed': {
+        this.track(tabId, p.requestId, false);
+        const e = this.byKey.get(this.keyFor(p.requestId));
+        if (!e) return;
+        e.failed = true;
+        e.errorText = p.canceled ? 'canceled' : p.blockedReason ? `blocked: ${p.blockedReason}` : p.errorText;
+        e.endedAt = Date.now();
+        this.notify();
+        break;
+      }
+    }
+  }
+
+  /** Short text summary of requests made during an action, given to the model. */
+  summarizeAction(actionId: number, limit = 8): string {
+    const list = this.entries.filter(
+      (e) => e.actionId === actionId && !['Image', 'Font', 'Stylesheet', 'Media', 'Script'].includes(e.resourceType),
+    );
+    if (!list.length) return '';
+    const lines = list.slice(0, limit).map((e) => `${e.method} ${shortUrl(e.url)} → ${e.failed ? 'FAILED ' + e.errorText : e.status ?? 'pending'}`);
+    if (list.length > limit) lines.push(`(+${list.length - limit} more)`);
+    return `Network requests triggered:\n${lines.join('\n')}`;
+  }
+
+  toHAR(entries = this.entries) {
+    const hdrs = (h?: Record<string, string>) => Object.entries(h ?? {}).map(([name, value]) => ({ name, value: String(value) }));
+    return {
+      log: {
+        version: '1.2',
+        creator: { name: 'Browser Pilot', version: '0.1.0' },
+        pages: [],
+        entries: entries.map((e) => ({
+          startedDateTime: new Date(e.startedAt).toISOString(),
+          time: (e.endedAt ?? e.startedAt) - e.startedAt,
+          request: {
+            method: e.method,
+            url: e.url,
+            httpVersion: 'HTTP/1.1',
+            headers: hdrs(e.requestHeaders),
+            queryString: [...safeUrl(e.url).searchParams].map(([name, value]) => ({ name, value })),
+            cookies: [],
+            headersSize: -1,
+            bodySize: e.postData?.length ?? 0,
+            ...(e.postData
+              ? { postData: { mimeType: e.requestHeaders['Content-Type'] ?? e.requestHeaders['content-type'] ?? '', text: e.postData } }
+              : {}),
+          },
+          response: {
+            status: e.status ?? 0,
+            statusText: e.statusText ?? e.errorText ?? '',
+            httpVersion: 'HTTP/1.1',
+            headers: hdrs(e.responseHeaders),
+            cookies: [],
+            content: {
+              size: e.responseBody?.length ?? 0,
+              mimeType: e.mimeType ?? '',
+              ...(e.responseBody != null ? { text: e.responseBody, ...(e.responseBodyBase64 ? { encoding: 'base64' } : {}) } : {}),
+            },
+            redirectURL: e.redirectedTo ?? '',
+            headersSize: -1,
+            bodySize: e.encodedSize ?? -1,
+          },
+          cache: {},
+          timings: { send: 0, wait: (e.endedAt ?? e.startedAt) - e.startedAt, receive: 0 },
+          _browserPilotAction: e.actionLabel ?? null,
+          _resourceType: e.resourceType,
+        })),
+      },
+    };
+  }
+}
+
+function safeUrl(u: string) {
+  try {
+    return new URL(u);
+  } catch {
+    return new URL('about:blank');
+  }
+}
+
+export function shortUrl(u: string, max = 90) {
+  const url = safeUrl(u);
+  const s = url.origin === 'null' ? u : url.pathname + url.search;
+  const full = (url.host ? url.host : '') + s;
+  return full.length > max ? full.slice(0, max - 1) + '…' : full;
+}
+
+export const networkLog = new NetworkLog();

@@ -1,0 +1,93 @@
+/**
+ * Thin wrapper over chrome.debugger (Chrome DevTools Protocol) for one tab at a
+ * time. Used for trusted mouse/keyboard input and for the network log.
+ */
+type EventListener = (tabId: number, method: string, params: any) => void;
+type DetachListener = (tabId: number, reason: string) => void;
+
+const PROTOCOL = '1.3';
+
+class DebuggerManager {
+  private attached = new Set<number>();
+  private pending = new Map<number, Promise<void>>();
+  private eventListeners = new Set<EventListener>();
+  private detachListeners = new Set<DetachListener>();
+  private initialized = false;
+
+  private init() {
+    if (this.initialized) return;
+    this.initialized = true;
+    chrome.debugger.onEvent.addListener((source, method, params) => {
+      if (source.tabId == null) return;
+      for (const l of this.eventListeners) l(source.tabId, method, params);
+    });
+    chrome.debugger.onDetach.addListener((source, reason) => {
+      if (source.tabId == null) return;
+      this.attached.delete(source.tabId);
+      for (const l of this.detachListeners) l(source.tabId, reason);
+    });
+  }
+
+  onEvent(l: EventListener) {
+    this.init();
+    this.eventListeners.add(l);
+    return () => this.eventListeners.delete(l);
+  }
+
+  onDetach(l: DetachListener) {
+    this.init();
+    this.detachListeners.add(l);
+    return () => this.detachListeners.delete(l);
+  }
+
+  isAttached(tabId: number) {
+    return this.attached.has(tabId);
+  }
+
+  async attach(tabId: number): Promise<void> {
+    this.init();
+    if (this.attached.has(tabId)) return;
+    const inflight = this.pending.get(tabId);
+    if (inflight) return inflight;
+    const p = (async () => {
+      try {
+        await chrome.debugger.attach({ tabId }, PROTOCOL);
+      } catch (e) {
+        const msg = (e as Error).message || String(e);
+        if (!/already attached/i.test(msg)) {
+          throw new Error(
+            /cannot access|chrome:\/\/|chrome-extension:\/\//i.test(msg)
+              ? '이 페이지(chrome://, 웹스토어 등)는 확장 프로그램이 제어할 수 없습니다.'
+              : `디버거 연결 실패: ${msg} (DevTools가 열려 있으면 닫아보세요)`,
+          );
+        }
+      }
+      this.attached.add(tabId);
+      await chrome.debugger.sendCommand({ tabId }, 'Network.enable', { maxPostDataSize: 65536 }).catch(() => {});
+      await chrome.debugger.sendCommand({ tabId }, 'Page.enable').catch(() => {});
+    })();
+    this.pending.set(tabId, p);
+    try {
+      await p;
+    } finally {
+      this.pending.delete(tabId);
+    }
+  }
+
+  async detach(tabId: number) {
+    if (!this.attached.has(tabId)) return;
+    this.attached.delete(tabId);
+    await chrome.debugger.detach({ tabId }).catch(() => {});
+  }
+
+  async detachAll() {
+    await Promise.all([...this.attached].map((t) => this.detach(t)));
+  }
+
+  async send<T = any>(tabId: number, method: string, params?: object): Promise<T> {
+    await this.attach(tabId);
+    return (await chrome.debugger.sendCommand({ tabId }, method, params)) as T;
+  }
+}
+
+export const debuggerManager = new DebuggerManager();

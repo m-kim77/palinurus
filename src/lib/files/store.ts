@@ -1,0 +1,240 @@
+/**
+ * Local folders the model may read. Two sources:
+ *  - "handle": picked with showDirectoryPicker(); the handle is persisted in
+ *    IndexedDB so the folder survives restarts (Chrome may ask to re-allow).
+ *  - "memory": chosen with <input webkitdirectory>; kept only for this session.
+ * Browsers never expose absolute paths, so folders are addressed by name.
+ */
+
+export interface FolderSource {
+  id: string;
+  name: string;
+  kind: 'handle' | 'memory';
+  handle?: FileSystemDirectoryHandle;
+  files?: Map<string, File>;
+  permission: 'granted' | 'prompt' | 'denied';
+  addedAt: number;
+}
+
+export const IGNORED_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', '__pycache__', '.venv', 'venv', '.next', 'dist', 'build', '.cache', '.idea', '.DS_Store']);
+const TEXT_EXT =
+  /\.(txt|md|markdown|json|jsonl|csv|tsv|xml|html?|css|scss|less|js|jsx|ts|tsx|mjs|cjs|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|php|sh|zsh|bash|ya?ml|toml|ini|cfg|conf|env|sql|log|vue|svelte|tex|rst|srt|vtt|graphql|proto|gradle|properties|bat|ps1|lua|r|dart|scala|ex|exs)$/i;
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
+
+type PermHandle = FileSystemDirectoryHandle & {
+  queryPermission?(d: { mode: 'read' }): Promise<PermissionState>;
+  requestPermission?(d: { mode: 'read' }): Promise<PermissionState>;
+  values(): AsyncIterable<FileSystemHandle>;
+};
+
+// ---------- IndexedDB (handles only) ----------
+const DB_NAME = 'browser-pilot';
+const STORE = 'folders';
+
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id' });
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idb<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, mode);
+    const req = fn(tx.objectStore(STORE));
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+// ---------- folder management ----------
+let memoryFolders: FolderSource[] = [];
+
+export function supportsDirectoryPicker() {
+  return typeof (window as any).showDirectoryPicker === 'function';
+}
+
+export async function loadFolders(): Promise<FolderSource[]> {
+  let stored: { id: string; name: string; handle: PermHandle; addedAt: number }[] = [];
+  try {
+    stored = await idb('readonly', (s) => s.getAll());
+  } catch {
+    stored = [];
+  }
+  const handles = await Promise.all(
+    stored.map(async (f) => ({
+      id: f.id,
+      name: f.name,
+      kind: 'handle' as const,
+      handle: f.handle,
+      addedAt: f.addedAt,
+      permission: ((await f.handle.queryPermission?.({ mode: 'read' })) ?? 'granted') as FolderSource['permission'],
+    })),
+  );
+  return [...handles, ...memoryFolders].sort((a, b) => a.addedAt - b.addedAt);
+}
+
+export async function addFolderViaPicker(): Promise<void> {
+  const handle: PermHandle = await (window as any).showDirectoryPicker({ mode: 'read', id: 'browser-pilot' });
+  await idb('readwrite', (s) => s.put({ id: crypto.randomUUID(), name: handle.name, handle, addedAt: Date.now() }));
+}
+
+export function addFolderFromFileList(list: FileList | File[]) {
+  const groups = new Map<string, Map<string, File>>();
+  for (const file of Array.from(list)) {
+    const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+    const parts = rel.split('/');
+    const root = parts.length > 1 ? parts[0] : '첨부파일';
+    const inner = parts.length > 1 ? parts.slice(1) : parts;
+    if (inner.some((p) => IGNORED_DIRS.has(p))) continue;
+    if (!groups.has(root)) groups.set(root, new Map());
+    groups.get(root)!.set(inner.join('/'), file);
+  }
+  for (const [name, files] of groups) {
+    memoryFolders = memoryFolders.filter((f) => f.name !== name);
+    memoryFolders.push({ id: crypto.randomUUID(), name, kind: 'memory', files, permission: 'granted', addedAt: Date.now() });
+  }
+}
+
+export async function removeFolder(f: FolderSource) {
+  if (f.kind === 'memory') memoryFolders = memoryFolders.filter((m) => m.id !== f.id);
+  else await idb('readwrite', (s) => s.delete(f.id));
+}
+
+export async function requestFolderPermission(f: FolderSource): Promise<boolean> {
+  if (f.kind !== 'handle' || !f.handle) return true;
+  const res = await (f.handle as PermHandle).requestPermission?.({ mode: 'read' });
+  return res === 'granted';
+}
+
+// ---------- reading ----------
+export interface FileEntry {
+  path: string;
+  kind: 'file' | 'dir';
+  size?: number;
+}
+
+function splitPath(path: string) {
+  return path.replace(/\\/g, '/').split('/').map((p) => p.trim()).filter((p) => p && p !== '.');
+}
+
+function findFolder(folders: FolderSource[], name: string) {
+  const f = folders.find((x) => x.name === name) ?? folders.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  if (!f) throw new Error(`Folder "${name}" is not connected. Connected folders: ${folders.map((x) => x.name).join(', ') || '(none)'}`);
+  if (f.permission !== 'granted') throw new Error(`Folder "${f.name}" needs permission again — ask the user to click "허용" in the Files tab.`);
+  return f;
+}
+
+async function dirHandleAt(root: FileSystemDirectoryHandle, parts: string[]) {
+  let dir = root;
+  for (const p of parts) dir = await dir.getDirectoryHandle(p);
+  return dir;
+}
+
+/** Lists entries under "Folder/sub/dir" (recursive up to `limit` entries). */
+export async function listFiles(folders: FolderSource[], path = '', recursive = true, limit = 300): Promise<FileEntry[]> {
+  const parts = splitPath(path);
+  if (!parts.length) {
+    // No path: list every connected folder's contents.
+    const all: FileEntry[] = [];
+    for (const f of folders) {
+      all.push({ path: f.name, kind: 'dir' });
+      if (f.permission === 'granted') all.push(...(await listFiles(folders, f.name, recursive, Math.max(20, Math.floor(limit / folders.length)))));
+    }
+    return all.slice(0, limit);
+  }
+  const folder = findFolder(folders, parts[0]);
+  const sub = parts.slice(1);
+  const out: FileEntry[] = [];
+
+  if (folder.kind === 'memory') {
+    const prefix = sub.length ? sub.join('/') + '/' : '';
+    const dirs = new Set<string>();
+    for (const [p, file] of folder.files!) {
+      if (!p.startsWith(prefix)) continue;
+      const rest = p.slice(prefix.length);
+      const segs = rest.split('/');
+      if (!recursive && segs.length > 1) {
+        dirs.add(segs[0]);
+        continue;
+      }
+      for (let i = 1; i < segs.length; i++) dirs.add(segs.slice(0, i).join('/'));
+      out.push({ path: `${folder.name}/${p}`, kind: 'file', size: file.size });
+    }
+    for (const d of dirs) out.push({ path: `${folder.name}/${prefix}${d}`, kind: 'dir' });
+  } else {
+    const start = await dirHandleAt(folder.handle!, sub);
+    const queue: [FileSystemDirectoryHandle, string][] = [[start, [folder.name, ...sub].join('/')]];
+    while (queue.length && out.length < limit) {
+      const [dir, base] = queue.shift()!;
+      for await (const h of (dir as PermHandle).values()) {
+        if (IGNORED_DIRS.has(h.name)) continue;
+        const p = `${base}/${h.name}`;
+        if (h.kind === 'directory') {
+          out.push({ path: p, kind: 'dir' });
+          if (recursive) queue.push([h as FileSystemDirectoryHandle, p]);
+        } else {
+          const file = await (h as FileSystemFileHandle).getFile();
+          out.push({ path: p, kind: 'file', size: file.size });
+        }
+        if (out.length >= limit) break;
+      }
+    }
+  }
+  out.sort((a, b) => a.path.localeCompare(b.path));
+  return out.slice(0, limit);
+}
+
+export async function getFile(folders: FolderSource[], path: string): Promise<File> {
+  const parts = splitPath(path);
+  if (parts.length < 2) throw new Error(`"${path}" is not a file path. Use "FolderName/relative/path.ext".`);
+  const folder = findFolder(folders, parts[0]);
+  const rel = parts.slice(1);
+  if (folder.kind === 'memory') {
+    const f = folder.files!.get(rel.join('/'));
+    if (!f) throw new Error(`File not found: ${path}`);
+    return f;
+  }
+  const dir = await dirHandleAt(folder.handle!, rel.slice(0, -1));
+  const fh = await dir.getFileHandle(rel[rel.length - 1]).catch(() => {
+    throw new Error(`File not found: ${path}`);
+  });
+  return fh.getFile();
+}
+
+export function isImageFile(name: string) {
+  return IMAGE_EXT.test(name);
+}
+
+export async function isProbablyText(file: File) {
+  if (TEXT_EXT.test(file.name) || file.type.startsWith('text/')) return true;
+  if (IMAGE_EXT.test(file.name)) return false;
+  const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
+  return !head.includes(0);
+}
+
+export async function readTextFile(file: File, offset = 0, maxChars = 20000) {
+  const text = await file.text();
+  const chunk = text.slice(offset, offset + maxChars);
+  const more = offset + maxChars < text.length;
+  return { text: chunk, total: text.length, more, nextOffset: more ? offset + maxChars : undefined };
+}
+
+export function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result as string);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+
+export function formatSize(n?: number) {
+  if (n == null) return '';
+  if (n < 1024) return `${n}B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`;
+  return `${(n / 1024 / 1024).toFixed(1)}MB`;
+}

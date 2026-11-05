@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Search</title></head>
+<body>
+  <h1>Search</h1>
+  <input id="q" placeholder="Search products" onkeydown="if(event.key==='Enter'){fetch('/api/search?q='+encodeURIComponent(this.value)).then(r=>r.json()).then(d=>{document.getElementById('out').textContent=d.results.join(', ')})}">
+  <ul id="out"></ul>
+</body>
+</html>

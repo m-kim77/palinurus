@@ -1,0 +1,66 @@
+import { chromium, test as base, type BrowserContext, type Page } from '@playwright/test';
+import { join } from 'node:path';
+
+const EXT_DIR = join(import.meta.dirname, '../../dist');
+
+export interface Panel {
+  page: Page;
+  target: Page;
+  tabId: number;
+}
+
+export const test = base.extend<{
+  context: BrowserContext;
+  extensionId: string;
+  openPanel: (targetUrl: string, settings?: object) => Promise<Panel>;
+}>({
+  context: async ({}, use) => {
+    const context = await chromium.launchPersistentContext('', {
+      channel: 'chromium',
+      headless: !process.env.HEADED,
+      viewport: { width: 1200, height: 800 },
+      args: [`--disable-extensions-except=${EXT_DIR}`, `--load-extension=${EXT_DIR}`],
+    });
+    await use(context);
+    await context.close();
+  },
+  extensionId: async ({ context }, use) => {
+    let [sw] = context.serviceWorkers();
+    if (!sw) sw = await context.waitForEvent('serviceworker');
+    await use(new URL(sw.url()).host);
+  },
+  openPanel: async ({ context, extensionId }, use) => {
+    await use(async (targetUrl, settings) => {
+      const target = await context.newPage();
+      await target.goto(targetUrl);
+      const panel = await context.newPage();
+      await panel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+      const tabId: number = await panel.evaluate(async (u) => {
+        const tabs = await chrome.tabs.query({});
+        return tabs.find((t) => t.url?.startsWith(u))!.id!;
+      }, targetUrl);
+      if (settings) await panel.evaluate((s) => chrome.storage.local.set({ settings: s }), settings);
+      await panel.goto(`chrome-extension://${extensionId}/sidepanel.html?tabId=${tabId}`);
+      await panel.setViewportSize({ width: 420, height: 800 });
+      return { page: panel, target, tabId };
+    });
+  },
+});
+
+export const expect = test.expect;
+
+export function mockSettings(llmUrl: string, extra: object = {}) {
+  return {
+    providers: [{ id: 'mock', name: 'Mock', kind: 'openai', baseUrl: llmUrl, model: 'mock-model', ...extra }],
+    activeProviderId: 'mock',
+    maxSteps: 10,
+    autoAttachPage: true,
+  };
+}
+
+export async function ask(panel: Page, text: string) {
+  await panel.getByTestId('chat-input').fill(text);
+  await panel.getByTestId('send').click();
+  // Wait until the run finishes (send button returns).
+  await expect(panel.getByTestId('send')).toBeVisible({ timeout: 80_000 });
+}
