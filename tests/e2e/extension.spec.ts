@@ -36,7 +36,8 @@ test('agent fills a form (type, select, checkbox, click) on the real page', asyn
     expect.arrayContaining(['get_page', 'click', 'type', 'select_option', 'press_key', 'scroll', 'navigate']),
   );
   const userMsg = first.messages.find((m: any) => m.role === 'user').content as string;
-  expect(userMsg).toMatch(/\[\d+\] textbox "Email"/);
+  expect(userMsg).toMatch(/\[\d+\] textbox\(email\) "Email"/);
+  expect(userMsg).toMatch(/\[\d+\] textbox\(password\) "Password"/);
   expect(userMsg).toMatch(/\[\d+\] button "Log in"/);
   expect(userMsg).toContain('off-screen');
   // The extension strips the Origin header on its own requests.
@@ -84,6 +85,18 @@ test('navigate + type with Enter (trusted key events)', async ({ openPanel }) =>
   await ask(page, `scenario:search site=${site.url}`);
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('search ok');
   await expect(target.locator('#out')).toHaveText('macbook A, macbook B');
+});
+
+test('typing into a time field: wrong text is reported, right format works; late-rendered results are seen', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/spa.html', mockSettings(llm.url));
+  await ask(page, 'scenario:spa');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('spa ok');
+  await expect(page.locator('[data-testid=msg-tool][data-status=error]')).toHaveCount(1);
+  expect(await target.locator('#time').inputValue()).toBe('18:30');
+  expect(await target.locator('#notes').inputValue()).toBe('문 앞에 두세요');
+  // The request comes after the page snapshot, with a language hint.
+  const userMsg = llm.requests[0].body.messages.find((m: any) => m.role === 'user').content as string;
+  expect(userMsg.indexOf('User request:')).toBeGreaterThan(userMsg.indexOf('</page_snapshot>'));
 });
 
 test('invalid ref returns an error the model can recover from', async ({ openPanel }) => {

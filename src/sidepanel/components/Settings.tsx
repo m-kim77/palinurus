@@ -12,7 +12,8 @@ function newProvider(preset: Preset, model = ''): ProviderConfig {
     baseUrl: preset.baseUrl,
     model,
     vision: VISION_HINT.test(model),
-    ...(preset.kind === 'ollama' ? { numCtx: 16384 } : {}),
+    // Thinking noticeably improves action choices on small models; ignored by models without it.
+    ...(preset.kind === 'ollama' ? { numCtx: 16384, think: true } : {}),
   };
 }
 
@@ -267,7 +268,7 @@ function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; 
           </label>
           <label className="check">
             <input type="checkbox" checked={!!p.think} onChange={(e) => set({ think: e.target.checked })} />
-            생각 모드 (qwen3 등 추론 모델, 느려짐)
+            생각 모드 (qwen3 등 추론 모델: 단계당 느려지지만 판단이 정확해짐)
           </label>
         </>
       )}

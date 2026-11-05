@@ -35,10 +35,12 @@ export const test = base.extend<{
       await target.goto(targetUrl);
       const panel = await context.newPage();
       await panel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+      // Match on the final URL (after redirects / percent-encoding).
       const tabId: number = await panel.evaluate(async (u) => {
         const tabs = await chrome.tabs.query({});
-        return tabs.find((t) => t.url?.startsWith(u))!.id!;
-      }, targetUrl);
+        const tab = tabs.find((t) => t.url === u) ?? tabs.find((t) => t.url && !t.url.startsWith('chrome-extension://') && t.url !== 'about:blank');
+        return tab!.id!;
+      }, target.url());
       if (settings) await panel.evaluate((s) => chrome.storage.local.set({ settings: s }), settings);
       await panel.goto(`chrome-extension://${extensionId}/sidepanel.html?tabId=${tabId}`);
       await panel.setViewportSize({ width: 420, height: 800 });

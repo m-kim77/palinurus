@@ -8,7 +8,7 @@ function q(s: string) {
 }
 
 export function formatElement(e: SnapshotElement): string {
-  let line = `[${e.ref}] ${e.role}`;
+  let line = `[${e.ref}] ${e.role}${e.inputType ? `(${e.inputType})` : ''}`;
   if (e.name) line += ` ${q(e.name)}`;
   if (e.value !== undefined) line += ` value=${q(e.value)}`;
   if (e.checked !== undefined) line += e.checked ? ' (checked)' : ' (unchecked)';
@@ -40,7 +40,7 @@ export function formatSnapshot(s: PageSnapshot): string {
   }
   if (s.omitted > 0) lines.push(`(${s.omitted} more elements omitted — scroll to see them)`);
   lines.push('');
-  lines.push(`Page text${s.textTruncated ? ' (truncated)' : ''}:`);
+  lines.push(`Visible text${s.textTruncated ? ' (truncated)' : ''} — scroll for more, or call get_page_text for the full page:`);
   lines.push(s.text || '(empty)');
   lines.push(SNAPSHOT_CLOSE);
   return lines.join('\n');

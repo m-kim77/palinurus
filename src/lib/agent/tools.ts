@@ -25,6 +25,11 @@ const BROWSER_TOOLS: ToolDef[] = [
     parameters: { type: 'object', properties: {} },
   },
   {
+    name: 'get_page_text',
+    description: 'Get the full readable text of the page (not just the visible part). Use for summarizing or finding information in long pages.',
+    parameters: { type: 'object', properties: { offset: { type: 'integer', description: 'Character offset to continue a long page' } } },
+  },
+  {
     name: 'click',
     description: 'Click an element (link, button, checkbox, tab, menu item…). The page snapshot after the click is returned.',
     parameters: { type: 'object', properties: { ref: REF, double: { type: 'boolean', description: 'Double-click instead' } }, required: ['ref'] },
@@ -127,6 +132,8 @@ export function describeCall(name: string, args: Record<string, unknown>): strin
       return '뒤로 가기';
     case 'get_page':
       return '페이지 읽기';
+    case 'get_page_text':
+      return '전체 텍스트 읽기';
     case 'screenshot':
       return '스크린샷';
     case 'wait':
@@ -146,6 +153,12 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
   const b = ctx.browser;
   try {
     if (name === 'get_page') return withPage(ctx, '');
+    if (name === 'get_page_text') {
+      const offset = Number(args.offset) || 0;
+      const r = await b.fullText(offset);
+      const end = offset + r.text.length;
+      return { text: `Page text (${offset}-${end} of ${r.total} chars${end < r.total ? `; call again with offset=${end} for more` : ''}):\n${r.text}` };
+    }
     if (name === 'screenshot') return { text: 'Screenshot attached.', images: [await b.screenshot()] };
     if (name === 'list_files') {
       const entries = await listFiles(ctx.folders, String(args.path ?? ''));

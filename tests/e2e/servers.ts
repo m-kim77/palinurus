@@ -67,7 +67,7 @@ function latestSnapshot(messages: OAMessage[]) {
 }
 
 function refFor(snapshot: string, role: string, name: string) {
-  const m = new RegExp(`\\[(\\d+)\\] ${role} "${name}`).exec(snapshot);
+  const m = new RegExp(`\\[(\\d+)\\] ${role}(\\([a-z-]+\\))? "${name}`).exec(snapshot);
   if (!m) throw new Error(`mock: no ${role} "${name}" in snapshot:\n${snapshot.slice(0, 1500)}`);
   return Number(m[1]);
 }
@@ -114,7 +114,8 @@ export async function startMockLLM() {
       }
       if (firstUser.includes('scenario:far')) {
         if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'button', 'Far away button') })]);
-        return reply(snap.includes('Far button clicked') ? 'far ok' : 'far fail');
+        if (step === 1) return reply('', [call('get_page_text', {})]);
+        return reply(textOf(messages[messages.length - 1]).includes('Far button clicked') ? 'far ok' : 'far fail');
       }
       if (firstUser.includes('scenario:search')) {
         if (step === 0) return reply('', [call('navigate', { url: url.searchParams.get('site') ?? firstUser.match(/site=(\S+)/)![1] + '/page2.html' })]);
@@ -132,6 +133,17 @@ export async function startMockLLM() {
         const code = /PINEAPPLE-\d+/.exec(content)?.[0] ?? 'not found';
         const leaked = messages.some((m) => textOf(m).includes('node_modules'));
         return reply(`코드는 ${code}${leaked ? ' (node_modules leaked)' : ''}`);
+      }
+      if (firstUser.includes('scenario:spa')) {
+        if (step === 0) return reply('', [call('type', { ref: refFor(snap, 'textbox\\(time\\)', 'Delivery time'), text: '문 앞에 두세요' })]);
+        if (step === 1) {
+          const err = textOf(messages[messages.length - 1]);
+          if (!err.includes('no effect')) return reply('expected a typing error for the time field');
+          return reply('', [call('type', { ref: refFor(snap, 'textbox\\(time\\)', 'Delivery time'), text: '18:30' })]);
+        }
+        if (step === 2) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Notes'), text: '문 앞에 두세요' })]);
+        if (step === 3) return reply('', [call('click', { ref: refFor(snap, 'button', 'Load results') })]);
+        return reply(snap.includes('spa A') ? 'spa ok' : 'spa stale snapshot');
       }
       if (firstUser.includes('scenario:bad-ref')) {
         if (step === 0) return reply('', [call('click', { ref: 9999 })]);

@@ -64,28 +64,32 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
     const browser = new BrowserController(target.id);
     const vision = !!provider.vision;
 
-    // Build the user message: text + attached files + current page.
-    let content = text;
+    // Build the user message: current page and attachments first, the request last
+    // (small models follow the most recent text best).
+    const parts: string[] = [];
     const images: string[] = [];
-    for (const a of attachments) {
-      if (a.text != null) content += `\n\n<file name="${a.name}">\n${a.text}\n</file>`;
-      if (a.image) {
-        if (vision) images.push(a.image);
-        else content += `\n\n(Attached image "${a.name}" omitted: the selected model has no vision enabled.)`;
-      }
-    }
     if (settings.autoAttachPage) {
       if (isControllableUrl(target.url)) {
         try {
-          content += `\n\nCurrent page:\n${await browser.snapshotText()}`;
+          parts.push(`Current page:\n${await browser.snapshotText()}`);
           if (vision) images.push(await browser.screenshot());
         } catch (e) {
-          content += `\n\n(Could not read the current page: ${(e as Error).message})`;
+          parts.push(`(Could not read the current page: ${(e as Error).message})`);
         }
       } else {
-        content += `\n\n(The current tab is ${target.url || 'empty'}, which cannot be controlled. Use navigate to open a website.)`;
+        parts.push(`(The current tab is ${target.url || 'empty'}, which cannot be controlled. Use navigate to open a website.)`);
       }
     }
+    for (const a of attachments) {
+      if (a.text != null) parts.push(`<file name="${a.name}">\n${a.text}\n</file>`);
+      if (a.image) {
+        if (vision) images.push(a.image);
+        else parts.push(`(Attached image "${a.name}" omitted: the selected model has no vision enabled.)`);
+      }
+    }
+    const lang = /[\uac00-\ud7a3]/.test(text) ? '\n(Answer in Korean.)' : '';
+    parts.push(`User request: ${text}${lang}`);
+    const content = parts.join('\n\n');
     history.current.push({ role: 'user', content, images: images.length ? images : undefined });
 
     const toolItems = new Map<string, number>();
@@ -97,6 +101,9 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
         case 'assistant':
           setThinking(false);
           if (e.content || (!e.toolCalls.length && e.reasoning)) push({ kind: 'assistant', text: e.content || '(빈 응답)', reasoning: e.reasoning });
+          break;
+        case 'context-full':
+          push({ kind: 'info', text: `⚠ 컨텍스트가 거의 가득 찼습니다 (${e.used}/${e.limit} 토큰). 앞부분이 잘려 AI가 지시를 잊을 수 있어요. 설정에서 컨텍스트 길이(num_ctx)를 늘리거나 "새 대화"를 시작하세요.` });
           break;
         case 'tool-start':
           toolItems.set(e.call.id, push({ kind: 'tool', label: describeCall(e.call.name, e.call.arguments), status: 'running' }));
@@ -114,9 +121,12 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
           break;
       }
     };
+    // Exposed for debugging from DevTools / tests: the raw conversation sent to the model.
+    (window as unknown as { __bpHistory: ChatMessage[] }).__bpHistory = history.current;
     try {
       await runAgent({
         client: createClient(provider),
+        contextLimit: provider.kind === 'ollama' ? provider.numCtx || 16384 : undefined,
         ctx: { browser, folders, vision },
         history: history.current,
         maxSteps: settings.maxSteps,

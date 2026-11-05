@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>SPA</title></head>
+<body>
+  <label>Delivery time <input id="time" type="time"></label>
+  <label>Notes <textarea id="notes"></textarea></label>
+  <button id="load">Load results</button>
+  <ul id="list"></ul>
+  <script>
+    document.getElementById('load').onclick = async () => {
+      const d = await (await fetch('/api/search?q=spa')).json();
+      // Render well after the response arrives, like client-side frameworks often do.
+      setTimeout(() => {
+        document.getElementById('list').innerHTML = d.results.map((r) => `<li><a href="#">${r}</a></li>`).join('');
+      }, 700);
+    };
+  </script>
+</body>
+</html>

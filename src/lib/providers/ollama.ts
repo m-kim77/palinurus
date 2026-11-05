@@ -38,6 +38,7 @@ export function parseOllamaResponse(body: any): ChatResult {
   const { content, reasoning } = stripThink(msg.content ?? '');
   return {
     content,
+    promptTokens: body?.prompt_eval_count,
     reasoning: msg.thinking || reasoning,
     toolCalls: (msg.tool_calls ?? []).map((c: any) => ({
       id: genId(),

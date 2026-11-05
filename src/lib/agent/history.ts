@@ -42,3 +42,9 @@ export function parseBool(v: unknown, dflt: boolean) {
   if (typeof v === 'boolean') return v;
   return /^(true|1|yes|y)$/i.test(String(v));
 }
+
+/** True when a reply announces an action instead of reporting a result. */
+export function announcesAction(text: string) {
+  const t = text.trim().slice(-200);
+  return /(하겠습니다|할게요|하겠어요|해볼게요|해 볼게요|이동합니다|클릭합니다|\bI will\b|\bI'll\b|\bLet me\b|\bNext, I\b|\bNow I\b)[^.!?。]*[.!?。]?\s*$/i.test(t);
+}

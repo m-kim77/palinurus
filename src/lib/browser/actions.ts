@@ -1,6 +1,18 @@
 import { debuggerManager } from './debugger';
 import { formatSnapshot } from './format';
-import { domSnapshot, locateRef, scrollInfo, selectContents, selectOption, type ElementPoint, type PageSnapshot } from './injected';
+import {
+  domSnapshot,
+  locateRef,
+  pageText,
+  readValue,
+  scrollInfo,
+  selectContents,
+  selectOption,
+  setInputValue,
+  waitForDomQuiet,
+  type ElementPoint,
+  type PageSnapshot,
+} from './injected';
 import { parseKeyCombo } from './keys';
 import { networkLog } from './network';
 
@@ -29,6 +41,20 @@ export interface ActionResult {
   images?: string[];
 }
 
+const FORMATS: Record<string, string> = {
+  date: 'YYYY-MM-DD',
+  time: 'HH:MM (24h)',
+  'datetime-local': 'YYYY-MM-DDTHH:MM',
+  month: 'YYYY-MM',
+  week: 'YYYY-Www',
+};
+
+const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+/** Typed text counts as landed if the field contains it, ignoring formatting (e.g. phone dashes). */
+function matches(value: string, typed: string) {
+  return value.includes(typed) || norm(value).includes(norm(typed));
+}
+
 /** Executes browser actions on one tab. */
 export class BrowserController {
   constructor(public tabId: number) {}
@@ -37,7 +63,7 @@ export class BrowserController {
     return chrome.tabs.get(this.tabId);
   }
 
-  async snapshot(opts = { maxElements: 250, maxText: 3500 }): Promise<PageSnapshot> {
+  async snapshot(opts = { maxElements: 150, maxOffscreen: 40, maxText: 2500 }): Promise<PageSnapshot> {
     const tab = await this.tab();
     if (!isControllableUrl(tab.url)) {
       throw new Error(`현재 탭(${tab.url || '빈 탭'})은 제어할 수 없는 페이지입니다. 일반 웹페이지(http/https)로 이동하세요.`);
@@ -49,6 +75,10 @@ export class BrowserController {
     return formatSnapshot(await this.snapshot());
   }
 
+  async fullText(offset = 0, maxChars = 12000) {
+    return exec(this.tabId, pageText, [offset, maxChars]);
+  }
+
   async screenshot(): Promise<string> {
     const res = await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', {
       format: 'jpeg',
@@ -58,19 +88,27 @@ export class BrowserController {
     return `data:image/jpeg;base64,${res.data}`;
   }
 
-  /** Waits for navigation/loading and network activity to settle. */
-  async settle(maxMs = 8000) {
+  /**
+   * Waits until the page has settled: not loading, network idle for a moment,
+   * and the DOM no longer changing (SPAs render results after the response).
+   */
+  async settle(maxMs = 10000) {
     const start = Date.now();
-    await sleep(350);
+    await sleep(300);
+    let idleSince = 0;
     while (Date.now() - start < maxMs) {
       const tab = await this.tab().catch(() => null);
       if (!tab) return;
-      if (tab.status !== 'loading' && networkLog.inflightCount(this.tabId) === 0) break;
-      // Long-polling / streaming requests never finish; don't wait on them forever.
-      if (tab.status !== 'loading' && Date.now() - start > 2500) break;
-      await sleep(150);
+      const loading = tab.status === 'loading';
+      if (!loading && networkLog.inflightCount(this.tabId) === 0) {
+        if (!idleSince) idleSince = Date.now();
+        if (Date.now() - idleSince >= 300) break;
+      } else idleSince = 0;
+      // Long-polling / streaming / beacon requests may never finish; don't wait on them forever.
+      if (!loading && Date.now() - start > 3000) break;
+      await sleep(100);
     }
-    await sleep(150);
+    await exec(this.tabId, waitForDomQuiet, [400, 2500]).catch(() => {});
   }
 
   private async locate(ref: number): Promise<Required<Pick<ElementPoint, 'x' | 'y'>> & ElementPoint> {
@@ -119,11 +157,31 @@ export class BrowserController {
       if (!text) await this.pressKey('Backspace');
     }
     if (text) await debuggerManager.send(this.tabId, 'Input.insertText', { text });
+    let note = '';
+    if (text) {
+      // Verify the text actually landed; some inputs (time/date/masked) ignore typed text.
+      await sleep(80);
+      let v = await exec(this.tabId, readValue, [ref]);
+      if (v && !matches(v.value, text) && /^(date|time|datetime-local|month|week|color|range|number)$/.test(v.type)) {
+        await exec(this.tabId, setInputValue, [ref, text]);
+        v = await exec(this.tabId, readValue, [ref]);
+      }
+      if (v && !v.editable) throw new Error(`[${ref}] is not a text field (it is <${v.type}>). Pick an input/textbox ref.`);
+      if (v && !v.value.trim()) {
+        throw new Error(
+          `Typing into [${ref}] had no effect — the field is still empty.` +
+            (/^(date|time|datetime-local|month|week)$/.test(v.type)
+              ? ` It is a ${v.type} field; use the format ${FORMATS[v.type]}.`
+              : ' Check that this is the right field.'),
+        );
+      }
+      if (v && !matches(v.value, text)) note = ` (field now shows ${JSON.stringify(v.value.slice(0, 80))})`;
+    }
     if (opts.submit) {
       await sleep(50);
       await this.pressKey('Enter');
     }
-    return `Typed ${JSON.stringify(text.length > 60 ? text.slice(0, 60) + '…' : text)} into [${ref}]${opts.submit ? ' and pressed Enter' : ''}`;
+    return `Typed ${JSON.stringify(text.length > 60 ? text.slice(0, 60) + '…' : text)} into [${ref}]${note}${opts.submit ? ' and pressed Enter' : ''}`;
   }
 
   async select(ref: number, option: string): Promise<string> {

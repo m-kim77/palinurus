@@ -75,7 +75,7 @@ export function parseOpenAIResponse(body: any): ChatResult {
     name: c.function?.name ?? '',
     arguments: parseArgs(c.function?.arguments),
   }));
-  return { content, toolCalls, reasoning: msg.reasoning_content || msg.reasoning || reasoning };
+  return { content, toolCalls, reasoning: msg.reasoning_content || msg.reasoning || reasoning, promptTokens: body?.usage?.prompt_tokens };
 }
 
 export class OpenAIClient implements LLMClient {

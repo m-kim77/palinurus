@@ -13,6 +13,8 @@ export interface SnapshotElement {
   ref: number;
   role: string;
   name: string;
+  /** Special input types (time, date, email, number…) so the model knows the expected format. */
+  inputType?: string;
   value?: string;
   checked?: boolean;
   disabled?: boolean;
@@ -36,7 +38,7 @@ export interface PageSnapshot {
   focused?: number;
 }
 
-export function domSnapshot(opts: { maxElements: number; maxText: number }): PageSnapshot {
+export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; maxText: number }): PageSnapshot {
   const W = window as any;
   const refs: WeakRef<Element>[] = [];
   W.__bp = { refs };
@@ -49,7 +51,7 @@ export function domSnapshot(opts: { maxElements: number; maxText: number }): Pag
     '[onclick]', '[tabindex]:not([tabindex="-1"])',
   ].join(',');
 
-  const clean = (s: string | null | undefined, max = 80) => {
+  const clean = (s: string | null | undefined, max = 60) => {
     const t = (s ?? '').replace(/\s+/g, ' ').trim();
     return t.length > max ? t.slice(0, max - 1) + '…' : t;
   };
@@ -146,10 +148,18 @@ export function domSnapshot(opts: { maxElements: number; maxText: number }): Pag
     items.push({ el, inView });
   }
 
-  // Keep everything in the viewport, then fill with off-screen elements.
+  // Keep everything in the viewport, then the off-screen elements nearest to it.
   const inViewItems = items.filter((i) => i.inView);
-  const offItems = items.filter((i) => !i.inView);
-  const budget = Math.max(0, opts.maxElements - inViewItems.length);
+  const distance = (el: Element) => {
+    const r = el.getBoundingClientRect();
+    return r.bottom < 0 ? -r.bottom : r.top > vh ? r.top - vh : 0;
+  };
+  const offItems = items
+    .filter((i) => !i.inView)
+    .map((i) => ({ i, d: distance(i.el) }))
+    .sort((a, b) => a.d - b.d)
+    .map((x) => x.i);
+  const budget = Math.max(0, Math.min(opts.maxOffscreen, opts.maxElements - inViewItems.length));
   const keep = new Set([...inViewItems.slice(0, opts.maxElements), ...offItems.slice(0, budget)].map((i) => i.el));
   const omitted = items.length - keep.size;
 
@@ -164,6 +174,8 @@ export function domSnapshot(opts: { maxElements: number; maxText: number }): Pag
     const tag = el.tagName.toLowerCase();
     if (tag === 'input' || tag === 'textarea') {
       const input = el as HTMLInputElement;
+      const t = (input.type || 'text').toLowerCase();
+      if (tag === 'input' && !['text', 'search', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image'].includes(t)) entry.inputType = t;
       if (input.type === 'checkbox' || input.type === 'radio') entry.checked = input.checked;
       else if (!['button', 'submit', 'reset', 'image', 'file'].includes(input.type)) {
         entry.value = input.type === 'password' ? (input.value ? '••••' : '') : clean(input.value, 60);
@@ -182,13 +194,71 @@ export function domSnapshot(opts: { maxElements: number; maxText: number }): Pag
     if (exp) entry.expanded = exp === 'true';
     if (tag === 'a') {
       const href = el.getAttribute('href') || '';
-      if (href && !href.startsWith('javascript:')) entry.href = clean(href, 60);
+      if (href && !href.startsWith('javascript:') && !href.startsWith('#')) entry.href = clean(href, 50);
     }
     if (el === document.activeElement) focused = ref;
     elements.push(entry);
   }
 
-  const fullText = (document.body?.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
+  // Text near the viewport (what the user is looking at), not the top of the document.
+  // Main content (main/article) comes first so it isn't buried under menus and sidebars.
+  const top = -vh * 0.25;
+  const bottom = vh * 1.5;
+  let truncated = false;
+  const blockCache = new Map<Element, Element>();
+  // Nearest ancestor that starts a new line (so inline links don't break sentences).
+  const blockOf = (el: Element): Element => {
+    const cached = blockCache.get(el);
+    if (cached) return cached;
+    let cur: Element = el;
+    while (cur.parentElement && /^inline/.test(getComputedStyle(cur).display)) cur = cur.parentElement;
+    blockCache.set(el, cur);
+    return cur;
+  };
+  const collect = (root: Node, skip: Element | null, budget: number) => {
+    const chunks: string[] = [];
+    let total = 0;
+    const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        const p = n.parentElement;
+        if (!p || !n.nodeValue || !n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(p.tagName)) return NodeFilter.FILTER_REJECT;
+        if (skip && skip.contains(p)) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let lastParent: Element | null = null;
+    let lastBlock: Element | null = null;
+    for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+      const p = n.parentElement!;
+      const r = p.getBoundingClientRect();
+      if (r.bottom < top || r.top > bottom || r.width < 1 || r.height < 1) continue;
+      if (p !== lastParent && !isVisible(p)) continue;
+      const t = n.nodeValue!.replace(/\s+/g, ' ').trim();
+      if (!t) continue;
+      const blk = blockOf(p);
+      const block = blk !== lastBlock;
+      lastBlock = blk;
+      lastParent = p;
+      if (total + t.length > budget) {
+        truncated = true;
+        break;
+      }
+      chunks.push((block && chunks.length ? '\n' : ' ') + t);
+      total += t.length + 1;
+    }
+    return chunks.join('').replace(/^ /, '').replace(/ *\n */g, '\n').replace(/\n{2,}/g, '\n');
+  };
+  const body = document.body ?? document.documentElement;
+  const mainEl = document.querySelector('main, [role=main], article, #content, #main') as HTMLElement | null;
+  let viewText: string;
+  if (mainEl && mainEl !== body) {
+    const mainText = collect(mainEl, null, opts.maxText);
+    const rest = collect(body, mainEl, Math.max(300, opts.maxText - mainText.length));
+    viewText = mainText + (rest ? `\n[outside main content]\n${rest}` : '');
+  } else {
+    viewText = collect(body, null, opts.maxText);
+  }
   return {
     url: location.href,
     title: document.title,
@@ -198,8 +268,8 @@ export function domSnapshot(opts: { maxElements: number; maxText: number }): Pag
     viewportWidth: vw,
     elements,
     omitted,
-    text: fullText.slice(0, opts.maxText),
-    textTruncated: fullText.length > opts.maxText,
+    text: viewText,
+    textTruncated: truncated,
     focused,
   };
 }
@@ -287,4 +357,61 @@ export function selectOption(ref: number, option: string): { ok: boolean; error?
 
 export function scrollInfo(): { x: number; y: number; w: number; h: number } {
   return { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2), w: window.innerWidth, h: window.innerHeight };
+}
+
+/** Resolves once the DOM has had no mutations for `quietMs` (or after `maxMs`). */
+export function waitForDomQuiet(quietMs: number, maxMs: number): Promise<number> {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    let timer = setTimeout(done, quietMs);
+    const obs = new MutationObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(done, quietMs);
+    });
+    obs.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: false });
+    const hard = setTimeout(done, maxMs);
+    function done() {
+      obs.disconnect();
+      clearTimeout(timer);
+      clearTimeout(hard);
+      resolve(Date.now() - start);
+    }
+  });
+}
+
+/** Current value of an editable element (for verifying typing). */
+export function readValue(ref: number): { value: string; type: string; editable: boolean } | null {
+  const W = window as any;
+  const el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLElement | undefined;
+  if (!el) return null;
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    return { value: el.value, type: el instanceof HTMLInputElement ? el.type : 'textarea', editable: !el.readOnly && !el.disabled };
+  }
+  if (el.isContentEditable) return { value: el.innerText, type: 'contenteditable', editable: true };
+  const inner = el.querySelector('input,textarea,[contenteditable=true],[contenteditable=""]') as HTMLElement | null;
+  if (inner) {
+    const v = inner instanceof HTMLInputElement || inner instanceof HTMLTextAreaElement ? inner.value : inner.innerText;
+    return { value: v, type: 'nested', editable: true };
+  }
+  return { value: '', type: el.tagName.toLowerCase(), editable: false };
+}
+
+/** Sets an input's value directly (date/time/color/range inputs ignore typed text). */
+export function setInputValue(ref: number, value: string): string {
+  const W = window as any;
+  const el = W.__bp?.refs?.[ref - 1]?.deref();
+  if (!(el instanceof HTMLInputElement)) return '';
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return el.value;
+}
+
+/** Readable text of the whole page (main/article preferred), for reading long content. */
+export function pageText(offset: number, maxChars: number): { text: string; total: number } {
+  const root = document.querySelector('main, article, [role=main]') as HTMLElement | null;
+  const src = root && root.innerText.trim().length > 500 ? root : document.body;
+  const full = (src?.innerText ?? '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+  return { text: full.slice(offset, offset + maxChars), total: full.length };
 }

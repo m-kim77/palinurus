@@ -48,6 +48,8 @@ export interface ChatResult {
   content: string;
   toolCalls: ToolCall[];
   reasoning?: string;
+  /** Prompt tokens actually processed, when the server reports it. */
+  promptTokens?: number;
 }
 
 export interface LLMClient {

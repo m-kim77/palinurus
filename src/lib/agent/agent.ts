@@ -1,5 +1,5 @@
 import type { ChatMessage, LLMClient, ToolCall } from '../providers/types';
-import { pruneHistory } from './history';
+import { announcesAction, pruneHistory } from './history';
 import { executeTool, getToolDefs, type ToolContext, type ToolOutput } from './tools';
 
 export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision'>) {
@@ -23,12 +23,15 @@ Rules:
 export type AgentEvent =
   | { type: 'thinking' }
   | { type: 'assistant'; content: string; reasoning?: string; toolCalls: ToolCall[] }
+  | { type: 'context-full'; used: number; limit: number }
   | { type: 'tool-start'; call: ToolCall }
   | { type: 'tool-end'; call: ToolCall; output: ToolOutput }
   | { type: 'done'; reason: 'answer' | 'max-steps' | 'aborted' | 'error'; error?: string };
 
 export interface RunOptions {
   client: LLMClient;
+  /** Context window, if known (Ollama num_ctx) — used to warn about silent truncation. */
+  contextLimit?: number;
   ctx: ToolContext;
   /** Full conversation including the new user message; mutated in place. */
   history: ChatMessage[];
@@ -37,7 +40,9 @@ export interface RunOptions {
   onEvent: (e: AgentEvent) => void;
 }
 
-export async function runAgent({ client, ctx, history, maxSteps, signal, onEvent }: RunOptions) {
+export async function runAgent({ client, contextLimit, ctx, history, maxSteps, signal, onEvent }: RunOptions) {
+  let warned = false;
+  let nudged = false;
   const tools = getToolDefs(ctx);
   const system: ChatMessage = { role: 'system', content: buildSystemPrompt(ctx) };
   try {
@@ -46,10 +51,26 @@ export async function runAgent({ client, ctx, history, maxSteps, signal, onEvent
       onEvent({ type: 'thinking' });
       const res = await client.chat([system, ...pruneHistory(history)], tools, signal);
       if (signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
+      if (contextLimit && res.promptTokens && res.promptTokens >= contextLimit * 0.95 && !warned) {
+        warned = true;
+        onEvent({ type: 'context-full', used: res.promptTokens, limit: contextLimit });
+      }
       const calls = res.toolCalls.filter((c) => c.name);
       history.push({ role: 'assistant', content: res.content, toolCalls: calls.length ? calls : undefined });
       onEvent({ type: 'assistant', content: res.content, reasoning: res.reasoning, toolCalls: calls });
-      if (!calls.length) return onEvent({ type: 'done', reason: 'answer' });
+      if (!calls.length) {
+        // Small models often announce the next step ("I'll go to…") and stop. Nudge once.
+        if (!nudged && step < maxSteps - 1 && announcesAction(res.content)) {
+          nudged = true;
+          history.push({
+            role: 'user',
+            content:
+              'You described a next step but did not call a tool, so nothing happened. If the task is not finished, call the tool now. If it is finished, give the final answer.',
+          });
+          continue;
+        }
+        return onEvent({ type: 'done', reason: 'answer' });
+      }
       for (const call of calls) {
         if (signal.aborted) {
           history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: 'Cancelled by user.' });
@@ -67,3 +88,4 @@ export async function runAgent({ client, ctx, history, maxSteps, signal, onEvent
     onEvent({ type: 'done', reason: 'error', error: (e as Error).message });
   }
 }
+

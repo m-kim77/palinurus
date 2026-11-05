@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { OLD_SNAPSHOT, parseBool, parseRef, pruneHistory } from '../../src/lib/agent/history';
+import { announcesAction, OLD_SNAPSHOT, parseBool, parseRef, pruneHistory } from '../../src/lib/agent/history';
 import { formatSnapshot } from '../../src/lib/browser/format';
 import { parseKeyCombo } from '../../src/lib/browser/keys';
 import { parseAnthropicResponse, toAnthropicMessages } from '../../src/lib/providers/anthropic';
@@ -143,5 +143,18 @@ describe('snapshots & pruning', () => {
     expect((p[2] as any).images).toEqual([IMG]);
     // original untouched
     expect(h[0].content).toContain('[1] textbox');
+  });
+});
+
+describe('announcesAction', () => {
+  it('detects unfinished intent', () => {
+    expect(announcesAction('제목은 X입니다. 이제 해당 글의 댓글 페이지로 이동하겠습니다.')).toBe(true);
+    expect(announcesAction("Now I'll click the comments link.")).toBe(true);
+    expect(announcesAction('Let me search for it')).toBe(true);
+  });
+  it('ignores final answers', () => {
+    expect(announcesAction('대한민국의 수도는 서울입니다.')).toBe(false);
+    expect(announcesAction('로그인을 완료했습니다.')).toBe(false);
+    expect(announcesAction('The first repository is playwright.')).toBe(false);
   });
 });
