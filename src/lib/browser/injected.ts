@@ -314,6 +314,36 @@ export function locateRef(ref: number, highlight: boolean): ElementPoint {
   return { ok: true, x, y, tag: el.tagName.toLowerCase(), covered };
 }
 
+/**
+ * If clicking/submitting this element would open a new tab (target=_blank on
+ * the link, form, button or <base>), make it navigate this tab instead. The
+ * agent stays on its tab and the user's view isn't switched to a new tab.
+ */
+export function keepInTab(ref: number): boolean {
+  const W = window as any;
+  const el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLElement | undefined;
+  if (!el) return false;
+  const opensNew = (t: string | null | undefined) => !!t && !/^_(self|parent|top)$/i.test(t);
+  const baseTarget = document.querySelector('base[target]')?.getAttribute('target');
+  let changed = false;
+  const link = el.closest('a[href], area[href]') as HTMLAnchorElement | null;
+  if (link && opensNew(link.getAttribute('target') || baseTarget)) {
+    link.target = '_self';
+    changed = true;
+  }
+  const button = el.closest('button, input[type=submit], input[type=image]') as HTMLButtonElement | null;
+  if (button && opensNew(button.getAttribute('formtarget'))) {
+    button.formTarget = '_self';
+    changed = true;
+  }
+  const form = (el as HTMLInputElement).form ?? el.closest('form');
+  if (form && opensNew(form.getAttribute('target') || baseTarget)) {
+    form.target = '_self';
+    changed = true;
+  }
+  return changed;
+}
+
 /** Selects the existing content of an editable element so typing replaces it. */
 export function selectContents(ref: number): boolean {
   const W = window as any;

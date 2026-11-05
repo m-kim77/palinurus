@@ -1,5 +1,5 @@
 import type { ChatMessage, LLMClient, ToolCall } from '../providers/types';
-import { announcesAction, pruneHistory } from './history';
+import { announcesAction, delegatesAction, pruneHistory } from './history';
 import { executeTool, getToolDefs, type ToolContext, type ToolOutput } from './tools';
 
 export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision'>) {
@@ -59,13 +59,15 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
       history.push({ role: 'assistant', content: res.content, toolCalls: calls.length ? calls : undefined });
       onEvent({ type: 'assistant', content: res.content, reasoning: res.reasoning, toolCalls: calls });
       if (!calls.length) {
-        // Small models often announce the next step ("I'll go to…") and stop. Nudge once.
-        if (!nudged && step < maxSteps - 1 && announcesAction(res.content)) {
+        // Small models often announce the next step ("I'll go to…") or tell the
+        // user to click an element themselves, and stop. Nudge once.
+        if (!nudged && step < maxSteps - 1 && (announcesAction(res.content) || delegatesAction(res.content))) {
           nudged = true;
           history.push({
             role: 'user',
-            content:
-              'You described a next step but did not call a tool, so nothing happened. If the task is not finished, call the tool now. If it is finished, give the final answer.',
+            content: delegatesAction(res.content)
+              ? 'You told me to operate an element myself, but I cannot see the [numbers] and expect you to do it. If my request needs that step, call the tool now. If not, give the final answer without element numbers.'
+              : 'You described a next step but did not call a tool, so nothing happened. If the task is not finished, call the tool now. If it is finished, give the final answer.',
           });
           continue;
         }

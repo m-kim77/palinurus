@@ -2,6 +2,7 @@ import { debuggerManager } from './debugger';
 import { formatSnapshot } from './format';
 import {
   domSnapshot,
+  keepInTab,
   locateRef,
   pageText,
   readValue,
@@ -13,10 +14,9 @@ import {
   type ElementPoint,
   type PageSnapshot,
 } from './injected';
+import { sleep } from '../timers';
 import { parseKeyCombo } from './keys';
 import { networkLog } from './network';
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function exec<A extends any[], R>(tabId: number, func: (...args: A) => R, args: A): Promise<R> {
   try {
@@ -143,6 +143,7 @@ export class BrowserController {
 
   async click(ref: number, double = false): Promise<string> {
     const p = await this.locate(ref);
+    await exec(this.tabId, keepInTab, [ref]);
     await this.mouseClick(p.x, p.y, 1);
     if (double) await this.mouseClick(p.x, p.y, 2);
     return `Clicked [${ref}] <${p.tag}>${p.covered ? ` (note: point was covered by ${p.covered}; if nothing happened, close the overlay first)` : ''}`;
@@ -178,6 +179,7 @@ export class BrowserController {
       if (v && !matches(v.value, text)) note = ` (field now shows ${JSON.stringify(v.value.slice(0, 80))})`;
     }
     if (opts.submit) {
+      await exec(this.tabId, keepInTab, [ref]);
       await sleep(50);
       await this.pressKey('Enter');
     }

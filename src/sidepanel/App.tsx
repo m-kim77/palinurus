@@ -20,7 +20,7 @@ export function App() {
   const [settings, saveSettings] = useSettings();
   const target = useTargetTab();
   const [folders, reloadFolders] = useFolders();
-  const chat = useChat(settings, target, folders);
+  const chat = useChat(settings, target.tab, folders);
   useDetachOnClose();
 
   if (!settings) return null;
@@ -44,7 +44,7 @@ export function App() {
       </nav>
       <main className="content">
         {tab === 'chat' && <Chat chat={chat} settings={settings} saveSettings={saveSettings} target={target} openSettings={() => setTab('settings')} />}
-        {tab === 'network' && <Network target={target} />}
+        {tab === 'network' && <Network target={target.tab} />}
         {tab === 'files' && <Files folders={folders} reload={reloadFolders} />}
         {tab === 'settings' && <SettingsView settings={settings} save={saveSettings} />}
       </main>

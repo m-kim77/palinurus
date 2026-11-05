@@ -161,6 +161,72 @@ test('settings: auto-detects local Ollama through the extension (Origin rule wor
   await expect(page.getByTestId('detected')).not.toContainText('찾지 못했습니다');
 });
 
+test('a link with target=_blank opens in the agent tab, not a new tab', async ({ context, openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
+  const pagesBefore = context.pages().length;
+  await ask(page, 'scenario:newtab');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('newtab ok');
+  expect(target.url()).toBe(site.url + '/page2.html');
+  expect(context.pages()).toHaveLength(pagesBefore);
+});
+
+test('page dialogs during a run are answered: alert OK, confirm Cancel unless accept_dialog', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
+  // Keep Playwright from answering the dialogs itself; the extension must do it.
+  const seen: string[] = [];
+  target.on('dialog', (d) => void seen.push(`${d.type()}: ${d.message()}`));
+  await ask(page, 'scenario:dialog');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('dialog ok');
+  await expect(target.locator('#result')).toHaveText('Deleted');
+  await expect(page.getByTestId('msg-tool').last()).toContainText('확인창 OK');
+  expect(seen).toEqual(['alert: Draft saved!', 'confirm: Delete everything?', 'confirm: Delete everything?']);
+});
+
+test('picked tab: the AI only sees and acts on that tab while another tab is active', async ({ context, extensionId }) => {
+  const shop = await context.newPage();
+  await shop.goto(site.url + '/');
+  const other = await context.newPage();
+  await other.goto(site.url + '/page2.html');
+
+  // Panel in its own window, following the active tab (no ?tabId).
+  const opener = await context.newPage();
+  await opener.goto(`chrome-extension://${extensionId}/sidepanel.html?helper=1`);
+  await opener.evaluate((s) => chrome.storage.local.set({ settings: s }), mockSettings(llm.url));
+  const ids = await opener.evaluate(async ([a, b]) => {
+    const tabs = await chrome.tabs.query({});
+    return { shop: tabs.find((t) => t.url === a)!.id!, other: tabs.find((t) => t.url === b)!.id! };
+  }, [shop.url(), other.url()]);
+  const panelPromise = context.waitForEvent('page', (p) => p.url().endsWith('/sidepanel.html'));
+  await opener.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 800 }), `chrome-extension://${extensionId}/sidepanel.html`);
+  const panel = await panelPromise;
+  await opener.close();
+
+  // The list offers the web pages, not the extension's own pages.
+  const select = panel.getByTestId('target-select');
+  await expect(select.locator('option', { hasText: 'Test Shop Login' })).toHaveCount(1);
+  await expect(select.locator('option', { hasText: 'Browser Pilot' })).toHaveCount(0);
+  await select.selectOption(String(ids.shop));
+  await expect(panel.getByTestId('target')).toContainText('📌');
+  await expect(panel.getByTestId('target')).toContainText('Test Shop Login');
+  await expect(panel.getByTestId('target-note')).toContainText('이 탭만');
+
+  // The user switches to another tab; the AI stays on the picked one.
+  await panel.evaluate((id) => chrome.tabs.update(id, { active: true }), ids.other);
+  await panel.waitForTimeout(300);
+  await expect(panel.getByTestId('target')).toContainText('Test Shop Login');
+  await ask(panel, '로그인 해줘 scenario:login');
+  await expect(panel.getByTestId('msg-assistant').last()).toHaveText('로그인 완료: 성공');
+  await expect(shop.locator('#result')).toHaveText('Welcome test@example.com');
+  expect(other.url()).toBe(site.url + '/page2.html');
+  const sent = llm.requests[0].body.messages.find((m: any) => m.role === 'user').content as string;
+  expect(sent).toContain('Title: Test Shop Login');
+
+  // Closing the picked tab falls back to following, with a notice.
+  await shop.close();
+  await expect(panel.getByTestId('target-note')).toContainText('닫혀서');
+  await expect(select).toHaveValue('follow');
+});
+
 test('uncontrollable tab shows a warning instead of crashing', async ({ context, extensionId }) => {
   const panel = await context.newPage();
   await panel.goto(`chrome-extension://${extensionId}/sidepanel.html`);

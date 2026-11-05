@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { runAgent, type AgentEvent } from '../../lib/agent/agent';
 import { describeCall } from '../../lib/agent/tools';
 import { BrowserController, isControllableUrl } from '../../lib/browser/actions';
+import { dialogs } from '../../lib/browser/dialogs';
 import { fileToDataUrl, formatSize, isImageFile, isProbablyText, readTextFile, type FolderSource } from '../../lib/files/store';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import { activeProvider, type Settings } from '../../lib/settings';
+import { useTabList, type TargetTab } from '../hooks';
 
 type UIItem =
   | { id: number; kind: 'user'; text: string; attachments: string[] }
@@ -30,6 +32,7 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
   const [thinking, setThinking] = useState(false);
   const history = useRef<ChatMessage[]>([]);
   const abort = useRef<AbortController | null>(null);
+  const lastTabId = useRef<number | null>(null);
 
   const push = (item: DistributiveOmit<UIItem, 'id'>) => {
     const id = uid++;
@@ -41,6 +44,7 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
   const reset = () => {
     abort.current?.abort();
     history.current = [];
+    lastTabId.current = null;
     setItems([]);
   };
 
@@ -57,12 +61,18 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
       push({ kind: 'error', text: '대상 탭을 찾을 수 없습니다.' });
       return;
     }
+    if (lastTabId.current != null && lastTabId.current !== target.id) {
+      push({ kind: 'info', text: `대상 탭이 바뀌었습니다: ${target.title || target.url}` });
+    }
+    lastTabId.current = target.id;
     push({ kind: 'user', text, attachments: attachments.map((a) => a.name) });
     setRunning(true);
     const ctrl = new AbortController();
     abort.current = ctrl;
     const browser = new BrowserController(target.id);
     const vision = !!provider.vision;
+    // Answer page dialogs automatically while the AI works on this tab.
+    dialogs.begin(target.id);
 
     // Build the user message: current page and attachments first, the request last
     // (small models follow the most recent text best).
@@ -134,6 +144,7 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
         onEvent,
       });
     } finally {
+      dialogs.end(target.id);
       setRunning(false);
       setThinking(false);
       abort.current = null;
@@ -164,9 +175,11 @@ export function Chat({
   chat: ChatState;
   settings: Settings;
   saveSettings: (s: Settings) => Promise<void>;
-  target: chrome.tabs.Tab | null;
+  target: TargetTab;
   openSettings: () => void;
 }) {
+  const tabs = useTabList();
+  const tab = target.tab;
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
@@ -199,7 +212,14 @@ export function Chat({
     setAttachments([]);
   };
 
-  const controllable = isControllableUrl(target?.url);
+  const controllable = isControllableUrl(tab?.url);
+  const locked = target.lockedId != null;
+  const tabLabel = (t: chrome.tabs.Tab) => {
+    const name = t.title || t.url || '새 탭';
+    return name.length > 48 ? `${name.slice(0, 47)}…` : name;
+  };
+  // The picked tab is always selectable, even before the list has loaded.
+  const tabOptions = locked && tab && !tabs.some((t) => t.id === tab.id) ? [tab, ...tabs] : tabs;
 
   return (
     <div
@@ -233,15 +253,44 @@ export function Chat({
           새 대화
         </button>
       </div>
-      <div className={`target ${controllable ? '' : 'warn'}`} data-testid="target">
-        {target ? (
-          <>
-            <span className="dot" /> {controllable ? '대상 탭' : '제어 불가 탭'}: {target.title || target.url}
-          </>
-        ) : (
-          '대상 탭 없음'
-        )}
+      <div className={`target ${controllable ? '' : 'warn'}`}>
+        <span className="target-label" data-testid="target">
+          {tab ? (
+            <>
+              <span className="dot" /> {locked ? '📌 ' : ''}
+              {controllable ? '대상 탭' : '제어 불가 탭'}: {tab.title || tab.url}
+            </>
+          ) : (
+            '대상 탭 없음'
+          )}
+        </span>
+        <select
+          data-testid="target-select"
+          title="AI가 보고 조작할 탭"
+          value={target.lockedId ?? 'follow'}
+          disabled={chat.running}
+          onChange={(e) => target.setLocked(e.target.value === 'follow' ? null : Number(e.target.value))}
+        >
+          <option value="follow">보고 있는 탭 따라가기</option>
+          <optgroup label="이 탭만 보기 (고정)">
+            {tabOptions.map((t) => (
+              <option key={t.id} value={t.id}>
+                📌 {tabLabel(t)}
+              </option>
+            ))}
+          </optgroup>
+        </select>
       </div>
+      {target.lockLost && (
+        <div className="target-note warn" data-testid="target-note">
+          고정했던 탭이 닫혀서, 지금 보고 있는 탭을 따라가도록 바뀌었습니다.
+        </div>
+      )}
+      {locked && !target.lockLost && (
+        <div className="target-note" data-testid="target-note">
+          AI는 이 탭만 보고 조작합니다. 다른 탭이나 프로그램을 사용해도 됩니다.
+        </div>
+      )}
 
       <div className="messages" ref={listRef} data-testid="messages">
         {!chat.items.length && (

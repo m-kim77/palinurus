@@ -11,6 +11,9 @@ The network requests each action triggers are recorded Burp Suite–style.
 - **Network log (Burp style)**: request/response headers and bodies, grouped by AI action, HAR export, cURL copy
 - **Easy model connection**: auto-detects local servers, presets for Ollama / LM Studio / Unsloth / llama.cpp / vLLM, plus API-key providers (OpenAI, Anthropic, Gemini, OpenRouter)
 - **Local folders and files**: connect a folder so the AI can list and read its files, or drag and drop files into the chat
+- **Works in the background, on the tab you pick**: by default the AI uses the tab you are looking at; pick a tab in the dropdown under the model selector and the AI only sees and controls that tab, while you keep using other tabs or apps. Input goes straight into the page (your mouse and keyboard stay free), links that would open a new tab open in the AI's tab instead, and pop-up dialogs are answered so a run never gets stuck (confirmations are cancelled unless you ask the AI to go ahead)
+
+While the AI controls a tab, Chrome shows a "Browser Pilot started debugging this browser" bar. Extensions can't hide it; it goes away when you close the side panel or press **연결 해제** (disconnect) on the Network tab.
 
 ## Install (development)
 
@@ -44,8 +47,13 @@ For page snapshots, a context window of 16K or more (`num_ctx`) is recommended.
 npm test                 # unit tests (provider conversion, snapshot, history pruning, …)
 npm run test:e2e         # loads the real extension in Chromium + mock LLM, end to end
 npm run test:real        # same, against a local Ollama model (OLLAMA_MODEL=qwen3:8b)
+REAL_SITES=1 THINK=1 npx playwright test real-sites   # real websites (Wikipedia, Naver, httpbin, HN, GitHub) with a real model
+npm run test:chrome      # installed Google Chrome: real side panel, picked tab working in a hidden background tab
+LLM=1 npm run test:chrome                        # + real sites with a real model, in a background tab
 SCREENSHOTS=1 npx playwright test screenshots   # UI screenshots → screenshots/
 ```
+
+`test:chrome` shows a Chrome window for a minute or two (side panels and hidden background tabs only exist in a visible browser), so run it when you're not using the computer. It uses a throwaway profile, not your own.
 
 ## Project layout
 
@@ -54,6 +62,7 @@ src/background.ts            service worker (open side panel, Origin header rule
 src/lib/providers/           Ollama / OpenAI-compatible / Anthropic adapters, auto-detect
 src/lib/browser/injected.ts  page snapshot, element lookup (injected into the page)
 src/lib/browser/actions.ts   click / type / scroll / navigate (CDP Input)
+src/lib/browser/dialogs.ts   answers alert / confirm / "leave page?" dialogs during a run
 src/lib/browser/network.ts   network log, HAR
 src/lib/agent/               agent loop, tool definitions, history pruning
 src/lib/files/store.ts       connected folders (File System Access API)

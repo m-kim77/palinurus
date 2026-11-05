@@ -4,7 +4,11 @@
 <style>body{font-family:sans-serif;max-width:600px;margin:40px auto} .spacer{height:1600px} label{display:block;margin:8px 0}</style></head>
 <body>
   <h1>Test Shop</h1>
-  <nav><a href="/page2.html">Search page</a></nav>
+  <nav><a href="/page2.html">Search page</a> · <a href="/page2.html" target="_blank">Search in a new tab</a></nav>
+  <p>
+    <button id="save" type="button" onclick="alert('Draft saved!'); document.getElementById('result').textContent = 'Alert closed'">Save draft</button>
+    <button id="wipe" type="button" onclick="document.getElementById('result').textContent = confirm('Delete everything?') ? 'Deleted' : 'Kept'">Delete everything</button>
+  </p>
   <form id="login">
     <label>Email <input id="email" name="email" type="email"></label>
     <label>Password <input id="password" name="password" type="password"></label>

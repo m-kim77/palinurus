@@ -32,3 +32,18 @@ installHeaderRules().catch((e) => console.error('[browser-pilot] header rule ins
 chrome.runtime.onInstalled.addListener(() => {
   installHeaderRules().catch(() => {});
 });
+
+// Each open panel keeps a port here and reports the tabs it attached the
+// debugger to. When the panel closes the port disconnects and we detach, so
+// Chrome's "started debugging this browser" banner goes away. The panel can't
+// do this itself: it is torn down before an async detach call goes through.
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'sidepanel') return;
+  let tabs: number[] = [];
+  port.onMessage.addListener((msg: { attached?: number[] }) => {
+    if (Array.isArray(msg?.attached)) tabs = msg.attached;
+  });
+  port.onDisconnect.addListener(() => {
+    for (const tabId of tabs) chrome.debugger.detach({ tabId }).catch(() => {});
+  });
+});

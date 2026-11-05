@@ -11,6 +11,7 @@
     "test": "vitest run",
     "test:e2e": "npm run build && playwright test",
     "test:real": "npm run build && REAL_LLM=1 playwright test real-llm",
+    "test:chrome": "npm run build && node tests/chrome/real-chrome.mjs",
     "icons": "node scripts/make-icons.mjs",
     "zip": "npm run build && cd dist && zip -qr ../browser-pilot.zip . && echo browser-pilot.zip"
   },
@@ -24,6 +25,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.2.1",
+    "puppeteer-core": "^25.16.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.6",
     "vitest": "^5.1.0"

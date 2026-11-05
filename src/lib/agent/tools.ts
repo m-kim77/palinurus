@@ -1,5 +1,7 @@
 import type { BrowserController } from '../browser/actions';
+import { dialogs } from '../browser/dialogs';
 import { networkLog } from '../browser/network';
+import { sleep } from '../timers';
 import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFile, fileToDataUrl, type FolderSource } from '../files/store';
 import type { ToolDef } from '../providers/types';
 import { parseBool, parseRef } from './history';
@@ -17,6 +19,10 @@ export interface ToolOutput {
 }
 
 const REF = { type: 'integer', description: 'Element number shown in [brackets] in the latest page snapshot' };
+const ACCEPT_DIALOG = {
+  type: 'boolean',
+  description: 'Answer OK if the page pops up a confirmation dialog (default: Cancel). Only when the user wants to go ahead.',
+};
 
 const BROWSER_TOOLS: ToolDef[] = [
   {
@@ -32,7 +38,11 @@ const BROWSER_TOOLS: ToolDef[] = [
   {
     name: 'click',
     description: 'Click an element (link, button, checkbox, tab, menu item…). The page snapshot after the click is returned.',
-    parameters: { type: 'object', properties: { ref: REF, double: { type: 'boolean', description: 'Double-click instead' } }, required: ['ref'] },
+    parameters: {
+      type: 'object',
+      properties: { ref: REF, double: { type: 'boolean', description: 'Double-click instead' }, accept_dialog: ACCEPT_DIALOG },
+      required: ['ref'],
+    },
   },
   {
     name: 'type',
@@ -44,6 +54,7 @@ const BROWSER_TOOLS: ToolDef[] = [
         text: { type: 'string', description: 'Text to type' },
         submit: { type: 'boolean', description: 'Press Enter after typing (e.g. to search)' },
         clear: { type: 'boolean', description: 'Clear existing content first (default true)' },
+        accept_dialog: ACCEPT_DIALOG,
       },
       required: ['ref', 'text'],
     },
@@ -56,7 +67,7 @@ const BROWSER_TOOLS: ToolDef[] = [
   {
     name: 'press_key',
     description: 'Press a keyboard key or combo on the focused element, e.g. Enter, Tab, Escape, ArrowDown, PageDown, Control+A.',
-    parameters: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
+    parameters: { type: 'object', properties: { key: { type: 'string' }, accept_dialog: ACCEPT_DIALOG }, required: ['key'] },
   },
   {
     name: 'scroll',
@@ -115,6 +126,11 @@ export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision'>): ToolD
 }
 
 export function describeCall(name: string, args: Record<string, unknown>): string {
+  const label = describeAction(name, args);
+  return parseBool(args.accept_dialog, false) ? `${label} · 확인창 OK` : label;
+}
+
+function describeAction(name: string, args: Record<string, unknown>): string {
   switch (name) {
     case 'click':
       return `클릭 [${args.ref}]`;
@@ -181,6 +197,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
     if (!ACTIONS.has(name)) return { text: `Unknown tool "${name}".`, error: true };
 
     const actionId = networkLog.beginAction(describeCall(name, args));
+    dialogs.setAccept(b.tabId, parseBool(args.accept_dialog, false));
     let msg: string;
     try {
       switch (name) {
@@ -213,16 +230,18 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
           break;
         default: {
           const s = Math.min(10, Math.max(0.5, Number(args.seconds) || 2));
-          await new Promise((r) => setTimeout(r, s * 1000));
+          await sleep(s * 1000);
           msg = `Waited ${s}s`;
         }
       }
       await b.settle();
     } finally {
       networkLog.endAction(actionId);
+      dialogs.setAccept(b.tabId, false);
     }
+    const notes = dialogs.takeNotes(b.tabId);
     const net = networkLog.summarizeAction(actionId);
-    return withPage(ctx, msg + (net ? `\n${net}` : ''));
+    return withPage(ctx, msg + (notes.length ? `\n${notes.join('\n')}` : '') + (net ? `\n${net}` : ''));
   } catch (e) {
     return { text: `Error: ${(e as Error).message}`, error: true };
   }

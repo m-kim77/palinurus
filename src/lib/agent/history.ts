@@ -44,6 +44,15 @@ export function parseBool(v: unknown, dflt: boolean) {
 }
 
 /** True when a reply announces an action instead of reporting a result. */
+/**
+ * The reply asks the user to operate an element by its snapshot number
+ * ("[17]번 링크를 클릭하세요", "click [17]"). Users never see those numbers;
+ * small models write this when they should have called the tool themselves.
+ */
+export function delegatesAction(text: string) {
+  return /\[\d+\]/.test(text) && /클릭|입력|선택|누르|누르세요|이동하려면|\b(click|press|tap|select|type|open)\b/i.test(text);
+}
+
 export function announcesAction(text: string) {
   const t = text.trim().slice(-200);
   return /(하겠습니다|할게요|하겠어요|해볼게요|해 볼게요|이동합니다|클릭합니다|\bI will\b|\bI'll\b|\bLet me\b|\bNext, I\b|\bNow I\b)[^.!?。]*[.!?。]?\s*$/i.test(t);

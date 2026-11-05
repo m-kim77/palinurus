@@ -12,7 +12,13 @@ class DebuggerManager {
   private pending = new Map<number, Promise<void>>();
   private eventListeners = new Set<EventListener>();
   private detachListeners = new Set<DetachListener>();
+  private changeListeners = new Set<(tabs: number[]) => void>();
   private initialized = false;
+
+  private changed() {
+    const tabs = this.attachedTabs();
+    for (const l of this.changeListeners) l(tabs);
+  }
 
   private init() {
     if (this.initialized) return;
@@ -24,6 +30,7 @@ class DebuggerManager {
     chrome.debugger.onDetach.addListener((source, reason) => {
       if (source.tabId == null) return;
       this.attached.delete(source.tabId);
+      this.changed();
       for (const l of this.detachListeners) l(source.tabId, reason);
     });
   }
@@ -40,8 +47,19 @@ class DebuggerManager {
     return () => this.detachListeners.delete(l);
   }
 
+  /** Called with the attached tab ids whenever that set changes. */
+  onChange(l: (tabs: number[]) => void) {
+    this.init();
+    this.changeListeners.add(l);
+    return () => this.changeListeners.delete(l);
+  }
+
   isAttached(tabId: number) {
     return this.attached.has(tabId);
+  }
+
+  attachedTabs() {
+    return [...this.attached];
   }
 
   async attach(tabId: number): Promise<void> {
@@ -63,8 +81,12 @@ class DebuggerManager {
         }
       }
       this.attached.add(tabId);
+      this.changed();
       await chrome.debugger.sendCommand({ tabId }, 'Network.enable', { maxPostDataSize: 65536 }).catch(() => {});
       await chrome.debugger.sendCommand({ tabId }, 'Page.enable').catch(() => {});
+      // Behave as if focused even while the user works in another tab or app,
+      // so focus-dependent widgets (autocomplete, menus) still react to input.
+      await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
     })();
     this.pending.set(tabId, p);
     try {
@@ -77,6 +99,7 @@ class DebuggerManager {
   async detach(tabId: number) {
     if (!this.attached.has(tabId)) return;
     this.attached.delete(tabId);
+    this.changed();
     await chrome.debugger.detach({ tabId }).catch(() => {});
   }
 

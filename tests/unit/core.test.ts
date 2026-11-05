@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { announcesAction, OLD_SNAPSHOT, parseBool, parseRef, pruneHistory } from '../../src/lib/agent/history';
+import { announcesAction, delegatesAction, OLD_SNAPSHOT, parseBool, parseRef, pruneHistory } from '../../src/lib/agent/history';
 import { formatSnapshot } from '../../src/lib/browser/format';
 import { parseKeyCombo } from '../../src/lib/browser/keys';
 import { parseAnthropicResponse, toAnthropicMessages } from '../../src/lib/providers/anthropic';
@@ -156,5 +156,17 @@ describe('announcesAction', () => {
     expect(announcesAction('대한민국의 수도는 서울입니다.')).toBe(false);
     expect(announcesAction('로그인을 완료했습니다.')).toBe(false);
     expect(announcesAction('The first repository is playwright.')).toBe(false);
+  });
+});
+
+describe('delegatesAction', () => {
+  it('detects replies that tell the user to operate an element', () => {
+    expect(delegatesAction('1위 글의 제목은 X입니다. 댓글 페이지로 이동하려면 [17]번 요소(댓글 링크)를 클릭하세요.')).toBe(true);
+    expect(delegatesAction('You can click [4] to log in.')).toBe(true);
+  });
+  it('ignores normal answers', () => {
+    expect(delegatesAction('대한민국의 수도는 서울특별시입니다.')).toBe(false);
+    expect(delegatesAction('검색창에 입력하고 결과를 확인했습니다. 현재 기온은 8.4°C입니다.')).toBe(false);
+    expect(delegatesAction('See footnote [2] for details.')).toBe(false);
   });
 });

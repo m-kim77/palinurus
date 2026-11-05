@@ -97,7 +97,9 @@ export async function startMockLLM() {
     requests.push({ body, headers: req.headers });
     const messages: OAMessage[] = body.messages;
     const firstUser = textOf(messages.find((m) => m.role === 'user')!);
-    const lastUserIdx = messages.map((m) => m.role).lastIndexOf('user');
+    // The user's own turn (screenshots of vision models also arrive as user messages).
+    const userTurns = messages.map((m) => m.role === 'user' && textOf(m).includes('User request:'));
+    const lastUserIdx = userTurns.includes(true) ? userTurns.lastIndexOf(true) : messages.map((m) => m.role).lastIndexOf('user');
     const step = messages.slice(lastUserIdx).filter((m) => m.role === 'assistant').length;
     const snap = latestSnapshot(messages);
     const reply = (content: string, tool_calls?: any[]) =>
@@ -111,6 +113,23 @@ export async function startMockLLM() {
         if (step === 3) return reply('', [call('click', { ref: refFor(snap, 'checkbox', 'Remember me') })]);
         if (step === 4) return reply('', [call('click', { ref: refFor(snap, 'button', 'Log in') })]);
         return reply(`로그인 완료: ${snap.includes('Welcome test@example.com') ? '성공' : '실패'}`);
+      }
+      if (firstUser.includes('scenario:dialog')) {
+        const last = textOf(messages[messages.length - 1]);
+        if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'button', 'Save draft') })]);
+        if (step === 1) {
+          if (!last.includes('alert: "Draft saved!"')) return reply('alert not reported');
+          return reply('', [call('click', { ref: refFor(snap, 'button', 'Delete everything') })]);
+        }
+        if (step === 2) {
+          if (!last.includes('answered Cancel') || !snap.includes('Kept')) return reply('confirm not cancelled');
+          return reply('', [call('click', { ref: refFor(snap, 'button', 'Delete everything'), accept_dialog: true })]);
+        }
+        return reply(last.includes('answered OK') && snap.includes('Deleted') ? 'dialog ok' : 'confirm not accepted');
+      }
+      if (firstUser.includes('scenario:newtab')) {
+        if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'link', 'Search in a new tab') })]);
+        return reply(snap.includes('Search products') ? 'newtab ok' : 'newtab fail');
       }
       if (firstUser.includes('scenario:far')) {
         if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'button', 'Far away button') })]);
