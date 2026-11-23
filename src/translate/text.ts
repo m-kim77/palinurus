@@ -45,7 +45,9 @@ const SKIP_SELECTOR = [
 
 const BLOCK_TAGS = /^(H[1-6]|P|BLOCKQUOTE|DD|DT|FIGCAPTION|CAPTION|ARTICLE|SECTION)$/;
 const MAX_BATCH_ITEMS = 16;
-const MAX_BATCH_CHARS = 1800;
+const MAX_BATCH_CHARS = 1200;
+/** The first batches are small so something shows within seconds even on a slow local model. */
+const FIRST_BATCH_CHARS = 400;
 const MAX_INFLIGHT = 2;
 
 interface Unit {
@@ -91,6 +93,7 @@ export class TextTranslator {
   private scanRoots: Node[] = [];
   private scanTimer?: ReturnType<typeof setTimeout>;
   private inflight = 0;
+  private batches = 0;
   private order = 0;
   private ctrl = new AbortController();
   private errors = 0;
@@ -117,6 +120,7 @@ export class TextTranslator {
     this.errors = 0;
     this.pausedUntil = 0;
     this.ctrl = new AbortController();
+    this.batches = 0;
     this.io = new IntersectionObserver(
       (entries) => {
         for (const e of entries) {
@@ -283,12 +287,21 @@ export class TextTranslator {
 
   private pump() {
     if (!this.on || this.inflight >= MAX_INFLIGHT || Date.now() < this.pausedUntil) return;
-    const ready = [...this.units.values()].filter((u) => u.state === 'new' && u.visible).sort((a, b) => a.order - b.order);
+    const ready = [...this.units.values()].filter((u) => u.state === 'new' && u.visible);
     if (!ready.length) return;
+    // What is on screen now comes first (in reading order), then what is just below or above.
+    const onScreen = new Map<Unit, boolean>();
+    for (const u of ready) {
+      const r = u.el.getBoundingClientRect();
+      onScreen.set(u, r.bottom > 0 && r.top < innerHeight);
+    }
+    ready.sort((a, b) => Number(onScreen.get(b)) - Number(onScreen.get(a)) || a.order - b.order);
+    const limit = this.batches < 2 ? FIRST_BATCH_CHARS : MAX_BATCH_CHARS;
+    this.batches++;
     const batch: Unit[] = [];
     let chars = 0;
     for (const u of ready) {
-      if (batch.length && (batch.length >= MAX_BATCH_ITEMS || chars + u.source.length > MAX_BATCH_CHARS)) break;
+      if (batch.length && (batch.length >= MAX_BATCH_ITEMS || chars + u.source.length > limit)) break;
       batch.push(u);
       chars += u.source.length;
     }

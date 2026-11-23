@@ -77,3 +77,24 @@ test(`[${MODEL}] page text and comic bubbles are translated to Korean`, async ({
   expect(hits.filter(Boolean).length).toBeGreaterThanOrEqual(2);
   site.close();
 });
+
+// A long real page: how soon the first translations show and how the rest follows the scroll.
+test(`[${MODEL}] a long Wikipedia article translates from the top as you scroll`, async ({ openPanel }) => {
+  test.skip(!process.env.TRANSLATE_SITE, 'set TRANSLATE_SITE=1 (visits ja.wikipedia.org)');
+  const { page, target } = await openPanel('https://ja.wikipedia.org/wiki/%E6%BC%AB%E7%94%BB', settings);
+  await page.getByTestId('tab-translate').click();
+  const t0 = Date.now();
+  await page.getByTestId('tr-text').click();
+  await expect(target.locator('bp-tr').first()).toHaveText(HANGUL, { timeout: 180_000 });
+  const firstSeconds = (Date.now() - t0) / 1000;
+  await page.waitForTimeout(20_000);
+  const after20 = await target.locator('bp-tr').count();
+  const found = await page.getByTestId('tr-status').textContent();
+  await target.evaluate(() => window.scrollBy(0, 4000));
+  await page.waitForTimeout(20_000);
+  const afterScroll = await target.locator('bp-tr').count();
+  const sample = (await target.locator('#mw-content-text p bp-tr').allTextContents()).slice(0, 3);
+  console.log(JSON.stringify({ model: MODEL, firstSeconds, after20, afterScroll, status: found, sample }, null, 2));
+  if (process.env.SHOT_DIR) await target.screenshot({ path: `${process.env.SHOT_DIR}/wiki-${MODEL.replace(/[^\w.-]+/g, '_')}.png` });
+  expect(afterScroll).toBeGreaterThan(after20);
+});

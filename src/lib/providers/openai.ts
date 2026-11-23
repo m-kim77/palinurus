@@ -112,14 +112,27 @@ export class OpenAIClient implements LLMClient {
     // Local servers (llama.cpp, vLLM, Unsloth Studio) take the chat template's
     // thinking switch here; cloud APIs would reject the unknown field.
     if (this.cfg.think != null && local) body.chat_template_kwargs = { enable_thinking: this.cfg.think };
+    // LM Studio ignores the template switch for some models (Gemma 4 kept thinking ~1,800
+    // tokens per paragraph); reasoning_effort "none" is what turns it off there.
+    if (this.cfg.think === false && local) body.reasoning_effort = 'none';
     if (local) body.max_tokens = MAX_OUTPUT_TOKENS;
-    const res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/chat/completions`, {
-      method: 'POST',
-      headers: this.headers(),
-      body: JSON.stringify(body),
-      signal,
-      timeoutMs: CHAT_TIMEOUT_MS,
-    });
+    const post = () =>
+      fetchJson(`${trimSlash(this.cfg.baseUrl)}/chat/completions`, {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify(body),
+        signal,
+        timeoutMs: CHAT_TIMEOUT_MS,
+      });
+    let res;
+    try {
+      res = await post();
+    } catch (e) {
+      // Servers that only know low/medium/high (vLLM) reject "none": ask again without it.
+      if (!(e instanceof LLMError && e.status === 400 && body.reasoning_effort && /reasoning/i.test(e.message))) throw e;
+      delete body.reasoning_effort;
+      res = await post();
+    }
     return parseOpenAIResponse(res);
   }
 
