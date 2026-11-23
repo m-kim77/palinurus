@@ -209,6 +209,8 @@ export interface ImageItem {
   /** Background and text colors sampled around the box, when pixels were available. */
   bg?: string;
   fg?: string;
+  /** The box surrounds a round speech bubble: draw an ellipse, write inside its inner rectangle. */
+  round?: boolean;
 }
 
 /**

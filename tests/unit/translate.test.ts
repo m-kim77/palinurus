@@ -9,7 +9,7 @@ import {
   textSystemPrompt,
   unmarkSegments,
 } from '../../src/lib/translate/prompt';
-import { fitScale, inCore, iou, mergeItems, planTiles, sampleColors, toImageSpace } from '../../src/lib/translate/tiles';
+import { boxStyle, fitScale, inCore, iou, mergeItems, planTiles, toImageSpace } from '../../src/lib/translate/tiles';
 
 describe('languages', () => {
   it('finds languages by code and variant', () => {
@@ -159,14 +159,33 @@ describe('tiles', () => {
     expect(mergeItems([a], [b, inside, far]).map((i) => i.tr)).toEqual(['a', 'd']);
   });
 
-  it('samples a bubble colour and picks readable text', () => {
-    const w = 20;
-    const h = 20;
-    const data = new Uint8ClampedArray(w * h * 4).fill(255); // white image
-    expect(sampleColors(data, w, h, [0.3, 0.3, 0.7, 0.7])).toEqual({ bg: '#ffffff', fg: '#111111' });
-    const dark = new Uint8ClampedArray(w * h * 4);
-    for (let i = 0; i < dark.length; i += 4) dark.set([20, 30, 40, 255], i);
-    expect(sampleColors(dark, w, h, [0.3, 0.3, 0.7, 0.7])).toEqual({ bg: '#141e28', fg: '#ffffff' });
+  it('paints boxes in the colour behind the text', () => {
+    const w = 100;
+    const h = 100;
+    const img = (fill: (x: number, y: number) => number[]) => {
+      const d = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d.set([...fill(x, y), 255], (y * w + x) * 4);
+      return d;
+    };
+    // White bubble with a black text bar: white behind dark text, box kept.
+    const page = img((x, y) => (y > 45 && y < 55 && x > 35 && x < 65 ? [0, 0, 0] : [255, 255, 255]));
+    expect(boxStyle(page, w, h, [0.3, 0.3, 0.7, 0.7])).toEqual({ bg: '#ffffff', fg: '#111111', box: [0.3, 0.3, 0.7, 0.7] });
+    // Dark sign: light text on it.
+    const dark = img(() => [20, 30, 40]);
+    expect(boxStyle(dark, w, h, [0.3, 0.3, 0.7, 0.7])).toMatchObject({ bg: '#141e28', fg: '#ffffff' });
+    // A box drawn around a whole white ellipse on a blue panel: white wins and the box shrinks inside the outline.
+    const bubble = img((x, y) => (((x - 50) / 30) ** 2 + ((y - 50) / 20) ** 2 <= 1 ? [255, 255, 255] : [200, 210, 230]));
+    const s = boxStyle(bubble, w, h, [0.2, 0.3, 0.8, 0.7]);
+    expect(s.bg).toBe('#ffffff');
+    expect(s.round).toBe(true);
+    expect(s.box[0]).toBeCloseTo(0.224);
+    expect(s.box[2]).toBeCloseTo(0.776);
+    // Even when the panel is almost white.
+    const pale = img((x, y) => (((x - 50) / 30) ** 2 + ((y - 50) / 20) ** 2 <= 1 ? [255, 255, 255] : [233, 238, 245]));
+    expect(boxStyle(pale, w, h, [0.2, 0.3, 0.8, 0.7]).round).toBe(true);
+    // A caption box with a border keeps its size: its corners are inside the caption.
+    const caption = img((x, y) => (x < 20 || x > 80 || y < 30 || y > 70 ? [200, 210, 230] : x < 22 || x > 78 || y < 32 || y > 68 ? [0, 0, 0] : [255, 255, 255]));
+    expect(boxStyle(caption, w, h, [0.2, 0.3, 0.8, 0.7])).toEqual({ bg: '#ffffff', fg: '#111111', box: [0.2, 0.3, 0.8, 0.7] });
   });
 
   it('scales down only', () => {

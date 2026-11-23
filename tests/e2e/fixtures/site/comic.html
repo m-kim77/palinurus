@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Comic Test</title>
+<style>
+  body { margin: 0; font-family: sans-serif; background: #f4f4f4; }
+  main { width: 520px; margin: 0 auto; background: #fff; padding: 12px; }
+  img { display: block; width: 100%; }
+  p { line-height: 1.6; }
+</style>
+</head>
+<body>
+<main>
+  <h1>第1話 はじまり</h1>
+  <p id="intro">これは翻訳テスト用の漫画ページです。下の絵の吹き出しには日本語のセリフがあります。</p>
+  <img id="page1" alt="page 1">
+  <p id="outro">次回に続く。</p>
+</main>
+<script>
+  // A comic page drawn here so tests need no image files: three panels with
+  // speech bubbles holding Japanese lines. Bubble rectangles are exposed on
+  // window.bubbles (fractions of the image) for tests to check boxes against.
+  const W = 1000, H = 1400;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  g.lineWidth = 6; g.strokeStyle = '#111';
+  const panels = [[30, 30, 940, 420], [30, 480, 450, 880], [520, 480, 450, 880]];
+  for (const [x, y, w, h] of panels) {
+    g.fillStyle = '#e9eef5'; g.fillRect(x, y, w, h); g.strokeRect(x, y, w, h);
+  }
+  // Simple figures so it looks like a picture, not a form.
+  g.fillStyle = '#c9d3e0';
+  g.beginPath(); g.arc(250, 330, 90, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.arc(260, 1150, 110, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.arc(740, 1150, 110, 0, Math.PI * 2); g.fill();
+  const lines = [
+    { cx: 640, cy: 200, rx: 260, ry: 120, text: ['おはよう！', '今日はいい天気だね。'] },
+    { cx: 255, cy: 700, rx: 180, ry: 130, text: ['どこへ行くの？'] },
+    { cx: 745, cy: 700, rx: 190, ry: 140, text: ['海に行こうよ！', '泳ぎたいな。'] },
+  ];
+  window.bubbles = [];
+  g.font = 'bold 44px "Hiragino Sans", "Yu Gothic", "Noto Sans JP", sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const b of lines) {
+    g.fillStyle = '#fff'; g.lineWidth = 5;
+    g.beginPath(); g.ellipse(b.cx, b.cy, b.rx, b.ry, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+    g.fillStyle = '#111';
+    b.text.forEach((t, i) => g.fillText(t, b.cx, b.cy + (i - (b.text.length - 1) / 2) * 56));
+    window.bubbles.push({ x0: (b.cx - b.rx) / W, y0: (b.cy - b.ry) / H, x1: (b.cx + b.rx) / W, y1: (b.cy + b.ry) / H, text: b.text.join('') });
+  }
+  document.getElementById('page1').src = c.toDataURL('image/png');
+</script>
+</body>
+</html>

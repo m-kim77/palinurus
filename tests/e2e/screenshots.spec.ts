@@ -28,3 +28,20 @@ test('capture panel screens', async ({ openPanel }) => {
   site.close();
   llm.close();
 });
+
+test('capture translation screens', async ({ openPanel }) => {
+  mkdirSync(OUT, { recursive: true });
+  const site = await startSite();
+  const llm = await startMockLLM();
+  const { page, target } = await openPanel(site.url + '/comic.html', mockSettings(llm.url, { name: 'Unsloth', model: 'Qwen3-VL', vision: true }));
+  await page.getByTestId('tab-translate').click();
+  await page.getByTestId('tr-text').click();
+  await page.getByTestId('tr-images').click();
+  await expect(target.locator('bp-root .it').first()).toBeVisible();
+  await expect(target.locator('#intro bp-tr')).toBeVisible();
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: `${OUT}/5-translate-panel.png` });
+  await target.screenshot({ path: `${OUT}/6-translate-page.png` });
+  site.close();
+  llm.close();
+});

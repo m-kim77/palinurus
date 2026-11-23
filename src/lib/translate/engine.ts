@@ -7,7 +7,7 @@ import { cacheGetMany, cacheSetMany, hashKey } from './cache';
 import { captureRect, cropRegion, fetchBitmap, pieceFromDataUrl, type Piece } from './pixels';
 import { imageSystemPrompt, imageUserPrompt, normalizeBoxes, parseImageItems, parseTextBatch, textSystemPrompt, textUserPrompt, type ImageItem } from './prompt';
 import { PORT_NAME, type PortRequest, type PortResponse } from './protocol';
-import { sampleColors } from './tiles';
+import { boxStyle } from './tiles';
 
 /** Runs at most n jobs at a time; waiting jobs give up when their signal aborts. */
 export class Limiter {
@@ -170,7 +170,7 @@ async function handleImage(req: Extract<PortRequest, { kind: 'image' }>, signal:
     }
     throw e;
   }
-  const items = normalizeBoxes(raw, piece.width, piece.height, format).map((it) => ({ ...it, ...sampleColors(piece.rgba, piece.width, piece.height, it.box) }));
+  const items = normalizeBoxes(raw, piece.width, piece.height, format).map((it) => ({ ...it, ...boxStyle(piece.rgba, piece.width, piece.height, it.box) }));
   if (key) await cacheSetMany('image', [[key, items]]);
   return { id: req.id, ok: true, items };
 }

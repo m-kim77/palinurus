@@ -17,6 +17,7 @@ const CSS = `
   transition: opacity 0.12s;
 }
 .it.v { writing-mode: vertical-rl; }
+.it.round { border-radius: 50%; }
 .it.peek { opacity: 0.06; }
 .inner.hidden .it { display: none; }
 .badge {
@@ -167,6 +168,7 @@ export class Overlay {
           fontFamily: family,
         });
         if (/^(ja|zh-TW)/.test(lang) && y1 - y0 > (x1 - x0) * 1.6) d.classList.add('v');
+        if (it.round) d.classList.add('round');
         d.textContent = it.tr;
         d.title = it.text;
         d.dataset.box = it.box.join(',');
@@ -249,10 +251,13 @@ export class Overlay {
       let bh = (y1 - y0) * h;
       const cx = ((x0 + x1) / 2) * w;
       const cy = ((y0 + y1) / 2) * h;
+      const round = d.classList.contains('round');
       const place = () => {
         const left = Math.max(0, Math.min(w - bw, cx - bw / 2));
         const top = Math.max(0, Math.min(h - bh, cy - bh / 2));
         Object.assign(d.style, { left: `${(left / w) * 100}%`, top: `${(top / h) * 100}%`, width: `${(bw / w) * 100}%`, height: `${(bh / h) * 100}%` });
+        // Text in an ellipse goes in the rectangle inside it (1/√2 of each side).
+        if (round) d.style.padding = `${bh * 0.146}px ${bw * 0.146}px`;
       };
       const fits = (px: number) => {
         d.style.fontSize = `${px}px`;

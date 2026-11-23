@@ -104,44 +104,57 @@ export function mergeItems(existing: ImageItem[], incoming: ImageItem[], thresho
 }
 
 /**
- * The colour just outside a box (median of a ring of pixels) and a readable
- * text colour on it, so the overlay blends into the speech bubble. data is RGBA.
+ * How to paint the box for one piece of text: the colour behind the text (the
+ * most common colour inside the box, since letters are thin strokes on it) and
+ * a readable text colour. When the model's box encloses the whole speech
+ * bubble, its corners fall outside the bubble; it is then drawn as an ellipse
+ * just inside the bubble's outline. data is RGBA.
  */
-export function sampleColors(data: Uint8ClampedArray, width: number, height: number, box: ImageItem['box']): { bg: string; fg: string } {
-  const pad = Math.max(2, Math.round(Math.min(width, height) * 0.006));
-  const x0 = Math.max(0, Math.floor(box[0] * width) - pad);
-  const y0 = Math.max(0, Math.floor(box[1] * height) - pad);
-  const x1 = Math.min(width - 1, Math.ceil(box[2] * width) + pad);
-  const y1 = Math.min(height - 1, Math.ceil(box[3] * height) + pad);
-  const rs: number[] = [];
-  const gs: number[] = [];
-  const bs: number[] = [];
-  const take = (x: number, y: number) => {
-    const i = (y * width + x) * 4;
-    rs.push(data[i]);
-    gs.push(data[i + 1]);
-    bs.push(data[i + 2]);
+export function boxStyle(data: Uint8ClampedArray, width: number, height: number, box: ImageItem['box']): { bg: string; fg: string; box: ImageItem['box']; round?: boolean } {
+  const x0 = Math.max(0, Math.floor(box[0] * width));
+  const y0 = Math.max(0, Math.floor(box[1] * height));
+  const x1 = Math.min(width - 1, Math.ceil(box[2] * width));
+  const y1 = Math.min(height - 1, Math.ceil(box[3] * height));
+  const at = (x: number, y: number) => {
+    const i = (Math.round(y) * width + Math.round(x)) * 4;
+    return [data[i], data[i + 1], data[i + 2]];
   };
-  const stepX = Math.max(1, Math.floor((x1 - x0) / 40));
-  const stepY = Math.max(1, Math.floor((y1 - y0) / 40));
-  for (let x = x0; x <= x1; x += stepX) {
-    take(x, y0);
-    take(x, y1);
+  const bins = new Map<number, { n: number; r: number; g: number; b: number }>();
+  const N = 40;
+  for (let gy = 0; gy < N; gy++) {
+    for (let gx = 0; gx < N; gx++) {
+      const [r, g, b] = at(x0 + ((gx + 0.5) * (x1 - x0)) / N, y0 + ((gy + 0.5) * (y1 - y0)) / N);
+      const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+      const bin = bins.get(key) ?? { n: 0, r: 0, g: 0, b: 0 };
+      bin.n++;
+      bin.r += r;
+      bin.g += g;
+      bin.b += b;
+      bins.set(key, bin);
+    }
   }
-  for (let y = y0; y <= y1; y += stepY) {
-    take(x0, y);
-    take(x1, y);
+  let top = { n: 0, r: 255, g: 255, b: 255 };
+  for (const bin of bins.values()) if (bin.n > top.n) top = bin;
+  const n = Math.max(1, top.n);
+  const bg = [Math.round(top.r / n), Math.round(top.g / n), Math.round(top.b / n)];
+  const differs = (c: number[]) => Math.max(Math.abs(c[0] - bg[0]), Math.abs(c[1] - bg[1]), Math.abs(c[2] - bg[2])) > 14;
+  // A box drawn around a round bubble has all four corners outside the bubble, while a
+  // box around text on a sign or caption has the background colour in its corners.
+  const ix = (x1 - x0) * 0.05;
+  const iy = (y1 - y0) * 0.05;
+  const corners = [at(x0 + ix, y0 + iy), at(x1 - ix, y0 + iy), at(x0 + ix, y1 - iy), at(x1 - ix, y1 - iy)];
+  const round = corners.every(differs);
+  const lum = (0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) / 255;
+  const hex = (v: number) => v.toString(16).padStart(2, '0');
+  const colors = { bg: `#${hex(bg[0])}${hex(bg[1])}${hex(bg[2])}`, fg: lum > 0.55 ? '#111111' : '#ffffff' };
+  if (round) {
+    // Cover the bubble with an ellipse just inside its outline (the outline stays visible,
+    // the original letters don't), and write in the rectangle inside that ellipse.
+    const dx = (box[2] - box[0]) * 0.04;
+    const dy = (box[3] - box[1]) * 0.04;
+    return { ...colors, box: [box[0] + dx, box[1] + dy, box[2] - dx, box[3] - dy], round: true };
   }
-  const median = (a: number[]) => {
-    const s = [...a].sort((p, q) => p - q);
-    return s[Math.floor(s.length / 2)] ?? 255;
-  };
-  const r = median(rs);
-  const g = median(gs);
-  const b = median(bs);
-  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-  const hex = (n: number) => n.toString(16).padStart(2, '0');
-  return { bg: `#${hex(r)}${hex(g)}${hex(b)}`, fg: lum > 0.55 ? '#111111' : '#ffffff' };
+  return { ...colors, box };
 }
 
 /** The scale that fits a width×height image inside maxSide on its longest side (never enlarges). */
