@@ -196,7 +196,7 @@ button.rec.on { background: var(--bad); color: #fff; }
 .case-detail pre.answer { max-height: 260px; }
 
 /* files & settings */
-.files, .settings { padding: 8px 12px; overflow-y: auto; }
+.files, .settings, .translate { padding: 8px 12px; overflow-y: auto; }
 .folder-name { background: none; color: var(--fg); padding: 0; font-weight: 600; flex: 1; text-align: left; }
 .tree { margin-top: 6px; max-height: 300px; overflow: auto; font-size: 12px; }
 .tree-row { padding: 1px 0; white-space: nowrap; }
@@ -221,3 +221,15 @@ button.rec.on { background: var(--bad); color: #fff; }
 .confirm-bar b { word-break: break-all; }
 .confirm-actions { display: flex; gap: 6px; flex-shrink: 0; }
 @media (prefers-color-scheme: dark) { .confirm-bar { background: #3a2a12; border-color: #7a5a2a; } }
+
+/* translate */
+.translate h3 { font-size: 13px; margin: 14px 0 4px; }
+.translate textarea { width: 100%; resize: vertical; font-size: 12.5px; }
+.tr-actions { display: flex; gap: 6px; margin: 8px 0 4px; }
+.tr-actions button { flex: 1; padding: 8px 6px; }
+.tr-actions button.on { background: var(--accent); color: var(--accent-fg); }
+.tr-status { font-size: 12px; background: var(--bg2); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; }
+.tr-status .fail { color: var(--bad); }
+.small-btn { padding: 1px 8px; font-size: 11.5px; align-self: flex-start; }
+.field.grow { flex: 1; margin: 0; }
+.hint.warn { color: var(--bad); }
