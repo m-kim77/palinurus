@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { crc32, deflateSync } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -17,10 +18,48 @@ function listen(server: Server): Promise<string> {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)));
 }
 
-/** Static test site with a JSON login API. */
+/**
+ * A PNG of w×h: white, with a dark bar across the middle (the "text" a vision
+ * model would find). Translation tests serve these as comic pages.
+ */
+export function makePng(w: number, h: number): Buffer {
+  const row = w * 4 + 1;
+  const raw = Buffer.alloc(row * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * row] = 0;
+    for (let x = 0; x < w; x++) {
+      const dark = y > h * 0.45 && y < h * 0.55 && x > w * 0.2 && x < w * 0.8;
+      const v = dark ? 30 : 255;
+      raw.set([v, v, v, 255], y * row + 1 + x * 4);
+    }
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(td) >>> 0);
+    return Buffer.concat([len, td, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr.set([8, 6, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/** Static test site with a JSON login API. Requests are logged with their headers. */
 export async function startSite() {
+  const log: { path: string; headers: IncomingMessage['headers'] }[] = [];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
+    log.push({ path: url.pathname, headers: req.headers });
+    const img = /^\/img\/(\d+)x(\d+)\.png$/.exec(url.pathname);
+    if (img) {
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+      res.end(makePng(Number(img[1]), Number(img[2])));
+      return;
+    }
     if (url.pathname === '/api/login' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)) || '{}');
       await new Promise((r) => setTimeout(r, 200));
@@ -43,7 +82,7 @@ export async function startSite() {
     }
   });
   const url = await listen(server);
-  return { url, close: () => server.close() };
+  return { url, log, close: () => server.close() };
 }
 
 interface OAMessage {
@@ -104,6 +143,26 @@ export async function startMockLLM() {
     const snap = latestSnapshot(messages);
     const reply = (content: string, tool_calls?: any[]) =>
       json(200, { choices: [{ message: { role: 'assistant', content, ...(tool_calls ? { tool_calls } : {}) } }] });
+
+    // Translation prompts: "[KO] " in front of every string (tags kept), and one text box per image piece.
+    const system = textOf(messages.find((m) => m.role === 'system') ?? { role: 'system', content: '' });
+    if (system.includes('You are a professional translator')) {
+      const user = textOf(messages.find((m) => m.role === 'user')!);
+      const list: string[] = JSON.parse(user.slice(user.indexOf('[')));
+      const out = list.map((s) =>
+        /[\uac00-\ud7af]/.test(s) ? s : s.includes('<t1>') ? s.replace(/<t(\d+)>([\s\S]*?)<\/t\1>/g, (_m, n, c) => `<t${n}>KO(${c.trim()})</t${n}>`) : `[KO] ${s}`,
+      );
+      await new Promise((r) => setTimeout(r, 50));
+      return reply('```json\n' + JSON.stringify(out) + '\n```');
+    }
+    if (system.includes('You read the text in images')) {
+      const user = textOf(messages.find((m) => m.role === 'user')!);
+      const size = /Image size: (\d+)x(\d+)/.exec(user);
+      const hasImage = messages.some((m) => Array.isArray(m.content) && m.content.some((p: any) => p.type === 'image_url' && /^data:image\//.test(p.image_url?.url)));
+      if (!hasImage) return reply('no image');
+      await new Promise((r) => setTimeout(r, 80));
+      return reply(JSON.stringify({ items: [{ box: [200, 420, 800, 580], text: 'HELLO', tr: `[KO] 안녕 ${size?.[1]}x${size?.[2]}` }] }));
+    }
 
     try {
       if (firstUser.includes('scenario:login')) {
