@@ -19,8 +19,9 @@ function listen(server: Server): Promise<string> {
 }
 
 /**
- * A PNG of w×h: white, with a dark bar across the middle (the "text" a vision
- * model would find). Translation tests serve these as comic pages.
+ * A PNG of w×h: white, with thin dark lines across the middle standing in for
+ * a line of text (the strokes cover about a quarter of it, like real letters).
+ * Translation tests serve these as comic pages.
  */
 export function makePng(w: number, h: number): Buffer {
   const row = w * 4 + 1;
@@ -28,7 +29,7 @@ export function makePng(w: number, h: number): Buffer {
   for (let y = 0; y < h; y++) {
     raw[y * row] = 0;
     for (let x = 0; x < w; x++) {
-      const dark = y > h * 0.45 && y < h * 0.55 && x > w * 0.2 && x < w * 0.8;
+      const dark = y > h * 0.45 && y < h * 0.55 && x > w * 0.2 && x < w * 0.8 && y % 4 === 0;
       const v = dark ? 30 : 255;
       raw.set([v, v, v, 255], y * row + 1 + x * 4);
     }
