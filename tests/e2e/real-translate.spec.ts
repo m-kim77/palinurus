@@ -98,3 +98,36 @@ test(`[${MODEL}] a long Wikipedia article translates from the top as you scroll`
   if (process.env.SHOT_DIR) await target.screenshot({ path: `${process.env.SHOT_DIR}/wiki-${MODEL.replace(/[^\w.-]+/g, '_')}.png` });
   expect(afterScroll).toBeGreaterThan(after20);
 });
+
+// A webtoon strip: only the pieces near the screen are read, and boxes land on the right bubbles.
+test(`[${MODEL}] a webtoon strip is read piece by piece while scrolling`, async ({ openPanel }) => {
+  const site = await startSite();
+  const { page, target } = await openPanel(site.url + '/webtoon.html', settings);
+  await page.getByTestId('tab-translate').click();
+  const t0 = Date.now();
+  await page.getByTestId('tr-images').click();
+  const items = target.locator('bp-root .it');
+  await expect(items.first()).toHaveText(HANGUL, { timeout: 180_000 });
+  const firstSeconds = (Date.now() - t0) / 1000;
+  // Scroll through the episode like a reader.
+  for (let y = 0; y < 5000; y += 600) {
+    await target.evaluate((top) => window.scrollTo(0, top), y);
+    await page.waitForTimeout(2500);
+  }
+  await expect(target.locator('bp-root .badge')).toHaveText(/번역 ✓|다시 시도/, { timeout: 180_000 });
+  const got = await items.evaluateAll((els) => els.map((e) => ({ tr: e.textContent ?? '', box: (e as HTMLElement).dataset.box!.split(',').map(Number) })));
+  const bubbles: { x0: number; y0: number; x1: number; y1: number; text: string }[] = await target.evaluate(() => (window as any).bubbles);
+  const hits = bubbles.map((b) => got.some((it) => {
+    const cx = (it.box[0] + it.box[2]) / 2;
+    const cy = (it.box[1] + it.box[3]) / 2;
+    return cx > b.x0 && cx < b.x1 && cy > b.y0 && cy < b.y1 && HANGUL.test(it.tr);
+  }));
+  console.log(JSON.stringify({ model: MODEL, firstSeconds, items: got, hits }, null, 2));
+  if (process.env.SHOT_DIR) {
+    await target.evaluate(() => window.scrollTo(0, 1250));
+    await page.waitForTimeout(300);
+    await target.screenshot({ path: `${process.env.SHOT_DIR}/webtoon-${MODEL.replace(/[^\w.-]+/g, '_')}.png` });
+  }
+  expect(hits.filter(Boolean).length).toBeGreaterThanOrEqual(3);
+  site.close();
+});

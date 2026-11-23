@@ -6,10 +6,11 @@ import {
   normalizeBoxes,
   parseImageItems,
   parseTextBatch,
+  repairJson,
   textSystemPrompt,
   unmarkSegments,
 } from '../../src/lib/translate/prompt';
-import { boxStyle, fitScale, inCore, iou, mergeItems, planTiles, toImageSpace } from '../../src/lib/translate/tiles';
+import { boxStyle, findBubble, fitScale, inCore, iou, mergeItems, planTiles, toImageSpace } from '../../src/lib/translate/tiles';
 
 describe('languages', () => {
   it('finds languages by code and variant', () => {
@@ -65,6 +66,16 @@ describe('text batch parsing', () => {
 
   it('finds JSON after chatter with brackets in it', () => {
     expect(extractJson('Here [note]: ["a","b"]')).toEqual(['a', 'b']);
+  });
+
+  it('repairs mismatched and missing brackets', () => {
+    // Gemma 4 closed the item with "]" instead of "}".
+    expect(extractJson('{"items":[{"box":[282,440,700,499],"text":"明日","tr":"내일"]}]}')).toEqual({ items: [{ box: [282, 440, 700, 499], text: '明日', tr: '내일' }] });
+    // Cut off by the token limit.
+    expect(extractJson('{"items":[{"box":[1,2,3,4],"tr":"가"},{"box":[5,6')).toEqual({ items: [{ box: [1, 2, 3, 4], tr: '가' }, { box: [5, 6] }] });
+    expect(extractJson('["가", "나')).toEqual(['가', '나']);
+    // Brackets inside strings are left alone.
+    expect(repairJson('{"a":"x]}y"}')).toBe('{"a":"x]}y"}');
   });
 
   it('mentions tags only in translation-only mode, and the glossary', () => {
@@ -178,14 +189,81 @@ describe('tiles', () => {
     const s = boxStyle(bubble, w, h, [0.2, 0.3, 0.8, 0.7]);
     expect(s.bg).toBe('#ffffff');
     expect(s.round).toBe(true);
-    expect(s.box[0]).toBeCloseTo(0.224);
-    expect(s.box[2]).toBeCloseTo(0.776);
-    // Even when the panel is almost white.
+    // Snapped to the ellipse itself (x 20..80 of 100), less 1% padding.
+    expect(s.box[0]).toBeGreaterThan(0.195);
+    expect(s.box[0]).toBeLessThan(0.215);
+    expect(s.box[2]).toBeGreaterThan(0.785);
+    expect(s.box[2]).toBeLessThan(0.81);
+    // Even when the panel is almost white (the fill can't tell them apart: the corner check does).
     const pale = img((x, y) => (((x - 50) / 30) ** 2 + ((y - 50) / 20) ** 2 <= 1 ? [255, 255, 255] : [233, 238, 245]));
     expect(boxStyle(pale, w, h, [0.2, 0.3, 0.8, 0.7]).round).toBe(true);
-    // A caption box with a border keeps its size: its corners are inside the caption.
+    // A bordered caption box is square: it snaps to the inside of its border, no ellipse.
     const caption = img((x, y) => (x < 20 || x > 80 || y < 30 || y > 70 ? [200, 210, 230] : x < 22 || x > 78 || y < 32 || y > 68 ? [0, 0, 0] : [255, 255, 255]));
-    expect(boxStyle(caption, w, h, [0.2, 0.3, 0.8, 0.7])).toEqual({ bg: '#ffffff', fg: '#111111', box: [0.2, 0.3, 0.8, 0.7] });
+    const c = boxStyle(caption, w, h, [0.2, 0.3, 0.8, 0.7]);
+    expect(c).toMatchObject({ bg: '#ffffff', fg: '#111111', round: false });
+    expect(c.box[0]).toBeCloseTo(0.2257, 3);
+    // Without any border (text on a plain sign) the model's box is kept as it is.
+    const sign = img((x, y) => (y > 45 && y < 55 && x > 35 && x < 65 && x % 4 === 0 ? [0, 0, 0] : [240, 240, 240]));
+    expect(boxStyle(sign, w, h, [0.3, 0.4, 0.7, 0.6])).toEqual({ bg: '#f0f0f0', fg: '#111111', box: [0.3, 0.4, 0.7, 0.6] });
+  });
+
+  it('snaps a rough box to the speech bubble around it', () => {
+    const w = 400;
+    const h = 300;
+    const d = new Uint8ClampedArray(w * h * 4);
+    // Grey panel, white ellipse (cx 200, cy 150, rx 120, ry 70) with a black outline and "text" strokes.
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const e = ((x - 200) / 120) ** 2 + ((y - 150) / 70) ** 2;
+        const text = Math.abs(y - 150) < 18 && Math.abs(x - 200) < 80 && x % 6 < 2;
+        const v = e > 1.06 ? 200 : e > 0.94 ? 0 : text ? 20 : 255;
+        d.set([v, v, v, 255], (y * w + x) * 4);
+      }
+    }
+    // The model's box is shifted up by a third of the bubble and too small.
+    const rough: [number, number, number, number] = [0.32, 0.3, 0.68, 0.45];
+    const b = findBubble(d, w, h, rough)!;
+    expect(b.round).toBe(true);
+    // Inside the outline: x 80..320 → 0.2..0.8, y 80..220 → 0.27..0.73 (minus the outline and 1% padding).
+    expect(b.box[0]).toBeGreaterThan(0.2);
+    expect(b.box[0]).toBeLessThan(0.24);
+    expect(b.box[2]).toBeGreaterThan(0.76);
+    expect(b.box[2]).toBeLessThan(0.8);
+    expect(b.box[1]).toBeGreaterThan(0.27);
+    expect(b.box[1]).toBeLessThan(0.3);
+    expect(b.box[3]).toBeGreaterThan(0.7);
+    expect(b.box[3]).toBeLessThan(0.74);
+    expect(boxStyle(d, w, h, rough)).toMatchObject({ bg: '#ffffff', round: true, box: b.box });
+    // A box that is mostly above the bubble, over a pale sky: the sky leaks out, the bubble is found.
+    const sky = new Uint8ClampedArray(d);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (((x - 200) / 120) ** 2 + ((y - 150) / 70) ** 2 > 1.06) sky.set([219, 232, 247, 255], (y * w + x) * 4);
+    const above = findBubble(sky, w, h, [0.3, 0.2, 0.7, 0.33])!;
+    expect(above.color).toEqual([255, 255, 255]);
+    expect(above.box[1]).toBeGreaterThan(0.27);
+    // Text on open background (no bubble around it): no snapping.
+    const open = new Uint8ClampedArray(w * h * 4).fill(255);
+    expect(findBubble(open, w, h, rough)).toBeNull();
+    // A small text box inside a big white panel: the panel is not a bubble.
+    const panel = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) panel.set(x < 5 || y < 5 || x > w - 6 || y > h - 6 ? [0, 0, 0, 255] : [255, 255, 255, 255], (y * w + x) * 4);
+    expect(findBubble(panel, w, h, [0.45, 0.45, 0.55, 0.5])).toBeNull();
+  });
+
+  it('tells a square caption from a round bubble', () => {
+    const w = 200;
+    const h = 200;
+    const d = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const inside = x > 40 && x < 160 && y > 60 && y < 140;
+        const border = x >= 36 && x <= 164 && y >= 56 && y <= 144;
+        const v = inside ? 255 : border ? 0 : 120;
+        d.set([v, v, v, 255], (y * w + x) * 4);
+      }
+    }
+    const b = findBubble(d, w, h, [0.3, 0.35, 0.7, 0.6])!;
+    expect(b.round).toBe(false);
+    expect(b.box[0]).toBeCloseTo(0.205 + 0.006, 2);
   });
 
   it('scales down only', () => {

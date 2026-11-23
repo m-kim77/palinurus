@@ -53,10 +53,56 @@ export function extractJson(text: string): unknown {
         }
       }
     }
+    // Before looking inside: fix this value's brackets (seen: Gemma closing an object
+    // with "]", output cut off mid-list). An inner array would parse but be the wrong value.
+    try {
+      return JSON.parse(repairJson(cleaned.slice(start)).replace(/,\s*([}\]])/g, '$1'));
+    } catch {
+      /* not this one */
+    }
     const next = cleaned.slice(start + 1).search(/[[{]/);
     start = next < 0 ? -1 : start + 1 + next;
   }
   return undefined;
+}
+
+/**
+ * Makes brackets balance: a closer that doesn't match the innermost opener closes
+ * the openers in between (or is dropped when nothing matches), and whatever is
+ * still open at the end is closed. Text after the outermost value is dropped.
+ */
+export function repairJson(s: string): string {
+  const stack: string[] = [];
+  let out = '';
+  let inStr = false;
+  let esc = false;
+  const closer = (open: string) => (open === '{' ? '}' : ']');
+  for (const ch of s) {
+    if (inStr) {
+      out += ch;
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+    } else if (ch === '{' || ch === '[') {
+      stack.push(ch);
+      out += ch;
+    } else if (ch === '}' || ch === ']') {
+      const idx = stack.lastIndexOf(ch === '}' ? '{' : '[');
+      if (idx < 0) continue;
+      while (stack.length - 1 > idx) out += closer(stack.pop()!);
+      stack.pop();
+      out += ch;
+      if (!stack.length) return out;
+    } else out += ch;
+  }
+  if (inStr) out += '"';
+  while (stack.length) out += closer(stack.pop()!);
+  return out;
 }
 
 function asString(v: unknown): string | undefined {

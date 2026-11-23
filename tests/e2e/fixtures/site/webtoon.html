@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko">
+<head><meta charset="utf-8"><title>Webtoon Test</title>
+<style>body { margin: 0; background: #222; } img { display: block; width: 720px; margin: 0 auto; }</style></head>
+<body>
+<img id="strip" alt="episode 1">
+<script>
+  // A 720×5000 vertical strip with four bubbles far apart, like a webtoon episode.
+  // window.bubbles holds each bubble in fractions of the image.
+  const W = 720, H = 5000;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  const sky = g.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#dbe8f7'); sky.addColorStop(1, '#f7e3d4');
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#b9c7d8';
+  for (const y of [700, 1900, 3100, 4300]) { g.beginPath(); g.arc(W / 2, y, 130, 0, Math.PI * 2); g.fill(); }
+  const lines = [
+    { cx: 360, cy: 420, rx: 250, ry: 110, text: ['こんにちは！', '僕の名前はタロウ。'] },
+    { cx: 330, cy: 1600, rx: 230, ry: 100, text: ['今日は学校に', '行きたくないな…'] },
+    { cx: 390, cy: 2800, rx: 240, ry: 100, text: ['え？本当に？'] },
+    { cx: 360, cy: 4000, rx: 260, ry: 115, text: ['明日また会おう。', 'さようなら！'] },
+  ];
+  window.bubbles = [];
+  g.font = 'bold 40px "Hiragino Sans", "Yu Gothic", "Noto Sans JP", sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.strokeStyle = '#111';
+  for (const b of lines) {
+    g.fillStyle = '#fff'; g.lineWidth = 5;
+    g.beginPath(); g.ellipse(b.cx, b.cy, b.rx, b.ry, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+    g.fillStyle = '#111';
+    b.text.forEach((t, i) => g.fillText(t, b.cx, b.cy + (i - (b.text.length - 1) / 2) * 52));
+    window.bubbles.push({ x0: (b.cx - b.rx) / W, y0: (b.cy - b.ry) / H, x1: (b.cx + b.rx) / W, y1: (b.cy + b.ry) / H, text: b.text.join('') });
+  }
+  document.getElementById('strip').src = c.toDataURL('image/png');
+</script>
+</body>
+</html>
