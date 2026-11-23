@@ -6,7 +6,8 @@ export default defineConfig(({ mode }) => ({
   plugins: [react()],
   build: {
     outDir: 'dist',
-    emptyOutDir: true,
+    // In watch mode the content-script build writes into the same folder; don't wipe it.
+    emptyOutDir: mode !== 'development',
     sourcemap: mode === 'development',
     minify: mode !== 'development',
     rollupOptions: {

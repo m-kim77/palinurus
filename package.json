@@ -5,8 +5,8 @@
   "description": "Chrome extension that lets a local LLM see and operate the current tab, with a Burp-style network log.",
   "type": "module",
   "scripts": {
-    "dev": "vite build --watch --mode development",
-    "build": "tsc --noEmit && vite build",
+    "dev": "vite build --watch --mode development & vite build -c vite.content.config.ts --watch --mode development & wait",
+    "build": "tsc --noEmit && vite build && vite build -c vite.content.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "npm run build && playwright test",

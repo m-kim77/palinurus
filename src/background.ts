@@ -1,6 +1,10 @@
 // Service worker: opens the side panel on toolbar click and installs the
 // header rule that lets local LLM servers (Ollama etc.) accept our requests.
 import { setLang, t, type LangSetting } from './lib/i18n';
+import { loadSettings } from './lib/settings-store';
+import { sendTranslate } from './lib/translate/control';
+import { startTranslateService } from './lib/translate/engine';
+import { STATUS, type StatusMessage } from './lib/translate/protocol';
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
@@ -30,6 +34,7 @@ async function installHeaderRules() {
 }
 
 installHeaderRules().catch((e) => console.error('[browser-pilot] header rule install failed', e));
+startTranslateService();
 /** The UI language picked in Settings (or the browser's), so menu titles match the panel. */
 async function applyLanguage() {
   const { settings } = await chrome.storage.local.get('settings').catch(() => ({ settings: undefined }));
@@ -41,6 +46,10 @@ async function installMenus() {
   await new Promise<void>((resolve) => chrome.contextMenus.removeAll(() => resolve()));
   chrome.contextMenus.create({ id: 'ask-selection', title: t('Browser Pilot에 "%s" 에 대해 묻기', 'Ask Browser Pilot about "%s"'), contexts: ['selection'] });
   chrome.contextMenus.create({ id: 'open-panel', title: t('Browser Pilot 열기', 'Open Browser Pilot'), contexts: ['page', 'frame', 'link', 'image'] });
+  chrome.contextMenus.create({ id: 'tr-selection', title: t('선택한 글 번역', 'Translate selection'), contexts: ['selection'] });
+  chrome.contextMenus.create({ id: 'tr-image', title: t('이 이미지 번역', 'Translate this image'), contexts: ['image'] });
+  chrome.contextMenus.create({ id: 'tr-page', title: t('페이지 번역 켜기/끄기', 'Translate page on/off'), contexts: ['page', 'frame', 'link', 'image'] });
+  chrome.contextMenus.create({ id: 'tr-images', title: t('페이지의 이미지 번역 켜기/끄기', 'Translate images on/off'), contexts: ['page', 'frame', 'link', 'image'] });
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -57,6 +66,15 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // Right-click → the panel opens with the selected text already in the composer.
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (tab?.windowId == null) return;
+  if (typeof info.menuItemId === 'string' && info.menuItemId.startsWith('tr-')) {
+    if (tab.id == null) return;
+    const frameId = info.frameId;
+    if (info.menuItemId === 'tr-selection') sendTranslate(tab.id, 'selection', { text: String(info.selectionText ?? '') }, frameId).catch(() => {});
+    else if (info.menuItemId === 'tr-image') sendTranslate(tab.id, 'image', { srcUrl: info.srcUrl }, frameId).catch(() => {});
+    else if (info.menuItemId === 'tr-page') sendTranslate(tab.id, 'text-toggle').catch(() => {});
+    else if (info.menuItemId === 'tr-images') sendTranslate(tab.id, 'images-toggle').catch(() => {});
+    return;
+  }
   // sidePanel.open needs the user gesture, so call it before anything async.
   chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
   const selection = info.menuItemId === 'ask-selection' ? String(info.selectionText ?? '').trim().slice(0, 4000) : '';
@@ -79,3 +97,81 @@ chrome.runtime.onConnect.addListener((port) => {
     for (const tabId of tabs) chrome.debugger.detach({ tabId }).catch(() => {});
   });
 });
+
+// ---------- translation: shortcuts, and staying on across page loads ----------
+
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  const id = tab?.id ?? (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  if (id == null) return;
+  if (command === 'translate-page') sendTranslate(id, 'text-toggle').catch(() => {});
+  if (command === 'translate-images') sendTranslate(id, 'images-toggle').catch(() => {});
+});
+
+interface TabTranslate {
+  host: string;
+  text: boolean;
+  images: boolean;
+}
+const TAB_STATE = 'translateTabs';
+
+function hostOf(url?: string): string {
+  try {
+    return url ? new URL(url).hostname : '';
+  } catch {
+    return '';
+  }
+}
+
+async function tabStates(): Promise<Record<string, TabTranslate>> {
+  return ((await chrome.storage.session.get(TAB_STATE))[TAB_STATE] as Record<string, TabTranslate> | undefined) ?? {};
+}
+
+// The top frame reports what is on; remember it per tab so the next page of the same site
+// (the next chapter, a search result) is translated too.
+chrome.runtime.onMessage.addListener((msg: StatusMessage, sender) => {
+  if (msg?.type !== STATUS || sender.tab?.id == null || sender.frameId !== 0) return;
+  const tabId = String(sender.tab.id);
+  const { text, images } = msg.status;
+  tabStates()
+    .then((all) => {
+      const before = all[tabId];
+      if (!text.on && !images.on) {
+        if (!before) return;
+        delete all[tabId];
+      } else {
+        const next = { host: hostOf(sender.tab?.url), text: text.on, images: images.on };
+        if (before && before.host === next.host && before.text === next.text && before.images === next.images) return;
+        all[tabId] = next;
+      }
+      return chrome.storage.session.set({ [TAB_STATE]: all });
+    })
+    .catch(() => {});
+});
+
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (info.status !== 'complete' || !/^(https?|file):/.test(tab.url ?? '')) return;
+  Promise.all([tabStates(), loadSettings()])
+    .then(([all, settings]) => {
+      const host = hostOf(tab.url);
+      const state = all[String(tabId)];
+      const site = settings.translate?.sites?.[host];
+      const same = state && state.host === host;
+      const text = (same && state.text) || !!site?.text;
+      const images = (same && state.images) || !!site?.images;
+      if (text) sendTranslate(tabId, 'text-on').catch(() => {});
+      if (images) sendTranslate(tabId, 'images-on').catch(() => {});
+    })
+    .catch(() => {});
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  tabStates()
+    .then((all) => {
+      if (!all[String(tabId)]) return;
+      delete all[String(tabId)];
+      return chrome.storage.session.set({ [TAB_STATE]: all });
+    })
+    .catch(() => {});
+});
+
+applyLanguage().catch(() => {});
