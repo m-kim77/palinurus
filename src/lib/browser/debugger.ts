@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 /**
  * Thin wrapper over chrome.debugger (Chrome DevTools Protocol) for one tab at a
  * time. Used for trusted mouse/keyboard input and for the network log.
@@ -72,11 +73,19 @@ class DebuggerManager {
         await chrome.debugger.attach({ tabId }, PROTOCOL);
       } catch (e) {
         const msg = (e as Error).message || String(e);
-        if (!/already attached/i.test(msg)) {
+        if (/already attached/i.test(msg)) {
+          // Chrome says this both when an earlier instance of this panel attached (fine, the
+          // session is still ours) and when DevTools or another extension holds the tab.
+          const ours = await chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: '1' }).then(
+            () => true,
+            () => false,
+          );
+          if (!ours) throw new Error(t('이 탭에 DevTools(또는 다른 확장 프로그램)가 연결되어 있어 제어할 수 없습니다. DevTools를 닫고 다시 시도하세요.', 'DevTools (or another extension) is attached to this tab, so it cannot be controlled. Close DevTools and try again.'));
+        } else {
           throw new Error(
             /cannot access|chrome:\/\/|chrome-extension:\/\//i.test(msg)
-              ? '이 페이지(chrome://, 웹스토어 등)는 확장 프로그램이 제어할 수 없습니다.'
-              : `디버거 연결 실패: ${msg} (DevTools가 열려 있으면 닫아보세요)`,
+              ? t('이 페이지(chrome://, 웹스토어 등)는 확장 프로그램이 제어할 수 없습니다.', 'This page (chrome://, the Web Store, …) cannot be controlled by extensions.')
+              : `${t('디버거 연결 실패', 'Debugger attach failed')}: ${msg}`,
           );
         }
       }
@@ -84,6 +93,9 @@ class DebuggerManager {
       this.changed();
       await chrome.debugger.sendCommand({ tabId }, 'Network.enable', { maxPostDataSize: 65536 }).catch(() => {});
       await chrome.debugger.sendCommand({ tabId }, 'Page.enable').catch(() => {});
+      // Page errors (uncaught exceptions, console.error) for the console log.
+      await chrome.debugger.sendCommand({ tabId }, 'Runtime.enable').catch(() => {});
+      await chrome.debugger.sendCommand({ tabId }, 'Log.enable').catch(() => {});
       // Behave as if focused even while the user works in another tab or app,
       // so focus-dependent widgets (autocomplete, menus) still react to input.
       await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
@@ -107,9 +119,25 @@ class DebuggerManager {
     await Promise.all([...this.attached].map((t) => this.detach(t)));
   }
 
+  /** Keep the page acting focused while the agent works on it, even if the user is elsewhere. */
+  async setFocusEmulation(tabId: number, enabled: boolean) {
+    if (!this.attached.has(tabId)) return;
+    await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled }).catch(() => {});
+  }
+
   async send<T = any>(tabId: number, method: string, params?: object): Promise<T> {
     await this.attach(tabId);
-    return (await chrome.debugger.sendCommand({ tabId }, method, params)) as T;
+    try {
+      return (await chrome.debugger.sendCommand({ tabId }, method, params)) as T;
+    } catch (e) {
+      const msg = (e as Error).message || String(e);
+      if (!/not attached|detached/i.test(msg)) throw e;
+      // Our session is gone (e.g. the worker detached it when another panel closed); reconnect once.
+      this.attached.delete(tabId);
+      this.changed();
+      await this.attach(tabId);
+      return (await chrome.debugger.sendCommand({ tabId }, method, params)) as T;
+    }
   }
 }
 

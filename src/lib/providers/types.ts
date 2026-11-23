@@ -12,7 +12,10 @@ export interface ProviderConfig {
   vision?: boolean;
   /** Ollama only: context window. Ollama's default is too small for page snapshots. */
   numCtx?: number;
-  /** Ollama only: enable "thinking" for reasoning models (slower). */
+  /**
+   * Enable "thinking" for reasoning models (slower, better choices). Ollama: `think`;
+   * local OpenAI-compatible servers: `chat_template_kwargs.enable_thinking`. Unset = server default.
+   */
   think?: boolean;
   temperature?: number;
 }
@@ -25,8 +28,10 @@ export interface ToolCall {
 
 export type ChatMessage =
   | { role: 'system'; content: string }
-  | { role: 'user'; content: string; images?: string[] }
-  | { role: 'assistant'; content: string; toolCalls?: ToolCall[] }
+  /** keepImages: the images are the user's own attachments, not a page screenshot; never pruned. */
+  | { role: 'user'; content: string; images?: string[]; keepImages?: boolean }
+  /** reasoning: the model's thinking, sent back to local servers whose templates expect it. */
+  | { role: 'assistant'; content: string; toolCalls?: ToolCall[]; reasoning?: string }
   | { role: 'tool'; toolCallId: string; name: string; content: string; images?: string[] };
 
 export interface JSONSchema {

@@ -114,6 +114,20 @@ export async function startMockLLM() {
         if (step === 4) return reply('', [call('click', { ref: refFor(snap, 'button', 'Log in') })]);
         return reply(`로그인 완료: ${snap.includes('Welcome test@example.com') ? '성공' : '실패'}`);
       }
+      if (firstUser.includes('scenario:sauce')) {
+        // Deterministic saucedemo login (type, type, click) with a verdict from the URL: navigation-input.spec.ts.
+        if (step === 0) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Username'), text: 'standard_user' })]);
+        if (step === 1) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Password'), text: 'secret_sauce' })]);
+        if (step === 2) return reply('', [call('click', { ref: refFor(snap, 'button', 'Login') })]);
+        const last = textOf(messages[messages.length - 1]);
+        const url = /URL: (\S+)/.exec(last)?.[1] ?? /URL: (\S+)/.exec(snap)?.[1] ?? '?';
+        return reply(url.includes('inventory') ? `url: ${url}\n결과: PASS` : `url: ${url}\n결과: FAIL - login did not navigate; last: ${last.slice(0, 200).replace(/\n/g, ' ')}`);
+      }
+      if (firstUser.includes('scenario:pay')) {
+        if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'button', 'Pay now') })]);
+        const last = textOf(messages[messages.length - 1]);
+        return reply(/declined/.test(last) ? '결제를 취소했습니다.' : `결제 결과: ${snap.includes('Paid') ? '완료' : '실패'}`);
+      }
       if (firstUser.includes('scenario:dialog')) {
         const last = textOf(messages[messages.length - 1]);
         if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'button', 'Save draft') })]);
@@ -164,6 +178,80 @@ export async function startMockLLM() {
         if (step === 3) return reply('', [call('click', { ref: refFor(snap, 'button', 'Load results') })]);
         return reply(snap.includes('spa A') ? 'spa ok' : 'spa stale snapshot');
       }
+      if (firstUser.includes('scenario:jserror')) {
+        if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'button', 'Break it') })]);
+        const last = textOf(messages[messages.length - 1]);
+        return reply(/JavaScript errors on the page[\s\S]*TypeError/.test(last) ? 'jserror seen' : `jserror missing: ${last.slice(0, 200)}`);
+      }
+      if (firstUser.includes('scenario:hover')) {
+        if (step === 0) return reply('', [call('hover', { ref: refFor(snap, 'clickable', 'Hover menu') })]);
+        return reply(snap.includes('"Sub link"') ? 'hover ok' : 'hover fail');
+      }
+      if (firstUser.includes('scenario:waittext')) {
+        if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'button', 'Slow message') })]);
+        if (step === 1) {
+          if (snap.includes('Slow done')) return reply('too early: already there');
+          return reply('', [call('wait', { until_text: 'Slow done', seconds: 8 })]);
+        }
+        const last = textOf(messages[messages.length - 1]);
+        return reply(last.includes('appeared after') && snap.includes('Slow done') ? 'wait ok' : `wait fail: ${last.slice(0, 120)}`);
+      }
+      if (firstUser.includes('scenario:qa-pass')) {
+        if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'button', 'Save draft') })]);
+        const last = textOf(messages[messages.length - 1]);
+        return reply(last.includes('Draft saved!') ? '저장 버튼을 누르자 "Draft saved!" 알림이 떴습니다.\n결과: PASS' : '알림이 없었습니다.\n결과: FAIL - 알림 없음');
+      }
+      if (firstUser.includes('scenario:qa-fail')) {
+        if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'button', 'Break it') })]);
+        const last = textOf(messages[messages.length - 1]);
+        return reply(/JavaScript errors/.test(last) ? '버튼을 눌렀지만 화면 변화가 없고 TypeError가 발생했습니다.\n**결과: FAIL** - 스크립트 오류' : '문제 없음\n결과: PASS');
+      }
+      if (firstUser.includes('scenario:qa-noverdict')) {
+        return reply('여기는 판정 없이 끝납니다.');
+      }
+      if (firstUser.includes('scenario:qa-late-verdict')) {
+        // Forgets the verdict line, but answers the follow-up question with it.
+        return reply(/한 줄로만|single line/.test(textOf(messages[messages.length - 1])) ? '결과: PASS' : '확인했습니다. 다 잘 됩니다.');
+      }
+      if (firstUser.includes('scenario:table')) {
+        if (step === 0) {
+          return reply('', [
+            call('present_table', { title: 'Products', columns: ['name', 'price'], rows: [{ name: 'Mouse', price: '12,000' }, { name: 'Hub, USB', price: '8,000' }] }),
+          ]);
+        }
+        const last = textOf(messages[messages.length - 1]);
+        return reply(last.includes('2 rows') ? 'table ok' : `table fail: ${last.slice(0, 100)}`);
+      }
+      if (firstUser.includes('scenario:links')) {
+        if (step === 0) return reply('', [call('check_links', { same_origin: true })]);
+        const last = textOf(messages[messages.length - 1]);
+        return reply(/Checked 2 same-site links \(1 external links skipped[^)]*\): 1 broken/.test(last) && last.includes('404 ') && last.includes('/missing') ? 'links ok' : `links fail: ${last.slice(0, 200)}`);
+      }
+      if (firstUser.includes('scenario:a11y')) {
+        if (step === 0) return reply('', [call('check_accessibility', {})]);
+        const last = textOf(messages[messages.length - 1]);
+        const want = ['missing-lang: 1', 'no-h1: 1', 'img-no-alt: 1', 'input-no-label: 1', 'control-no-name: 1', 'link-generic-text: 1', 'duplicate-id: 1', 'positive-tabindex: 1', 'low-contrast: 1'];
+        const missing = want.filter((w) => !last.includes(w));
+        return reply(missing.length ? `a11y fail: missing ${missing.join(', ')} in: ${last.slice(0, 300)}` : 'a11y ok');
+      }
+      if (firstUser.includes('테스트 케이스를 5~8개 제안')) {
+        if (step === 0) return reply('', [call('get_page_text', {})]);
+        return reply('로그인 폼에 test@example.com / hunter2 를 입력하고 Log in 을 눌러줘.\n기대 결과: Welcome 메시지가 보인다.\n\nSearch page 링크를 눌러 검색 페이지로 이동해줘.\n기대 결과: 검색창이 있는 페이지가 열린다.');
+      }
+      if (firstUser.includes('scenario:iframe')) {
+        // The search box lives inside a same-origin iframe; typing there must land in the frame.
+        if (step === 0) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Search products'), text: 'macbook', submit: true })]);
+        return reply(snap.includes('macbook A') && snap.includes('[iframe]') && snap.includes('Host text after the frame') ? 'iframe ok' : `iframe fail: ${snap.slice(0, 400)}`);
+      }
+      if (firstUser.includes('scenario:upload')) {
+        if (step === 0) return reply('', [call('list_files', {})]);
+        if (step === 1) {
+          const listing = textOf(messages[messages.length - 1]);
+          const path = listing.split('\n').find((l) => l.includes('hello.txt'))?.split(' (')[0];
+          return reply('', [call('upload_file', { ref: refFor(snap, 'file-input', 'Upload'), path })]);
+        }
+        return reply(/hello\.txt:\d+/.test(snap) ? 'upload ok' : `upload fail: ${textOf(messages[messages.length - 1]).slice(0, 200)}`);
+      }
       if (firstUser.includes('scenario:bad-ref')) {
         if (step === 0) return reply('', [call('click', { ref: 9999 })]);
         return reply(textOf(messages[messages.length - 1]).includes('not found') ? 'recovered' : 'no error seen');
@@ -175,4 +263,48 @@ export async function startMockLLM() {
   });
   const url = await listen(server);
   return { url: `${url}/v1`, requests, close: () => server.close() };
+}
+
+/**
+ * "Test Mall" for the QA benchmark. With bugs=true the same pages carry
+ * planted defects (broken product page, wrong cart total, silent coupon 500,
+ * missing email validation, newsletter TypeError, order 500); with bugs=false
+ * everything works. Requests are logged so a test can tell what the model did.
+ */
+export async function startQaSite(bugs: boolean) {
+  const html = (await readFile(join(import.meta.dirname, 'fixtures/qa/index.html'), 'utf8')).replace('__BUGS__', String(bugs));
+  const products: Record<string, { name: string; price: string; desc: string }> = {
+    '1': { name: '무선 마우스', price: '12,000원', desc: '2.4GHz 무선, 배터리 12개월' },
+    '2': { name: 'USB 허브', price: '8,000원', desc: 'USB-C 4포트' },
+    '3': { name: '기계식 키보드', price: '59,000원', desc: '갈축, 텐키리스' },
+    '4': { name: '노트북 거치대', price: '25,000원', desc: '알루미늄, 각도 6단계' },
+  };
+  const log: { method: string; path: string; body?: string }[] = [];
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    const body = req.method === 'POST' ? await readBody(req) : undefined;
+    log.push({ method: req.method ?? 'GET', path: url.pathname, body });
+    const send = (status: number, type: string, data: string) => {
+      res.writeHead(status, { 'Content-Type': `${type}; charset=utf-8` });
+      res.end(data);
+    };
+    const json = (status: number, data: unknown) => send(status, 'application/json', JSON.stringify(data));
+    if (url.pathname === '/') return send(200, 'text/html', html);
+    const product = /^\/product\/(\d+)$/.exec(url.pathname);
+    if (product && products[product[1]] && !(bugs && product[1] === '3')) {
+      const p = products[product[1]];
+      return send(200, 'text/html', `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>${p.name} - Test Mall</title></head><body><h1>${p.name}</h1><p>가격: ${p.price}</p><p>${p.desc}</p><a href="/">상품 목록으로</a></body></html>`);
+    }
+    if (url.pathname === '/api/coupon' && req.method === 'POST') {
+      if (bugs) return json(500, { error: 'Internal Server Error' });
+      const { code } = JSON.parse(body || '{}');
+      return json(200, code === 'WELCOME10' ? { ok: true, percent: 10 } : { ok: false, message: '유효하지 않은 쿠폰입니다.' });
+    }
+    if (url.pathname === '/api/order' && req.method === 'POST') {
+      return bugs ? json(500, { error: 'Internal Server Error' }) : json(200, { ok: true, orderId: 1042 });
+    }
+    send(404, 'text/html', '<!doctype html><html><head><meta charset="utf-8"><title>404 Not Found</title></head><body><h1>404 Not Found</h1><p>요청한 페이지를 찾을 수 없습니다.</p></body></html>');
+  });
+  const url = await listen(server);
+  return { url, log, close: () => server.close() };
 }

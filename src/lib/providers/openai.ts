@@ -1,9 +1,10 @@
 import type { ChatMessage, ChatResult, LLMClient, ProviderConfig, ToolDef } from './types';
 import { LLMError } from './types';
-import { fetchJson, genId, parseArgs, stripThink, trimSlash } from './util';
+import { CHAT_TIMEOUT_MS, extractTextToolCalls, fetchJson, genId, isLocalUrl, MAX_OUTPUT_TOKENS, parseArgs, stripThink, trimSlash } from './util';
+import { t } from '../i18n';
 
 /** Converts our messages to the OpenAI chat-completions format. */
-export function toOpenAIMessages(messages: ChatMessage[]) {
+export function toOpenAIMessages(messages: ChatMessage[], opts: { reasoning?: boolean } = {}) {
   const out: any[] = [];
   let pendingImages: string[] = [];
   const flushImages = () => {
@@ -40,6 +41,7 @@ export function toOpenAIMessages(messages: ChatMessage[]) {
         out.push({
           role: 'assistant',
           content: m.content || (m.toolCalls?.length ? null : ''),
+          ...(opts.reasoning && m.reasoning ? { reasoning_content: m.reasoning } : {}),
           ...(m.toolCalls?.length
             ? {
                 tool_calls: m.toolCalls.map((c) => ({
@@ -69,13 +71,20 @@ export function toOpenAITools(tools: ToolDef[]) {
 export function parseOpenAIResponse(body: any): ChatResult {
   const msg = body?.choices?.[0]?.message ?? {};
   const raw = typeof msg.content === 'string' ? msg.content : Array.isArray(msg.content) ? msg.content.map((p: any) => p.text ?? '').join('') : '';
-  const { content, reasoning } = stripThink(raw);
+  const stripped = stripThink(raw);
+  const text = extractTextToolCalls(stripped.content);
   const toolCalls = (msg.tool_calls ?? []).map((c: any) => ({
     id: c.id || genId(),
     name: c.function?.name ?? '',
     arguments: parseArgs(c.function?.arguments),
   }));
-  return { content, toolCalls, reasoning: msg.reasoning_content || msg.reasoning || reasoning, promptTokens: body?.usage?.prompt_tokens };
+  if (!toolCalls.length) for (const c of text.calls) toolCalls.push({ id: genId(), ...c });
+  return {
+    content: text.content,
+    toolCalls,
+    reasoning: msg.reasoning_content || msg.reasoning || stripped.reasoning,
+    promptTokens: body?.usage?.prompt_tokens,
+  };
 }
 
 export class OpenAIClient implements LLMClient {
@@ -91,25 +100,32 @@ export class OpenAIClient implements LLMClient {
   }
 
   async chat(messages: ChatMessage[], tools: ToolDef[], signal?: AbortSignal): Promise<ChatResult> {
+    const local = isLocalUrl(this.cfg.baseUrl);
     const body: any = {
       model: this.cfg.model,
-      messages: toOpenAIMessages(messages),
+      // Local servers' templates may want the thinking of earlier turns back; cloud APIs would reject the field.
+      messages: toOpenAIMessages(messages, { reasoning: local }),
       stream: false,
     };
     if (tools.length) body.tools = toOpenAITools(tools);
     if (this.cfg.temperature != null) body.temperature = this.cfg.temperature;
+    // Local servers (llama.cpp, vLLM, Unsloth Studio) take the chat template's
+    // thinking switch here; cloud APIs would reject the unknown field.
+    if (this.cfg.think != null && local) body.chat_template_kwargs = { enable_thinking: this.cfg.think };
+    if (local) body.max_tokens = MAX_OUTPUT_TOKENS;
     const res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/chat/completions`, {
       method: 'POST',
       headers: this.headers(),
       body: JSON.stringify(body),
       signal,
+      timeoutMs: CHAT_TIMEOUT_MS,
     });
     return parseOpenAIResponse(res);
   }
 
   async listModels(signal?: AbortSignal): Promise<string[]> {
     const res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/models`, { headers: this.headers(), signal, timeoutMs: 8000 });
-    if (!Array.isArray(res?.data)) throw new LLMError(`${this.cfg.baseUrl} 는 OpenAI 호환 API 응답이 아닙니다. 주소(보통 …/v1로 끝남)를 확인하세요.`);
+    if (!Array.isArray(res?.data)) throw new LLMError(t(`${this.cfg.baseUrl} 는 OpenAI 호환 API 응답이 아닙니다. 주소(보통 …/v1로 끝남)를 확인하세요.`, `${this.cfg.baseUrl} did not return an OpenAI-compatible response. Check the address (it usually ends in /v1).`));
     return res.data.map((m: any) => m.id).filter(Boolean).sort();
   }
 }

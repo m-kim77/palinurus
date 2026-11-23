@@ -1,36 +1,88 @@
 import { useEffect, useRef, useState } from 'react';
 import { runAgent, type AgentEvent } from '../../lib/agent/agent';
+import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
+import { runLock } from '../../lib/agent/runlock';
+import { toCSV, toMarkdownTable, type TableData } from '../../lib/agent/table';
+import { toPlaywright, type ScriptCase, type Step } from '../../lib/agent/steps';
 import { describeCall } from '../../lib/agent/tools';
 import { BrowserController, isControllableUrl } from '../../lib/browser/actions';
+import type { SnapshotMemo } from '../../lib/browser/delta';
+import { debuggerManager } from '../../lib/browser/debugger';
 import { dialogs } from '../../lib/browser/dialogs';
+import { newTabs } from '../../lib/browser/newtabs';
 import { fileToDataUrl, formatSize, isImageFile, isProbablyText, readTextFile, type FolderSource } from '../../lib/files/store';
 import { createClient, type ChatMessage } from '../../lib/providers';
-import { activeProvider, type Settings } from '../../lib/settings';
+import { t, t as i18n } from '../../lib/i18n';
+import { activeProvider, effectiveQuickPrompts, type Settings } from '../../lib/settings';
 import { useTabList, type TargetTab } from '../hooks';
 
 type UIItem =
-  | { id: number; kind: 'user'; text: string; attachments: string[] }
+  | { id: number; kind: 'user'; text: string; attachments: string[]; url?: string }
   | { id: number; kind: 'assistant'; text: string; reasoning?: string }
-  | { id: number; kind: 'tool'; label: string; status: 'running' | 'ok' | 'error'; detail?: string }
+  | { id: number; kind: 'tool'; label: string; status: 'running' | 'ok' | 'error'; detail?: string; ms?: number; llmMs?: number; step?: Step }
   | { id: number; kind: 'error'; text: string }
-  | { id: number; kind: 'info'; text: string };
-
-interface Attachment {
-  name: string;
-  size: number;
-  text?: string;
-  image?: string;
-}
+  | { id: number; kind: 'info'; text: string }
+  | ({ id: number; kind: 'table' } & TableData);
 
 let uid = 1;
+
+/** Each user request as one Playwright test made of the browser actions that followed it. */
+export function chatToPlaywright(items: UIItem[], model?: string): string {
+  const cases: ScriptCase[] = [];
+  for (const it of items) {
+    if (it.kind === 'user') cases.push({ title: it.text.split('\n')[0].slice(0, 80), text: it.text, status: '', verdict: '', startUrl: it.url, steps: [] });
+    else if (it.kind === 'tool' && it.step && cases.length) cases[cases.length - 1].steps.push(it.step);
+  }
+  return toPlaywright(cases, { model: model ?? '', startedAt: Date.now() });
+}
+
+function downloadText(name: string, data: string, type: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([data], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+/** The conversation as Markdown (what the user saw, not the raw model history). */
+export function chatToMarkdown(items: UIItem[], model?: string): string {
+  const out = [t('# Browser Pilot 대화', '# Browser Pilot chat'), '', `- ${new Date().toLocaleString()}${model ? ` · ${model}` : ''}`, ''];
+  for (const it of items) {
+    switch (it.kind) {
+      case 'user':
+        out.push(`**${t('사용자', 'User')}:** ${it.text}${it.attachments.length ? ` (${t('첨부', 'attachments')}: ${it.attachments.join(', ')})` : ''}`, '');
+        break;
+      case 'assistant':
+        out.push(`**AI:** ${it.text}`, '');
+        break;
+      case 'tool':
+        out.push(`- ${it.status === 'error' ? '✕' : '✓'} ${it.label}${it.ms != null ? ` (${(it.ms / 1000).toFixed(1)}s)` : ''}`);
+        break;
+      case 'table':
+        out.push('', toMarkdownTable(it), '');
+        break;
+      case 'error':
+        out.push(`> ${t('오류', 'Error')}: ${it.text}`, '');
+        break;
+      case 'info':
+        out.push(`_${it.text}_`, '');
+        break;
+    }
+  }
+  return out.join('\n');
+}
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 export function useChat(settings: Settings | null, target: chrome.tabs.Tab | null, folders: FolderSource[]) {
   const [items, setItems] = useState<UIItem[]>([]);
+  const [pending, setPending] = useState<{ what: string; answer: (ok: boolean) => void } | null>(null);
   const [running, setRunning] = useState(false);
   const [thinking, setThinking] = useState(false);
+  const [locked, setLocked] = useState(runLock.busy);
+  useEffect(() => runLock.subscribe(setLocked), []);
   const history = useRef<ChatMessage[]>([]);
+  const memo = useRef<SnapshotMemo>({});
   const abort = useRef<AbortController | null>(null);
   const lastTabId = useRef<number | null>(null);
 
@@ -44,6 +96,7 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
   const reset = () => {
     abort.current?.abort();
     history.current = [];
+    memo.current = {};
     lastTabId.current = null;
     setItems([]);
   };
@@ -52,57 +105,46 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
 
   const send = async (text: string, attachments: Attachment[]) => {
     if (!settings || running) return;
+    if (runLock.busy) {
+      push({ kind: 'error', text: t('자동화 탭에서 테스트가 실행 중입니다. 끝난 뒤 보내세요.', 'A test run is in progress in the Automation tab. Send again when it has finished.') });
+      return;
+    }
     const provider = activeProvider(settings);
     if (!provider) {
-      push({ kind: 'error', text: '설정 탭에서 먼저 모델을 연결하세요.' });
+      push({ kind: 'error', text: t('설정 탭에서 먼저 모델을 연결하세요.', 'Connect a model in the Settings tab first.') });
       return;
     }
     if (!target?.id) {
-      push({ kind: 'error', text: '대상 탭을 찾을 수 없습니다.' });
+      push({ kind: 'error', text: t('대상 탭을 찾을 수 없습니다.', 'The target tab could not be found.') });
       return;
     }
     if (lastTabId.current != null && lastTabId.current !== target.id) {
-      push({ kind: 'info', text: `대상 탭이 바뀌었습니다: ${target.title || target.url}` });
+      push({ kind: 'info', text: `${t('대상 탭이 바뀌었습니다', 'Target tab changed')}: ${target.title || target.url}` });
     }
     lastTabId.current = target.id;
-    push({ kind: 'user', text, attachments: attachments.map((a) => a.name) });
+    push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: target.url });
     setRunning(true);
+    runLock.set(true);
     const ctrl = new AbortController();
     abort.current = ctrl;
-    const browser = new BrowserController(target.id);
+    const browser = new BrowserController(target.id, ctrl.signal);
     const vision = !!provider.vision;
-    // Answer page dialogs automatically while the AI works on this tab.
+    // Answer page dialogs automatically and keep new tabs in this tab while the AI works on it.
     dialogs.begin(target.id);
+    newTabs.begin(target.id);
+    debuggerManager.setFocusEmulation(target.id, true);
 
-    // Build the user message: current page and attachments first, the request last
-    // (small models follow the most recent text best).
-    const parts: string[] = [];
-    const images: string[] = [];
-    if (settings.autoAttachPage) {
-      if (isControllableUrl(target.url)) {
-        try {
-          parts.push(`Current page:\n${await browser.snapshotText()}`);
-          if (vision) images.push(await browser.screenshot());
-        } catch (e) {
-          parts.push(`(Could not read the current page: ${(e as Error).message})`);
-        }
-      } else {
-        parts.push(`(The current tab is ${target.url || 'empty'}, which cannot be controlled. Use navigate to open a website.)`);
-      }
-    }
-    for (const a of attachments) {
-      if (a.text != null) parts.push(`<file name="${a.name}">\n${a.text}\n</file>`);
-      if (a.image) {
-        if (vision) images.push(a.image);
-        else parts.push(`(Attached image "${a.name}" omitted: the selected model has no vision enabled.)`);
-      }
-    }
-    const lang = /[\uac00-\ud7a3]/.test(text) ? '\n(Answer in Korean.)' : '';
-    parts.push(`User request: ${text}${lang}`);
-    const content = parts.join('\n\n');
-    history.current.push({ role: 'user', content, images: images.length ? images : undefined });
+    const { content, images } = await buildUserTurn({ browser, tabUrl: target.url, attachPage: settings.autoAttachPage, vision, attachments, text, memo: memo.current });
+    // The user's own images are reference material and must survive screenshot pruning.
+    const keepImages = attachments.some((a) => !!a.image) || undefined;
+    history.current.push({ role: 'user', content, images: images.length ? images : undefined, keepImages });
 
     const toolItems = new Map<string, number>();
+    let lastLlmMs = 0;
+    let llmTotal = 0;
+    let toolTotal = 0;
+    let llmCalls = 0;
+    const t0 = Date.now();
     const onEvent = (e: AgentEvent) => {
       switch (e.type) {
         case 'thinking':
@@ -110,24 +152,46 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
           break;
         case 'assistant':
           setThinking(false);
-          if (e.content || (!e.toolCalls.length && e.reasoning)) push({ kind: 'assistant', text: e.content || '(빈 응답)', reasoning: e.reasoning });
+          lastLlmMs = e.ms;
+          llmTotal += e.ms;
+          llmCalls += 1;
+          if (e.content || (!e.toolCalls.length && e.reasoning)) push({ kind: 'assistant', text: e.content || t('(빈 응답)', '(empty reply)'), reasoning: e.reasoning });
           break;
         case 'context-full':
-          push({ kind: 'info', text: `⚠ 컨텍스트가 거의 가득 찼습니다 (${e.used}/${e.limit} 토큰). 앞부분이 잘려 AI가 지시를 잊을 수 있어요. 설정에서 컨텍스트 길이(num_ctx)를 늘리거나 "새 대화"를 시작하세요.` });
+          push({
+            kind: 'info',
+            text: t(
+              `⚠ 컨텍스트가 거의 가득 찼습니다 (${e.used}/${e.limit} 토큰). 앞부분이 잘려 AI가 지시를 잊을 수 있어요. 설정에서 컨텍스트 길이(num_ctx)를 늘리거나 "새 대화"를 시작하세요.`,
+              `⚠ The context is almost full (${e.used}/${e.limit} tokens). The beginning gets cut off and the AI may forget instructions. Raise the context length (num_ctx) in Settings or start a new chat.`,
+            ),
+          });
           break;
         case 'tool-start':
-          toolItems.set(e.call.id, push({ kind: 'tool', label: describeCall(e.call.name, e.call.arguments), status: 'running' }));
+          toolItems.set(e.call.id, push({ kind: 'tool', label: describeCall(e.call.name, e.call.arguments), status: 'running', llmMs: lastLlmMs }));
+          lastLlmMs = 0;
           break;
         case 'tool-end': {
           const id = toolItems.get(e.call.id);
-          if (id) patch(id, { status: e.output.error ? 'error' : 'ok', detail: e.output.text });
+          toolTotal += e.output.ms ?? 0;
+          if (id) patch(id, { status: e.output.error ? 'error' : 'ok', detail: e.output.text, ms: e.output.ms, step: e.output.error ? undefined : e.output.step });
+          if (e.output.table) push({ kind: 'table', ...e.output.table });
           break;
         }
         case 'done':
           setThinking(false);
-          if (e.reason === 'error') push({ kind: 'error', text: e.error ?? '알 수 없는 오류' });
-          if (e.reason === 'max-steps') push({ kind: 'info', text: `최대 단계(${settings.maxSteps})에 도달해 멈췄습니다. 계속하려면 "계속"이라고 보내세요.` });
-          if (e.reason === 'aborted') push({ kind: 'info', text: '중단했습니다.' });
+          if (llmCalls > 1 || toolTotal > 0) {
+            const total = Date.now() - t0;
+            push({
+              kind: 'info',
+              text: t(
+                `⏱ ${(total / 1000).toFixed(1)}s · 모델 ${llmCalls}회 ${(llmTotal / 1000).toFixed(1)}s · 브라우저 동작 ${(toolTotal / 1000).toFixed(1)}s`,
+                `⏱ ${(total / 1000).toFixed(1)}s · model ${llmCalls}× ${(llmTotal / 1000).toFixed(1)}s · browser actions ${(toolTotal / 1000).toFixed(1)}s`,
+              ),
+            });
+          }
+          if (e.reason === 'error') push({ kind: 'error', text: e.error ?? t('알 수 없는 오류', 'Unknown error') });
+          if (e.reason === 'max-steps') push({ kind: 'info', text: t(`최대 단계(${settings.maxSteps})에 도달해 멈췄습니다. 계속하려면 "계속"이라고 보내세요.`, `Stopped after the maximum of ${settings.maxSteps} steps. Send "continue" to go on.`) });
+          if (e.reason === 'aborted') push({ kind: 'info', text: t('중단했습니다.', 'Stopped.') });
           break;
       }
     };
@@ -136,8 +200,28 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
     try {
       await runAgent({
         client: createClient(provider),
-        contextLimit: provider.kind === 'ollama' ? provider.numCtx || 16384 : undefined,
-        ctx: { browser, folders, vision },
+        contextLimit: provider.numCtx || (provider.kind === 'ollama' ? 16384 : undefined),
+        ctx: {
+          browser,
+          folders,
+          vision,
+          signal: ctrl.signal,
+          memo: memo.current,
+          confirm:
+            settings.confirmRisky === false
+              ? undefined
+              : (what) =>
+                  new Promise<boolean>((resolve) => {
+                    const done = (ok: boolean) => {
+                      setPending(null);
+                      ctrl.signal.removeEventListener('abort', onAbort);
+                      resolve(ok);
+                    };
+                    const onAbort = () => done(false);
+                    ctrl.signal.addEventListener('abort', onAbort);
+                    setPending({ what, answer: done });
+                  }),
+        },
         history: history.current,
         maxSteps: settings.maxSteps,
         signal: ctrl.signal,
@@ -145,13 +229,16 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
       });
     } finally {
       dialogs.end(target.id);
+      newTabs.end(target.id);
+      debuggerManager.setFocusEmulation(target.id, false);
+      runLock.set(false);
       setRunning(false);
       setThinking(false);
       abort.current = null;
     }
   };
 
-  return { items, running, thinking, send, stop, reset };
+  return { items, running, thinking, locked, send, stop, reset, pending };
 }
 
 export type ChatState = ReturnType<typeof useChat>;
@@ -162,7 +249,7 @@ async function toAttachment(file: File): Promise<Attachment> {
     const r = await readTextFile(file, 0, 40000);
     return { name: file.name, size: file.size, text: r.more ? r.text + `\n…(truncated, ${r.total} chars total)` : r.text };
   }
-  throw new Error(`${file.name}: 텍스트/이미지 파일만 첨부할 수 있습니다.`);
+  throw new Error(`${file.name}: ${t('텍스트/이미지 파일만 첨부할 수 있습니다.', 'only text and image files can be attached.')}`);
 }
 
 export function Chat({
@@ -187,10 +274,28 @@ export function Chat({
   const listRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const provider = activeProvider(settings);
+  const quickPrompts = effectiveQuickPrompts(settings);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [chat.items, chat.thinking]);
+
+  // Text handed over by the context menu ("Browser Pilot에 … 묻기") lands in the composer.
+  useEffect(() => {
+    const take = async () => {
+      const { pendingPrompt } = await chrome.storage.session.get('pendingPrompt').catch(() => ({ pendingPrompt: '' }));
+      if (typeof pendingPrompt === 'string' && pendingPrompt) {
+        setInput((cur) => (cur.trim() ? `${cur}\n${pendingPrompt}` : pendingPrompt));
+        await chrome.storage.session.remove('pendingPrompt').catch(() => {});
+      }
+    };
+    take();
+    const onChange = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'session' && changes.pendingPrompt?.newValue) take();
+    };
+    chrome.storage.onChanged.addListener(onChange);
+    return () => chrome.storage.onChanged.removeListener(onChange);
+  }, []);
 
   const addFiles = async (files: FileList | File[]) => {
     setAttachError('');
@@ -215,7 +320,7 @@ export function Chat({
   const controllable = isControllableUrl(tab?.url);
   const locked = target.lockedId != null;
   const tabLabel = (t: chrome.tabs.Tab) => {
-    const name = t.title || t.url || '새 탭';
+    const name = t.title || t.url || i18n('새 탭', 'New tab');
     return name.length > 48 ? `${name.slice(0, 47)}…` : name;
   };
   // The picked tab is always selectable, even before the list has loaded.
@@ -242,15 +347,33 @@ export function Chat({
           onChange={(e) => saveSettings({ ...settings, activeProviderId: e.target.value })}
           disabled={!settings.providers.length}
         >
-          {!settings.providers.length && <option value="">모델 없음</option>}
+          {!settings.providers.length && <option value="">{t('모델 없음', 'No model')}</option>}
           {settings.providers.map((p) => (
             <option key={p.id} value={p.id}>
-              {p.name} · {p.model || '모델 미선택'}
+              {p.name} · {p.model || t('모델 미선택', 'no model picked')}
             </option>
           ))}
         </select>
-        <button className="ghost" onClick={chat.reset} title="새 대화" disabled={chat.running}>
-          새 대화
+        <button
+          className="ghost"
+          title={t('대화를 Markdown 파일로 저장', 'Save the chat as a Markdown file')}
+          data-testid="export-chat"
+          disabled={!chat.items.length}
+          onClick={() => downloadText(`browser-pilot-chat-${Date.now()}.md`, chatToMarkdown(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined), 'text/markdown')}
+        >
+          {t('내보내기', 'Export')}
+        </button>
+        <button
+          className="ghost"
+          title={t('이 대화에서 수행한 동작을 Playwright 테스트 코드로 저장 (모델 없이 재실행)', 'Save the actions of this chat as a Playwright test (replay without a model)')}
+          data-testid="export-playwright"
+          disabled={!chat.items.some((it) => it.kind === 'tool' && it.step)}
+          onClick={() => downloadText(`browser-pilot-chat-${Date.now()}.spec.ts`, chatToPlaywright(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined), 'text/plain')}
+        >
+          Playwright
+        </button>
+        <button className="ghost" onClick={chat.reset} title={t('새 대화', 'New chat')} data-testid="new-chat" disabled={chat.running}>
+          {t('새 대화', 'New chat')}
         </button>
       </div>
       <div className={`target ${controllable ? '' : 'warn'}`}>
@@ -258,21 +381,21 @@ export function Chat({
           {tab ? (
             <>
               <span className="dot" /> {locked ? '📌 ' : ''}
-              {controllable ? '대상 탭' : '제어 불가 탭'}: {tab.title || tab.url}
+              {controllable ? t('대상 탭', 'Target tab') : t('제어 불가 탭', 'Uncontrollable tab')}: {tab.title || tab.url}
             </>
           ) : (
-            '대상 탭 없음'
+            t('대상 탭 없음', 'No target tab')
           )}
         </span>
         <select
           data-testid="target-select"
-          title="AI가 보고 조작할 탭"
+          title={t('AI가 보고 조작할 탭', 'The tab the AI sees and operates')}
           value={target.lockedId ?? 'follow'}
           disabled={chat.running}
           onChange={(e) => target.setLocked(e.target.value === 'follow' ? null : Number(e.target.value))}
         >
-          <option value="follow">보고 있는 탭 따라가기</option>
-          <optgroup label="이 탭만 보기 (고정)">
+          <option value="follow">{t('보고 있는 탭 따라가기', 'Follow the tab I am viewing')}</option>
+          <optgroup label={t('이 탭만 보기 (고정)', 'Pin to this tab')}>
             {tabOptions.map((t) => (
               <option key={t.id} value={t.id}>
                 📌 {tabLabel(t)}
@@ -283,30 +406,45 @@ export function Chat({
       </div>
       {target.lockLost && (
         <div className="target-note warn" data-testid="target-note">
-          고정했던 탭이 닫혀서, 지금 보고 있는 탭을 따라가도록 바뀌었습니다.
+          {t('고정했던 탭이 닫혀서, 지금 보고 있는 탭을 따라가도록 바뀌었습니다.', 'The pinned tab was closed, so the AI now follows the tab you are viewing.')}
         </div>
       )}
       {locked && !target.lockLost && (
         <div className="target-note" data-testid="target-note">
-          AI는 이 탭만 보고 조작합니다. 다른 탭이나 프로그램을 사용해도 됩니다.
+          {t('AI는 이 탭만 보고 조작합니다. 다른 탭이나 프로그램을 사용해도 됩니다.', 'The AI works only on this tab. You can use other tabs and apps meanwhile.')}
         </div>
       )}
 
+      {chat.pending && (
+        <div className="confirm-bar" data-testid="confirm-bar" role="alertdialog">
+          <span>
+            {t('AI가 누르려고 합니다', 'The AI is about to click')}: <b>{chat.pending.what}</b>
+          </span>
+          <span className="confirm-actions">
+            <button data-testid="confirm-allow" onClick={() => chat.pending?.answer(true)}>
+              {t('허용', 'Allow')}
+            </button>
+            <button className="ghost" data-testid="confirm-deny" onClick={() => chat.pending?.answer(false)}>
+              {t('거부', 'Deny')}
+            </button>
+          </span>
+        </div>
+      )}
       <div className="messages" ref={listRef} data-testid="messages">
         {!chat.items.length && (
           <div className="empty">
             {!settings.providers.length ? (
               <>
-                <p>먼저 LLM을 연결하세요.</p>
-                <button onClick={openSettings}>모델 연결하기</button>
+                <p>{t('먼저 LLM을 연결하세요.', 'Connect an LLM first.')}</p>
+                <button onClick={openSettings}>{t('모델 연결하기', 'Connect a model')}</button>
               </>
             ) : (
               <>
-                <p>현재 탭에서 할 일을 말해 보세요.</p>
+                <p>{t('현재 탭에서 할 일을 말해 보세요.', 'Tell me what to do on the current tab.')}</p>
                 <ul>
-                  <li>"이 페이지 요약해줘"</li>
-                  <li>"검색창에 맥북 입력하고 검색해줘"</li>
-                  <li>"이 폼을 내 파일 내용으로 채워줘"</li>
+                  <li>{t('"이 페이지 요약해줘"', '"Summarize this page"')}</li>
+                  <li>{t('"검색창에 맥북 입력하고 검색해줘"', '"Type MacBook in the search box and search"')}</li>
+                  <li>{t('"이 폼을 내 파일 내용으로 채워줘"', '"Fill this form from my file"')}</li>
                 </ul>
               </>
             )}
@@ -317,7 +455,7 @@ export function Chat({
         ))}
         {chat.thinking && (
           <div className="msg thinking" data-testid="thinking">
-            <span className="spinner" /> 생각 중…
+            <span className="spinner" /> {t('생각 중…', 'Thinking…')}
           </div>
         )}
       </div>
@@ -327,7 +465,7 @@ export function Chat({
           {attachments.map((a, i) => (
             <span key={i} className="chip">
               {a.image ? '🖼' : '📄'} {a.name} <small>{formatSize(a.size)}</small>
-              <button onClick={() => setAttachments((xs) => xs.filter((_, j) => j !== i))} aria-label="제거">
+              <button onClick={() => setAttachments((xs) => xs.filter((_, j) => j !== i))} aria-label={t('제거', 'Remove')}>
                 ×
               </button>
             </span>
@@ -336,11 +474,29 @@ export function Chat({
       )}
       {attachError && <div className="attach-error">{attachError}</div>}
 
+      {quickPrompts.length > 0 && !chat.running && (
+        <div className="quick" data-testid="quick-prompts">
+          {quickPrompts.map((p) => (
+            <button
+              key={p}
+              className="chip-btn"
+              title={p}
+              data-testid="quick-prompt"
+              onClick={() => {
+                setInput(p);
+                (document.querySelector('[data-testid=chat-input]') as HTMLTextAreaElement | null)?.focus();
+              }}
+            >
+              {p.length > 26 ? p.slice(0, 25) + '…' : p}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="composer">
         <textarea
           data-testid="chat-input"
           value={input}
-          placeholder="무엇을 할까요? (Enter 전송, Shift+Enter 줄바꿈, 파일은 끌어다 놓기)"
+          placeholder={t('무엇을 할까요? (Enter 전송, Shift+Enter 줄바꿈, 파일은 끌어다 놓기)', 'What should I do? (Enter to send, Shift+Enter for a new line, drop files to attach)')}
           onChange={(e) => setInput(e.target.value)}
           onPaste={(e) => {
             const files = Array.from(e.clipboardData.files);
@@ -359,16 +515,16 @@ export function Chat({
         />
         <div className="composer-actions">
           <input ref={fileRef} type="file" multiple hidden data-testid="attach-input" onChange={(e) => e.target.files && addFiles(e.target.files)} />
-          <button className="ghost" onClick={() => fileRef.current?.click()} title="파일 첨부">
+          <button className="ghost" onClick={() => fileRef.current?.click()} title={t('파일 첨부', 'Attach a file')}>
             📎
           </button>
           {chat.running ? (
             <button className="danger" data-testid="stop" onClick={chat.stop}>
-              중지
+              {t('중지', 'Stop')}
             </button>
           ) : (
-            <button data-testid="send" onClick={submit} disabled={!input.trim()}>
-              보내기
+            <button data-testid="send" onClick={submit} disabled={!input.trim() || chat.locked} title={chat.locked ? t('자동화 탭에서 실행 중', 'Running in the Automation tab') : ''}>
+              {t('보내기', 'Send')}
             </button>
           )}
         </div>
@@ -392,7 +548,7 @@ function Item({ item }: { item: UIItem }) {
         <div className="msg assistant" data-testid="msg-assistant">
           {item.reasoning && (
             <details className="reasoning">
-              <summary>생각 과정</summary>
+              <summary>{t('생각 과정', 'Reasoning')}</summary>
               <pre>{item.reasoning}</pre>
             </details>
           )}
@@ -405,6 +561,12 @@ function Item({ item }: { item: UIItem }) {
           <button className="tool-line" onClick={() => setOpen(!open)}>
             <span className="tool-icon">{item.status === 'running' ? <span className="spinner" /> : item.status === 'ok' ? '✓' : '✕'}</span>
             {item.label}
+            {item.ms != null && (
+              <small className="muted tool-time" title={item.llmMs ? t(`모델 판단 ${(item.llmMs / 1000).toFixed(1)}s + 동작 ${(item.ms / 1000).toFixed(1)}s`, `model ${(item.llmMs / 1000).toFixed(1)}s + action ${(item.ms / 1000).toFixed(1)}s`) : undefined}>
+                {item.llmMs ? `${(item.llmMs / 1000).toFixed(1)}s + ` : ''}
+                {(item.ms / 1000).toFixed(1)}s
+              </small>
+            )}
           </button>
           {open && item.detail && <pre className="tool-detail">{item.detail}</pre>}
         </div>
@@ -417,5 +579,57 @@ function Item({ item }: { item: UIItem }) {
       );
     case 'info':
       return <div className="msg info">{item.text}</div>;
+    case 'table':
+      return <TableItem item={item} />;
   }
+}
+
+const TABLE_PREVIEW_ROWS = 100;
+
+function TableItem({ item }: { item: Extract<UIItem, { kind: 'table' }> }) {
+  const [copied, setCopied] = useState('');
+  const copy = async (label: string, text: string) => {
+    await navigator.clipboard.writeText(text);
+    setCopied(label);
+    setTimeout(() => setCopied(''), 1500);
+  };
+  const shown = item.rows.slice(0, TABLE_PREVIEW_ROWS);
+  return (
+    <div className="msg table" data-testid="msg-table">
+      <div className="table-head">
+        <b>{item.title || t('표', 'Table')}</b> <small className="muted">{t(`${item.rows.length}행`, `${item.rows.length} rows`)}</small>
+        <span className="spacer" />
+        <button className="ghost" onClick={() => copy('csv', toCSV(item))}>
+          {copied === 'csv' ? t('복사됨', 'Copied') : t('CSV 복사', 'Copy CSV')}
+        </button>
+        <button className="ghost" data-testid="table-csv" onClick={() => downloadText(`${(item.title || 'table').replace(/[^\p{L}\p{N}_-]+/gu, '_')}.csv`, '\ufeff' + toCSV(item), 'text/csv')}>
+          {t('CSV 저장', 'Save CSV')}
+        </button>
+        <button className="ghost" onClick={() => copy('md', toMarkdownTable(item))}>
+          {copied === 'md' ? t('복사됨', 'Copied') : 'Markdown'}
+        </button>
+      </div>
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              {item.columns.map((c, i) => (
+                <th key={i}>{c}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((r, i) => (
+              <tr key={i}>
+                {r.map((c, j) => (
+                  <td key={j}>{c}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {item.rows.length > shown.length && <small className="muted">{t(`(+${item.rows.length - shown.length}행 더 — CSV로 받으세요)`, `(+${item.rows.length - shown.length} more rows — download the CSV)`)}</small>}
+    </div>
+  );
 }

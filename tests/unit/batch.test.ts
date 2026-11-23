@@ -1,0 +1,73 @@
+import { describe, expect, it, vi } from 'vitest';
+import { setLang } from '../../src/lib/i18n';
+
+setLang('ko');
+
+vi.stubGlobal('chrome', {
+  debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } },
+  tabs: { onCreated: { addListener: () => {} } },
+});
+const { parseCases, parseVerdict, summarize, toHTML, toMarkdown } = await import('../../src/lib/agent/batch');
+
+describe('automation cases', () => {
+  it('splits on blank lines, drops comments and list markers from titles', () => {
+    const cases = parseCases('# note\n1. 로그인 테스트\n기대: 환영 메시지\n\n\n- second case\n\nTC3: third\n');
+    expect(cases.map((c) => c.title)).toEqual(['로그인 테스트', 'second case', 'third']);
+    expect(cases[0].text).toBe('1. 로그인 테스트\n기대: 환영 메시지');
+    expect(cases).toHaveLength(3);
+    expect(parseCases('  \n')).toEqual([]);
+  });
+
+  it('substitutes @variables into cases and drops the definition lines', () => {
+    const cases = parseCases('@email = qa@example.com\n@pw = 1234\n\n{{email}} / {{pw}} 로 로그인\n기대: {{nope}} 그대로\n\n# only a comment');
+    expect(cases).toHaveLength(1);
+    expect(cases[0].text).toBe('qa@example.com / 1234 로 로그인\n기대: {{nope}} 그대로');
+    expect(cases[0].title).toBe('qa@example.com / 1234 로 로그인');
+  });
+
+  it('reads the last verdict line in Korean or English, with markdown around it', () => {
+    expect(parseVerdict('… 결과: PASS')).toEqual({ status: 'pass', line: 'PASS' });
+    expect(parseVerdict('결과: PASS\n다시 보니 아님.\n**결과: FAIL** - 합계가 다름')).toEqual({ status: 'fail', line: 'FAIL - 합계가 다름' });
+    expect(parseVerdict('Result: FAIL — coupon 500')).toEqual({ status: 'fail', line: 'FAIL - coupon 500' });
+    expect(parseVerdict('nothing here')).toEqual({ status: 'unknown', line: '' });
+  });
+
+  it('renders a markdown report', () => {
+    const md = toMarkdown(
+      [
+        { id: 'c', title: 'A | B', text: 'do A', status: 'fail', verdict: 'FAIL - x', answer: 'ans', steps: 2, secs: 3.5, tools: ['클릭 [1]'], toolErrors: [], netErrors: ['POST /api → 500'], jsErrors: [] },
+      ],
+      { model: 'm', url: 'http://x/', startedAt: 0 },
+    );
+    expect(md).toContain('| 1 | FAIL | A \\| B | 2 | 3.5s | FAIL - x |');
+    expect(md).toContain('실패한 요청: POST /api → 500');
+    expect(md).toContain('PASS 0 · FAIL 1');
+    expect(md).not.toContain('data:image');
+    const withShot = toMarkdown(
+      [{ id: 'c', title: 'A', text: 'do A', status: 'fail', verdict: 'FAIL', answer: '', steps: 1, secs: 1, tools: [], toolErrors: [], netErrors: [], jsErrors: [], screenshot: 'data:image/jpeg;base64,AAAA' }],
+      { model: 'm', startedAt: 0 },
+      { images: true },
+    );
+    expect(withShot).toContain('![마지막 화면](data:image/jpeg;base64,AAAA)');
+  });
+
+  it('renders a self-contained HTML report with escaped text and screenshots', () => {
+    const html = toHTML(
+      [{ id: 'c', title: '<b>A</b>', text: 'do A & B', status: 'fail', verdict: 'FAIL - x', answer: '<script>', steps: 1, secs: 1, tools: ['클릭 [1]'], toolErrors: [], netErrors: ['POST /api → 500'], jsErrors: [], screenshot: 'data:image/jpeg;base64,AAAA' }],
+      { model: 'm', startedAt: 0 },
+    );
+    expect(html).toContain('<!doctype html>');
+    expect(html).toContain('&lt;b&gt;A&lt;/b&gt;');
+    expect(html).toContain('do A &amp; B');
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('<img src="data:image/jpeg;base64,AAAA"');
+    expect(html).toContain('POST /api → 500');
+  });
+});
+
+it('summarize counts waiting cases as stopped only after the run is over', () => {
+  const r = (status: string) => ({ status }) as Parameters<typeof summarize>[0][number];
+  expect(summarize([r('pass'), r('running'), r('pending')])).toMatchObject({ pass: 1, stopped: 0, total: 3 });
+  expect(summarize([r('pass'), r('fail'), r('pending')])).toMatchObject({ pass: 1, fail: 1, stopped: 1, total: 3 });
+  expect(summarize([r('pass'), r('stopped'), r('stopped')])).toMatchObject({ stopped: 2 });
+});

@@ -1,6 +1,7 @@
 import type { ChatMessage, ChatResult, LLMClient, ProviderConfig, ToolDef } from './types';
 import { LLMError } from './types';
-import { fetchJson, genId, parseArgs, parseDataUrl, stripThink, trimSlash } from './util';
+import { CHAT_TIMEOUT_MS, extractTextToolCalls, fetchJson, genId, MAX_OUTPUT_TOKENS, parseArgs, parseDataUrl, stripThink, trimSlash } from './util';
+import { t } from '../i18n';
 
 /**
  * Native Ollama API (/api/chat). Used instead of the OpenAI-compatible
@@ -35,16 +36,19 @@ export function toOllamaMessages(messages: ChatMessage[]) {
 
 export function parseOllamaResponse(body: any): ChatResult {
   const msg = body?.message ?? {};
-  const { content, reasoning } = stripThink(msg.content ?? '');
+  const stripped = stripThink(msg.content ?? '');
+  const text = extractTextToolCalls(stripped.content);
+  const toolCalls = (msg.tool_calls ?? []).map((c: any) => ({
+    id: genId(),
+    name: c.function?.name ?? '',
+    arguments: parseArgs(c.function?.arguments),
+  }));
+  if (!toolCalls.length) for (const c of text.calls) toolCalls.push({ id: genId(), ...c });
   return {
-    content,
+    content: text.content,
     promptTokens: body?.prompt_eval_count,
-    reasoning: msg.thinking || reasoning,
-    toolCalls: (msg.tool_calls ?? []).map((c: any) => ({
-      id: genId(),
-      name: c.function?.name ?? '',
-      arguments: parseArgs(c.function?.arguments),
-    })),
+    reasoning: msg.thinking || stripped.reasoning,
+    toolCalls,
   };
 }
 
@@ -56,13 +60,13 @@ export class OllamaClient implements LLMClient {
       model: this.cfg.model,
       messages: toOllamaMessages(messages),
       stream: false,
-      options: { num_ctx: this.cfg.numCtx || 16384, ...(this.cfg.temperature != null ? { temperature: this.cfg.temperature } : {}) },
+      options: { num_ctx: this.cfg.numCtx || 16384, num_predict: MAX_OUTPUT_TOKENS, ...(this.cfg.temperature != null ? { temperature: this.cfg.temperature } : {}) },
       think: !!this.cfg.think,
     };
     if (tools.length) body.tools = tools.map((t) => ({ type: 'function', function: t }));
     const url = `${trimSlash(this.cfg.baseUrl)}/api/chat`;
     const post = (b: any) =>
-      fetchJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), signal });
+      fetchJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), signal, timeoutMs: CHAT_TIMEOUT_MS });
     let res;
     try {
       res = await post(body);
@@ -72,7 +76,7 @@ export class OllamaClient implements LLMClient {
         delete body.think;
         res = await post(body);
       } else if (e instanceof LLMError && /does not support tools/i.test(e.message)) {
-        throw new LLMError(`${this.cfg.model} 모델은 도구 호출(tool calling)을 지원하지 않습니다. qwen3, llama3.1, mistral 계열 등을 사용하세요.`);
+        throw new LLMError(t(`${this.cfg.model} 모델은 도구 호출(tool calling)을 지원하지 않습니다. qwen3, llama3.1, mistral 계열 등을 사용하세요.`, `${this.cfg.model} does not support tool calling. Use a qwen3, llama3.1 or mistral family model.`));
       } else throw e;
     }
     return parseOllamaResponse(res);
@@ -80,7 +84,7 @@ export class OllamaClient implements LLMClient {
 
   async listModels(signal?: AbortSignal): Promise<string[]> {
     const res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/api/tags`, { signal, timeoutMs: 5000 });
-    if (!Array.isArray(res?.models)) throw new LLMError(`${this.cfg.baseUrl} 는 Ollama 서버가 아닙니다.`);
+    if (!Array.isArray(res?.models)) throw new LLMError(t(`${this.cfg.baseUrl} 는 Ollama 서버가 아닙니다.`, `${this.cfg.baseUrl} is not an Ollama server.`));
     return res.models.map((m: any) => m.name).sort();
   }
 }

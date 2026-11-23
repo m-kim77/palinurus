@@ -31,6 +31,7 @@ const settings = {
   activeProviderId: 'p',
   maxSteps: 15,
   autoAttachPage: true,
+  confirmRisky: false, // unattended: nobody is there to press Allow
 };
 const REPORT_DIR = process.env.REPORT_DIR;
 const slug = MODEL.replace(/[^a-z0-9]+/gi, '_');
@@ -44,7 +45,8 @@ async function run(panel: Page, target: Page, name: string, prompt: string) {
   const tools = (await panel.getByTestId('msg-tool').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
   const answer = await panel.getByTestId('msg-assistant').last().innerText().catch(() => '(no answer)');
   const errors = await panel.getByTestId('msg-error').allInnerTexts();
-  console.log(`\n=== ${name} [${MODEL}] ${secs}s, ${tools.length} actions`);
+  const timing = (await panel.locator('.msg.info').allInnerTexts()).find((t) => t.startsWith('⏱')) ?? '';
+  console.log(`\n=== ${name} [${MODEL}] ${secs}s, ${tools.length} actions${timing ? ` — ${timing}` : ''}`);
   console.log(`  url:    ${target.url()}`);
   console.log(`  tools:  ${tools.join(' | ') || '(none)'}`);
   console.log(`  answer: ${answer.replace(/\s+/g, ' ').slice(0, 300)}`);

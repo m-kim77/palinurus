@@ -1,4 +1,5 @@
 import { debuggerManager } from './debugger';
+import { t } from '../i18n';
 
 export interface NetEntry {
   key: string;
@@ -39,6 +40,9 @@ const MAX_BODY = 256 * 1024;
 const MAX_ENTRIES = 3000;
 /** Requests that start up to this long after an action finishes are attributed to it. */
 const ACTION_TAIL_MS = 2500;
+/** A request older than this no longer counts as "in flight" for settling (long-polling, streams). */
+const INFLIGHT_MAX_AGE_MS = 8000;
+const MAX_EXTRA = 500;
 
 type Listener = () => void;
 
@@ -51,7 +55,7 @@ export class NetworkLog {
   private current: { mark: ActionMark; until: number } | null = null;
   private listeners = new Set<Listener>();
   private notifyScheduled = false;
-  private inflight = new Map<number, Set<string>>();
+  private inflight = new Map<number, Map<string, number>>();
   private nextActionId = 1;
   /** *ExtraInfo events may arrive before the main event; buffer them. */
   private extraReq = new Map<string, Record<string, string>>();
@@ -59,6 +63,7 @@ export class NetworkLog {
 
   constructor() {
     debuggerManager.onEvent((tabId, method, params) => this.handle(tabId, method, params));
+    debuggerManager.onDetach((tabId) => this.inflight.delete(tabId));
   }
 
   subscribe(l: Listener) {
@@ -90,7 +95,11 @@ export class NetworkLog {
   }
 
   inflightCount(tabId: number) {
-    return this.inflight.get(tabId)?.size ?? 0;
+    const set = this.inflight.get(tabId);
+    if (!set) return 0;
+    const cutoff = Date.now() - INFLIGHT_MAX_AGE_MS;
+    for (const [id, at] of set) if (at < cutoff) set.delete(id);
+    return set.size;
   }
 
   clear() {
@@ -105,9 +114,18 @@ export class NetworkLog {
 
   private track(tabId: number, requestId: string, on: boolean) {
     let set = this.inflight.get(tabId);
-    if (!set) this.inflight.set(tabId, (set = new Set()));
-    if (on) set.add(requestId);
-    else set.delete(requestId);
+    if (!set) this.inflight.set(tabId, (set = new Map()));
+    if (on) set.set(requestId, Date.now());
+    else {
+      set.delete(requestId);
+      this.redirects.delete(requestId);
+    }
+  }
+
+  private remember(map: Map<string, Record<string, string>>, id: string, headers: Record<string, string>) {
+    if (!this.recording) return;
+    map.set(id, headers);
+    if (map.size > MAX_EXTRA) map.delete(map.keys().next().value!);
   }
 
   private keyFor(requestId: string) {
@@ -170,7 +188,7 @@ export class NetworkLog {
       case 'Network.requestWillBeSentExtraInfo': {
         const e = this.byKey.get(this.keyFor(p.requestId));
         if (e && p.headers) e.requestHeaders = { ...e.requestHeaders, ...p.headers };
-        else if (p.headers) this.extraReq.set(p.requestId, p.headers);
+        else if (p.headers) this.remember(this.extraReq, p.requestId, p.headers);
         break;
       }
       case 'Network.responseReceived': {
@@ -189,7 +207,7 @@ export class NetworkLog {
       case 'Network.responseReceivedExtraInfo': {
         const e = this.byKey.get(this.keyFor(p.requestId));
         if (e && e.status != null && p.headers) e.responseHeaders = { ...(e.responseHeaders ?? {}), ...p.headers };
-        else if (p.headers) this.extraRes.set(p.requestId, p.headers);
+        else if (p.headers) this.remember(this.extraRes, p.requestId, p.headers);
         break;
       }
       case 'Network.loadingFinished': {
@@ -206,15 +224,15 @@ export class NetworkLog {
               e.responseBodyBase64 = r.base64Encoded;
               if (body.length > MAX_BODY) {
                 e.responseBody = body.slice(0, MAX_BODY);
-                e.bodyNote = `잘림 (${body.length.toLocaleString()}자 중 ${MAX_BODY.toLocaleString()}자)`;
+                e.bodyNote = t(`잘림 (${body.length.toLocaleString()}자 중 ${MAX_BODY.toLocaleString()}자)`, `truncated (${MAX_BODY.toLocaleString()} of ${body.length.toLocaleString()} chars)`);
               } else e.responseBody = body;
               this.notify();
             })
             .catch(() => {
-              e.bodyNote = '본문을 가져올 수 없음';
+              e.bodyNote = t('본문을 가져올 수 없음', 'body unavailable');
             });
         } else if (!BODY_TYPES.has(e.resourceType)) {
-          e.bodyNote = `${e.resourceType} 본문은 저장하지 않음`;
+          e.bodyNote = t(`${e.resourceType} 본문은 저장하지 않음`, `${e.resourceType} bodies are not stored`);
         }
         this.notify();
         break;
@@ -232,10 +250,45 @@ export class NetworkLog {
     }
   }
 
+  /** Newest entries of a tab whose URL (or method/status) matches `query`, for the model to inspect. */
+  find(tabId: number, query: string, limit = 3): NetEntry[] {
+    const q = query.trim().toLowerCase();
+    const out: NetEntry[] = [];
+    for (let i = this.entries.length - 1; i >= 0 && out.length < limit; i--) {
+      const e = this.entries[i];
+      if (e.tabId !== tabId || ['Image', 'Font', 'Stylesheet', 'Media', 'Script'].includes(e.resourceType)) continue;
+      if (!q || e.url.toLowerCase().includes(q) || e.method.toLowerCase() === q || String(e.status) === q || (q === 'error' && (e.failed || (e.status ?? 0) >= 400))) out.push(e);
+    }
+    return out;
+  }
+
+  /** One request with headers and body excerpts, as text for the model. */
+  describe(e: NetEntry, maxBody = 1500): string {
+    // Secrets are shortened: the model only needs to know they were sent (the Network tab shows them in full).
+    const pick = (h: Record<string, string> | undefined, names: string[]) =>
+      Object.entries(h ?? {})
+        .filter(([k]) => names.includes(k.toLowerCase()))
+        .map(([k, v]) => `${k}: ${/^(authorization|cookie|set-cookie)$/i.test(k) && String(v).length > 24 ? String(v).slice(0, 16) + '…(redacted)' : String(v).slice(0, 200)}`)
+        .join('\n');
+    const body = (b?: string, b64?: boolean) => (b == null ? '' : b64 ? `(binary, ${b.length} base64 chars)` : b.length > maxBody ? b.slice(0, maxBody) + `… (${b.length} chars)` : b);
+    const lines = [
+      `${e.method} ${e.url}`,
+      `Status: ${e.failed ? `FAILED ${e.errorText ?? ''}` : `${e.status ?? 'pending'} ${e.statusText ?? ''}`.trim()}${e.actionLabel ? ` (during: ${e.actionLabel})` : ''}`,
+    ];
+    const reqH = pick(e.requestHeaders, ['content-type', 'authorization', 'cookie', 'referer']);
+    if (reqH) lines.push('Request headers:', reqH);
+    if (e.postData) lines.push('Request body:', body(e.postData));
+    const resH = pick(e.responseHeaders, ['content-type', 'location', 'set-cookie', 'cache-control']);
+    if (resH) lines.push('Response headers:', resH);
+    if (e.responseBody != null) lines.push('Response body:', body(e.responseBody, e.responseBodyBase64) || '(empty)');
+    else if (e.bodyNote) lines.push(`Response body: ${e.bodyNote}`);
+    return lines.join('\n');
+  }
+
   /** Short text summary of requests made during an action, given to the model. */
   summarizeAction(actionId: number, limit = 8): string {
     const list = this.entries.filter(
-      (e) => e.actionId === actionId && !['Image', 'Font', 'Stylesheet', 'Media', 'Script'].includes(e.resourceType),
+      (e) => e.actionId === actionId && !['Image', 'Font', 'Stylesheet', 'Media', 'Script'].includes(e.resourceType) && !isNoiseRequest(e.url),
     );
     if (!list.length) return '';
     const lines = list.slice(0, limit).map((e) => `${e.method} ${shortUrl(e.url)} → ${e.failed ? 'FAILED ' + e.errorText : e.status ?? 'pending'}`);
@@ -307,3 +360,28 @@ export function shortUrl(u: string, max = 90) {
 }
 
 export const networkLog = new NetworkLog();
+
+/**
+ * Requests whose failure says nothing about the site under test: browser-initiated
+ * favicon lookups, third-party calls (analytics, trackers) that an ad blocker or
+ * DNS refused — those fail the same way on a perfectly healthy page — and
+ * third-party requests cut off by a navigation (crash reporters, beacons).
+ */
+export function isNoiseRequest(url: string, opts: { errorText?: string; pageUrl?: string } = {}) {
+  if (/\/favicon\.ico(?:[?#]|$)/i.test(url)) return true;
+  if (opts.errorText && opts.pageUrl && /^(net::ERR_ABORTED|canceled)$/i.test(opts.errorText.trim())) {
+    try {
+      return new URL(url).host !== new URL(opts.pageUrl).host;
+    } catch {
+      return false;
+    }
+  }
+  if (opts.errorText && opts.pageUrl && /ERR_NAME_NOT_RESOLVED|ERR_BLOCKED_BY_CLIENT|ERR_BLOCKED_BY_ADMINISTRATOR/.test(opts.errorText)) {
+    try {
+      return new URL(url).host !== new URL(opts.pageUrl).host;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}

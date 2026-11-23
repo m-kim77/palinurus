@@ -29,7 +29,9 @@ export function useTargetTab(): TargetTab {
   useEffect(() => {
     let windowId: number | undefined;
     let live = true;
+    let seq = 0;
     const refresh = async () => {
+      const my = ++seq;
       let t: chrome.tabs.Tab | undefined;
       if (lockedId != null) {
         t = await chrome.tabs.get(lockedId).catch(() => undefined);
@@ -37,7 +39,8 @@ export function useTargetTab(): TargetTab {
         if (windowId == null) windowId = (await chrome.windows.getCurrent()).id;
         [t] = await chrome.tabs.query({ active: true, windowId });
       }
-      if (live) setTab(t ?? null);
+      // A slower, older lookup must not overwrite a newer one.
+      if (live && my === seq) setTab(t ?? null);
     };
     refresh();
     const onActivated = () => {

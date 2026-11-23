@@ -19,9 +19,25 @@
     <button type="submit">Log in</button>
   </form>
   <p id="result"></p>
+  <p>
+    <button id="broken" type="button" onclick="if (!location.search.includes('fixed')) document.querySelector('#nope .x').textContent = 'y'; else document.getElementById('result').textContent = 'Not broken'">Break it</button>
+    <button id="slow" type="button" onclick="setTimeout(() => { document.getElementById('result').textContent = 'Slow done' }, 4000)">Slow message</button>
+    <button id="pay" type="button" onclick="document.getElementById('result').textContent = 'Paid'">Pay now</button>
+    <span id="menu" tabindex="0" onmouseenter="document.getElementById('sub').style.display = 'inline'">Hover menu</span>
+    <span id="sub" style="display:none"><a href="/page2.html">Sub link</a></span>
+  </p>
+  <p><label>Upload <input id="up" type="file"></label> <span id="upname"></span></p>
+  <p>
+    <img id="avatar" alt="User Avatar" width="60" height="60" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60'%3E%3Ccircle cx='30' cy='30' r='28' fill='%23888'/%3E%3C/svg%3E" onmouseenter="document.getElementById('avname').textContent = 'name: user1'">
+    <span id="avname"></span>
+    <a href="#" data-test="shopping-cart-link" onclick="event.preventDefault(); document.getElementById('result').textContent = 'Cart opened'"><span>1</span></a>
+  </p>
   <div class="spacer"></div>
   <button id="far" onclick="document.getElementById('result').textContent='Far button clicked'">Far away button</button>
   <script>
+    document.getElementById('up').addEventListener('change', (e) => {
+      document.getElementById('upname').textContent = [...e.target.files].map((f) => `${f.name}:${f.size}`).join(',');
+    });
     document.getElementById('login').addEventListener('submit', async (e) => {
       e.preventDefault();
       const body = {

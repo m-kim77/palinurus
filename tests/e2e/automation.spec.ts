@@ -1,0 +1,175 @@
+import { expect, mockSettings, test } from './fixtures';
+import { startMockLLM, startSite } from './servers';
+
+let site: Awaited<ReturnType<typeof startSite>>;
+let llm: Awaited<ReturnType<typeof startMockLLM>>;
+
+test.beforeAll(async () => {
+  site = await startSite();
+  llm = await startMockLLM();
+});
+test.afterAll(() => {
+  site.close();
+  llm.close();
+});
+test.beforeEach(() => {
+  llm.requests.length = 0;
+});
+
+const CASES = [
+  '# comment line is ignored',
+  '1. 저장 버튼 알림 scenario:qa-pass\n기대 결과: "Draft saved!" 알림이 뜬다.',
+  'Break it 버튼 scenario:qa-fail\n기대 결과: 아무 오류 없이 동작한다.',
+  'TC3: 판정 없는 케이스 scenario:qa-noverdict',
+].join('\n\n');
+
+test('automation tab runs each case in a fresh conversation, judges PASS/FAIL and collects page errors', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill(CASES);
+  await expect(page.getByTestId('auto-run')).toContainText('3개 케이스');
+  await page.getByTestId('auto-use-url').check();
+  await page.getByTestId('auto-url').fill(site.url + '/');
+  await page.getByTestId('auto-run').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+
+  const statuses = await page.getByTestId('auto-status').allInnerTexts();
+  expect(statuses).toEqual(['PASS', 'FAIL', '판정 없음']);
+  await expect(page.getByTestId('auto-summary')).toContainText('PASS 1');
+  await expect(page.getByTestId('auto-summary')).toContainText('FAIL 1');
+  const cases = page.getByTestId('auto-case');
+  await expect(cases.nth(0)).toContainText('저장 버튼 알림');
+  await expect(cases.nth(0)).not.toContainText('1. 1.');
+  await expect(cases.nth(1)).toContainText('FAIL - 스크립트 오류');
+  await expect(cases.nth(1).getByTestId('auto-evidence')).toContainText('TypeError');
+  // Cases that did not pass keep a screenshot of the final page state.
+  await expect(cases.nth(1).getByTestId('auto-shot')).toBeVisible();
+  await expect(cases.nth(0).getByTestId('auto-shot')).toHaveCount(0);
+  await expect(cases.nth(2)).toContainText('판정 없는 케이스');
+
+  // Every case started a new conversation: its first request carries only its own user turn.
+  const firstOf = (tag: string) => llm.requests.find((r) => JSON.stringify(r.body.messages).includes(tag))!.body.messages;
+  const failMsgs = firstOf('scenario:qa-fail');
+  expect(failMsgs.filter((m: any) => m.role === 'user')).toHaveLength(1);
+  expect(JSON.stringify(failMsgs)).not.toContain('scenario:qa-pass');
+  expect(failMsgs[1].content).toContain('결과: PASS');
+
+  // One case can be rerun on its own; the others keep their result.
+  await cases.nth(2).getByTestId('auto-rerun').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS', 'FAIL', '판정 없음']);
+
+  // The results survive reopening the panel and export as Markdown.
+  await page.reload();
+  await page.getByTestId('tab-auto').click();
+  await expect(page.getByTestId('auto-status')).toHaveCount(3);
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '.md' }).click();
+  const md = await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8');
+  expect(md).toContain('| 1 | PASS |');
+  expect(md).toContain('| 2 | FAIL |');
+  expect(md).toContain('JavaScript 오류: Uncaught TypeError');
+  expect(md).toContain('![마지막 화면](data:image/jpeg;base64,');
+  const htmlDownload = page.waitForEvent('download');
+  await page.getByTestId('auto-html').click();
+  const html = await (await import('node:fs/promises')).readFile((await (await htmlDownload).path())!, 'utf8');
+  expect(html).toContain('<!doctype html>');
+  expect(html).toContain('Uncaught TypeError');
+  expect(html).toContain('<img src="data:image/jpeg;base64,');
+  const specDownload = page.waitForEvent('download');
+  await page.getByTestId('auto-playwright').click();
+  const spec = await (await import('node:fs/promises')).readFile((await (await specDownload).path())!, 'utf8');
+  expect(spec).toContain("import { test, expect } from '@playwright/test';");
+  expect(spec).toContain("await page.getByRole(\"button\", { name: \"Save draft\", exact: true }).click();");
+  expect(spec).toContain("await page.getByRole(\"button\", { name: \"Break it\", exact: true }).click();");
+  expect(spec).toContain('// 기록 당시 결과: PASS');
+  expect((await (await specDownload).suggestedFilename())).toMatch(/\.spec\.ts$/);
+});
+
+test('variables are substituted and "stop at the first failure" leaves the rest unrun', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill('@who = tester\n\n저장 {{who}} scenario:qa-pass\n\nBreak scenario:qa-fail\n\n판정 없음 scenario:qa-noverdict');
+  await expect(page.getByTestId('auto-run')).toContainText('3개 케이스');
+  await page.getByTestId('auto-stop-on-fail').check();
+  await page.getByTestId('auto-run').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS', 'FAIL', '대기']);
+  await expect(page.getByTestId('auto-case').first()).toContainText('저장 tester');
+  expect(JSON.stringify(llm.requests.map((r) => r.body.messages))).not.toContain('qa-noverdict');
+});
+
+test('run history keeps earlier runs and flags cases whose result changed', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill('저장 scenario:qa-pass\n\nBreak scenario:qa-fail');
+  await page.getByTestId('auto-use-url').check();
+  await page.getByTestId('auto-url').fill(site.url + '/');
+  await page.getByTestId('auto-run').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS', 'FAIL']);
+  await expect(page.getByTestId('auto-changed')).toHaveCount(0);
+  // The site gets "fixed" (the button no longer throws): the same case now passes and is flagged as changed.
+  await page.getByTestId('auto-url').fill(site.url + '/?fixed=1');
+  await page.getByTestId('auto-run').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS', 'PASS']);
+  await expect(page.getByTestId('auto-changed')).toHaveCount(1);
+  await expect(page.getByTestId('auto-changed')).toContainText('이전 FAIL');
+  const history = page.getByTestId('auto-history');
+  await expect(history.locator('option')).toHaveCount(3);
+  await history.selectOption({ index: 2 });
+  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS', 'FAIL']);
+});
+
+test('AI-suggested test cases land in the case list', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill('기존 케이스');
+  await page.getByTestId('auto-suggest').click();
+  await expect(page.getByTestId('auto-suggest')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('auto-cases')).toHaveValue(/기존 케이스\n\n로그인 폼에[\s\S]*기대 결과: 검색창이 있는 페이지가 열린다\./);
+  await expect(page.getByTestId('auto-run')).toContainText('3개 케이스');
+});
+
+test('automation and chat do not run at the same time', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill('scenario:far');
+  await page.getByTestId('auto-run').click();
+  await page.getByTestId('tab-chat').click();
+  await page.getByTestId('chat-input').fill('hello');
+  await expect(page.getByTestId('send')).toBeDisabled();
+  await page.getByTestId('tab-auto').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('tab-chat').click();
+  await page.getByTestId('chat-input').fill('hello');
+  await expect(page.getByTestId('send')).toBeEnabled();
+});
+
+test('cases export as a text file and load back from one', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill('@who = tester\n\n첫 케이스 {{who}}\n\n둘째 케이스');
+  const download = page.waitForEvent('download');
+  await page.getByTestId('cases-export').click();
+  const path = (await (await download).path())!;
+  const fs = await import('node:fs/promises');
+  expect(await fs.readFile(path, 'utf8')).toBe('@who = tester\n\n첫 케이스 {{who}}\n\n둘째 케이스');
+  await page.getByTestId('auto-cases').fill('기존');
+  await page.getByTestId('cases-import').setInputFiles(path);
+  await expect(page.getByTestId('auto-cases')).toHaveValue('기존\n\n@who = tester\n\n첫 케이스 {{who}}\n\n둘째 케이스');
+  await expect(page.getByTestId('auto-run')).toContainText('3개 케이스');
+});
+
+test('a missing verdict line is asked for once more, without tools', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill('늦은 판정 scenario:qa-late-verdict');
+  await page.getByTestId('auto-run').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS']);
+  const last = llm.requests.at(-1)!.body;
+  expect(last.messages.at(-1).content).toContain('한 줄로만');
+  expect(last.tools ?? []).toHaveLength(0);
+});

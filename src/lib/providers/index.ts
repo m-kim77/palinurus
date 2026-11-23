@@ -26,7 +26,8 @@ export interface Preset {
   needsKey: boolean;
   keyHint?: string;
   keyUrl?: string;
-  note?: string;
+  /** Setup hint shown in the provider form. */
+  note?: { ko: string; en: string };
 }
 
 export const PRESETS: Preset[] = [
@@ -38,7 +39,7 @@ export const PRESETS: Preset[] = [
     baseUrl: 'http://localhost:1234/v1',
     local: true,
     needsKey: false,
-    note: 'LM Studio → Developer 탭에서 "Start Server"를 켜세요.',
+    note: { ko: 'LM Studio → Developer 탭에서 "Start Server"를 켜세요.', en: 'In LM Studio open the Developer tab and turn on "Start Server".' },
   },
   {
     key: 'unsloth',
@@ -48,7 +49,7 @@ export const PRESETS: Preset[] = [
     local: true,
     needsKey: true,
     keyHint: 'sk-unsloth-…',
-    note: 'Studio → Settings → API에서 키를 확인하세요. 포트는 8888 또는 8000.',
+    note: { ko: 'Studio → Settings → API에서 키를 확인하세요. 포트는 8888 또는 8000.', en: 'Find the key under Studio → Settings → API. The port is 8888 or 8000.' },
   },
   { key: 'llamacpp', label: 'llama.cpp server', kind: 'openai', baseUrl: 'http://localhost:8080/v1', local: true, needsKey: false },
   { key: 'vllm', label: 'vLLM', kind: 'openai', baseUrl: 'http://localhost:8000/v1', local: true, needsKey: false },
@@ -91,7 +92,7 @@ export const PRESETS: Preset[] = [
     keyHint: 'sk-or-…',
     keyUrl: 'https://openrouter.ai/keys',
   },
-  { key: 'custom', label: 'OpenAI 호환 (직접 입력)', kind: 'openai', baseUrl: 'http://localhost:8000/v1', local: true, needsKey: false },
+  { key: 'custom', label: 'OpenAI-compatible (custom)', kind: 'openai', baseUrl: 'http://localhost:8000/v1', local: true, needsKey: false },
 ];
 
 export interface DetectedServer {
@@ -113,8 +114,11 @@ export async function detectLocalServers(): Promise<DetectedServer[]> {
         ]);
         return { preset, baseUrl: trimSlash(preset.baseUrl), models };
       } catch (e) {
-        // A 401 on a key-protected preset means the server is there but needs a key (e.g. Unsloth).
-        if (preset.needsKey && (e as { status?: number }).status === 401) return { preset, baseUrl: preset.baseUrl, models: [] };
+        // A 401 means a server is there but wants a key: Unsloth Studio (port 8888, or 8000 which the vLLM preset probes).
+        if ((e as { status?: number }).status === 401) {
+          const keyed = preset.needsKey ? preset : PRESETS.find((p) => p.key === 'unsloth')!;
+          return { preset: keyed, baseUrl: trimSlash(preset.baseUrl), models: [] };
+        }
         return null;
       }
     }),

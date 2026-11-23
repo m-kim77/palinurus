@@ -1,14 +1,18 @@
 /**
- * End-to-end with a real local model through Ollama. Opt-in:
- *   REAL_LLM=1 OLLAMA_MODEL=qwen3:8b npx playwright test real-llm
+ * End-to-end with a real local model. Opt-in:
+ *   REAL_LLM=1 npx playwright test real-llm                                   # Ollama qwen3:8b
+ *   REAL_LLM=1 PROVIDER=openai BASE_URL=http://localhost:8888/v1 API_KEY=sk-unsloth-… MODEL=… npx playwright test real-llm
+ * THINK=0 turns thinking off (Ollama: `think`, OpenAI-compatible: chat_template_kwargs.enable_thinking).
+ * VISION=1 sends screenshots too (vision models only).
  */
 import { ask, expect, test } from './fixtures';
 import { startSite } from './servers';
 
-const MODEL = process.env.OLLAMA_MODEL ?? 'qwen3:8b';
+const PROVIDER = process.env.PROVIDER ?? 'ollama';
+const MODEL = process.env.MODEL ?? process.env.OLLAMA_MODEL ?? 'qwen3:8b';
 let site: Awaited<ReturnType<typeof startSite>>;
 
-test.skip(!process.env.REAL_LLM, 'set REAL_LLM=1 to run against a local Ollama model');
+test.skip(!process.env.REAL_LLM, 'set REAL_LLM=1 to run against a real local model');
 test.setTimeout(240_000);
 
 test.beforeAll(async () => {
@@ -17,10 +21,23 @@ test.beforeAll(async () => {
 test.afterAll(() => site?.close());
 
 const settings = {
-  providers: [{ id: 'ollama', name: 'Ollama', kind: 'ollama', baseUrl: 'http://localhost:11434', model: MODEL, numCtx: 16384 }],
-  activeProviderId: 'ollama',
+  providers: [
+    {
+      id: 'p',
+      name: PROVIDER,
+      kind: PROVIDER,
+      baseUrl: process.env.BASE_URL ?? 'http://localhost:11434',
+      apiKey: process.env.API_KEY,
+      model: MODEL,
+      numCtx: Number(process.env.NUM_CTX ?? 16384),
+      think: process.env.THINK !== '0',
+      vision: !!process.env.VISION,
+    },
+  ],
+  activeProviderId: 'p',
   maxSteps: 15,
   autoAttachPage: true,
+  confirmRisky: false, // unattended: nobody is there to press Allow
 };
 
 async function timed<T>(label: string, fn: () => Promise<T>) {
@@ -44,6 +61,17 @@ test(`[${MODEL}] fills and submits the login form`, async ({ openPanel }) => {
   console.log('  tools:', tools.join(' | '));
   console.log('  answer:', await page.getByTestId('msg-assistant').last().innerText().catch(() => '(none)'));
   await expect(target.locator('#result')).toHaveText('Welcome test@example.com');
+});
+
+test(`[${MODEL}] vision: describes what the page looks like from the screenshot`, async ({ openPanel }) => {
+  test.skip(!process.env.VISION, 'set VISION=1 with a vision model');
+  const { page } = await openPanel(site.url + '/', settings);
+  await timed('vision question', () => ask(page, '스크린샷을 보고 이 페이지 배경색이 밝은지 어두운지, 그리고 페이지 맨 위 제목 글자가 무엇인지 말해줘. 한 줄로.'));
+  await expect(page.getByTestId('msg-error')).toHaveCount(0);
+  const answer = await page.getByTestId('msg-assistant').last().innerText();
+  console.log('  answer:', answer);
+  expect(answer).toMatch(/밝|흰|하얀|white|light/i);
+  expect(answer).toMatch(/Test Shop/i);
 });
 
 test(`[${MODEL}] navigates and searches with Enter`, async ({ openPanel }) => {

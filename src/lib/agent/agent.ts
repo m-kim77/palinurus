@@ -1,4 +1,5 @@
-import type { ChatMessage, LLMClient, ToolCall } from '../providers/types';
+import { LLMError, type ChatMessage, type LLMClient, type ToolCall, type ToolDef } from '../providers/types';
+import { sleep } from '../timers';
 import { announcesAction, delegatesAction, pruneHistory } from './history';
 import { executeTool, getToolDefs, type ToolContext, type ToolOutput } from './tools';
 
@@ -11,18 +12,21 @@ export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision'>) 
 You receive the page as a text snapshot: interactive elements are listed as [number] role "name". Use that number as \`ref\` in tools.
 Rules:
 - Only use refs from the MOST RECENT snapshot. After every action you get a new snapshot; refs may change.
+- An action result may contain <page_changes> instead of a full snapshot: only the listed lines changed and every other element and ref of the latest <page_snapshot> is still valid. "The page did not change" means the action had no visible effect.
 - Do one action at a time and check the new snapshot before the next action.
 - If an element is missing, scroll or call get_page. If something fails twice, try another approach or ask the user.
 - To fill a form: type into each field, then click the submit button.
 - When the task is done (or you just need to answer a question about the page), reply with a short answer and NO tool call. Don't prefix it with "Final answer".
 - Ask the user before purchases, payments, sending messages, deleting data or other irreversible actions.
+- When the user asks to extract, list, collect or compare items (products, prices, links, results…), gather them with get_page/get_page_text/scroll and call present_table instead of writing them out.
 - Never invent information that is not on the page or in a file.
+- Tool results list the network requests and JavaScript errors an action caused. Treat an error response (4xx/5xx) or a page error as a failure of that step, mention it in your final answer, and use inspect_request when the details matter.
 - Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough.' : ''}${folderLine}`;
 }
 
 export type AgentEvent =
   | { type: 'thinking' }
-  | { type: 'assistant'; content: string; reasoning?: string; toolCalls: ToolCall[] }
+  | { type: 'assistant'; content: string; reasoning?: string; toolCalls: ToolCall[]; ms: number; promptTokens?: number }
   | { type: 'context-full'; used: number; limit: number }
   | { type: 'tool-start'; call: ToolCall }
   | { type: 'tool-end'; call: ToolCall; output: ToolOutput }
@@ -40,6 +44,20 @@ export interface RunOptions {
   onEvent: (e: AgentEvent) => void;
 }
 
+/** A dropped connection or a 5xx/429 from the server gets one retry; an unattended run shouldn't die on a hiccup. */
+async function chatWithRetry(client: LLMClient, messages: ChatMessage[], tools: ToolDef[], signal: AbortSignal) {
+  try {
+    return await client.chat(messages, tools, signal);
+  } catch (e) {
+    const status = e instanceof LLMError ? e.status : undefined;
+    const transient = status === 429 || (status != null && status >= 500) || /연결 실패|Connection failed/.test((e as Error).message);
+    if (signal.aborted || !transient) throw e;
+    await sleep(2000, signal);
+    if (signal.aborted) throw e;
+    return client.chat(messages, tools, signal);
+  }
+}
+
 export async function runAgent({ client, contextLimit, ctx, history, maxSteps, signal, onEvent }: RunOptions) {
   let warned = false;
   let nudged = false;
@@ -49,25 +67,31 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
     for (let step = 0; step < maxSteps; step++) {
       if (signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
       onEvent({ type: 'thinking' });
-      const res = await client.chat([system, ...pruneHistory(history)], tools, signal);
+      const t0 = Date.now();
+      const res = await chatWithRetry(client, [system, ...pruneHistory(history)], tools, signal);
+      const ms = Date.now() - t0;
       if (signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
       if (contextLimit && res.promptTokens && res.promptTokens >= contextLimit * 0.95 && !warned) {
         warned = true;
         onEvent({ type: 'context-full', used: res.promptTokens, limit: contextLimit });
       }
       const calls = res.toolCalls.filter((c) => c.name);
-      history.push({ role: 'assistant', content: res.content, toolCalls: calls.length ? calls : undefined });
-      onEvent({ type: 'assistant', content: res.content, reasoning: res.reasoning, toolCalls: calls });
+      history.push({ role: 'assistant', content: res.content, reasoning: res.reasoning, toolCalls: calls.length ? calls : undefined });
+      onEvent({ type: 'assistant', content: res.content, reasoning: res.reasoning, toolCalls: calls, ms, promptTokens: res.promptTokens });
       if (!calls.length) {
-        // Small models often announce the next step ("I'll go to…") or tell the
-        // user to click an element themselves, and stop. Nudge once.
-        if (!nudged && step < maxSteps - 1 && (announcesAction(res.content) || delegatesAction(res.content))) {
+        // Small models often announce the next step ("I'll go to…"), tell the user to
+        // click an element themselves, or run out of tokens while thinking and return
+        // nothing at all. Nudge once.
+        const empty = !res.content.trim();
+        if (!nudged && step < maxSteps - 1 && (empty || announcesAction(res.content) || delegatesAction(res.content))) {
           nudged = true;
           history.push({
             role: 'user',
-            content: delegatesAction(res.content)
-              ? 'You told me to operate an element myself, but I cannot see the [numbers] and expect you to do it. If my request needs that step, call the tool now. If not, give the final answer without element numbers.'
-              : 'You described a next step but did not call a tool, so nothing happened. If the task is not finished, call the tool now. If it is finished, give the final answer.',
+            content: empty
+              ? 'Your reply had no text and no tool call. If the task is not finished, call the tool now. If it is finished, give the final answer as text (keep thinking short).'
+              : delegatesAction(res.content)
+                ? 'You told me to operate an element myself, but I cannot see the [numbers] and expect you to do it. If my request needs that step, call the tool now. If not, give the final answer without element numbers.'
+                : 'You described a next step but did not call a tool, so nothing happened. If the task is not finished, call the tool now. If it is finished, give the final answer.',
           });
           continue;
         }
@@ -82,6 +106,7 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         const output = await executeTool(call.name, call.arguments, ctx);
         history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: output.text, images: output.images });
         onEvent({ type: 'tool-end', call, output });
+        if (output.fatal) return onEvent({ type: 'done', reason: 'error', error: output.text.replace(/^Error: /, '') });
       }
     }
     onEvent({ type: 'done', reason: 'max-steps' });

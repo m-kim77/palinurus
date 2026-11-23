@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vitest';
+import { setLang } from '../../src/lib/i18n';
+import { locatorFor, stepToCode, toPlaywright } from '../../src/lib/agent/steps';
+
+setLang('en');
+
+describe('locatorFor', () => {
+  it('prefers test ids, then role + name, then ids, then text', () => {
+    expect(locatorFor({ role: 'button', name: 'Add', tag: 'button', hint: 'add-btn', hintAttr: 'data-testid' }).code).toBe('page.getByTestId("add-btn")');
+    expect(locatorFor({ role: 'button', name: 'Add to cart', tag: 'button', hint: 'add-to-cart-backpack', hintAttr: 'data-test' }).code).toBe('page.locator("[data-test=\\"add-to-cart-backpack\\"]")');
+    expect(locatorFor({ role: 'textbox', name: 'Email', tag: 'input', hint: 'email', hintAttr: 'id' }).code).toBe('page.getByRole("textbox", { name: "Email", exact: true })');
+    expect(locatorFor({ role: 'image', name: 'avatar.png', tag: 'img' }).code).toBe('page.getByRole("img", { name: "avatar.png", exact: true })');
+    expect(locatorFor({ role: 'clickable', name: '', tag: 'div', hint: 'user-menu', hintAttr: 'id' }).code).toBe('page.locator("#user-menu")');
+    expect(locatorFor({ role: 'clickable', name: '', tag: 'input', hint: 'q', hintAttr: 'name' }).code).toBe('page.locator("input[name=\\"q\\"]")');
+    expect(locatorFor({ role: 'clickable', name: 'Open', tag: 'div' }).code).toBe('page.getByText("Open", { exact: true })');
+  });
+  it('flags generated ids and unnamed elements', () => {
+    const r = locatorFor({ role: 'clickable', name: '', tag: 'div', hint: 'mui-1042', hintAttr: 'id' });
+    expect(r.code).toBe('page.locator("#mui-1042")');
+    expect(r.note).toBeTruthy();
+    expect(locatorFor({ role: 'button', name: '', tag: 'button' })).toEqual({ code: 'page.getByRole("button").nth(0)', note: expect.any(String) });
+  });
+  it('picks the nth of same-looking elements and maps input types to their roles', () => {
+    expect(locatorFor({ role: 'image', name: 'User Avatar', tag: 'img', nth: 1 }).code).toBe('page.getByRole("img", { name: "User Avatar", exact: true }).nth(1)');
+    expect(locatorFor({ role: 'button', name: 'Add to cart', tag: 'button', hint: 'add', hintAttr: 'data-test', hintNth: 2 }).code).toBe('page.locator("[data-test=\\"add\\"]").nth(2)');
+    expect(locatorFor({ role: 'textbox', name: '', tag: 'input', inputType: 'number' }).code).toBe('page.getByRole("spinbutton").nth(0)');
+    expect(locatorFor({ role: 'searchbox', name: 'Search', tag: 'input', inputType: 'search' }).code).toBe('page.getByRole("searchbox", { name: "Search", exact: true })');
+    expect(locatorFor({ role: 'textbox', name: '', tag: 'input', inputType: 'date' }).code).toBe('page.locator("input[type=\\"date\\"]").nth(0)');
+    expect(locatorFor({ role: 'textbox', name: 'When', tag: 'input', inputType: 'date', hint: 'when', hintAttr: 'id' }).code).toBe('page.locator("#when")');
+  });
+});
+
+describe('stepToCode', () => {
+  it('turns each action into a Playwright statement', () => {
+    const btn = { role: 'button', name: 'Login', tag: 'button' };
+    expect(stepToCode({ action: 'click', target: btn })).toBe('await page.getByRole("button", { name: "Login", exact: true }).click();');
+    expect(stepToCode({ action: 'click', target: btn, double: true, dialog: true })).toBe("page.once('dialog', (d) => d.accept());\nawait page.getByRole(\"button\", { name: \"Login\", exact: true }).dblclick();");
+    expect(stepToCode({ action: 'type', target: { role: 'textbox', name: 'Search', tag: 'input' }, value: 'shoes', submit: true })).toBe(
+      'await page.getByRole("textbox", { name: "Search", exact: true }).fill("shoes");\nawait page.getByRole("textbox", { name: "Search", exact: true }).press(\'Enter\');',
+    );
+    expect(stepToCode({ action: 'select', target: { role: 'combobox', name: 'Sort', tag: 'select' }, value: 'Price (low to high)' })).toBe('await page.getByRole("combobox", { name: "Sort", exact: true }).selectOption("Price (low to high)");');
+    expect(stepToCode({ action: 'goto', value: 'https://example.com/' })).toBe('await page.goto("https://example.com/");');
+    expect(stepToCode({ action: 'back' })).toBe('await page.goBack();');
+    expect(stepToCode({ action: 'press', value: 'Control+a' })).toBe('await page.keyboard.press("Control+a");');
+    expect(stepToCode({ action: 'scroll', value: 'up', amount: 300 })).toBe('await page.mouse.wheel(0, -300);');
+    expect(stepToCode({ action: 'wait', value: 'Hello World!', seconds: 5 })).toBe('await expect(page.getByText("Hello World!").first()).toBeVisible({ timeout: 5000 });');
+    expect(stepToCode({ action: 'wait', seconds: 2 })).toBe('await page.waitForTimeout(2000);');
+    expect(stepToCode({ action: 'hover', target: { role: 'image', name: '', tag: 'img', hint: 'avatar', hintAttr: 'class' } })).toContain('await page.getByRole("img").nth(0).hover(); //');
+  });
+});
+
+describe('toPlaywright', () => {
+  it('writes one test per case with the case text, verdict and start URL', () => {
+    const out = toPlaywright(
+      [
+        { title: 'Login', text: 'Login: user / pw\nExpected: products page', status: 'PASS', verdict: 'PASS', startUrl: 'https://shop.test/', steps: [{ action: 'type', target: { role: 'textbox', name: 'Username', tag: 'input' }, value: 'user' }, { action: 'click', target: { role: 'button', name: 'Login', tag: 'input' } }] },
+        { title: 'Nothing', text: 'Nothing', status: 'ERROR', verdict: '', steps: [] },
+      ],
+      { model: 'm', startedAt: 0, url: 'https://shop.test/' },
+    );
+    expect(out).toContain("import { test, expect } from '@playwright/test';");
+    expect(out).toContain('test("1. Login", async ({ page }) => {');
+    expect(out).toContain('    // Login: user / pw\n    // Expected: products page\n    // Result when recorded: PASS · PASS\n    await page.goto("https://shop.test/");');
+    expect(out).toContain('    await page.getByRole("textbox", { name: "Username", exact: true }).fill("user");\n    await page.getByRole("button", { name: "Login", exact: true }).click();\n    // TODO: expect(…)');
+    expect(out).toContain('test("2. Nothing", async ({ page }) => {');
+    expect(out).toContain('// no actions were performed');
+    // Non-web start pages (new tab, chrome://) are not turned into goto() calls.
+    expect(toPlaywright([{ title: 'x', text: 'x', status: '', verdict: '', startUrl: 'chrome://newtab/', steps: [] }], { model: 'm', startedAt: 0 })).not.toContain('goto(');
+    expect(out.trim().endsWith('});')).toBe(true);
+  });
+});

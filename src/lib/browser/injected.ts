@@ -9,6 +9,21 @@
  * document, so the page itself never sees them.
  */
 
+/** What a ref pointed at, kept per snapshot so an action can be replayed by role/name/test id. */
+export interface ElementMeta {
+  role: string;
+  name: string;
+  tag: string;
+  inputType?: string;
+  hint?: string;
+  /** The attribute `hint` came from: data-testid, data-test, data-cy, data-qa, id, name or class. */
+  hintAttr?: string;
+  /** Position among the snapshot's elements with the same role and name, when there are several. */
+  nth?: number;
+  /** Position among the elements sharing the same hint attribute and value, when there are several. */
+  hintNth?: number;
+}
+
 export interface SnapshotElement {
   ref: number;
   role: string;
@@ -21,6 +36,8 @@ export interface SnapshotElement {
   expanded?: boolean;
   href?: string;
   options?: string[];
+  /** id / data-testid / class for controls whose accessible name is empty or meaningless ("1", "×"). */
+  hint?: string;
   inView: boolean;
 }
 
@@ -41,14 +58,15 @@ export interface PageSnapshot {
 export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; maxText: number }): PageSnapshot {
   const W = window as any;
   const refs: WeakRef<Element>[] = [];
-  W.__bp = { refs };
+  const meta: ElementMeta[] = [];
+  W.__bp = { refs, meta };
 
   const SELECTOR = [
     'a[href]', 'button', 'input:not([type=hidden])', 'select', 'textarea', 'summary', 'label[for]',
     '[role=button]', '[role=link]', '[role=checkbox]', '[role=radio]', '[role=tab]', '[role=menuitem]',
     '[role=menuitemcheckbox]', '[role=option]', '[role=switch]', '[role=combobox]', '[role=textbox]',
     '[role=searchbox]', '[role=slider]', '[role=treeitem]', '[contenteditable=""]', '[contenteditable=true]',
-    '[onclick]', '[tabindex]:not([tabindex="-1"])',
+    '[onclick]', '[tabindex]:not([tabindex="-1"])', 'img',
   ].join(',');
 
   const clean = (s: string | null | undefined, max = 60) => {
@@ -56,16 +74,45 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     return t.length > max ? t.slice(0, max - 1) + '…' : t;
   };
 
+  // Same-origin iframes are part of the page: their elements are listed with
+  // coordinates in the top viewport (frame offset added) and clipped to the
+  // frame's box, and their text is included. Cross-origin frames stay opaque.
+  interface Frame {
+    dx: number;
+    dy: number;
+    clip: { left: number; top: number; right: number; bottom: number };
+  }
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const frames = new Map<Document, Frame>();
+  frames.set(document, { dx: 0, dy: 0, clip: { left: -1e9, top: -1e9, right: 1e9, bottom: 1e9 } });
+  const frameOf = (el: Element): Frame => frames.get(el.ownerDocument) ?? frames.get(document)!;
+  const rectOf = (el: Element) => {
+    const r = el.getBoundingClientRect();
+    const f = frameOf(el);
+    return { left: r.left + f.dx, top: r.top + f.dy, right: r.right + f.dx, bottom: r.bottom + f.dy, width: r.width, height: r.height };
+  };
+  const styleOf = (el: Element) => (el.ownerDocument.defaultView ?? window).getComputedStyle(el);
+  const frameDoc = (el: Element): Document | null => {
+    if (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME') return null;
+    try {
+      const d = (el as HTMLIFrameElement).contentDocument;
+      return d && d.body ? d : null;
+    } catch {
+      return null;
+    }
+  };
+
   const isVisible = (el: Element) => {
     const rect = el.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return false;
-    const st = getComputedStyle(el);
+    const st = styleOf(el);
     if (st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity) === 0) return false;
     return true;
   };
 
-  const textOf = (id: string) => {
-    const el = document.getElementById(id);
+  const textOf = (doc: Document, id: string) => {
+    const el = doc.getElementById(id);
     return el ? (el as HTMLElement).innerText || el.textContent || '' : '';
   };
 
@@ -78,6 +125,7 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     if (tag === 'select') return 'combobox';
     if (tag === 'textarea') return 'textbox';
     if (tag === 'label') return 'label';
+    if (tag === 'img') return 'image';
     if (tag === 'input') {
       const t = ((el as HTMLInputElement).type || 'text').toLowerCase();
       if (['button', 'submit', 'reset', 'image'].includes(t)) return 'button';
@@ -96,17 +144,29 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     if (aria) return clean(aria);
     const by = el.getAttribute('aria-labelledby');
     if (by) {
-      const t = by.split(/\s+/).map(textOf).join(' ');
+      const t = by.split(/\s+/).map((id) => textOf(el.ownerDocument, id)).join(' ');
       if (clean(t)) return clean(t);
     }
     const tag = el.tagName.toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
       const input = el as HTMLInputElement;
-      const labels = input.labels ? Array.from(input.labels).map((l) => l.innerText).join(' ') : '';
+      const labels = input.labels
+        ? Array.from(input.labels)
+            .map((l) => {
+              let txt = clean(l.innerText);
+              // A label wrapping the control also renders the control's own text (a select's option list); drop it.
+              const own = l.contains(el) ? clean((el as HTMLElement).innerText) : '';
+              if (own && txt.includes(own)) txt = clean(txt.replace(own, ' '));
+              return txt;
+            })
+            .join(' ')
+        : '';
       if (clean(labels)) return clean(labels);
       if (['button', 'submit', 'reset'].includes(input.type) && input.value) return clean(input.value);
       const ph = input.getAttribute('placeholder') || input.getAttribute('title') || input.getAttribute('name') || input.getAttribute('alt');
       if (ph) return clean(ph);
+      // An unlabeled select/textarea has no name; its option list or content is not one.
+      if (tag === 'select' || tag === 'textarea') return '';
     }
     const inner = clean((el as HTMLElement).innerText);
     if (inner) return inner;
@@ -114,26 +174,71 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     if (t) return clean(t);
     const img = el.querySelector('img[alt], svg[aria-label], [title]');
     if (img) return clean(img.getAttribute('alt') || img.getAttribute('aria-label') || img.getAttribute('title'));
+    if (tag === 'img') {
+      const src = el.getAttribute('src') || '';
+      if (!src.startsWith('data:')) return clean(src.split(/[?#]/)[0].split('/').pop() || '', 40);
+    }
     return '';
   };
 
-  // Collect candidates in document order, descending into open shadow roots.
+  // Apps often identify controls by test ids or ids where the visible name is useless
+  // ("1" on a cart badge, "×" on a close button); pass that on for such elements.
+  const hintPair = (el: Element): { attr: string; value: string } | undefined => {
+    for (const a of ['data-testid', 'data-test', 'data-cy', 'data-qa', 'id', 'name']) {
+      const v = el.getAttribute(a);
+      if (v && /[a-z]/i.test(v) && v.length <= 40) return { attr: a, value: v };
+    }
+    const c = (el.getAttribute('class') ?? '')
+      .split(/\s+/)
+      .find((c) => c.length >= 4 && c.length <= 40 && /^[a-z][\w-]*$/i.test(c) && !/^(active|selected|flex|row|col|item|wrapper|container|button|link)$/i.test(c));
+    return c ? { attr: 'class', value: c } : undefined;
+  };
+  const hintOf = (el: Element): string | undefined => hintPair(el)?.value;
+
+  // Collect candidates in document order, descending into open shadow roots and same-origin frames.
   const found: Element[] = [];
+  const frameDocs: Document[] = [];
   const walk = (root: Document | ShadowRoot | Element) => {
     root.querySelectorAll('*').forEach((el) => {
       if (el.matches(SELECTOR)) found.push(el);
       if ((el as HTMLElement).shadowRoot) walk((el as HTMLElement).shadowRoot!);
+      const doc = frameDoc(el);
+      if (doc && !frames.has(doc) && frames.size < 12 && isVisible(el)) {
+        const r = rectOf(el);
+        const parent = frameOf(el);
+        const left = r.left + (el as HTMLElement).clientLeft;
+        const top = r.top + (el as HTMLElement).clientTop;
+        frames.set(doc, {
+          dx: left,
+          dy: top,
+          clip: {
+            left: Math.max(parent.clip.left, left),
+            top: Math.max(parent.clip.top, top),
+            right: Math.min(parent.clip.right, r.right),
+            bottom: Math.min(parent.clip.bottom, r.bottom),
+          },
+        });
+        frameDocs.push(doc);
+        walk(doc);
+      }
     });
   };
   walk(document);
 
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
   const seen = new Set<Element>();
   const items: { el: Element; inView: boolean }[] = [];
+  let images = 0;
   for (const el of found) {
     if (seen.has(el)) continue;
     if (!isVisible(el)) continue;
+    // Images are hover/click targets too (avatars, product photos) but only labelled or sizable ones, and not too many.
+    if (el.tagName === 'IMG') {
+      const r0 = el.getBoundingClientRect();
+      const labelled = !!(el.getAttribute('alt') || el.getAttribute('title'));
+      if ((!labelled && (r0.width < 80 || r0.height < 80)) || images >= 12) continue;
+      if (el.parentElement?.closest('a[href],button,[role=button],[role=link]')) continue;
+      images++;
+    }
     // Skip elements nested in a link/button that is already listed — they act as one control.
     const parentControl = el.parentElement?.closest('a[href],button,[role=button],[role=link]');
     if (parentControl && seen.has(parentControl) && !el.matches('input,select,textarea')) continue;
@@ -143,15 +248,16 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
       if (ctl && isVisible(ctl)) continue;
     }
     seen.add(el);
-    const r = el.getBoundingClientRect();
-    const inView = r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
+    const r = rectOf(el);
+    const c = frameOf(el).clip;
+    const inView = r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw && r.bottom > c.top && r.top < c.bottom && r.right > c.left && r.left < c.right;
     items.push({ el, inView });
   }
 
   // Keep everything in the viewport, then the off-screen elements nearest to it.
   const inViewItems = items.filter((i) => i.inView);
   const distance = (el: Element) => {
-    const r = el.getBoundingClientRect();
+    const r = rectOf(el);
     return r.bottom < 0 ? -r.bottom : r.top > vh ? r.top - vh : 0;
   };
   const offItems = items
@@ -163,6 +269,21 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
   const keep = new Set([...inViewItems.slice(0, opts.maxElements), ...offItems.slice(0, budget)].map((i) => i.el));
   const omitted = items.length - keep.size;
 
+  // The focused element, looking through shadow roots and same-origin frames.
+  let active: Element | null = document.activeElement;
+  for (let i = 0; i < 10 && active; i++) {
+    if (active.shadowRoot?.activeElement) {
+      active = active.shadowRoot.activeElement;
+      continue;
+    }
+    const d = frameDoc(active);
+    if (d && d.activeElement && d.activeElement !== d.body) {
+      active = d.activeElement;
+      continue;
+    }
+    break;
+  }
+
   const elements: SnapshotElement[] = [];
   let focused: number | undefined;
   for (const { el, inView } of items) {
@@ -172,6 +293,8 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     const role = roleOf(el);
     const entry: SnapshotElement = { ref, role, name: nameOf(el), inView };
     const tag = el.tagName.toLowerCase();
+    const hp = hintPair(el);
+    meta.push({ role, name: entry.name, tag, hint: hp?.value, hintAttr: hp?.attr, inputType: tag === 'input' ? (el as HTMLInputElement).type.toLowerCase() : undefined });
     if (tag === 'input' || tag === 'textarea') {
       const input = el as HTMLInputElement;
       const t = (input.type || 'text').toLowerCase();
@@ -196,9 +319,26 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
       const href = el.getAttribute('href') || '';
       if (href && !href.startsWith('javascript:') && !href.startsWith('#')) entry.href = clean(href, 50);
     }
-    if (el === document.activeElement) focused = ref;
+    if (!entry.name || entry.name.length <= 2 || /^\d+$/.test(entry.name)) {
+      const h = hintOf(el);
+      if (h) entry.hint = h;
+    }
+    if (el === active) focused = ref;
     elements.push(entry);
   }
+  // Which of several same-looking elements an action hit ("Add to cart" ×6), for replay by locator.
+  const byName = new Map<string, number[]>();
+  const byHint = new Map<string, number[]>();
+  meta.forEach((m, i) => {
+    const k = `${m.role}|${m.name}`;
+    (byName.get(k) ?? byName.set(k, []).get(k)!).push(i);
+    if (m.hintAttr && m.hint) {
+      const h = `${m.hintAttr}|${m.hint}`;
+      (byHint.get(h) ?? byHint.set(h, []).get(h)!).push(i);
+    }
+  });
+  for (const list of byName.values()) if (list.length > 1) list.forEach((i, n) => (meta[i].nth = n));
+  for (const list of byHint.values()) if (list.length > 1) list.forEach((i, n) => (meta[i].hintNth = n));
 
   // Text near the viewport (what the user is looking at), not the top of the document.
   // Main content (main/article) comes first so it isn't buried under menus and sidebars.
@@ -211,14 +351,16 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     const cached = blockCache.get(el);
     if (cached) return cached;
     let cur: Element = el;
-    while (cur.parentElement && /^inline/.test(getComputedStyle(cur).display)) cur = cur.parentElement;
+    while (cur.parentElement && /^inline/.test(styleOf(cur).display)) cur = cur.parentElement;
     blockCache.set(el, cur);
     return cur;
   };
   const collect = (root: Node, skip: Element | null, budget: number) => {
     const chunks: string[] = [];
     let total = 0;
-    const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    const doc = root.ownerDocument ?? (root as Document);
+    const f = frames.get(doc) ?? frames.get(document)!;
+    const tw = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode(n) {
         const p = n.parentElement;
         if (!p || !n.nodeValue || !n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
@@ -232,7 +374,7 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     for (let n = tw.nextNode(); n; n = tw.nextNode()) {
       const p = n.parentElement!;
       const r = p.getBoundingClientRect();
-      if (r.bottom < top || r.top > bottom || r.width < 1 || r.height < 1) continue;
+      if (r.bottom + f.dy < top || r.top + f.dy > bottom || r.width < 1 || r.height < 1) continue;
       if (p !== lastParent && !isVisible(p)) continue;
       const t = n.nodeValue!.replace(/\s+/g, ' ').trim();
       if (!t) continue;
@@ -259,6 +401,11 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
   } else {
     viewText = collect(body, null, opts.maxText);
   }
+  for (const doc of frameDocs) {
+    const left = Math.max(300, opts.maxText - viewText.length);
+    const t = collect(doc.body, null, left);
+    if (t) viewText += `\n[iframe]\n${t}`;
+  }
   return {
     url: location.href,
     title: document.title,
@@ -281,9 +428,10 @@ export interface ElementPoint {
   y?: number;
   tag?: string;
   covered?: string;
+  target?: ElementMeta;
 }
 
-/** Scrolls the referenced element into view and returns its center point. */
+/** Scrolls the referenced element into view and returns its center point (top-viewport coordinates). */
 export function locateRef(ref: number, highlight: boolean): ElementPoint {
   const W = window as any;
   const el: Element | undefined = W.__bp?.refs?.[ref - 1]?.deref();
@@ -291,11 +439,50 @@ export function locateRef(ref: number, highlight: boolean): ElementPoint {
     return { ok: false, error: `ref ${ref} not found on the current page. Call get_page to get fresh refs.` };
   }
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
+  // Offset of the element's frame in the top viewport (same-origin iframes).
+  let dx = 0;
+  let dy = 0;
+  for (let doc = el.ownerDocument; doc !== document; ) {
+    const fe = doc.defaultView?.frameElement as HTMLElement | null;
+    if (!fe) break;
+    const fr = fe.getBoundingClientRect();
+    dx += fr.left + fe.clientLeft;
+    dy += fr.top + fe.clientTop;
+    doc = fe.ownerDocument;
+  }
   const r = el.getBoundingClientRect();
-  const x = Math.round(r.left + r.width / 2);
-  const y = Math.round(r.top + Math.min(r.height / 2, 20));
+  const x = Math.round(r.left + dx + r.width / 2);
+  const y = Math.round(r.top + dy + Math.min(r.height / 2, 20));
   let covered: string | undefined;
-  const top = document.elementFromPoint(x, y);
+  // Walk from the top document down through shadow roots and frames to the element at the point.
+  let top: Element | null = document.elementFromPoint(x, y);
+  let px = x;
+  let py = y;
+  for (let i = 0; top && i < 12; i++) {
+    if (top.shadowRoot) {
+      const inner = top.shadowRoot.elementFromPoint(px, py);
+      if (!inner || inner === top) break;
+      top = inner;
+      continue;
+    }
+    if (top.tagName === 'IFRAME' || top.tagName === 'FRAME') {
+      let d: Document | null = null;
+      try {
+        d = (top as HTMLIFrameElement).contentDocument;
+      } catch {
+        d = null;
+      }
+      if (!d) break;
+      const fr = top.getBoundingClientRect();
+      px -= fr.left + (top as HTMLElement).clientLeft;
+      py -= fr.top + (top as HTMLElement).clientTop;
+      const inner = d.elementFromPoint(px, py);
+      if (!inner) break;
+      top = inner;
+      continue;
+    }
+    break;
+  }
   if (top && top !== el && !el.contains(top) && !top.contains(el)) {
     covered = `${top.tagName.toLowerCase()}${top.id ? '#' + top.id : ''}`;
   }
@@ -303,7 +490,7 @@ export function locateRef(ref: number, highlight: boolean): ElementPoint {
     const box = document.createElement('div');
     box.setAttribute('data-browser-pilot', 'highlight');
     Object.assign(box.style, {
-      position: 'fixed', left: r.left - 3 + 'px', top: r.top - 3 + 'px', width: r.width + 6 + 'px',
+      position: 'fixed', left: r.left + dx - 3 + 'px', top: r.top + dy - 3 + 'px', width: r.width + 6 + 'px',
       height: r.height + 6 + 'px', border: '2px solid #ff5a1f', borderRadius: '4px', background: 'rgba(255,90,31,0.12)',
       zIndex: '2147483647', pointerEvents: 'none', transition: 'opacity .4s',
     });
@@ -311,7 +498,7 @@ export function locateRef(ref: number, highlight: boolean): ElementPoint {
     setTimeout(() => (box.style.opacity = '0'), 700);
     setTimeout(() => box.remove(), 1200);
   }
-  return { ok: true, x, y, tag: el.tagName.toLowerCase(), covered };
+  return { ok: true, x, y, tag: el.tagName.toLowerCase(), covered, target: W.__bp?.meta?.[ref - 1] };
 }
 
 /**
@@ -347,9 +534,22 @@ export function keepInTab(ref: number): boolean {
 /** Selects the existing content of an editable element so typing replaces it. */
 export function selectContents(ref: number): boolean {
   const W = window as any;
-  const el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLElement | undefined;
+  let el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLElement | undefined;
   if (!el) return false;
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  // Tag checks rather than instanceof: elements inside same-origin iframes come from another realm.
+  const isText = (n: Element | null): n is HTMLInputElement | HTMLTextAreaElement => !!n && (n.tagName === 'INPUT' || n.tagName === 'TEXTAREA');
+  const isField = (n: Element | null) => isText(n) || !!(n as HTMLElement | null)?.isContentEditable;
+  // A wrapper (role=textbox/combobox around the real input): the click focused the real field.
+  if (!isField(el)) {
+    let a: Element | null = document.activeElement;
+    for (let i = 0; i < 10 && a; i++) {
+      if (a.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+      else if ((a.tagName === 'IFRAME' || a.tagName === 'FRAME') && (a as HTMLIFrameElement).contentDocument?.activeElement) a = (a as HTMLIFrameElement).contentDocument!.activeElement;
+      else break;
+    }
+    if (isField(a)) el = a as HTMLElement;
+  }
+  if (isText(el)) {
     el.focus();
     try {
       el.select();
@@ -360,9 +560,10 @@ export function selectContents(ref: number): boolean {
   }
   if (el.isContentEditable) {
     el.focus();
-    const range = document.createRange();
+    const doc = el.ownerDocument;
+    const range = doc.createRange();
     range.selectNodeContents(el);
-    const sel = getSelection();
+    const sel = doc.getSelection();
     sel?.removeAllRanges();
     sel?.addRange(range);
     return true;
@@ -370,10 +571,10 @@ export function selectContents(ref: number): boolean {
   return false;
 }
 
-export function selectOption(ref: number, option: string): { ok: boolean; error?: string; selected?: string } {
+export function selectOption(ref: number, option: string): { ok: boolean; error?: string; selected?: string; target?: ElementMeta } {
   const W = window as any;
-  const el = W.__bp?.refs?.[ref - 1]?.deref();
-  if (!(el instanceof HTMLSelectElement)) return { ok: false, error: `ref ${ref} is not a <select>. Click it instead.` };
+  const el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLSelectElement | undefined;
+  if (!el || el.tagName !== 'SELECT') return { ok: false, error: `ref ${ref} is not a <select>. Click it instead.` };
   const wanted = option.trim().toLowerCase();
   const opt =
     Array.from(el.options).find((o) => o.value.toLowerCase() === wanted || o.text.trim().toLowerCase() === wanted) ||
@@ -382,7 +583,7 @@ export function selectOption(ref: number, option: string): { ok: boolean; error?
   el.value = opt.value;
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
-  return { ok: true, selected: opt.text.trim() };
+  return { ok: true, selected: opt.text.trim(), target: W.__bp?.meta?.[ref - 1] };
 }
 
 export function scrollInfo(): { x: number; y: number; w: number; h: number } {
@@ -390,13 +591,18 @@ export function scrollInfo(): { x: number; y: number; w: number; h: number } {
 }
 
 /** Resolves once the DOM has had no mutations for `quietMs` (or after `maxMs`). */
-export function waitForDomQuiet(quietMs: number, maxMs: number): Promise<number> {
+/** Resolves after quietMs without DOM mutations (never before minMs, never after maxMs). */
+export function waitForDomQuiet(quietMs: number, maxMs: number, minMs = 0): Promise<number> {
   return new Promise((resolve) => {
     const start = Date.now();
-    let timer = setTimeout(done, quietMs);
-    const obs = new MutationObserver(() => {
+    const delay = () => Math.max(quietMs, start + minMs - Date.now());
+    let timer = setTimeout(done, delay());
+    // Our own highlight box (added before a click, removed ~1s later) is not page activity.
+    const ours = (n: Node) => n instanceof Element && n.getAttribute('data-browser-pilot') === 'highlight';
+    const obs = new MutationObserver((records) => {
+      if (records.every((rec) => rec.type === 'childList' && [...rec.addedNodes, ...rec.removedNodes].every(ours))) return;
       clearTimeout(timer);
-      timer = setTimeout(done, quietMs);
+      timer = setTimeout(done, delay());
     });
     obs.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: false });
     const hard = setTimeout(done, maxMs);
@@ -412,15 +618,27 @@ export function waitForDomQuiet(quietMs: number, maxMs: number): Promise<number>
 /** Current value of an editable element (for verifying typing). */
 export function readValue(ref: number): { value: string; type: string; editable: boolean } | null {
   const W = window as any;
-  const el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLElement | undefined;
+  let el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLElement | undefined;
   if (!el) return null;
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-    return { value: el.value, type: el instanceof HTMLInputElement ? el.type : 'textarea', editable: !el.readOnly && !el.disabled };
+  const isText = (n: Element | null): n is HTMLInputElement | HTMLTextAreaElement => !!n && (n.tagName === 'INPUT' || n.tagName === 'TEXTAREA');
+  const isField = (n: Element | null): boolean => isText(n) || !!(n as HTMLElement | null)?.isContentEditable;
+  // The field was re-rendered (React remount) or the ref is a wrapper: read the focused field instead.
+  if (!el.isConnected || (!isField(el) && !el.querySelector('input,textarea,[contenteditable=true],[contenteditable=""]'))) {
+    let a: Element | null = document.activeElement;
+    for (let i = 0; i < 10 && a; i++) {
+      if (a.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+      else if ((a.tagName === 'IFRAME' || a.tagName === 'FRAME') && (a as HTMLIFrameElement).contentDocument?.activeElement) a = (a as HTMLIFrameElement).contentDocument!.activeElement;
+      else break;
+    }
+    if (a && isField(a)) el = a as HTMLElement;
+  }
+  if (isText(el)) {
+    return { value: el.value, type: el.tagName === 'INPUT' ? (el as HTMLInputElement).type : 'textarea', editable: !el.readOnly && !el.disabled };
   }
   if (el.isContentEditable) return { value: el.innerText, type: 'contenteditable', editable: true };
   const inner = el.querySelector('input,textarea,[contenteditable=true],[contenteditable=""]') as HTMLElement | null;
   if (inner) {
-    const v = inner instanceof HTMLInputElement || inner instanceof HTMLTextAreaElement ? inner.value : inner.innerText;
+    const v = isText(inner) ? inner.value : inner.innerText;
     return { value: v, type: 'nested', editable: true };
   }
   return { value: '', type: el.tagName.toLowerCase(), editable: false };
@@ -429,19 +647,90 @@ export function readValue(ref: number): { value: string; type: string; editable:
 /** Sets an input's value directly (date/time/color/range inputs ignore typed text). */
 export function setInputValue(ref: number, value: string): string {
   const W = window as any;
-  const el = W.__bp?.refs?.[ref - 1]?.deref();
-  if (!(el instanceof HTMLInputElement)) return '';
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  const el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLInputElement | undefined;
+  if (!el || el.tagName !== 'INPUT') return '';
+  // The native setter of the element's own realm, so frameworks' value trackers (React) see the change.
+  const proto = (el.ownerDocument.defaultView as any)?.HTMLInputElement?.prototype ?? HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
   setter?.call(el, value);
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
   return el.value;
 }
 
-/** Readable text of the whole page (main/article preferred), for reading long content. */
+/** Whether the page's visible text (same-origin iframes included) contains `needle` (case-insensitive). */
+export function hasText(needle: string): boolean {
+  const parts: string[] = [document.body?.innerText ?? ''];
+  const visit = (doc: Document, depth: number) => {
+    if (depth > 3) return;
+    doc.querySelectorAll('iframe,frame').forEach((f) => {
+      let d: Document | null = null;
+      try {
+        d = (f as HTMLIFrameElement).contentDocument;
+      } catch {
+        d = null;
+      }
+      if (d?.body) {
+        parts.push(d.body.innerText ?? '');
+        visit(d, depth + 1);
+      }
+    });
+  };
+  visit(document, 0);
+  const t = parts.join('\n').replace(/\s+/g, ' ').toLowerCase();
+  return t.includes(needle.replace(/\s+/g, ' ').toLowerCase());
+}
+
+/** Readable text of the whole page (main/article preferred, same-origin iframes appended), for reading long content. */
 export function pageText(offset: number, maxChars: number): { text: string; total: number } {
   const root = document.querySelector('main, article, [role=main]') as HTMLElement | null;
   const src = root && root.innerText.trim().length > 500 ? root : document.body;
-  const full = (src?.innerText ?? '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+  let full = (src?.innerText ?? '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+  const visit = (doc: Document, depth: number) => {
+    if (depth > 3) return;
+    doc.querySelectorAll('iframe,frame').forEach((f) => {
+      let d: Document | null = null;
+      try {
+        d = (f as HTMLIFrameElement).contentDocument;
+      } catch {
+        d = null;
+      }
+      if (d?.body) {
+        const t = (d.body.innerText ?? '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+        if (t) full += `\n[iframe]\n${t}`;
+        visit(d, depth + 1);
+      }
+    });
+  };
+  visit(document, 0);
   return { text: full.slice(offset, offset + maxChars), total: full.length };
+}
+
+/** Puts a file (base64 bytes) into a file input, like choosing it in the file dialog. */
+export function setFileInput(ref: number, name: string, type: string, base64: string): { ok: boolean; error?: string; count?: number } {
+  const W = window as any;
+  const el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLElement | undefined;
+  if (!el || !el.isConnected) return { ok: false, error: `ref ${ref} not found on the current page. Call get_page to get fresh refs.` };
+  const isFile = (n: Element | null): n is HTMLInputElement => !!n && n.tagName === 'INPUT' && (n as HTMLInputElement).type === 'file';
+  let input: HTMLInputElement | null = isFile(el) ? el : (el.querySelector('input[type=file]') as HTMLInputElement | null);
+  if (!input && el.tagName === 'LABEL') {
+    const c = (el as HTMLLabelElement).control;
+    if (isFile(c)) input = c;
+  }
+  if (!input) {
+    // A styled upload button usually has a hidden file input in the same form (or the only one on the page).
+    const scope = el.closest('form') ?? el.ownerDocument;
+    const candidates = Array.from(scope.querySelectorAll('input[type=file]')) as HTMLInputElement[];
+    if (candidates.length === 1) input = candidates[0];
+  }
+  if (!input) return { ok: false, error: `[${ref}] is not a file input and no file input was found near it. Pick the file-input element.` };
+  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const file = new File([bytes], name, { type });
+  const dt = new DataTransfer();
+  if (input.multiple) for (const f of Array.from(input.files ?? [])) dt.items.add(f);
+  dt.items.add(file);
+  input.files = dt.files;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+  return { ok: true, count: input.files.length };
 }

@@ -14,7 +14,7 @@ export function pruneHistory(messages: ChatMessage[]): ChatMessage[] {
   let lastImg = -1;
   messages.forEach((m, i) => {
     if (m.role !== 'system' && m.content.includes(SNAPSHOT_OPEN)) lastSnap = i;
-    if ((m.role === 'user' || m.role === 'tool') && m.images?.length) lastImg = i;
+    if ((m.role === 'tool' || (m.role === 'user' && !m.keepImages)) && m.images?.length) lastImg = i;
   });
   return messages.map((m, i) => {
     if (m.role === 'system') return m;
@@ -22,7 +22,7 @@ export function pruneHistory(messages: ChatMessage[]): ChatMessage[] {
     if (i < lastSnap && m.content.includes(SNAPSHOT_OPEN)) {
       next = { ...m, content: m.content.replace(SNAP_RE, OLD_SNAPSHOT) };
     }
-    if (i !== lastImg && (next.role === 'user' || next.role === 'tool') && next.images?.length) {
+    if (i !== lastImg && (next.role === 'tool' || (next.role === 'user' && !next.keepImages)) && next.images?.length) {
       next = { ...next, images: undefined, content: next.content + '\n(screenshot removed)' };
     }
     return next;
@@ -50,10 +50,19 @@ export function parseBool(v: unknown, dflt: boolean) {
  * small models write this when they should have called the tool themselves.
  */
 export function delegatesAction(text: string) {
-  return /\[\d+\]/.test(text) && /클릭|입력|선택|누르|누르세요|이동하려면|\b(click|press|tap|select|type|open)\b/i.test(text);
+  if (!/\[\d+\]/.test(text)) return false;
+  // The number must sit next to an instruction verb ("[17]번 링크를 클릭하세요", "click [17]"),
+  // not merely appear in a sentence ("the article [3] says you should select…").
+  return (
+    /\[\d+\]\s*번?\s*(?:[^\s\[\].!?]{1,15}\s*){0,3}(클릭|누르|눌러|입력|선택|열어|이동)/.test(text) ||
+    /\b(click|press|tap|select|type in|type into|open|choose)\b[^.\n\[\]]{0,25}\[\d+\]/i.test(text) ||
+    /\[\d+\]\s*(button|link|field|and|then)?\s*(click|press|tap|select|type|open)\b/i.test(text)
+  );
 }
 
 export function announcesAction(text: string) {
   const t = text.trim().slice(-200);
+  // Closing courtesies are not announcements ("Let me know if…", "I'll be here if…").
+  if (/(let me know|i'?ll be (here|happy|glad)|feel free|if you need|필요하시면|말씀해 ?주세요|알려 ?주세요)[^.!?。]*[.!?。]?\s*$/i.test(t)) return false;
   return /(하겠습니다|할게요|하겠어요|해볼게요|해 볼게요|이동합니다|클릭합니다|\bI will\b|\bI'll\b|\bLet me\b|\bNext, I\b|\bNow I\b)[^.!?。]*[.!?。]?\s*$/i.test(t);
 }

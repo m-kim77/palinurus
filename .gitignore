@@ -1,8 +1,11 @@
 node_modules/
 dist/
 *.zip
-test-results/
+test-results*/
 playwright-report/
 .DS_Store
 screenshots/
 !tests/e2e/fixtures/folder/node_modules/
+dist-dev/
+dist-run/
+dist-delta/

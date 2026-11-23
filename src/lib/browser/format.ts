@@ -10,6 +10,7 @@ function q(s: string) {
 export function formatElement(e: SnapshotElement): string {
   let line = `[${e.ref}] ${e.role}${e.inputType ? `(${e.inputType})` : ''}`;
   if (e.name) line += ` ${q(e.name)}`;
+  if (e.hint) line += ` {${e.hint}}`;
   if (e.value !== undefined) line += ` value=${q(e.value)}`;
   if (e.checked !== undefined) line += e.checked ? ' (checked)' : ' (unchecked)';
   if (e.expanded !== undefined) line += e.expanded ? ' (expanded)' : ' (collapsed)';

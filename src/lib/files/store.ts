@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 /**
  * Local folders the model may read. Two sources:
  *  - "handle": picked with showDirectoryPicker(); the handle is persisted in
@@ -87,7 +88,7 @@ export function addFolderFromFileList(list: FileList | File[]) {
   for (const file of Array.from(list)) {
     const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
     const parts = rel.split('/');
-    const root = parts.length > 1 ? parts[0] : '첨부파일';
+    const root = parts.length > 1 ? parts[0] : t('첨부파일', 'attachments');
     const inner = parts.length > 1 ? parts.slice(1) : parts;
     if (inner.some((p) => IGNORED_DIRS.has(p))) continue;
     if (!groups.has(root)) groups.set(root, new Map());
@@ -124,7 +125,7 @@ function splitPath(path: string) {
 function findFolder(folders: FolderSource[], name: string) {
   const f = folders.find((x) => x.name === name) ?? folders.find((x) => x.name.toLowerCase() === name.toLowerCase());
   if (!f) throw new Error(`Folder "${name}" is not connected. Connected folders: ${folders.map((x) => x.name).join(', ') || '(none)'}`);
-  if (f.permission !== 'granted') throw new Error(`Folder "${f.name}" needs permission again — ask the user to click "허용" in the Files tab.`);
+  if (f.permission !== 'granted') throw new Error(`Folder "${f.name}" needs permission again — ask the user to click "${t('허용', 'Allow')}" in the Files tab.`);
   return f;
 }
 

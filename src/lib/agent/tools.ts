@@ -1,21 +1,41 @@
-import type { BrowserController } from '../browser/actions';
+import { FatalPageError, type BrowserController } from '../browser/actions';
+import { t } from '../i18n';
+import { debuggerManager } from '../browser/debugger';
+import { diffSnapshot, type SnapshotMemo } from '../browser/delta';
+import { consoleLog } from '../browser/console';
 import { dialogs } from '../browser/dialogs';
 import { networkLog } from '../browser/network';
 import { sleep } from '../timers';
 import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFile, fileToDataUrl, type FolderSource } from '../files/store';
 import type { ToolDef } from '../providers/types';
 import { parseBool, parseRef } from './history';
+import { normalizeTable, type TableData } from './table';
+import type { Step } from './steps';
+import { isRiskyLabel } from './risky';
 
 export interface ToolContext {
   browser: BrowserController;
   folders: FolderSource[];
   vision: boolean;
+  signal?: AbortSignal;
+  /** Last full snapshot of this conversation; lets action results send only what changed. */
+  memo?: SnapshotMemo;
+  /** Asks the user before a click on a pay/buy/delete/send control; absent in unattended runs. */
+  confirm?: (what: string) => Promise<boolean>;
 }
 
 export interface ToolOutput {
   text: string;
   images?: string[];
   error?: boolean;
+  /** The run cannot continue (tab closed, page can never be controlled). */
+  fatal?: boolean;
+  /** Wall time of the tool call. */
+  ms?: number;
+  /** Data the model presented with present_table, rendered in the UI. */
+  table?: TableData;
+  /** The browser action that was performed, recorded for replay (Playwright export). */
+  step?: Step;
 }
 
 const REF = { type: 'integer', description: 'Element number shown in [brackets] in the latest page snapshot' };
@@ -65,6 +85,11 @@ const BROWSER_TOOLS: ToolDef[] = [
     parameters: { type: 'object', properties: { ref: REF, option: { type: 'string', description: 'Option text or value' } }, required: ['ref', 'option'] },
   },
   {
+    name: 'hover',
+    description: 'Move the mouse over an element without clicking (opens hover menus, tooltips, reveals hidden buttons).',
+    parameters: { type: 'object', properties: { ref: REF }, required: ['ref'] },
+  },
+  {
     name: 'press_key',
     description: 'Press a keyboard key or combo on the focused element, e.g. Enter, Tab, Escape, ArrowDown, PageDown, Control+A.',
     parameters: { type: 'object', properties: { key: { type: 'string' }, accept_dialog: ACCEPT_DIALOG }, required: ['key'] },
@@ -83,6 +108,44 @@ const BROWSER_TOOLS: ToolDef[] = [
     },
   },
   {
+    name: 'present_table',
+    description:
+      'Show data you collected from the page to the user as a table (products with prices, search results, links, any list of items with fields). The user can copy or download it as CSV. Prefer this over writing a long list; call it once with all rows, then summarize in one sentence.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Short caption' },
+        columns: { type: 'array', items: { type: 'string' }, description: 'Column headers' },
+        rows: { type: 'array', items: { type: 'array', items: { type: 'string' } }, description: 'One array of cell values per row, in column order' },
+      },
+      required: ['columns', 'rows'],
+    },
+  },
+  {
+    name: 'check_links',
+    description:
+      'Check the links on the current page for broken targets (404, 5xx, connection errors) by requesting each one in the background, without leaving the page. Much faster and more reliable than clicking links one by one. Shows the user a table of all checked links and returns the broken ones.',
+    parameters: {
+      type: 'object',
+      properties: {
+        same_origin: { type: 'boolean', description: 'Only links on this site (default true)' },
+        max: { type: 'integer', description: 'Maximum number of links to check (default 100)' },
+      },
+    },
+  },
+  {
+    name: 'check_accessibility',
+    description:
+      'Run a quick accessibility audit of the current page: images without alt text, form fields without labels, buttons/links without a name, generic link text, heading structure, low text contrast, duplicate ids, positive tabindex, iframes without title, missing html lang. Returns counts and examples and shows the user a table.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'inspect_request',
+    description:
+      'Look at recent network requests of this tab (status, headers, request/response bodies). Use it to explain a failed request (4xx/5xx), check what an API returned, or verify that a form really sent the data. The query matches part of the URL, a method, a status code, or "error" for all failed ones.',
+    parameters: { type: 'object', properties: { query: { type: 'string', description: 'Part of the URL, e.g. "/api/coupon"; "error" for failed requests; empty for the newest' } } },
+  },
+  {
     name: 'navigate',
     description: 'Open a URL in the current tab.',
     parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
@@ -90,8 +153,14 @@ const BROWSER_TOOLS: ToolDef[] = [
   { name: 'go_back', description: 'Go back to the previous page.', parameters: { type: 'object', properties: {} } },
   {
     name: 'wait',
-    description: 'Wait for the page to update (e.g. after a slow load), then return a fresh snapshot.',
-    parameters: { type: 'object', properties: { seconds: { type: 'number', description: '1-10' } } },
+    description: 'Wait for the page to update (e.g. after a slow load), then return a fresh snapshot. With until_text, returns as soon as that text appears on the page.',
+    parameters: {
+      type: 'object',
+      properties: {
+        seconds: { type: 'number', description: 'Seconds to wait (default 2; with until_text the maximum, default 10, up to 30)' },
+        until_text: { type: 'string', description: 'Stop waiting as soon as this text is visible on the page' },
+      },
+    },
   },
 ];
 
@@ -121,54 +190,86 @@ const FILE_TOOLS: ToolDef[] = [
   },
 ];
 
+const UPLOAD_TOOL: ToolDef = {
+  name: 'upload_file',
+  description:
+    "Choose a file from the user's connected local folders in a file input on the page (role file-input, or the upload button next to it), as if picked in the file dialog. Use list_files to find the path. Submit the form afterwards if needed.",
+  parameters: {
+    type: 'object',
+    properties: { ref: REF, path: { type: 'string', description: 'e.g. "FolderName/images/photo.png"' } },
+    required: ['ref', 'path'],
+  },
+};
+
 export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision'>): ToolDef[] {
-  return [...BROWSER_TOOLS, ...(ctx.vision ? [SCREENSHOT_TOOL] : []), ...(ctx.folders.length ? FILE_TOOLS : [])];
+  return [...BROWSER_TOOLS, ...(ctx.vision ? [SCREENSHOT_TOOL] : []), ...(ctx.folders.length ? [...FILE_TOOLS, UPLOAD_TOOL] : [])];
 }
 
 export function describeCall(name: string, args: Record<string, unknown>): string {
   const label = describeAction(name, args);
-  return parseBool(args.accept_dialog, false) ? `${label} · 확인창 OK` : label;
+  return parseBool(args.accept_dialog, false) ? `${label} · ${t('확인창 OK', 'dialog OK')}` : label;
 }
 
 function describeAction(name: string, args: Record<string, unknown>): string {
   switch (name) {
     case 'click':
-      return `클릭 [${args.ref}]`;
+      return t(`클릭 [${args.ref}]`, `Click [${args.ref}]`);
     case 'type':
-      return `입력 [${args.ref}] "${String(args.text ?? '').slice(0, 40)}"${parseBool(args.submit, false) ? ' ⏎' : ''}`;
+      return `${t('입력', 'Type')} [${args.ref}] "${String(args.text ?? '').slice(0, 40)}"${parseBool(args.submit, false) ? ' ⏎' : ''}`;
     case 'select_option':
-      return `선택 [${args.ref}] "${args.option}"`;
+      return `${t('선택', 'Select')} [${args.ref}] "${args.option}"`;
+    case 'hover':
+      return `${t('호버', 'Hover')} [${args.ref}]`;
     case 'press_key':
-      return `키 ${args.key}`;
+      return `${t('키', 'Key')} ${args.key}`;
     case 'scroll':
-      return `스크롤 ${args.direction ?? 'down'}`;
+      return `${t('스크롤', 'Scroll')} ${args.direction ?? 'down'}`;
     case 'navigate':
-      return `이동 ${args.url}`;
+      return `${t('이동', 'Go to')} ${args.url}`;
     case 'go_back':
-      return '뒤로 가기';
+      return t('뒤로 가기', 'Back');
     case 'get_page':
-      return '페이지 읽기';
+      return t('페이지 읽기', 'Read page');
     case 'get_page_text':
-      return '전체 텍스트 읽기';
+      return t('전체 텍스트 읽기', 'Read full text');
+    case 'inspect_request':
+      return `${t('요청 확인', 'Inspect request')} ${args.query ?? ''}`;
+    case 'present_table':
+      return t('표로 정리', 'Table');
+    case 'check_links':
+      return t('링크 점검', 'Check links');
+    case 'check_accessibility':
+      return t('접근성 점검', 'Accessibility check');
     case 'screenshot':
-      return '스크린샷';
+      return t('스크린샷', 'Screenshot');
     case 'wait':
-      return `대기 ${args.seconds ?? 2}초`;
+      return args.until_text
+        ? t(`대기 "${String(args.until_text).slice(0, 30)}" 나올 때까지 (최대 ${args.seconds ?? 10}초)`, `Wait for "${String(args.until_text).slice(0, 30)}" (up to ${args.seconds ?? 10}s)`)
+        : t(`대기 ${args.seconds ?? 2}초`, `Wait ${args.seconds ?? 2}s`);
     case 'list_files':
-      return `파일 목록 ${args.path ?? ''}`;
+      return `${t('파일 목록', 'List files')} ${args.path ?? ''}`;
     case 'read_file':
-      return `파일 읽기 ${args.path}`;
+      return `${t('파일 읽기', 'Read file')} ${args.path}`;
+    case 'upload_file':
+      return `${t('파일 올리기', 'Upload file')} [${args.ref}] ${args.path}`;
     default:
       return name;
   }
 }
 
-const ACTIONS = new Set(['click', 'type', 'select_option', 'press_key', 'scroll', 'navigate', 'go_back', 'wait']);
+const ACTIONS = new Set(['click', 'type', 'select_option', 'hover', 'press_key', 'scroll', 'navigate', 'go_back', 'wait', 'upload_file']);
 
 export async function executeTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  const t0 = Date.now();
+  const out = await executeToolInner(name, args, ctx);
+  out.ms = Date.now() - t0;
+  return out;
+}
+
+async function executeToolInner(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
   const b = ctx.browser;
   try {
-    if (name === 'get_page') return withPage(ctx, '');
+    if (name === 'get_page') return withPage(ctx, '', false);
     if (name === 'get_page_text') {
       const offset = Number(args.offset) || 0;
       const r = await b.fullText(offset);
@@ -176,6 +277,37 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
       return { text: `Page text (${offset}-${end} of ${r.total} chars${end < r.total ? `; call again with offset=${end} for more` : ''}):\n${r.text}` };
     }
     if (name === 'screenshot') return { text: 'Screenshot attached.', images: [await b.screenshot()] };
+    if (name === 'present_table') {
+      const table = normalizeTable(args);
+      if (!table.rows.length) return { text: 'present_table needs at least one row (rows: array of arrays of cell texts, columns: array of headers).', error: true };
+      return {
+        text: `A table "${table.title ?? ''}" with ${table.rows.length} rows and the columns [${table.columns.join(', ')}] is now shown to the user. Do not repeat the rows; add at most a one-sentence summary.`,
+        table,
+      };
+    }
+    if (name === 'check_links') return checkLinks(ctx, parseBool(args.same_origin, true), Math.min(300, Math.max(1, Number(args.max) || 100)));
+    if (name === 'check_accessibility') {
+      const r = await b.accessibilityAudit();
+      const total = Object.values(r.counts).reduce((a, n) => a + n, 0);
+      const lines = [
+        `Accessibility audit: ${total} issue${total === 1 ? '' : 's'} (${Object.entries(r.counts)
+          .map(([k, n]) => `${k}: ${n}`)
+          .join(', ') || 'none'}). lang="${r.lang || '(missing)'}", ${r.checkedText} text elements checked for contrast.`,
+        `Headings: ${r.headings.join(' | ') || '(none)'}`,
+        ...r.issues.slice(0, 25).map((i) => `- [${i.type}] ${i.element} — ${i.detail}`),
+      ];
+      if (r.issues.length > 25) lines.push(`(+${r.issues.length - 25} more in the table)`);
+      lines.push('The contrast check is an approximation (nearest solid background); treat it as "possible".');
+      return {
+        text: lines.join('\n'),
+        table: r.issues.length ? { title: t('접근성 점검', 'Accessibility check'), columns: ['type', 'element', 'detail'], rows: r.issues.map((i) => [i.type, i.element, i.detail]) } : undefined,
+      };
+    }
+    if (name === 'inspect_request') {
+      const found = networkLog.find(b.tabId, String(args.query ?? ''));
+      if (!found.length) return { text: 'No matching requests recorded for this tab (the network log only covers actions made while this panel was open).' };
+      return { text: found.map((e) => networkLog.describe(e)).join('\n\n---\n\n') };
+    }
     if (name === 'list_files') {
       const entries = await listFiles(ctx.folders, String(args.path ?? ''));
       if (!entries.length) return { text: 'No files.' };
@@ -196,59 +328,186 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
     }
     if (!ACTIONS.has(name)) return { text: `Unknown tool "${name}".`, error: true };
 
-    const actionId = networkLog.beginAction(describeCall(name, args));
-    dialogs.setAccept(b.tabId, parseBool(args.accept_dialog, false));
+    // Dialogs and the network log need the debugger from the first action on, not
+    // only once a click or keystroke happens to attach it. Best effort: navigate
+    // must still work from a page that can't be attached (new tab page).
+    await debuggerManager.attach(b.tabId).catch(() => {});
+    const label = describeCall(name, args);
+    const actionId = networkLog.beginAction(label);
+    const startedAt = Date.now();
+    consoleLog.setAction(label);
+    if (ctx.confirm && name === 'click') {
+      const el = await b.describe(parseRef(args.ref));
+      if (el && isRiskyLabel(el.name, el.hint)) {
+        const what = el.name || el.hint || `[${args.ref}]`;
+        if (!(await ctx.confirm(what))) {
+          return { text: `The user declined the click on "${what}". Do not retry it; tell the user what you were about to do and stop.`, error: true };
+        }
+      }
+    }
+    const dialog = parseBool(args.accept_dialog, false);
+    dialogs.setAccept(b.tabId, dialog);
     let msg: string;
+    let step: Step | undefined;
+    b.lastTarget = undefined;
     try {
       switch (name) {
-        case 'click':
-          msg = await b.click(parseRef(args.ref), parseBool(args.double, false));
+        case 'click': {
+          const double = parseBool(args.double, false);
+          msg = await b.click(parseRef(args.ref), double);
+          step = { action: 'click', target: b.lastTarget, double, dialog };
           break;
-        case 'type':
-          msg = await b.type(parseRef(args.ref), String(args.text ?? ''), {
-            clear: parseBool(args.clear, true),
-            submit: parseBool(args.submit, false),
-          });
+        }
+        case 'type': {
+          const text = String(args.text ?? '');
+          const submit = parseBool(args.submit, false);
+          msg = await b.type(parseRef(args.ref), text, { clear: parseBool(args.clear, true), submit });
+          step = { action: 'type', target: b.lastTarget, value: text, submit, dialog };
           break;
+        }
         case 'select_option':
           msg = await b.select(parseRef(args.ref), String(args.option ?? ''));
+          step = { action: 'select', target: b.lastTarget, value: String(args.option ?? '') };
           break;
+        case 'hover':
+          msg = await b.hover(parseRef(args.ref));
+          step = { action: 'hover', target: b.lastTarget };
+          break;
+        case 'upload_file': {
+          const file = await getFile(ctx.folders, String(args.path ?? ''));
+          if (file.size > 20 * 1024 * 1024) throw new Error(`${file.name} is too large to upload through the extension (${formatSize(file.size)}; limit 20 MB).`);
+          msg = await b.setFile(parseRef(args.ref), file);
+          step = { action: 'upload', target: b.lastTarget, value: file.name };
+          break;
+        }
         case 'press_key':
           await b.pressKey(String(args.key ?? 'Enter'));
           msg = `Pressed ${args.key}`;
+          step = { action: 'press', value: String(args.key ?? 'Enter'), dialog };
           break;
         case 'scroll': {
           const dir = String(args.direction ?? 'down').toLowerCase() as 'up' | 'down' | 'left' | 'right';
           msg = await b.scroll(dir, args.amount != null ? Number(args.amount) : undefined, args.ref != null ? parseRef(args.ref) : undefined);
+          step = { action: 'scroll', value: dir, amount: Number(/(\d+)px/.exec(msg)?.[1]) || undefined };
           break;
         }
         case 'navigate':
           msg = await b.navigate(String(args.url ?? ''));
+          step = { action: 'goto', value: msg.replace(/^Navigated to /, '') };
           break;
         case 'go_back':
           msg = await b.back();
+          step = { action: 'back' };
           break;
         default: {
-          const s = Math.min(10, Math.max(0.5, Number(args.seconds) || 2));
-          await sleep(s * 1000);
-          msg = `Waited ${s}s`;
+          const until = String(args.until_text ?? '').trim();
+          const s = Math.min(30, Math.max(0.5, Number(args.seconds) || (until ? 10 : 2)));
+          if (until) {
+            const took = await b.waitForText(until, s * 1000);
+            msg = took != null ? `"${until}" appeared after ${took}s` : `Waited ${s}s but "${until}" did not appear on the page`;
+          } else {
+            await sleep(s * 1000, ctx.signal);
+            msg = `Waited ${s}s`;
+          }
+          step = { action: 'wait', value: until || undefined, seconds: s };
         }
       }
       await b.settle();
     } finally {
       networkLog.endAction(actionId);
+      consoleLog.setAction(undefined);
       dialogs.setAccept(b.tabId, false);
     }
     const notes = dialogs.takeNotes(b.tabId);
     const net = networkLog.summarizeAction(actionId);
-    return withPage(ctx, msg + (notes.length ? `\n${notes.join('\n')}` : '') + (net ? `\n${net}` : ''));
+    const js = consoleLog.summarize(b.tabId, startedAt);
+    const out = await withPage(ctx, msg + (notes.length ? `\n${notes.join('\n')}` : '') + (net ? `\n${net}` : '') + (js ? `\n${js}` : ''), true);
+    return { ...out, step };
   } catch (e) {
-    return { text: `Error: ${(e as Error).message}`, error: true };
+    return { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
   }
 }
 
-async function withPage(ctx: ToolContext, prefix: string): Promise<ToolOutput> {
+interface LinkResult {
+  href: string;
+  text: string;
+  status: number | string;
+  finalUrl?: string;
+  ms: number;
+  ok: boolean;
+}
+
+async function probeLink(url: string, signal?: AbortSignal): Promise<Omit<LinkResult, 'href' | 'text'>> {
+  const t0 = Date.now();
+  const attempt = async (method: 'HEAD' | 'GET') => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    const onAbort = () => ctrl.abort();
+    signal?.addEventListener('abort', onAbort);
+    try {
+      const res = await fetch(url, { method, redirect: 'follow', credentials: 'include', signal: ctrl.signal, cache: 'no-store' });
+      if (method === 'GET') await res.body?.cancel().catch(() => {});
+      return res;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    }
+  };
+  try {
+    let res = await attempt('HEAD');
+    if (res.status === 405 || res.status === 501 || res.status === 403 || res.status === 400) res = await attempt('GET');
+    return { status: res.status, finalUrl: res.url !== url ? res.url : undefined, ms: Date.now() - t0, ok: res.ok };
+  } catch (e) {
+    const msg = (e as Error).name === 'AbortError' ? 'timeout' : (e as Error).message;
+    return { status: `ERR ${msg}`.slice(0, 60), ms: Date.now() - t0, ok: false };
+  }
+}
+
+async function checkLinks(ctx: ToolContext, sameOrigin: boolean, max: number): Promise<ToolOutput> {
+  const { origin, links } = await ctx.browser.links();
+  const candidates = sameOrigin ? links.filter((l) => l.href.startsWith(origin + '/') || l.href === origin) : links;
+  const chosen = candidates.slice(0, max);
+  if (!chosen.length) return { text: `No ${sameOrigin ? 'same-site ' : ''}links found on this page (${links.length} links in total).` };
+  const notes: string[] = [];
+  if (links.length > candidates.length) notes.push(`${links.length - candidates.length} external links skipped; same_origin=false checks them too`);
+  if (candidates.length > chosen.length) notes.push(`${candidates.length - chosen.length} more not checked (raise max)`);
+  const results: LinkResult[] = new Array(chosen.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < chosen.length && !ctx.signal?.aborted) {
+      const i = next++;
+      results[i] = { ...chosen[i], ...(await probeLink(chosen[i].href, ctx.signal)) };
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, chosen.length) }, worker));
+  const done = results.filter(Boolean);
+  const broken = done.filter((r) => !r.ok);
+  const suspicious = broken.filter((r) => r.status === 403 || r.status === 429 || r.status === 401);
+  const lines = [
+    `Checked ${done.length} ${sameOrigin ? 'same-site ' : ''}links${notes.length ? ` (${notes.join('; ')})` : ''}: ${broken.length} broken.`,
+    ...broken.slice(0, 30).map((r) => `- ${r.status} ${r.href}${r.text ? ` ("${r.text}")` : ''}`),
+  ];
+  if (broken.length > 30) lines.push(`(+${broken.length - 30} more in the table)`);
+  if (suspicious.length) lines.push('401/403/429 can be bot protection or a login requirement rather than a broken link; open one to verify.');
+  return {
+    text: lines.join('\n'),
+    table: {
+      title: t('링크 점검', 'Link check'),
+      columns: ['status', 'text', 'url', 'ms'],
+      rows: done.sort((a, b) => Number(a.ok) - Number(b.ok)).map((r) => [String(r.status), r.text, r.href + (r.finalUrl ? ` → ${r.finalUrl}` : ''), String(r.ms)]),
+    },
+  };
+}
+
+/** The page after a tool call: a full snapshot, or (after an action, when allowed) only the lines that changed since the last full one. */
+async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean): Promise<ToolOutput> {
   const snap = await ctx.browser.snapshotText();
   const images = ctx.vision ? [await ctx.browser.screenshot().catch(() => '')].filter(Boolean) : undefined;
-  return { text: (prefix ? prefix + '\n\n' : '') + snap, images };
+  const memo = ctx.memo;
+  const delta = allowDelta && memo?.text && memo.tabId === ctx.browser.tabId ? diffSnapshot(memo.text, snap) : null;
+  if (!delta && memo) {
+    memo.tabId = ctx.browser.tabId;
+    memo.text = snap;
+  }
+  return { text: (prefix ? prefix + '\n\n' : '') + (delta ?? snap), images };
 }

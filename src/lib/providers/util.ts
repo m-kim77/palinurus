@@ -1,7 +1,44 @@
 import { LLMError } from './types';
+import { t } from '../i18n';
 
 export function trimSlash(url: string) {
   return url.replace(/\/+$/, '');
+}
+
+/**
+ * One model call may legitimately take minutes (big model, thinking on), but a
+ * server that stopped answering must not hang an unattended run forever.
+ */
+export const CHAT_TIMEOUT_MS = 15 * 60_000;
+
+/**
+ * Cap on generated tokens per call for local servers. Thinking models occasionally
+ * run away (one 8B call went past 14 minutes); 8k tokens still leaves room for long
+ * reasoning plus the answer. Cloud APIs keep their own defaults (their parameter
+ * names differ per model).
+ */
+export const MAX_OUTPUT_TOKENS = 8192;
+
+/** True for servers on this machine or the local network (Ollama, llama.cpp, vLLM, LM Studio, Unsloth Studio…). */
+export function isLocalUrl(url: string): boolean {
+  try {
+    const h = new URL(url).hostname.replace(/^\[|\]$/g, '');
+    return (
+      h === 'localhost' ||
+      h === '0.0.0.0' ||
+      h === '::1' ||
+      h.endsWith('.local') ||
+      h.endsWith('.localhost') ||
+      /^127\./.test(h) ||
+      /^10\./.test(h) ||
+      /^192\.168\./.test(h) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+      /^fe80:/i.test(h) ||
+      /^fc|^fd/i.test(h)
+    );
+  } catch {
+    return false;
+  }
 }
 
 let counter = 0;
@@ -17,16 +54,50 @@ export function parseDataUrl(dataUrl: string): { mediaType: string; data: string
   return { mediaType: m[1], data: m[2] };
 }
 
-/** Removes <think>…</think> blocks some local models put in the content. */
+/**
+ * Removes <think>…</think> blocks some local models put in the content. When
+ * the chat template already opened the tag in the prompt, the reply starts
+ * with the thoughts and only carries the closing tag (Qwen3 on servers that
+ * don't split reasoning out); that leading part is reasoning too.
+ */
 export function stripThink(text: string): { content: string; reasoning?: string } {
   const parts: string[] = [];
-  const content = text
+  let rest = text;
+  const close = rest.indexOf('</think>');
+  const open = rest.indexOf('<think>');
+  if (close >= 0 && (open < 0 || open > close)) {
+    parts.push(rest.slice(0, close).trim());
+    rest = rest.slice(close + '</think>'.length);
+  }
+  const content = rest
     .replace(/<think>([\s\S]*?)(<\/think>|$)/g, (_m, inner: string) => {
       parts.push(inner.trim());
       return '';
     })
     .trim();
-  return { content, reasoning: parts.length ? parts.join('\n') : undefined };
+  const reasoning = parts.filter(Boolean).join('\n');
+  return { content, reasoning: reasoning || undefined };
+}
+
+/**
+ * Tool calls some servers leave in the text as <tool_call>{"name":…,"arguments":…}</tool_call>
+ * (llama.cpp without --jinja, template fallbacks). Returns the calls and the text without them.
+ */
+export function extractTextToolCalls(text: string): { content: string; calls: { name: string; arguments: Record<string, unknown> }[] } {
+  const calls: { name: string; arguments: Record<string, unknown> }[] = [];
+  const content = text
+    .replace(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g, (_m, inner: string) => {
+      try {
+        const v = JSON.parse(inner);
+        const name = v?.name ?? v?.function?.name;
+        if (typeof name === 'string' && name) calls.push({ name, arguments: parseArgs(v.arguments ?? v.parameters ?? v.function?.arguments ?? {}) });
+      } catch {
+        /* not a tool call */
+      }
+      return '';
+    })
+    .trim();
+  return { content, calls };
 }
 
 export function parseArgs(raw: unknown): Record<string, unknown> {
@@ -36,11 +107,15 @@ export function parseArgs(raw: unknown): Record<string, unknown> {
     const v = JSON.parse(raw);
     return v && typeof v === 'object' ? v : { value: v };
   } catch {
-    // Some small models emit single quotes or trailing commas.
+    // Some small models emit trailing commas, or single quotes instead of double quotes.
     try {
-      return JSON.parse(raw.replace(/'/g, '"').replace(/,\s*([}\]])/g, '$1'));
+      return JSON.parse(raw.replace(/,\s*([}\]])/g, '$1'));
     } catch {
-      return { _raw: raw };
+      try {
+        return JSON.parse(raw.replace(/'/g, '"').replace(/,\s*([}\]])/g, '$1'));
+      } catch {
+        return { _raw: raw };
+      }
     }
   }
 }
@@ -71,9 +146,9 @@ export async function fetchJson(url: string, init: RequestInit & { timeoutMs?: n
     return body as any;
   } catch (e) {
     if (e instanceof LLMError) throw e;
-    if (signal?.aborted) throw new LLMError('중단됨');
-    if (ctrl.signal.aborted) throw new LLMError(`시간 초과: ${url}`);
-    throw new LLMError(`연결 실패: ${url} (${(e as Error).message}). 서버가 켜져 있는지 확인하세요.`);
+    if (signal?.aborted) throw new LLMError(t('중단됨', 'Aborted'));
+    if (ctrl.signal.aborted) throw new LLMError(t(`시간 초과: ${url}`, `Timed out: ${url}`));
+    throw new LLMError(t(`연결 실패: ${url} (${(e as Error).message}). 서버가 켜져 있는지 확인하세요.`, `Connection failed: ${url} (${(e as Error).message}). Check that the server is running.`));
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);

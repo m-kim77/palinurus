@@ -1,7 +1,8 @@
 import { chromium, test as base, type BrowserContext, type Page } from '@playwright/test';
 import { join } from 'node:path';
 
-const EXT_DIR = join(import.meta.dirname, '../../dist');
+// EXT_DIR: test a build in another folder (e.g. while dist is in use by a long run).
+const EXT_DIR = process.env.EXT_DIR ?? join(import.meta.dirname, '../../dist');
 
 export interface Panel {
   page: Page;
@@ -41,7 +42,8 @@ export const test = base.extend<{
         const tab = tabs.find((t) => t.url === u) ?? tabs.find((t) => t.url && !t.url.startsWith('chrome-extension://') && t.url !== 'about:blank');
         return tab!.id!;
       }, target.url());
-      if (settings) await panel.evaluate((s) => chrome.storage.local.set({ settings: s }), settings);
+      // The specs assert Korean UI strings, so pin the language unless a test picks one itself.
+      await panel.evaluate((s) => chrome.storage.local.set({ settings: s }), { language: 'ko', ...(settings ?? {}) });
       await panel.goto(`chrome-extension://${extensionId}/sidepanel.html?tabId=${tabId}`);
       await panel.setViewportSize({ width: 420, height: 800 });
       return { page: panel, target, tabId };
@@ -55,6 +57,7 @@ export function mockSettings(llmUrl: string, extra: object = {}) {
   return {
     providers: [{ id: 'mock', name: 'Mock', kind: 'openai', baseUrl: llmUrl, model: 'mock-model', ...extra }],
     activeProviderId: 'mock',
+    language: 'ko',
     maxSteps: 10,
     autoAttachPage: true,
   };

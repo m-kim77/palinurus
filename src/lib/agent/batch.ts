@@ -1,0 +1,350 @@
+/**
+ * Automation: a list of test cases run one after another on the target tab,
+ * each in a fresh conversation, with a PASS/FAIL verdict parsed from the
+ * model's answer and the page's own evidence (failed requests, JavaScript
+ * errors) collected alongside, so a bug the model missed still shows up.
+ */
+import { BrowserController } from '../browser/actions';
+import { consoleLog } from '../browser/console';
+import { debuggerManager } from '../browser/debugger';
+import type { SnapshotMemo } from '../browser/delta';
+import { dialogs } from '../browser/dialogs';
+import { isNoiseRequest, networkLog, shortUrl } from '../browser/network';
+import { newTabs } from '../browser/newtabs';
+import type { FolderSource } from '../files/store';
+import { createClient, type ChatMessage, type ProviderConfig } from '../providers';
+import { buildSystemPrompt, runAgent } from './agent';
+import type { Step } from './steps';
+import { pruneHistory } from './history';
+import { t } from '../i18n';
+import { hasKorean, buildUserTurn } from './prompt';
+import { describeCall } from './tools';
+
+export interface BatchCase {
+  id: string;
+  title: string;
+  text: string;
+}
+
+export type CaseStatus = 'pending' | 'running' | 'pass' | 'fail' | 'unknown' | 'error' | 'stopped';
+
+export interface CaseResult {
+  id: string;
+  title: string;
+  text: string;
+  status: CaseStatus;
+  /** The model's own last line, e.g. "결과: FAIL - 합계가 다름". */
+  verdict: string;
+  answer: string;
+  steps: number;
+  secs: number;
+  tools: string[];
+  /** Tool calls that returned an error. */
+  toolErrors: string[];
+  /** Requests that failed or got a 4xx/5xx during the case. */
+  netErrors: string[];
+  /** Uncaught exceptions / console.error during the case. */
+  jsErrors: string[];
+  error?: string;
+  startUrl?: string;
+  endUrl?: string;
+  /** JPEG data URL of the page when the case ended; kept for cases that did not pass. */
+  screenshot?: string;
+  /** The browser actions that succeeded, for the Playwright export. */
+  script?: Step[];
+}
+
+const VAR_LINE = /^\s*@([\w.-]+)\s*=\s*(.*)$/;
+
+/**
+ * Cases are separated by blank lines. "# …" lines are comments. A leading
+ * "1." / "TC3:" / "- " marker is stripped from the title (the first line).
+ * "@name = value" lines define variables used as {{name}} in any case
+ * (credentials, URLs, test data), so a suite can be shared without editing every case.
+ */
+export function parseCases(text: string): BatchCase[] {
+  const vars = new Map<string, string>();
+  for (const line of text.split(/\r\n?|\n/)) {
+    const m = VAR_LINE.exec(line);
+    if (m) vars.set(m[1], m[2].trim());
+  }
+  const substitute = (s: string) => s.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (all, name: string) => vars.get(name) ?? all);
+  const blocks = text
+    .replace(/\r\n?/g, '\n')
+    .split(/\n\s*\n/)
+    .map((b) =>
+      b
+        .split('\n')
+        .filter((l) => !/^\s*(#|\/\/)/.test(l) && !VAR_LINE.test(l))
+        .join('\n')
+        .trim(),
+    )
+    .filter(Boolean);
+  return blocks.map((body, i) => {
+    const text = substitute(body);
+    const first = text.split('\n')[0].replace(/^\s*(?:[-*]|\d+[.)]|TC\s*\d+\s*[:.]|\[[^\]]*\])\s*/i, '').trim();
+    return { id: `case-${i + 1}`, title: first.length > 80 ? first.slice(0, 79) + '…' : first, text };
+  });
+}
+
+/** Last "결과: PASS|FAIL" / "Result: PASS|FAIL" line in an answer. */
+export function parseVerdict(answer: string): { status: 'pass' | 'fail' | 'unknown'; line: string } {
+  const re = /(?:결과|result|verdict)\s*[:：]?\s*[*`_]*\s*(PASS|FAIL)\b[*`_]*\s*(?:[-–—:]\s*(.*))?/gi;
+  let last: RegExpExecArray | null = null;
+  for (let m = re.exec(answer); m; m = re.exec(answer)) last = m;
+  if (!last) return { status: 'unknown', line: '' };
+  const status = last[1].toUpperCase() === 'PASS' ? 'pass' : 'fail';
+  const reason = (last[2] ?? '').split('\n')[0].trim();
+  return { status, line: `${status.toUpperCase()}${reason ? ` - ${reason}` : ''}` };
+}
+
+export function casePrompt(c: BatchCase): string {
+  if (hasKorean(c.text)) {
+    return [
+      '다음 테스트 케이스를 이 페이지에서 직접 수행하고 결과를 판정해줘.',
+      '',
+      c.text,
+      '',
+      '실제 화면에서 확인한 내용, 네트워크 응답 상태(4xx/5xx), 페이지의 JavaScript 오류를 근거로 판정해. 기대 결과가 적혀 있지 않으면 "오류 없이 정상 동작하는가"를 기준으로 판정해. 눌러도 아무 반응이 없거나 오류 응답이 있으면 FAIL이야.',
+      '마지막 줄에 "결과: PASS" 또는 "결과: FAIL - 이유" 형식으로 적어줘.',
+    ].join('\n');
+  }
+  return [
+    'Carry out the following test case on this page yourself and judge the outcome.',
+    '',
+    c.text,
+    '',
+    'Judge from what you actually see on the page, the network response statuses (4xx/5xx) and JavaScript errors reported after your actions. If no expected result is given, judge whether the feature works without errors. No reaction to a click, or an error response, means FAIL.',
+    'End with a last line in the form "Result: PASS" or "Result: FAIL - reason".',
+  ].join('\n');
+}
+
+export interface BatchOptions {
+  cases: BatchCase[];
+  provider: ProviderConfig;
+  tabId: number;
+  folders: FolderSource[];
+  maxSteps: number;
+  attachPage: boolean;
+  /** Navigate here before every case (empty: start each case where the previous one ended). */
+  startUrl?: string;
+  /** Leave the remaining cases unrun after the first one that does not pass. */
+  stopOnFail?: boolean;
+  signal: AbortSignal;
+  onUpdate: (results: CaseResult[]) => void;
+}
+
+export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
+  const results: CaseResult[] = opts.cases.map((c) => ({
+    id: c.id,
+    title: c.title,
+    text: c.text,
+    status: 'pending',
+    verdict: '',
+    answer: '',
+    steps: 0,
+    secs: 0,
+    tools: [],
+    toolErrors: [],
+    netErrors: [],
+    jsErrors: [],
+  }));
+  const emit = () => opts.onUpdate(results.map((r) => ({ ...r })));
+  emit();
+  const client = createClient(opts.provider);
+  const vision = !!opts.provider.vision;
+  const browser = new BrowserController(opts.tabId, opts.signal);
+  dialogs.begin(opts.tabId);
+  newTabs.begin(opts.tabId);
+  try {
+    for (let i = 0; i < opts.cases.length; i++) {
+      const c = opts.cases[i];
+      const r = results[i];
+      if (opts.signal.aborted) {
+        r.status = 'stopped';
+        continue;
+      }
+      r.status = 'running';
+      emit();
+      const t0 = Date.now();
+      const netFrom = networkLog.entries.length;
+      try {
+        if (opts.startUrl) {
+          await browser.navigate(opts.startUrl);
+          await browser.settle();
+        }
+        r.startUrl = (await browser.tab()).url;
+        await debuggerManager.attach(opts.tabId).catch(() => {});
+        await debuggerManager.setFocusEmulation(opts.tabId, true);
+        const memo: SnapshotMemo = {}; // each case is a fresh conversation
+        const turn = await buildUserTurn({ browser, tabUrl: r.startUrl, attachPage: opts.attachPage, vision, attachments: [], text: casePrompt(c), memo });
+        const history: ChatMessage[] = [{ role: 'user', content: turn.content, images: turn.images.length ? turn.images : undefined }];
+        let finalText = '';
+        let runError: string | undefined;
+        let reason = '';
+        await runAgent({
+          client,
+          contextLimit: opts.provider.numCtx || (opts.provider.kind === 'ollama' ? 16384 : undefined),
+          ctx: { browser, folders: opts.folders, vision, signal: opts.signal, memo },
+          history,
+          maxSteps: opts.maxSteps,
+          signal: opts.signal,
+          onEvent: (e) => {
+            if (e.type === 'assistant' && e.content) finalText = e.content;
+            if (e.type === 'tool-start') {
+              r.tools.push(describeCall(e.call.name, e.call.arguments));
+              r.steps = r.tools.length;
+              emit();
+            }
+            if (e.type === 'tool-end' && e.output.error) r.toolErrors.push(`${describeCall(e.call.name, e.call.arguments)}: ${e.output.text.split('\n')[0].slice(0, 160)}`);
+            if (e.type === 'tool-end' && !e.output.error && e.output.step) (r.script ??= []).push(e.output.step);
+            if (e.type === 'done') {
+              reason = e.reason;
+              if (e.reason === 'error') runError = e.error;
+            }
+          },
+        });
+        r.answer = finalText;
+        let v = parseVerdict(finalText);
+        if (v.status === 'unknown' && reason === 'answer' && !opts.signal.aborted) {
+          // Some models forget the verdict line; one short follow-up (no tools) beats losing the case.
+          const ask = t('위 테스트의 판정을 "결과: PASS" 또는 "결과: FAIL - 이유" 한 줄로만 적어줘.', 'Give the verdict for the test above as a single line: "Result: PASS" or "Result: FAIL - reason".');
+          const res = await client
+            .chat([{ role: 'system', content: buildSystemPrompt({ folders: opts.folders, vision }) }, ...pruneHistory(history), { role: 'user', content: ask }], [], opts.signal)
+            .catch(() => null);
+          if (res?.content) {
+            const again = parseVerdict(res.content);
+            if (again.status !== 'unknown') {
+              v = again;
+              r.answer = `${finalText}\n\n${res.content.trim()}`;
+            }
+          }
+        }
+        r.endUrl = (await browser.tab().catch(() => ({ url: '' }))).url;
+        r.netErrors = networkLog.entries
+          .slice(netFrom)
+          .filter((e) => e.tabId === opts.tabId && !['Image', 'Font', 'Stylesheet', 'Media', 'Script'].includes(e.resourceType) && !isNoiseRequest(e.url, { errorText: e.errorText, pageUrl: r.startUrl }) && (e.failed || (e.status ?? 0) >= 400))
+          .map((e) => `${e.method} ${shortUrl(e.url, 80)} → ${e.failed ? `FAILED ${e.errorText ?? ''}` : e.status}`);
+        r.jsErrors = [...new Set(consoleLog.since(opts.tabId, t0).filter((e) => e.level === 'error').map((e) => e.text))];
+        r.verdict = v.line;
+        if (reason === 'aborted') r.status = 'stopped';
+        else if (runError) {
+          r.status = 'error';
+          r.error = runError;
+        } else if (reason === 'max-steps' && v.status === 'unknown') {
+          r.status = 'error';
+          r.error = t(`최대 단계(${opts.maxSteps})에 도달해 판정하지 못했습니다.`, `Reached the maximum of ${opts.maxSteps} steps without a verdict.`);
+        } else r.status = v.status;
+      } catch (e) {
+        r.status = opts.signal.aborted ? 'stopped' : 'error';
+        r.error = (e as Error).message;
+      }
+      r.secs = Math.round((Date.now() - t0) / 100) / 10;
+      emit();
+      if (!opts.signal.aborted && ['fail', 'error', 'unknown'].includes(r.status)) {
+        // What the page looked like when the case ended: evidence for the report.
+        r.screenshot = await browser.screenshot().catch(() => undefined);
+        emit();
+        if (opts.stopOnFail) break;
+      }
+    }
+  } finally {
+    dialogs.end(opts.tabId);
+    newTabs.end(opts.tabId);
+    debuggerManager.setFocusEmulation(opts.tabId, false);
+  }
+  return results;
+}
+
+export function summarize(results: CaseResult[]) {
+  const count = (s: CaseStatus) => results.filter((r) => r.status === s).length;
+  // Cases still waiting their turn count as stopped only once the run is over (stop-on-fail skipped them).
+  const live = results.some((r) => r.status === 'running');
+  return { pass: count('pass'), fail: count('fail'), error: count('error') + count('unknown'), stopped: count('stopped') + (live ? 0 : count('pending')), total: results.length };
+}
+
+export function statusLabel(s: CaseStatus) {
+  const labels: Record<CaseStatus, string> = {
+    pending: t('대기', 'pending'),
+    running: t('진행 중', 'running'),
+    pass: 'PASS',
+    fail: 'FAIL',
+    unknown: t('판정 없음', 'no verdict'),
+    error: t('오류', 'error'),
+    stopped: t('중단', 'stopped'),
+  };
+  return labels[s];
+}
+
+export function toMarkdown(results: CaseResult[], meta: { model: string; url?: string; startedAt: number }, opts: { images?: boolean } = {}): string {
+  const s = summarize(results);
+  const lines = [
+    t('# 자동 테스트 결과', '# Automated test results'),
+    '',
+    `- ${t('일시', 'Date')}: ${new Date(meta.startedAt).toLocaleString()}`,
+    `- ${t('모델', 'Model')}: ${meta.model}`,
+    ...(meta.url ? [`- ${t('시작 URL', 'Start URL')}: ${meta.url}`] : []),
+    t(`- 결과: PASS ${s.pass} · FAIL ${s.fail} · 오류/판정없음 ${s.error} · 중단 ${s.stopped} (총 ${s.total})`, `- Result: PASS ${s.pass} · FAIL ${s.fail} · error/no verdict ${s.error} · stopped ${s.stopped} (${s.total} total)`),
+    '',
+    t('| # | 결과 | 테스트 | 단계 | 시간 | 판정 |', '| # | Result | Test | Steps | Time | Verdict |'),
+    '|---|---|---|---|---|---|',
+    ...results.map((r, i) => `| ${i + 1} | ${statusLabel(r.status)} | ${r.title.replace(/\|/g, '\\|')} | ${r.steps} | ${r.secs}s | ${(r.verdict || r.error || '').replace(/\|/g, '\\|')} |`),
+    '',
+  ];
+  results.forEach((r, i) => {
+    lines.push(`## ${i + 1}. ${r.title} — ${statusLabel(r.status)}`, '');
+    lines.push('```', r.text, '```', '');
+    if (r.startUrl) lines.push(`- URL: ${r.startUrl}${r.endUrl && r.endUrl !== r.startUrl ? ` → ${r.endUrl}` : ''}`);
+    if (r.tools.length) lines.push(`- ${t('수행한 동작', 'Actions')} (${r.tools.length}): ${r.tools.join(' → ')}`);
+    if (r.toolErrors.length) lines.push(`- ${t('동작 오류', 'Action errors')}: ${r.toolErrors.join(' / ')}`);
+    if (r.netErrors.length) lines.push(`- ${t('실패한 요청', 'Failed requests')}: ${r.netErrors.join(' / ')}`);
+    if (r.jsErrors.length) lines.push(`- ${t('페이지 JavaScript 오류', 'Page JavaScript errors')}: ${r.jsErrors.join(' / ')}`);
+    if (r.error) lines.push(`- ${t('실행 오류', 'Run error')}: ${r.error}`);
+    if (r.answer) lines.push('', t('**모델의 답변**', "**Model's answer**"), '', r.answer.trim());
+    if (opts.images && r.screenshot) lines.push('', `![${t('마지막 화면', 'final screen')}](${r.screenshot})`);
+    lines.push('');
+  });
+  return lines.join('\n');
+}
+
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+/** A self-contained HTML report (inline styles and screenshots) that opens anywhere and can be sent to a teammate. */
+export function toHTML(results: CaseResult[], meta: { model: string; url?: string; startedAt: number }): string {
+  const s = summarize(results);
+  const title = t('자동 테스트 결과', 'Automated test results');
+  const row = (r: CaseResult, i: number) =>
+    `<tr class="${r.status}"><td>${i + 1}</td><td><b>${escapeHtml(statusLabel(r.status))}</b></td><td><a href="#case-${i + 1}">${escapeHtml(r.title)}</a></td><td>${r.steps}</td><td>${r.secs}s</td><td>${escapeHtml(r.verdict || r.error || '')}</td></tr>`;
+  const list = (label: string, items: string[]) => (items.length ? `<p><b>${escapeHtml(label)}:</b> ${items.map(escapeHtml).join(' / ')}</p>` : '');
+  const section = (r: CaseResult, i: number) =>
+    [
+      `<section id="case-${i + 1}" class="${r.status}"><h2>${i + 1}. ${escapeHtml(r.title)} — ${escapeHtml(statusLabel(r.status))}</h2>`,
+      `<pre>${escapeHtml(r.text)}</pre>`,
+      r.startUrl ? `<p>URL: ${escapeHtml(r.startUrl)}${r.endUrl && r.endUrl !== r.startUrl ? ` → ${escapeHtml(r.endUrl)}` : ''}</p>` : '',
+      list(`${t('수행한 동작', 'Actions')} (${r.tools.length})`, r.tools),
+      list(t('동작 오류', 'Action errors'), r.toolErrors),
+      list(t('실패한 요청', 'Failed requests'), r.netErrors),
+      list(t('페이지 JavaScript 오류', 'Page JavaScript errors'), r.jsErrors),
+      r.error ? `<p><b>${escapeHtml(t('실행 오류', 'Run error'))}:</b> ${escapeHtml(r.error)}</p>` : '',
+      r.answer ? `<details open><summary>${escapeHtml(t('모델의 답변', "Model's answer"))}</summary><pre class="answer">${escapeHtml(r.answer.trim())}</pre></details>` : '',
+      r.screenshot ? `<img src="${r.screenshot}" alt="${escapeHtml(t('마지막 화면', 'final screen'))}">` : '',
+      '</section>',
+    ].join('\n');
+  return `<!doctype html>
+<html lang="${t('ko', 'en')}"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
+<style>
+body{font:14px/1.5 -apple-system,system-ui,sans-serif;max-width:900px;margin:24px auto;padding:0 16px;color:#222}
+table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:4px 8px;text-align:left;vertical-align:top}
+tr.pass td:nth-child(2){color:#1a7f37}tr.fail td:nth-child(2),tr.error td:nth-child(2){color:#c62828}
+section{border-left:4px solid #bbb;padding-left:12px;margin:24px 0}section.pass{border-color:#1a7f37}section.fail,section.error{border-color:#c62828}
+pre{white-space:pre-wrap;background:#f6f6f6;padding:8px;border-radius:4px}img{max-width:100%;border:1px solid #ddd;border-radius:4px}
+</style></head><body>
+<h1>${escapeHtml(title)}</h1>
+<p>${escapeHtml(t('일시', 'Date'))}: ${escapeHtml(new Date(meta.startedAt).toLocaleString())} · ${escapeHtml(t('모델', 'Model'))}: ${escapeHtml(meta.model)}${meta.url ? ` · ${escapeHtml(t('시작 URL', 'Start URL'))}: ${escapeHtml(meta.url)}` : ''}</p>
+<p><b>PASS ${s.pass} · FAIL ${s.fail} · ${escapeHtml(t('오류/판정없음', 'error/no verdict'))} ${s.error} · ${escapeHtml(t('중단', 'stopped'))} ${s.stopped} / ${escapeHtml(t('총', 'total'))} ${s.total}</b></p>
+<table><thead><tr><th>#</th><th>${escapeHtml(t('결과', 'Result'))}</th><th>${escapeHtml(t('테스트', 'Test'))}</th><th>${escapeHtml(t('단계', 'Steps'))}</th><th>${escapeHtml(t('시간', 'Time'))}</th><th>${escapeHtml(t('판정', 'Verdict'))}</th></tr></thead>
+<tbody>${results.map(row).join('')}</tbody></table>
+${results.map(section).join('\n')}
+<p><small>Browser Pilot</small></p>
+</body></html>`;
+}

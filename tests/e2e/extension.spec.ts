@@ -28,7 +28,25 @@ test('agent fills a form (type, select, checkbox, click) on the real page', asyn
   expect(await target.locator('#country').inputValue()).toBe('kr');
   expect(await target.locator('#remember').isChecked()).toBe(true);
   await expect(page.getByTestId('msg-tool')).toHaveCount(5);
+  // Typing and ticking boxes send only the changed lines; the login click changes the text, so it sends the page again.
+  const toolMsgs = llm.requests.at(-1)!.body.messages.filter((m: any) => m.role === 'tool').map((m: any) => String(m.content));
+  expect(toolMsgs.filter((c: string) => c.includes('<page_changes>')).length).toBeGreaterThanOrEqual(2);
+  expect(toolMsgs.at(-1)).toContain('<page_snapshot>');
+  expect(toolMsgs.at(-1)).toContain('Welcome test@example.com');
+  // Local servers get an output cap so a runaway thinking model cannot stall a run.
+  expect(llm.requests[0].body.max_tokens).toBe(8192);
   await expect(page.locator('[data-testid=msg-tool][data-status=ok]')).toHaveCount(5);
+
+  // What the model did is exportable as a Playwright test that needs no model.
+  const download = page.waitForEvent('download');
+  await page.getByTestId('export-playwright').click();
+  const spec = await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8');
+  expect(spec).toContain(`test("1. 로그인 해줘 scenario:login", async ({ page }) => {`);
+  expect(spec).toContain(`await page.goto("${site.url}/");`);
+  expect(spec).toContain('await page.getByRole("textbox", { name: "Email", exact: true }).fill("test@example.com");');
+  expect(spec).toContain('await page.getByRole("combobox", { name: "Country", exact: true }).selectOption("Korea");');
+  expect(spec).toContain('await page.getByRole("checkbox", { name: "Remember me", exact: true }).click();');
+  expect(spec).toContain('await page.getByRole("button", { name: "Log in", exact: true }).click();');
 
   // The model got tools and a page snapshot with labeled elements.
   const first = llm.requests[0].body;
@@ -37,6 +55,8 @@ test('agent fills a form (type, select, checkbox, click) on the real page', asyn
   );
   const userMsg = first.messages.find((m: any) => m.role === 'user').content as string;
   expect(userMsg).toMatch(/\[\d+\] textbox\(email\) "Email"/);
+  // A label that wraps its <select> names it "Country", not "Country Choose… Korea United States".
+  expect(userMsg).toMatch(/\[\d+\] combobox "Country"/);
   expect(userMsg).toMatch(/\[\d+\] textbox\(password\) "Password"/);
   expect(userMsg).toMatch(/\[\d+\] button "Log in"/);
   expect(userMsg).toContain('off-screen');
@@ -99,6 +119,85 @@ test('typing into a time field: wrong text is reported, right format works; late
   expect(userMsg.indexOf('User request:')).toBeGreaterThan(userMsg.indexOf('</page_snapshot>'));
 });
 
+test('JavaScript errors thrown by the page during an action are reported to the model and listed in the panel', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await ask(page, 'scenario:jserror');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('jserror seen');
+  await page.getByTestId('tab-network').click();
+  await expect(page.getByTestId('console-log')).toContainText('콘솔 오류 1건');
+  await page.getByTestId('console-log').getByRole('button').click();
+  await expect(page.getByTestId('console-row')).toContainText('TypeError');
+  await expect(page.getByTestId('console-row')).toContainText('클릭');
+});
+
+test('hover reveals a menu; wait with until_text returns once the text shows up', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await ask(page, 'scenario:hover');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('hover ok');
+  await page.getByRole('button', { name: '새 대화' }).click();
+  await ask(page, 'scenario:waittext');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('wait ok');
+  await expect(page.getByTestId('msg-tool').last()).toContainText('나올 때까지');
+});
+
+test('present_table shows a table with CSV export; the chat exports as Markdown', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await ask(page, 'scenario:table');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('table ok');
+  const table = page.getByTestId('msg-table');
+  await expect(table.locator('tbody tr')).toHaveCount(2);
+  await expect(table).toContainText('Hub, USB');
+  const fs = await import('node:fs/promises');
+  let download = page.waitForEvent('download');
+  await page.getByTestId('table-csv').click();
+  const csv = await fs.readFile((await (await download).path())!, 'utf8');
+  expect(csv).toBe('\ufeffname,price\r\nMouse,"12,000"\r\n"Hub, USB","8,000"');
+  download = page.waitForEvent('download');
+  await page.getByTestId('export-chat').click();
+  const md = await fs.readFile((await (await download).path())!, 'utf8');
+  expect(md).toContain('| name | price |');
+  expect(md).toContain('**AI:** table ok');
+  expect(md).toContain('표로 정리');
+});
+
+test('quick prompts fill the composer; a prompt handed over by the context menu is prefilled', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await expect(page.getByTestId('quick-prompt').first()).toContainText('요약');
+  await page.getByTestId('quick-prompt').first().click();
+  await expect(page.getByTestId('chat-input')).toHaveValue('이 페이지를 3줄로 요약해줘');
+  await page.evaluate(() => chrome.storage.session.set({ pendingPrompt: '다음 내용에 대해 알려줘:\n"hello"\n\n' }));
+  await expect(page.getByTestId('chat-input')).toHaveValue(/hello/);
+  expect(await page.evaluate(() => chrome.storage.session.get('pendingPrompt'))).toEqual({});
+  // The settings page edits the list.
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('quick-prompts').fill('하나\n둘');
+  await page.getByTestId('quick-prompts').blur();
+  await page.getByTestId('tab-chat').click();
+  await expect(page.getByTestId('quick-prompt')).toHaveCount(2);
+});
+
+test('check_links finds the broken link without leaving the page; check_accessibility reports the planted issues', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/a11y.html', mockSettings(llm.url));
+  await ask(page, 'scenario:links');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('links ok');
+  expect(target.url()).toBe(site.url + '/a11y.html');
+  const table = page.getByTestId('msg-table').first();
+  await expect(table.locator('tbody tr')).toHaveCount(2);
+  await expect(table.locator('tbody tr').first()).toContainText('404');
+  await page.getByRole('button', { name: '새 대화' }).click();
+  await ask(page, 'scenario:a11y');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('a11y ok');
+  await expect(page.getByTestId('msg-table').last()).toContainText('img-no-alt');
+});
+
+test('elements inside a same-origin iframe are listed, typed into and read back', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/frame.html', mockSettings(llm.url));
+  await ask(page, 'scenario:iframe');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('iframe ok');
+  await expect(target.frameLocator('#inner').locator('#out')).toHaveText('macbook A, macbook B');
+  expect(target.url()).toBe(site.url + '/frame.html');
+});
+
 test('invalid ref returns an error the model can recover from', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
   await ask(page, 'scenario:bad-ref');
@@ -120,6 +219,17 @@ test('connected folder: model lists and reads a file; node_modules is skipped', 
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('코드는 PINEAPPLE-42');
   const tools = llm.requests[0].body.tools.map((t: any) => t.function.name);
   expect(tools).toEqual(expect.arrayContaining(['list_files', 'read_file']));
+});
+
+test('upload_file puts a file from a connected folder into a file input', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-files').click();
+  await page.getByTestId('folder-input').setInputFiles(join(import.meta.dirname, 'fixtures/folder'));
+  await expect(page.getByTestId('folder-card')).toHaveCount(1);
+  await page.getByTestId('tab-chat').click();
+  await ask(page, 'scenario:upload');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('upload ok');
+  await expect(target.locator('#upname')).toHaveText(/^hello\.txt:\d+$/);
 });
 
 test('file attachment is sent with the message', async ({ openPanel }) => {
@@ -151,6 +261,28 @@ test('settings: add an OpenAI-compatible server, load models, test connection', 
   await expect(page.getByTestId('model-select')).toContainText('mock-model');
 });
 
+test('settings backup exports providers and quick prompts and imports them again', async ({ openPanel, context, extensionId }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-settings').click();
+  const download = page.waitForEvent('download');
+  await page.getByTestId('backup-export').click();
+  const path = (await (await download).path())!;
+  const fs = await import('node:fs/promises');
+  const data = JSON.parse(await fs.readFile(path, 'utf8'));
+  expect(data.settings.providers[0].model).toBe('mock-model');
+  // A fresh panel with no settings imports the file.
+  const fresh = await context.newPage();
+  await fresh.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+  await fresh.evaluate(() => chrome.storage.local.set({ settings: { providers: [], maxSteps: 25, autoAttachPage: true, quickPrompts: ['x'], language: 'ko' } }));
+  await fresh.reload();
+  await fresh.getByTestId('tab-settings').click();
+  await expect(fresh.getByTestId('provider-card')).toHaveCount(0);
+  await fresh.getByTestId('backup-import').setInputFiles(path);
+  await expect(fresh.getByText(/불러왔습니다: 모델 연결 1개/)).toBeVisible();
+  await expect(fresh.getByTestId('provider-card')).toHaveCount(1);
+  await expect(fresh.getByTestId('quick-prompts')).toHaveValue(/요약/);
+});
+
 test('settings: auto-detects local Ollama through the extension (Origin rule works)', async ({ openPanel }) => {
   const up = await fetch('http://localhost:11434/api/tags').then((r) => r.ok).catch(() => false);
   test.skip(!up, 'Ollama is not running');
@@ -171,7 +303,8 @@ test('a link with target=_blank opens in the agent tab, not a new tab', async ({
 });
 
 test('page dialogs during a run are answered: alert OK, confirm Cancel unless accept_dialog', async ({ openPanel }) => {
-  const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
+  // "Delete everything" would otherwise wait for the user's Allow (covered by its own test below).
+  const { page, target } = await openPanel(site.url + '/', { ...mockSettings(llm.url), confirmRisky: false });
   // Keep Playwright from answering the dialogs itself; the extension must do it.
   const seen: string[] = [];
   target.on('dialog', (d) => void seen.push(`${d.type()}: ${d.message()}`));
@@ -238,4 +371,56 @@ test('uncontrollable tab shows a warning instead of crashing', async ({ context,
   const userMsg = llm.requests[0].body.messages.find((m: any) => m.role === 'user').content;
   expect(userMsg).toContain('cannot be controlled');
   await expect(panel.getByTestId('msg-assistant').last()).toHaveText('OK');
+});
+
+test('the UI follows the language setting', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), language: 'en' });
+  await expect(page.getByTestId('tab-auto')).toHaveText('Automation');
+  await expect(page.getByTestId('quick-prompt').first()).toContainText('Summarize');
+  await ask(page, 'log in scenario:login');
+  await expect(page.getByTestId('msg-tool').first()).toContainText('Type [');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('로그인 완료: 성공');
+  // Switching back to Korean re-renders the panel without reloading it.
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('language').selectOption('ko');
+  await expect(page.getByTestId('tab-auto')).toHaveText('자동화');
+  await page.getByTestId('tab-chat').click();
+  await expect(page.getByTestId('quick-prompt').first()).toContainText('요약');
+});
+
+test('snapshot lists labelled images and test-id hints for controls without a usable name', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await ask(page, 'hello');
+  const userMsg = llm.requests[0].body.messages.find((m: any) => m.role === 'user').content as string;
+  expect(userMsg).toMatch(/\[\d+\] image "User Avatar"/);
+  expect(userMsg).toMatch(/\[\d+\] link "1" \{shopping-cart-link\}/);
+});
+
+test('a click on a pay/delete/send control waits for the user; deny stops the model, allow lets it through', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('chat-input').fill('결제해줘 scenario:pay');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('confirm-bar')).toContainText('Pay now');
+  await page.getByTestId('confirm-deny').click();
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('결제를 취소했습니다.');
+  await expect(page.getByTestId('confirm-bar')).toHaveCount(0);
+  await expect(target.locator('#result')).toHaveText('');
+  await expect(page.locator('[data-testid=msg-tool][data-status=error]')).toHaveCount(1);
+
+  await page.getByTestId('chat-input').fill('다시 결제해줘 scenario:pay');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('confirm-bar')).toContainText('Pay now');
+  await page.getByTestId('confirm-allow').click();
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('결제 결과: 완료');
+  await expect(target.locator('#result')).toHaveText('Paid');
+
+  // Switched off in Settings: no question asked.
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('confirm-risky').uncheck();
+  await page.getByTestId('tab-chat').click();
+  await page.getByTestId('new-chat').click();
+  await page.getByTestId('chat-input').fill('결제해줘 scenario:pay');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('결제 결과: 완료');
+  expect(await page.getByTestId('confirm-bar').count()).toBe(0);
 });

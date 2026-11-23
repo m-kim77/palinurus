@@ -1,5 +1,6 @@
 import type { ChatMessage, ChatResult, LLMClient, ProviderConfig, ToolDef } from './types';
 import { fetchJson, parseDataUrl, trimSlash } from './util';
+import { t } from '../i18n';
 
 function imageBlock(dataUrl: string) {
   const { mediaType, data } = parseDataUrl(dataUrl);
@@ -74,7 +75,7 @@ export class AnthropicClient implements LLMClient {
 
   async listModels(signal?: AbortSignal): Promise<string[]> {
     const res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/v1/models?limit=100`, { headers: this.headers(), signal, timeoutMs: 8000 });
-    if (!Array.isArray(res?.data)) throw new Error('Anthropic API 응답이 아닙니다.');
+    if (!Array.isArray(res?.data)) throw new Error(t('Anthropic API 응답이 아닙니다.', 'Not an Anthropic API response.'));
     return res.data.map((m: any) => m.id);
   }
 }

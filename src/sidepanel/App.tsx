@@ -1,18 +1,21 @@
 import { useState } from 'react';
+import { getLang, setLang, t } from '../lib/i18n';
 import { useSettings } from '../lib/settings';
+import { Automation } from './components/Automation';
 import { Chat, useChat } from './components/Chat';
 import { Files } from './components/Files';
 import { Network } from './components/Network';
 import { SettingsView } from './components/Settings';
 import { useDetachOnClose, useFolders, useTargetTab } from './hooks';
 
-type Tab = 'chat' | 'network' | 'files' | 'settings';
+type Tab = 'chat' | 'auto' | 'network' | 'files' | 'settings';
 
-const TABS: { key: Tab; label: string }[] = [
-  { key: 'chat', label: '채팅' },
-  { key: 'network', label: '네트워크' },
-  { key: 'files', label: '파일' },
-  { key: 'settings', label: '설정' },
+const tabs = (): { key: Tab; label: string }[] => [
+  { key: 'chat', label: t('채팅', 'Chat') },
+  { key: 'auto', label: t('자동화', 'Automation') },
+  { key: 'network', label: t('네트워크', 'Network') },
+  { key: 'files', label: t('파일', 'Files') },
+  { key: 'settings', label: t('설정', 'Settings') },
 ];
 
 export function App() {
@@ -24,11 +27,14 @@ export function App() {
   useDetachOnClose();
 
   if (!settings) return null;
+  // Strings are read through t() at render time; remount everything when the language changes.
+  setLang(settings.language);
+  const lang = getLang();
 
   return (
-    <div className="app">
+    <div className="app" key={lang}>
       <nav className="tabs" role="tablist">
-        {TABS.map((t) => (
+        {tabs().map((t) => (
           <button
             key={t.key}
             role="tab"
@@ -44,6 +50,7 @@ export function App() {
       </nav>
       <main className="content">
         {tab === 'chat' && <Chat chat={chat} settings={settings} saveSettings={saveSettings} target={target} openSettings={() => setTab('settings')} />}
+        {tab === 'auto' && <Automation settings={settings} target={target} folders={folders} />}
         {tab === 'network' && <Network target={target.tab} />}
         {tab === 'files' && <Files folders={folders} reload={reloadFolders} />}
         {tab === 'settings' && <SettingsView settings={settings} save={saveSettings} />}

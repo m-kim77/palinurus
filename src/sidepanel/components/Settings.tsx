@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createClient, detectLocalServers, PRESETS, type DetectedServer, type Preset, type ProviderConfig } from '../../lib/providers';
-import type { Settings } from '../../lib/settings';
+import { isLocalUrl } from '../../lib/providers/util';
+import { getLang, t, type LangSetting } from '../../lib/i18n';
+import { effectiveQuickPrompts, QUICK_PROMPTS, type Settings } from '../../lib/settings';
 
 const VISION_HINT = /(vl|vision|llava|gemma3|gemma-3|gemma4|pixtral|minicpm-v|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|qwen2\.5vl|qwen3-vl|moondream)/i;
 
@@ -13,8 +15,113 @@ function newProvider(preset: Preset, model = ''): ProviderConfig {
     model,
     vision: VISION_HINT.test(model),
     // Thinking noticeably improves action choices on small models; ignored by models without it.
-    ...(preset.kind === 'ollama' ? { numCtx: 16384, think: true } : {}),
+    ...(preset.kind === 'ollama' ? { numCtx: 16384, think: true } : preset.local ? { think: true } : {}),
   };
+}
+
+/** A number input that lets the user clear and retype without the value snapping back mid-edit. */
+function NumberField({ value, min, max, onCommit, ...rest }: { value: number; min: number; max: number; onCommit: (n: number) => void } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'min' | 'max'>) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  const commit = () => {
+    const n = Math.round(Number(text));
+    const next = Number.isFinite(n) && text.trim() !== '' ? Math.min(max, Math.max(min, n)) : value;
+    setText(String(next));
+    if (next !== value) onCommit(next);
+  };
+  return (
+    <input
+      {...rest}
+      type="number"
+      min={min}
+      max={max}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit();
+      }}
+    />
+  );
+}
+
+function QuickPromptsEditor({ value, onCommit }: { value: string[]; onCommit: (v: string[]) => void }) {
+  const [text, setText] = useState(value.join('\n'));
+  useEffect(() => setText(value.join('\n')), [value]);
+  const commit = () => {
+    const list = text
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (list.join('\n') !== value.join('\n')) onCommit(list);
+  };
+  return (
+    <>
+      <textarea data-testid="quick-prompts" rows={5} value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} />
+      <div className="row">
+        <button className="ghost" onClick={() => onCommit(QUICK_PROMPTS[getLang()])}>
+          {t('기본값으로', 'Reset to defaults')}
+        </button>
+      </div>
+    </>
+  );
+}
+
+function BackupButtons({ settings, save }: { settings: Settings; save: (s: Settings) => Promise<void> }) {
+  const [status, setStatus] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+  const exportAll = async () => {
+    const automation = (await chrome.storage.local.get('automation')).automation as { text?: string; startUrl?: string; useStartUrl?: boolean } | undefined;
+    const data = { app: 'browser-pilot', version: 1, exportedAt: new Date().toISOString(), settings, automation: automation ? { text: automation.text, startUrl: automation.startUrl, useStartUrl: automation.useStartUrl } : undefined };
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    a.download = `browser-pilot-settings-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+  const importAll = async (file: File) => {
+    try {
+      const data = JSON.parse(await file.text());
+      if (data?.app !== 'browser-pilot' || !data.settings || !Array.isArray(data.settings.providers)) throw new Error(t('Browser Pilot 설정 파일이 아닙니다.', 'Not a Browser Pilot settings file.'));
+      const incoming = data.settings as Settings;
+      const providers = [...settings.providers];
+      for (const p of incoming.providers) {
+        const i = providers.findIndex((x) => x.id === p.id);
+        if (i >= 0) providers[i] = p;
+        else providers.push(p);
+      }
+      await save({
+        ...settings,
+        ...incoming,
+        providers,
+        activeProviderId: providers.some((p) => p.id === incoming.activeProviderId) ? incoming.activeProviderId : settings.activeProviderId ?? providers[0]?.id,
+      });
+      if (data.automation?.text) {
+        const { automation } = await chrome.storage.local.get('automation');
+        await chrome.storage.local.set({ automation: { ...(automation ?? {}), ...data.automation } });
+      }
+      setStatus(
+        t(
+          `불러왔습니다: 모델 연결 ${incoming.providers.length}개${data.automation?.text ? ', 자동화 케이스' : ''}`,
+          `Imported: ${incoming.providers.length} model connection${incoming.providers.length === 1 ? '' : 's'}${data.automation?.text ? ', automation cases' : ''}`,
+        ),
+      );
+    } catch (e) {
+      setStatus(`${t('불러오기 실패', 'Import failed')}: ${(e as Error).message}`);
+    }
+  };
+  return (
+    <div className="row">
+      <button className="ghost" onClick={exportAll} data-testid="backup-export">
+        {t('내보내기 (.json)', 'Export (.json)')}
+      </button>
+      <button className="ghost" onClick={() => fileRef.current?.click()}>
+        {t('불러오기', 'Import')}
+      </button>
+      <input ref={fileRef} type="file" accept="application/json,.json" hidden data-testid="backup-import" onChange={(e) => e.target.files?.[0] && importAll(e.target.files[0])} />
+      {status && <small className={status.startsWith(t('불러오기 실패', 'Import failed')) ? 'status bad' : 'status ok'}>{status}</small>}
+    </div>
+  );
 }
 
 export function SettingsView({ settings, save }: { settings: Settings; save: (s: Settings) => Promise<void> }) {
@@ -44,22 +151,22 @@ export function SettingsView({ settings, save }: { settings: Settings; save: (s:
   return (
     <div className="settings">
       <section>
-        <h3>모델 연결</h3>
+        <h3>{t('모델 연결', 'Model connections')}</h3>
         {settings.providers.map((p) => (
           <div key={p.id} className={`card provider ${settings.activeProviderId === p.id ? 'active' : ''}`} data-testid="provider-card">
             <label className="radio">
               <input type="radio" checked={settings.activeProviderId === p.id} onChange={() => save({ ...settings, activeProviderId: p.id })} />
               <span>
-                <b>{p.name}</b> <small>{p.model || '모델 미선택'}</small>
+                <b>{p.name}</b> <small>{p.model || t('모델 미선택', 'no model picked')}</small>
                 <br />
                 <small className="muted">
                   {p.baseUrl}
-                  {p.vision ? ' · 비전' : ''}
+                  {p.vision ? ` · ${t('비전', 'vision')}` : ''}
                 </small>
               </span>
             </label>
             <button className="ghost" onClick={() => setEditing(p)}>
-              수정
+              {t('수정', 'Edit')}
             </button>
             <button
               className="ghost"
@@ -67,7 +174,7 @@ export function SettingsView({ settings, save }: { settings: Settings; save: (s:
                 const providers = settings.providers.filter((x) => x.id !== p.id);
                 save({ ...settings, providers, activeProviderId: providers[0]?.id });
               }}
-              aria-label="삭제"
+              aria-label={t('삭제', 'Delete')}
             >
               ×
             </button>
@@ -76,7 +183,7 @@ export function SettingsView({ settings, save }: { settings: Settings; save: (s:
 
         <div className="row">
           <button onClick={detect} disabled={detecting} data-testid="detect">
-            {detecting ? '찾는 중…' : '🔍 로컬 LLM 자동 찾기'}
+            {detecting ? t('찾는 중…', 'Searching…') : t('🔍 로컬 LLM 자동 찾기', '🔍 Find local LLM servers')}
           </button>
           <select
             value=""
@@ -86,15 +193,15 @@ export function SettingsView({ settings, save }: { settings: Settings; save: (s:
               if (preset) setEditing(newProvider(preset));
             }}
           >
-            <option value="">+ 직접 추가…</option>
-            <optgroup label="로컬">
+            <option value="">{t('+ 직접 추가…', '+ Add manually…')}</option>
+            <optgroup label={t('로컬', 'Local')}>
               {PRESETS.filter((p) => p.local).map((p) => (
                 <option key={p.key} value={p.key}>
                   {p.label}
                 </option>
               ))}
             </optgroup>
-            <optgroup label="API 키">
+            <optgroup label={t('API 키', 'API key')}>
               {PRESETS.filter((p) => !p.local).map((p) => (
                 <option key={p.key} value={p.key}>
                   {p.label}
@@ -106,21 +213,21 @@ export function SettingsView({ settings, save }: { settings: Settings; save: (s:
 
         {detected && (
           <div className="detected" data-testid="detected">
-            {!detected.length && <p className="hint">켜져 있는 로컬 서버를 찾지 못했습니다. Ollama / LM Studio 서버가 실행 중인지 확인하세요.</p>}
+            {!detected.length && <p className="hint">{t('켜져 있는 로컬 서버를 찾지 못했습니다. Ollama / LM Studio 서버가 실행 중인지 확인하세요.', 'No running local server found. Check that Ollama / LM Studio is serving.')}</p>}
             {detected.map((d) => (
-              <div key={d.preset.key} className="card">
+              <div key={`${d.preset.key}@${d.baseUrl}`} className="card">
                 <b>{d.preset.label}</b> <small className="muted">{d.baseUrl}</small>
                 {!d.models.length ? (
                   <div className="row">
-                    <small>{d.preset.needsKey ? 'API 키가 필요합니다.' : '설치된 모델이 없습니다.'}</small>
-                    <button className="ghost" onClick={() => setEditing(newProvider(d.preset))}>
-                      설정
+                    <small>{d.preset.needsKey ? t('API 키가 필요합니다.', 'Needs an API key.') : t('설치된 모델이 없습니다.', 'No models installed.')}</small>
+                    <button className="ghost" onClick={() => setEditing({ ...newProvider(d.preset), baseUrl: d.baseUrl })}>
+                      {t('설정', 'Set up')}
                     </button>
                   </div>
                 ) : (
                   <div className="model-list">
                     {d.models.map((m) => (
-                      <button key={m} className="chip-btn" data-testid="detected-model" onClick={() => upsert({ ...newProvider(d.preset, m), name: `${d.preset.label}` })}>
+                      <button key={m} className="chip-btn" data-testid="detected-model" onClick={() => upsert({ ...newProvider(d.preset, m), baseUrl: d.baseUrl, name: `${d.preset.label}` })}>
                         + {m}
                       </button>
                     ))}
@@ -133,23 +240,45 @@ export function SettingsView({ settings, save }: { settings: Settings; save: (s:
       </section>
 
       <section>
-        <h3>에이전트</h3>
+        <h3>{t('에이전트', 'Agent')}</h3>
         <label className="field">
-          <span>최대 단계 (한 번의 요청에서 AI가 할 수 있는 행동 수)</span>
-          <input
-            type="number"
-            min={1}
-            max={100}
-            value={settings.maxSteps}
-            onChange={(e) => save({ ...settings, maxSteps: Math.max(1, Number(e.target.value) || 25) })}
-          />
+          <span>{t('최대 단계 (한 번의 요청에서 AI가 할 수 있는 행동 수)', 'Max steps (actions the AI may take for one request)')}</span>
+          <NumberField min={1} max={100} value={settings.maxSteps} onCommit={(n) => save({ ...settings, maxSteps: n })} data-testid="max-steps" />
         </label>
         <label className="check">
           <input type="checkbox" checked={settings.autoAttachPage} onChange={(e) => save({ ...settings, autoAttachPage: e.target.checked })} />
-          메시지마다 현재 페이지 내용을 자동 첨부
+          {t('메시지마다 현재 페이지 내용을 자동 첨부', 'Attach the current page to every message')}
+        </label>
+        <label className="check">
+          <input type="checkbox" data-testid="confirm-risky" checked={settings.confirmRisky !== false} onChange={(e) => save({ ...settings, confirmRisky: e.target.checked })} />
+          {t('결제·구매·삭제·전송 버튼은 누르기 전에 물어보기 (채팅 탭)', 'Ask before clicking pay / buy / delete / send buttons (chat tab)')}
         </label>
       </section>
-      <p className="hint small">API 키는 이 컴퓨터의 크롬 확장 저장소에만 저장되며, 해당 API 서버 외에는 전송되지 않습니다.</p>
+
+      <section>
+        <h3>{t('빠른 작업', 'Quick actions')}</h3>
+        <p className="hint small">{t('채팅 입력창 위에 버튼으로 표시됩니다. 한 줄에 하나.', 'Shown as buttons above the chat box. One per line.')}</p>
+        <QuickPromptsEditor value={effectiveQuickPrompts(settings)} onCommit={(quickPrompts) => save({ ...settings, quickPrompts })} />
+      </section>
+      <section>
+        <h3>{t('언어', 'Language')}</h3>
+        <select data-testid="language" value={settings.language ?? 'auto'} onChange={(e) => save({ ...settings, language: e.target.value as LangSetting })}>
+          <option value="auto">{t('자동 (브라우저 언어)', 'Auto (browser language)')}</option>
+          <option value="ko">한국어</option>
+          <option value="en">English</option>
+        </select>
+      </section>
+      <section>
+        <h3>{t('백업', 'Backup')}</h3>
+        <p className="hint small">
+          {t(
+            '모델 연결, 빠른 작업, 자동화 케이스를 JSON 파일로 저장하거나 다른 컴퓨터에서 불러옵니다. API 키도 포함되니 파일을 안전하게 보관하세요.',
+            'Save model connections, quick actions and automation cases to a JSON file, or load them on another computer. API keys are included, so keep the file safe.',
+          )}
+        </p>
+        <BackupButtons settings={settings} save={save} />
+      </section>
+      <p className="hint small">{t('API 키는 이 컴퓨터의 크롬 확장 저장소에만 저장되며, 해당 API 서버 외에는 전송되지 않습니다.', "API keys are stored only in this browser's extension storage and are sent only to their own API server.")}</p>
     </div>
   );
 }
@@ -171,7 +300,7 @@ function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; 
       const list = await createClient(p).listModels();
       setModels(list);
       if (!p.model && list[0]) set({ model: list[0], vision: VISION_HINT.test(list[0]) });
-      setStatus({ ok: true, text: `모델 ${list.length}개를 찾았습니다.` });
+      setStatus({ ok: true, text: t(`모델 ${list.length}개를 찾았습니다.`, `Found ${list.length} model${list.length === 1 ? '' : 's'}.`) });
     } catch (e) {
       setStatus({ ok: false, text: (e as Error).message });
     } finally {
@@ -185,7 +314,7 @@ function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; 
     const t0 = performance.now();
     try {
       const r = await createClient(p).chat([{ role: 'user', content: 'Reply with just: OK' }], []);
-      setStatus({ ok: true, text: `연결 성공 (${Math.round(performance.now() - t0)}ms): ${r.content.slice(0, 60) || '(빈 응답)'}` });
+      setStatus({ ok: true, text: `${t('연결 성공', 'Connected')} (${Math.round(performance.now() - t0)}ms): ${r.content.slice(0, 60) || t('(빈 응답)', '(empty reply)')}` });
     } catch (e) {
       setStatus({ ok: false, text: (e as Error).message });
     } finally {
@@ -195,30 +324,30 @@ function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; 
 
   return (
     <div className="settings form" data-testid="provider-form">
-      <h3>{initial.name} 설정</h3>
-      {preset?.note && <p className="hint">{preset.note}</p>}
+      <h3>{t(`${initial.name} 설정`, `${initial.name} settings`)}</h3>
+      {preset?.note && <p className="hint">{t(preset.note.ko, preset.note.en)}</p>}
       <label className="field">
-        <span>이름</span>
+        <span>{t('이름', 'Name')}</span>
         <input value={p.name} onChange={(e) => set({ name: e.target.value })} />
       </label>
       <label className="field">
-        <span>API 형식</span>
+        <span>{t('API 형식', 'API type')}</span>
         <select value={p.kind} onChange={(e) => set({ kind: e.target.value as ProviderConfig['kind'] })}>
           <option value="ollama">Ollama</option>
-          <option value="openai">OpenAI 호환</option>
+          <option value="openai">{t('OpenAI 호환', 'OpenAI-compatible')}</option>
           <option value="anthropic">Anthropic</option>
         </select>
       </label>
       <label className="field">
-        <span>주소 (Base URL)</span>
+        <span>{t('주소 (Base URL)', 'Base URL')}</span>
         <input data-testid="base-url" value={p.baseUrl} onChange={(e) => set({ baseUrl: e.target.value.trim() })} />
       </label>
       <label className="field">
         <span>
-          API 키 {preset?.needsKey ? '' : '(선택)'}{' '}
+          {t('API 키', 'API key')} {preset?.needsKey ? '' : t('(선택)', '(optional)')}{' '}
           {preset?.keyUrl && (
             <a href={preset.keyUrl} target="_blank" rel="noreferrer">
-              키 발급 ↗
+              {t('키 발급 ↗', 'Get a key ↗')}
             </a>
           )}
         </span>
@@ -232,18 +361,18 @@ function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; 
             autoComplete="off"
           />
           <button className="ghost" onClick={() => setShowKey(!showKey)}>
-            {showKey ? '숨김' : '보기'}
+            {showKey ? t('숨김', 'Hide') : t('보기', 'Show')}
           </button>
         </div>
       </label>
       <label className="field">
-        <span>모델</span>
+        <span>{t('모델', 'Model')}</span>
         <div className="row tight">
           <input
             data-testid="model"
             list="model-options"
             value={p.model}
-            placeholder="모델 이름"
+            placeholder={t('모델 이름', 'model name')}
             onChange={(e) => set({ model: e.target.value, vision: VISION_HINT.test(e.target.value) || p.vision })}
           />
           <datalist id="model-options">
@@ -252,26 +381,52 @@ function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; 
             ))}
           </datalist>
           <button className="ghost" onClick={loadModels} disabled={busy} data-testid="load-models">
-            불러오기
+            {t('불러오기', 'Load')}
           </button>
         </div>
       </label>
       <label className="check">
         <input type="checkbox" checked={!!p.vision} onChange={(e) => set({ vision: e.target.checked })} />
-        비전 모델 (스크린샷도 함께 보냄)
+        {t('비전 모델 (스크린샷도 함께 보냄)', 'Vision model (screenshots are sent too)')}
       </label>
       {p.kind === 'ollama' && (
-        <>
-          <label className="field">
-            <span>컨텍스트 길이 (num_ctx) — 클수록 긴 페이지 처리, 메모리 더 사용</span>
-            <input type="number" step={1024} min={2048} value={p.numCtx ?? 16384} onChange={(e) => set({ numCtx: Number(e.target.value) || 16384 })} />
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={!!p.think} onChange={(e) => set({ think: e.target.checked })} />
-            생각 모드 (qwen3 등 추론 모델: 단계당 느려지지만 판단이 정확해짐)
-          </label>
-        </>
+        <label className="field">
+          <span>{t('컨텍스트 길이 (num_ctx) — 클수록 긴 페이지 처리, 메모리 더 사용', 'Context length (num_ctx) — larger handles long pages but uses more memory')}</span>
+          <input type="number" step={1024} min={2048} value={p.numCtx ?? 16384} onChange={(e) => set({ numCtx: Number(e.target.value) || 16384 })} />
+        </label>
       )}
+      {p.kind === 'openai' && isLocalUrl(p.baseUrl) && (
+        <label className="field">
+          <span>{t('서버의 컨텍스트 길이 (선택) — 알면 거의 찼을 때 경고해 줍니다', 'Server context length (optional) — lets the panel warn when it is nearly full')}</span>
+          <input
+            type="number"
+            step={1024}
+            min={2048}
+            placeholder={t('예: 32768', 'e.g. 32768')}
+            value={p.numCtx ?? ''}
+            onChange={(e) => set({ numCtx: e.target.value === '' ? undefined : Number(e.target.value) || undefined })}
+          />
+        </label>
+      )}
+      {(p.kind === 'ollama' || (p.kind === 'openai' && isLocalUrl(p.baseUrl))) && (
+        <label className="check">
+          <input type="checkbox" checked={!!p.think} onChange={(e) => set({ think: e.target.checked })} data-testid="think" />
+          {t('생각 모드 (qwen3 등 추론 모델: 단계당 느려지지만 판단이 정확해짐', 'Thinking mode (reasoning models such as qwen3: slower per step, better decisions')}
+          {p.kind === 'openai' ? t('; llama.cpp/vLLM/Unsloth 서버의 enable_thinking', '; enable_thinking on llama.cpp/vLLM/Unsloth servers') : ''})
+        </label>
+      )}
+      <label className="field">
+        <span>{t('온도 (temperature) — 비우면 서버 기본값', 'Temperature — leave empty for the server default')}</span>
+        <input
+          type="number"
+          step={0.1}
+          min={0}
+          max={2}
+          placeholder={t('기본값', 'default')}
+          value={p.temperature ?? ''}
+          onChange={(e) => set({ temperature: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)) })}
+        />
+      </label>
       {status && (
         <div className={status.ok ? 'status ok' : 'status bad'} data-testid="provider-status">
           {status.text}
@@ -279,14 +434,14 @@ function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; 
       )}
       <div className="row">
         <button className="ghost" onClick={test} disabled={busy || !p.model} data-testid="test-conn">
-          연결 테스트
+          {t('연결 테스트', 'Test connection')}
         </button>
         <span className="spacer" />
         <button className="ghost" onClick={onCancel}>
-          취소
+          {t('취소', 'Cancel')}
         </button>
         <button onClick={() => onSave(p)} disabled={!p.model || !p.baseUrl} data-testid="save-provider">
-          저장
+          {t('저장', 'Save')}
         </button>
       </div>
     </div>

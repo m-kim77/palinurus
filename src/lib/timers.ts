@@ -29,12 +29,24 @@ function getWorker(): Worker | null {
   return worker;
 }
 
-export function sleep(ms: number): Promise<void> {
+/** Resolves after `ms`, or right away when `signal` aborts (so "stop" doesn't wait out a long pause). */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   const w = typeof Worker === 'undefined' ? null : getWorker();
-  if (!w) return new Promise((resolve) => setTimeout(resolve, ms));
+  const wait = !w
+    ? new Promise<void>((resolve) => setTimeout(resolve, ms))
+    : new Promise<void>((resolve) => {
+        const id = ++seq;
+        pending.set(id, resolve);
+        w.postMessage({ id, ms });
+      });
+  if (!signal) return wait;
   return new Promise((resolve) => {
-    const id = ++seq;
-    pending.set(id, resolve);
-    w.postMessage({ id, ms });
+    const done = () => {
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    signal.addEventListener('abort', done);
+    wait.then(done);
   });
 }

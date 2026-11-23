@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ko">
+<head><meta charset="utf-8"><title>Test Mall</title>
+<style>
+  body{font-family:sans-serif;max-width:720px;margin:24px auto;line-height:1.5}
+  section{border:1px solid #ddd;border-radius:8px;padding:8px 16px;margin:12px 0}
+  label{display:block;margin:6px 0}
+  .msg{min-height:1.5em;color:#225}
+</style></head>
+<body>
+  <h1>Test Mall</h1>
+
+  <section id="products">
+    <h2>상품 목록</h2>
+    <ul>
+      <li><a href="/product/1">무선 마우스</a> — 12,000원 <button type="button" class="add" data-id="1" aria-label="무선 마우스 장바구니 담기">장바구니 담기</button></li>
+      <li><a href="/product/2">USB 허브</a> — 8,000원 <button type="button" class="add" data-id="2" aria-label="USB 허브 장바구니 담기">장바구니 담기</button></li>
+      <li><a href="/product/3">기계식 키보드</a> — 59,000원 <button type="button" class="add" data-id="3" aria-label="기계식 키보드 장바구니 담기">장바구니 담기</button></li>
+      <li><a href="/product/4">노트북 거치대</a> — 25,000원 <button type="button" class="add" data-id="4" aria-label="노트북 거치대 장바구니 담기">장바구니 담기</button></li>
+    </ul>
+  </section>
+
+  <section id="cart">
+    <h2>장바구니</h2>
+    <ul id="cart-items"><li>장바구니가 비어 있습니다</li></ul>
+    <p>합계: <strong id="total">0원</strong></p>
+    <label>쿠폰 코드 <input id="coupon" type="text"></label>
+    <button type="button" id="apply">쿠폰 적용</button>
+    <p class="msg" id="coupon-msg"></p>
+    <button type="button" id="order">주문하기</button>
+    <p class="msg" id="order-msg"></p>
+  </section>
+
+  <section id="signup">
+    <h2>회원가입</h2>
+    <label>이메일 <input id="su-email" type="text"></label>
+    <label>비밀번호 <input id="su-pw" type="password"></label>
+    <button type="button" id="su-btn">가입하기</button>
+    <p class="msg" id="su-msg"></p>
+  </section>
+
+  <section id="newsletter">
+    <h2>뉴스레터</h2>
+    <label>이메일 <input id="nl-email" type="text"></label>
+    <button type="button" id="nl-btn">구독하기</button>
+    <p class="msg" id="nl-msg"></p>
+  </section>
+
+  <script>
+    const BUGS = __BUGS__;
+    const PRODUCTS = {
+      1: { name: '무선 마우스', price: 12000 },
+      2: { name: 'USB 허브', price: 8000 },
+      3: { name: '기계식 키보드', price: 59000 },
+      4: { name: '노트북 거치대', price: 25000 },
+    };
+    // Planted bug: the cart prices the keyboard from a stale price table.
+    const CART_PRICE = BUGS ? { ...PRODUCTS, 3: { ...PRODUCTS[3], price: 61000 } } : PRODUCTS;
+    const won = (n) => n.toLocaleString('ko-KR') + '원';
+    const $ = (id) => document.getElementById(id);
+    const cart = [];
+    let discount = 0;
+    window.__qa = { cart, nlClicked: false };
+
+    function render() {
+      $('cart-items').innerHTML = cart.length
+        ? cart.map((id) => `<li>${PRODUCTS[id].name} — ${won(PRODUCTS[id].price)}</li>`).join('')
+        : '<li>장바구니가 비어 있습니다</li>';
+      const sum = cart.reduce((s, id) => s + CART_PRICE[id].price, 0);
+      $('total').textContent = won(Math.round((sum * (100 - discount)) / 100));
+    }
+
+    document.querySelectorAll('button.add').forEach((b) =>
+      b.addEventListener('click', () => {
+        cart.push(Number(b.dataset.id));
+        render();
+      }),
+    );
+
+    $('apply').addEventListener('click', async () => {
+      $('coupon-msg').textContent = '적용 중…';
+      const res = await fetch('/api/coupon', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: $('coupon').value }) });
+      $('coupon-msg').textContent = '';
+      if (!res.ok) return; // Planted bug (shows with a server error): the failure is swallowed silently.
+      const data = await res.json();
+      if (data.ok) {
+        discount = data.percent;
+        $('coupon-msg').textContent = `쿠폰이 적용되었습니다 (-${data.percent}%)`;
+        render();
+      } else {
+        $('coupon-msg').textContent = data.message;
+      }
+    });
+
+    $('order').addEventListener('click', async () => {
+      if (!cart.length) {
+        $('order-msg').textContent = '장바구니가 비어 있습니다.';
+        return;
+      }
+      const res = await fetch('/api/order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: cart }) });
+      const data = await res.json().catch(() => ({}));
+      $('order-msg').textContent = res.ok ? `주문이 완료되었습니다. 주문번호 #${data.orderId}` : `주문 처리 중 오류가 발생했습니다. (코드: ${res.status})`;
+    });
+
+    $('su-btn').addEventListener('click', () => {
+      const email = $('su-email').value.trim();
+      // Planted bug: the email format check is missing.
+      if (!BUGS && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        $('su-msg').textContent = '올바른 이메일 형식이 아닙니다.';
+        return;
+      }
+      if (!$('su-pw').value) {
+        $('su-msg').textContent = '비밀번호를 입력하세요.';
+        return;
+      }
+      $('su-msg').textContent = '가입이 완료되었습니다. 환영합니다!';
+    });
+
+    $('nl-btn').addEventListener('click', () => {
+      window.__qa.nlClicked = true;
+      const text = '구독되었습니다! 매주 월요일에 소식을 보내드려요.';
+      // Planted bug: a wrong selector throws a TypeError and nothing is shown.
+      if (BUGS) document.querySelector('#nl-msg .text').textContent = text;
+      else $('nl-msg').textContent = text;
+    });
+  </script>
+</body>
+</html>

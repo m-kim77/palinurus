@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { isControllableUrl } from '../../lib/browser/actions';
+import { consoleLog } from '../../lib/browser/console';
 import { debuggerManager } from '../../lib/browser/debugger';
 import { networkLog, shortUrl, type NetEntry } from '../../lib/browser/network';
 import { formatSize } from '../../lib/files/store';
+import { t } from '../../lib/i18n';
 import { useDebuggerAttached } from '../hooks';
 
 type TypeFilter = 'all' | 'api' | 'doc' | 'other';
@@ -10,6 +12,7 @@ type TypeFilter = 'all' | 'api' | 'doc' | 'other';
 function useNetworkLog() {
   const [, force] = useState(0);
   useEffect(() => networkLog.subscribe(() => force((n) => n + 1)), []);
+  useEffect(() => consoleLog.subscribe(() => force((n) => n + 1)), []);
   return networkLog;
 }
 
@@ -72,6 +75,9 @@ export function Network({ target }: { target: chrome.tabs.Tab | null }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<'req' | 'res'>('req');
   const [err, setErr] = useState('');
+  const [recording, setRecording] = useState(log.recording);
+  const [showConsole, setShowConsole] = useState(false);
+  const consoleRows = consoleLog.entries.filter((e) => !target?.id || e.tabId === target.id);
 
   // Recomputed on every log notification (entries mutate in place as responses arrive).
   const f = filter.toLowerCase();
@@ -89,6 +95,7 @@ export function Network({ target }: { target: chrome.tabs.Tab | null }) {
     if (!target?.id) return;
     try {
       log.recording = true;
+      setRecording(true);
       await debuggerManager.attach(target.id);
     } catch (e) {
       setErr((e as Error).message);
@@ -100,60 +107,70 @@ export function Network({ target }: { target: chrome.tabs.Tab | null }) {
       <div className="net-toolbar">
         {attached ? (
           <button
-            className={log.recording ? 'rec on' : 'rec'}
+            className={recording ? 'rec on' : 'rec'}
             data-testid="net-toggle"
             onClick={() => {
               log.recording = !log.recording;
+              setRecording(log.recording);
               setErr('');
             }}
           >
-            {log.recording ? '● 기록 중' : '❚❚ 일시정지'}
+            {recording ? t('● 기록 중', '● Recording') : t('❚❚ 일시정지', '❚❚ Paused')}
           </button>
         ) : (
           <button data-testid="net-start" onClick={start} disabled={!isControllableUrl(target?.url)}>
-            ● 이 탭 기록 시작
+            ● {t('이 탭 기록 시작', 'Start recording this tab')}
           </button>
         )}
-        <button className="ghost" onClick={() => log.clear()}>
-          지우기
+        <button
+          className="ghost"
+          onClick={() => {
+            log.clear();
+            consoleLog.clear();
+          }}
+        >
+          {t('지우기', 'Clear')}
         </button>
         <button className="ghost" data-testid="net-export" onClick={() => download(`browser-pilot-${Date.now()}.har`, log.toHAR(rows))}>
-          HAR 내보내기
+          {t('HAR 내보내기', 'Export HAR')}
         </button>
         {attached && target?.id && (
-          <button className="ghost" onClick={() => debuggerManager.detach(target.id!)} title="크롬 상단 '디버깅 중' 표시줄 제거">
-            연결 해제
+          <button className="ghost" onClick={() => debuggerManager.detach(target.id!)} title={t("크롬 상단 '디버깅 중' 표시줄 제거", "Remove Chrome's 'debugging' bar")}>
+            {t('연결 해제', 'Detach')}
           </button>
         )}
       </div>
       <div className="net-filters">
-        <input placeholder="필터 (URL, 메서드, 상태, 액션)" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <input placeholder={t('필터 (URL, 메서드, 상태, 액션)', 'Filter (URL, method, status, action)')} value={filter} onChange={(e) => setFilter(e.target.value)} />
         <select value={type} onChange={(e) => setType(e.target.value as TypeFilter)} data-testid="net-type">
           <option value="api">XHR/Fetch</option>
-          <option value="doc">문서</option>
-          <option value="other">기타</option>
-          <option value="all">전체</option>
+          <option value="doc">{t('문서', 'Document')}</option>
+          <option value="other">{t('기타', 'Other')}</option>
+          <option value="all">{t('전체', 'All')}</option>
         </select>
         <label className="check">
           <input type="checkbox" checked={onlyAgent} onChange={(e) => setOnlyAgent(e.target.checked)} />
-          AI 액션만
+          {t('AI 액션만', 'AI actions only')}
         </label>
       </div>
       {err && <div className="attach-error">{err}</div>}
       {!attached && !log.entries.length && (
         <p className="hint">
-          AI가 탭을 조작하면 자동으로 기록됩니다. 직접 기록하려면 "이 탭 기록 시작"을 누르세요. (기록 중에는 크롬 상단에 "디버깅 중" 표시줄이 나타납니다)
+          {t(
+            'AI가 탭을 조작하면 자동으로 기록됩니다. 직접 기록하려면 "이 탭 기록 시작"을 누르세요. (기록 중에는 크롬 상단에 "디버깅 중" 표시줄이 나타납니다)',
+            'Recording starts by itself when the AI operates the tab. To record on your own, press "Start recording this tab". (While recording, Chrome shows a "debugging" bar at the top.)',
+          )}
         </p>
       )}
       <div className="net-table" data-testid="net-table">
         <table>
           <thead>
             <tr>
-              <th>액션</th>
-              <th>메서드</th>
-              <th>상태</th>
+              <th>{t('액션', 'Action')}</th>
+              <th>{t('메서드', 'Method')}</th>
+              <th>{t('상태', 'Status')}</th>
               <th>URL</th>
-              <th>크기</th>
+              <th>{t('크기', 'Size')}</th>
             </tr>
           </thead>
           <tbody>
@@ -177,20 +194,38 @@ export function Network({ target }: { target: chrome.tabs.Tab | null }) {
             ))}
           </tbody>
         </table>
-        {!rows.length && log.entries.length > 0 && <p className="hint">필터에 맞는 요청이 없습니다.</p>}
+        {!rows.length && log.entries.length > 0 && <p className="hint">{t('필터에 맞는 요청이 없습니다.', 'No requests match the filter.')}</p>}
       </div>
+      {consoleRows.length > 0 && (
+        <div className="console" data-testid="console-log">
+          <button className="ghost console-toggle" onClick={() => setShowConsole(!showConsole)}>
+            {showConsole ? '▾' : '▸'} {t(`페이지 콘솔 오류 ${consoleRows.length}건`, `${consoleRows.length} page console error${consoleRows.length === 1 ? '' : 's'}`)}
+          </button>
+          {showConsole && (
+            <ul>
+              {consoleRows.slice(-60).map((e) => (
+                <li key={e.id} className={e.level} data-testid="console-row">
+                  {e.actionLabel ? <span className="act">[{e.actionLabel}] </span> : null}
+                  {e.text}
+                  {e.url ? <small className="muted"> ({shortUrl(e.url, 40)}{e.line ? `:${e.line}` : ''})</small> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       {sel && (
         <div className="net-detail" data-testid="net-detail">
           <div className="detail-tabs">
             <button className={detailTab === 'req' ? 'active' : ''} onClick={() => setDetailTab('req')}>
-              요청
+              {t('요청', 'Request')}
             </button>
             <button className={detailTab === 'res' ? 'active' : ''} onClick={() => setDetailTab('res')}>
-              응답
+              {t('응답', 'Response')}
             </button>
             <span className="spacer" />
             <button className="ghost" onClick={() => navigator.clipboard.writeText(toCurl(sel))}>
-              cURL 복사
+              {t('cURL 복사', 'Copy as cURL')}
             </button>
             <button className="ghost" onClick={() => setSelected(null)}>
               ×
@@ -203,7 +238,7 @@ export function Network({ target }: { target: chrome.tabs.Tab | null }) {
           ) : (
             <pre data-testid="net-response">
               {sel.failed
-                ? `실패: ${sel.errorText}`
+                ? `${t('실패', 'Failed')}: ${sel.errorText}`
                 : `${sel.status ?? '…'} ${sel.statusText ?? ''}\n${headerText(sel.responseHeaders)}\n\n${
                     prettyBody(sel.responseBody, sel.mimeType, sel.responseBodyBase64) || sel.bodyNote || ''
                   }`}

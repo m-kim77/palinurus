@@ -1,0 +1,160 @@
+/**
+ * The browser actions a run performed, recorded with what they targeted
+ * (role, name, test id…) rather than the snapshot's throwaway [ref] numbers,
+ * so a run can be replayed without a model: exported as a Playwright test.
+ */
+import type { ElementMeta } from '../browser/injected';
+import { t } from '../i18n';
+
+export interface Step {
+  action: 'click' | 'type' | 'select' | 'hover' | 'upload' | 'press' | 'scroll' | 'goto' | 'back' | 'wait';
+  target?: ElementMeta;
+  value?: string;
+  /** type: press Enter afterwards; wait: seconds. */
+  submit?: boolean;
+  double?: boolean;
+  /** The action had a JavaScript dialog accepted. */
+  dialog?: boolean;
+  amount?: number;
+  seconds?: number;
+}
+
+export interface ScriptCase {
+  title: string;
+  text: string;
+  status: string;
+  verdict: string;
+  startUrl?: string;
+  steps: Step[];
+}
+
+/** Playwright roles our snapshot roles map onto; others fall back to text locators. */
+const ARIA: Record<string, string> = {
+  button: 'button',
+  link: 'link',
+  textbox: 'textbox',
+  searchbox: 'searchbox',
+  checkbox: 'checkbox',
+  radio: 'radio',
+  combobox: 'combobox',
+  slider: 'slider',
+  image: 'img',
+};
+
+const q = (s: string) => JSON.stringify(s);
+/** Ids like ":r3:", "mui-1042" or "ember512" change on every render. */
+const GENERATED_ID = /^:|^(mui|ember|radix|headlessui|react-select|react-aria|chakra|downshift|ui-id)[-_:]?\d|\d{3,}/i;
+
+/** The Playwright role of an element: inputs get the role their type implies (number → spinbutton). */
+function ariaRole(el: ElementMeta): string | undefined {
+  const type = el.inputType;
+  if (el.tag === 'input' && type) {
+    if (type === 'number') return 'spinbutton';
+    if (type === 'search') return 'searchbox';
+    if (type === 'range') return 'slider';
+    if (['date', 'time', 'datetime-local', 'month', 'week', 'color', 'file'].includes(type)) return undefined;
+  }
+  return ARIA[el.role];
+}
+
+/** A locator for the element, preferring what survives UI changes: test ids, then role + name, then id/name, then text. */
+export function locatorFor(el: ElementMeta): { code: string; note?: string } {
+  const attr = el.hintAttr;
+  const hint = el.hint ?? '';
+  // Several elements can share a name ("Add to cart" ×6) or even a test id; replay the one that was used.
+  const nthName = el.nth != null ? `.nth(${el.nth})` : '';
+  const nthHint = el.hintNth != null ? `.nth(${el.hintNth})` : '';
+  if (attr === 'data-testid' && hint) return { code: `page.getByTestId(${q(hint)})${nthHint}` };
+  if (attr && attr.startsWith('data-') && hint) return { code: `page.locator(${q(`[${attr}="${hint.replace(/"/g, '\\"')}"]`)})${nthHint}` };
+  const role = ariaRole(el);
+  const name = (el.name ?? '').trim();
+  if (role && name && name.length <= 80) return { code: `page.getByRole(${q(role)}, { name: ${q(name)}, exact: true })${nthName}` };
+  if (attr === 'id' && hint && !GENERATED_ID.test(hint)) return { code: `page.locator(${q(`#${CSS_escape(hint)}`)})` };
+  if (attr === 'name' && hint) return { code: `page.locator(${q(`${el.tag ?? ''}[name="${hint.replace(/"/g, '\\"')}"]`)})${nthHint}` };
+  if (role && !name) return { code: `page.getByRole(${q(role)}).nth(${el.nth ?? 0})`, note: t('이름 없는 요소: 로케이터를 확인하세요', 'unnamed element: check this locator') };
+  if (el.tag === 'input' && el.inputType && !name) return { code: `page.locator(${q(`input[type="${el.inputType}"]`)}).nth(${el.nth ?? 0})`, note: t('이름 없는 요소: 로케이터를 확인하세요', 'unnamed element: check this locator') };
+  if (name && name.length <= 80) return { code: `page.getByText(${q(name)}, { exact: true })${nthName}` };
+  if (attr === 'id' && hint) return { code: `page.locator(${q(`#${CSS_escape(hint)}`)})`, note: t('자동 생성된 id일 수 있음', 'id may be generated') };
+  return { code: `page.locator(${q(el.tag || '*')}).first()`, note: t('로케이터를 직접 적어주세요', 'write this locator yourself') };
+}
+
+function CSS_escape(s: string) {
+  return s.replace(/([^\w-])/g, '\\$1');
+}
+
+/** One Playwright statement per step (the `await …;` line), with a trailing comment for shaky locators. */
+export function stepToCode(s: Step): string {
+  const el = s.target ? locatorFor(s.target) : undefined;
+  const note = el?.note ? ` // ${el.note}` : '';
+  const lines: string[] = [];
+  if (s.dialog) lines.push(`page.once('dialog', (d) => d.accept());`);
+  switch (s.action) {
+    case 'goto':
+      lines.push(`await page.goto(${q(s.value ?? '')});`);
+      break;
+    case 'back':
+      lines.push('await page.goBack();');
+      break;
+    case 'click':
+      lines.push(`await ${el?.code ?? 'page.locator("*")'}.${s.double ? 'dblclick' : 'click'}();${note}`);
+      break;
+    case 'hover':
+      lines.push(`await ${el?.code ?? 'page.locator("*")'}.hover();${note}`);
+      break;
+    case 'type':
+      lines.push(`await ${el?.code ?? 'page.locator("input")'}.fill(${q(s.value ?? '')});${note}`);
+      if (s.submit) lines.push(`await ${el?.code ?? 'page.locator("input")'}.press('Enter');`);
+      break;
+    case 'select':
+      lines.push(`await ${el?.code ?? 'page.locator("select")'}.selectOption(${q(s.value ?? '')});${note}`);
+      break;
+    case 'upload':
+      lines.push(`await ${el?.code ?? 'page.locator("input[type=file]")'}.setInputFiles(${q(s.value ?? '')});${note} // ${t('파일 경로를 맞춰주세요', 'adjust the file path')}`);
+      break;
+    case 'press':
+      lines.push(`await page.keyboard.press(${q(s.value ?? 'Enter')});`);
+      break;
+    case 'scroll': {
+      const px = s.amount ?? 600;
+      const [dx, dy] = s.value === 'up' ? [0, -px] : s.value === 'left' ? [-px, 0] : s.value === 'right' ? [px, 0] : [0, px];
+      lines.push(`await page.mouse.wheel(${dx}, ${dy});`);
+      break;
+    }
+    case 'wait':
+      if (s.value) lines.push(`await expect(page.getByText(${q(s.value)}).first()).toBeVisible({ timeout: ${Math.round((s.seconds ?? 10) * 1000)} });`);
+      else lines.push(`await page.waitForTimeout(${Math.round((s.seconds ?? 2) * 1000)});`);
+      break;
+  }
+  return lines.join('\n');
+}
+
+/**
+ * A Playwright spec with one test per case: what the model did, replayable
+ * in CI without a model. Verdicts and the case text go in as comments; the
+ * user adds the expect() lines that pin down the outcome they care about.
+ */
+export function toPlaywright(cases: ScriptCase[], meta: { model: string; url?: string; startedAt: number }): string {
+  const out: string[] = [];
+  out.push(`// ${t('Browser Pilot가 기록한 실행', 'Recorded by Browser Pilot')} · ${new Date(meta.startedAt).toISOString()} · ${meta.model}`);
+  out.push(`// ${t('모델이 실제로 수행한 동작을 Playwright 코드로 옮긴 것입니다. 기대 결과는 expect()로 직접 적어주세요.', 'The actions the model performed, as Playwright code. Add expect() lines for the outcome you care about.')}`);
+  out.push(`// npx playwright test ${t('<이 파일>', '<this file>')}`);
+  out.push(`import { test, expect } from '@playwright/test';`);
+  out.push('');
+  out.push(`test.describe(${q(t('Browser Pilot 자동화', 'Browser Pilot automation'))}, () => {`);
+  cases.forEach((c, i) => {
+    const title = `${i + 1}. ${c.title}`.replace(/\s+/g, ' ').trim();
+    out.push(`  test(${q(title)}, async ({ page }) => {`);
+    for (const line of c.text.split('\n')) out.push(`    // ${line}`);
+    out.push(`    // ${t('기록 당시 결과', 'Result when recorded')}: ${c.status}${c.verdict ? ` · ${c.verdict}` : ''}`);
+    // A chat may have started on a new-tab or extension page; only web pages can be opened by the script.
+    if (c.startUrl && /^https?:/i.test(c.startUrl)) out.push(`    await page.goto(${q(c.startUrl)});`);
+    if (!c.steps.length) out.push(`    // ${t('수행한 동작이 없습니다', 'no actions were performed')}`);
+    for (const s of c.steps) for (const line of stepToCode(s).split('\n')) out.push(`    ${line}`);
+    out.push(`    // TODO: expect(…)`);
+    out.push('  });');
+    if (i < cases.length - 1) out.push('');
+  });
+  out.push('});');
+  out.push('');
+  return out.join('\n');
+}

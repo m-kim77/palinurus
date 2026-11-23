@@ -6,14 +6,38 @@ The network requests each action triggers are recorded Burp Suite–style.
 ## Features
 
 - **Side panel chat**: ask in plain language, e.g. "fill in this form" or "summarize this page"
-- **Understands pages without screenshots**: the page is turned into a list of numbered elements (`[3] button "Log in"`) for the model. Small text-only models work too. Screenshots can be added as an option for vision models.
+- **Automation tab (QA runs)**: paste test cases separated by blank lines; the AI runs them one by one on the target tab, each in a fresh conversation, and judges **PASS/FAIL**. Failed requests (4xx/5xx) and JavaScript errors that happened during a case are collected independently of the model's verdict. Results survive closing the panel and export as Markdown/JSON. Templates for smoke tests and form validation are built in
+- **Page errors are visible to the AI**: uncaught exceptions and `console.error` output during an action are reported back to the model (and listed in the Network tab), so a button that fails silently is judged as a failure, not as "nothing happened"
+- **Tables and CSV**: "extract the products with prices" → the model calls `present_table` and the chat shows a table with CSV / Markdown export
+- **Link checker and accessibility audit**: `check_links` requests every link on the page in the background (no clicking around) and reports broken ones; `check_accessibility` finds missing alt text, unlabeled fields, nameless buttons, generic link text, heading gaps, low contrast, duplicate ids and more
+- **Quick actions and the right-click menu**: one-click prompts above the composer (editable in Settings); select text on any page → right-click → "Ask Browser Pilot about …" opens the panel with it. The chat exports as Markdown; every step shows how long the model and the browser took
+- **Verdict safety net**: if a model ends a case without the `Result: PASS/FAIL` line, the run asks it once more for just that line (no tools) before giving up on the verdict
+- **Failure evidence**: a case that does not pass keeps a screenshot of the page as it ended, shown in the result card and embedded in the Markdown and one-file HTML reports (the HTML report opens anywhere and can be sent to a teammate). `@name = value` lines define variables (`{{name}}`) for credentials and test data shared by all cases, and "Stop at the first failure" leaves the remaining cases unrun
+- **Leave it running**: when a run finishes, the toolbar icon shows a badge (number of failures, or OK) and a system notification summarizes the result. Test cases export and import as plain `.txt` for sharing with teammates (unlike the JSON backup, no API keys inside)
+- **AI-suggested test cases**: in the Automation tab, "✨ AI suggestions" explores the page and drafts test cases in the right format; single cases can be rerun after a fix
+- **Playwright export**: every run records what the model actually did (by test id, role and name rather than screen coordinates), and the **Playwright** button saves it as a `.spec.ts` with one test per case. The AI explores once; the exported test replays in CI without a model, and you add the `expect()` lines for the outcome you care about. The chat tab has the same button, so a task you asked for once ("log in and open the first order") becomes a script. The exports from the public QA sites below replayed 10/11 with plain Playwright; the one miss clicked "Remove" on an item that was only in the cart because the previous case had left it there, since the recording adapts to leftover state while each replayed test starts fresh
+- **Run history**: finished automation runs are kept (last 20) and a case whose result differs from the previous run is flagged ("was FAIL"), so a regression after a change stands out
+- **Backup**: Settings → Backup exports model connections, quick prompts and automation cases as JSON and imports them on another computer
+- **Korean or English UI**: follows the browser language; override it in Settings → Language. Tool labels, reports and the right-click menu switch too
+- **A human "yes" before risky clicks**: in the chat tab, a click on a control whose name or test id says pay, buy, place order, delete, send, unsubscribe… (Korean and English) pauses with an Allow / Deny bar; Deny tells the model to stop. Automation runs are unattended and never ask, so keep irreversible steps out of test cases on real data. Off in Settings if you prefer
+- **Understands pages without screenshots**: the page is turned into a list of numbered elements (`[3] button "Log in"`) for the model. Controls whose visible name is useless (a cart badge "1", a "×") carry their `data-testid`/`id`/class as a hint (`[7] link "1" {shopping-cart-link}`), and labelled or large images are listed too so avatars and product photos can be hovered or clicked. Small text-only models work too. Screenshots can be added as an option for vision models.
 - **Trusted mouse/keyboard input**: uses the Chrome DevTools Protocol, so it also works on sites that ignore synthetic events
 - **Network log (Burp style)**: request/response headers and bodies, grouped by AI action, HAR export, cURL copy
-- **Easy model connection**: auto-detects local servers, presets for Ollama / LM Studio / Unsloth / llama.cpp / vLLM, plus API-key providers (OpenAI, Anthropic, Gemini, OpenRouter)
-- **Local folders and files**: connect a folder so the AI can list and read its files, or drag and drop files into the chat
+- **Easy model connection**: auto-detects local servers, presets for Ollama / LM Studio / Unsloth / llama.cpp / vLLM, plus API-key providers (OpenAI, Anthropic, Gemini, OpenRouter). Thinking can be switched on/off for Ollama (`think`) and for local OpenAI-compatible servers (`chat_template_kwargs.enable_thinking`); temperature is adjustable
+- **Local folders and files**: connect a folder so the AI can list and read its files, or drag and drop files into the chat. With a folder connected the AI can also **upload** one of its files into a file input on the page (`upload_file`)
+- **Same-origin iframes**: elements inside iframes of the same site are listed and operated like the rest of the page (editors, embedded forms, legacy frame layouts). Cross-origin frames (payment widgets, captchas) stay out of reach
 - **Works in the background, on the tab you pick**: by default the AI uses the tab you are looking at; pick a tab in the dropdown under the model selector and the AI only sees and controls that tab, while you keep using other tabs or apps. Input goes straight into the page (your mouse and keyboard stay free), links that would open a new tab open in the AI's tab instead, and pop-up dialogs are answered so a run never gets stuck (confirmations are cancelled unless you ask the AI to go ahead)
 
-While the AI controls a tab, Chrome shows a "Browser Pilot started debugging this browser" bar. Extensions can't hide it; it goes away when you close the side panel or press **연결 해제** (disconnect) on the Network tab.
+While the AI controls a tab, Chrome shows a "Browser Pilot started debugging this browser" bar. Extensions can't hide it; it goes away when you close the side panel or press **Detach** on the Network tab.
+
+## What it is good for
+
+- **QA of your own web app**: write test cases in plain language, let the AI click through them and judge PASS/FAIL, with silent failures caught by the error evidence (failed requests, JavaScript errors), broken links found by `check_links`, accessibility problems by `check_accessibility`, and a Markdown report at the end. Rerun single cases after a fix
+- **From exploration to CI**: let the AI find its way through a flow once, export the run as a Playwright spec, add your `expect()` lines and keep it in the repo. The model is only needed when the UI changes and the script needs re-recording
+- **Repetitive browser work**: filling forms from your own files, moving data between pages, going through lists of items, uploading files. Pay/buy/delete/send clicks wait for your Allow
+- **Reading and extracting**: summaries, questions about a page, tables of products/prices/links exported as CSV
+- **Debugging and API inspection**: the Burp-style network log shows every request an action caused, with headers, bodies, cURL and HAR export; the AI can inspect failed requests itself
+- **Privacy**: everything runs against a model you choose, typically a local one; the extension has no server of its own
 
 ## Install (development)
 
@@ -35,7 +59,7 @@ During development, `npm run dev` rebuilds on file changes; then press the reloa
 |---|---|---|
 | Ollama | `http://localhost:11434` | You need a model that supports tool calling, e.g. `ollama pull qwen3:8b` |
 | LM Studio | `http://localhost:1234/v1` | Developer tab → Start Server |
-| Unsloth Studio | `http://localhost:8888/v1` | Settings → API to get a key (`sk-unsloth-…`) |
+| Unsloth Studio | `http://localhost:8888/v1` | Settings → API to get a key (`sk-unsloth-…`). Load a model in Studio first (one at a time); an `HTTP 400: No model loaded` reply means none is loaded — load one or turn on *Model auto-switch* under Settings → API |
 | llama.cpp | `http://localhost:8080/v1` | `llama-server --jinja` (needed for tool calling) |
 
 For Ollama, the extension handles the Origin header automatically, so you don't need to set `OLLAMA_ORIGINS`.
@@ -44,10 +68,18 @@ For page snapshots, a context window of 16K or more (`num_ctx`) is recommended.
 ## Tests
 
 ```bash
-npm test                 # unit tests (provider conversion, snapshot, history pruning, …)
-npm run test:e2e         # loads the real extension in Chromium + mock LLM, end to end
+npm test                 # unit tests (provider conversion, snapshot, history pruning, automation parsing, …)
+npm run test:e2e         # loads the real extension in Chromium + mock LLM, end to end (extension + automation tab)
 npm run test:real        # same, against a local Ollama model (OLLAMA_MODEL=qwen3:8b)
 REAL_SITES=1 THINK=1 npx playwright test real-sites   # real websites (Wikipedia, Naver, httpbin, HN, GitHub) with a real model
+REAL_SITES=1 npx playwright test navigation-input      # regression: three logins in a row on saucedemo.com with the built-in mock model (no model needed)
+QA=1 npx playwright test qa-bugs                      # QA benchmark: a "Test Mall" with 6 planted bugs, served buggy and clean; every case must be judged FAIL / PASS
+QA=1 npx playwright test automation-real              # the Automation tab itself on the Test Mall, with a real model
+REAL_APPS=1 npx playwright test real-apps             # the Automation tab on public QA practice sites (saucedemo.com, the-internet.herokuapp.com)
+REPLAY_DIR=<folder> npx playwright test --config=tests/e2e/replay.config.ts   # replay exported Playwright specs without a model (REPORT_DIR=<folder> makes real-apps save them)
+# Any suite against an OpenAI-compatible server (Unsloth Studio, llama.cpp, vLLM, LM Studio):
+REAL_LLM=1 PROVIDER=openai BASE_URL=http://localhost:8888/v1 API_KEY=sk-unsloth-… MODEL=unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL npx playwright test real-llm
+EXT_DIR=/path/to/other-build npx playwright test --output=test-results-dev   # test another build while dist is in use (separate output dir: two runs sharing test-results corrupt each other's traces)
 npm run test:chrome      # installed Google Chrome: real side panel, picked tab working in a hidden background tab
 LLM=1 npm run test:chrome                        # + real sites with a real model, in a background tab
 SCREENSHOTS=1 npx playwright test screenshots   # UI screenshots → screenshots/
@@ -57,18 +89,31 @@ SCREENSHOTS=1 npx playwright test screenshots   # UI screenshots → screenshots
 
 ## Tested models
 
-Results from November 2026.
+Results from 6 November 2026, all on the same machine, same day. "QA benchmark" is `qa-bugs`: a small shop with 6 planted bugs, served buggy and clean, 12 cases; a run is correct when every buggy case is judged FAIL and every clean case PASS.
 
-| Test | Model | Result |
-|---|---|---|
-| Unit + e2e (`npm test`, `npm run test:e2e`) | Built-in mock LLM (OpenAI-compatible, scripted replies) | 17/17 and 14/14. Checks the extension itself (snapshots, clicks, typing, network log, files, tab picker, dialogs), not model quality |
-| Real websites (`real-sites`) | Ollama `qwen3:8b` (8.2B, Q4_K_M), `num_ctx` 16384, thinking on | Wikipedia, Naver, httpbin form and GitHub passed every run. Hacker News passed 6 of 8 runs; the failures were the model's choices (clicking the link next to the right one, or telling the user to click instead of clicking). 15–90 s per task |
-| Same, thinking off | Ollama `qwen3:8b` | 3/5 (Wikipedia and Hacker News failed). Thinking is therefore on by default for new Ollama connections |
-| Installed Google Chrome (`LLM=1 npm run test:chrome`) | Ollama `qwen3:8b`, thinking on | httpbin form and Naver search done in a hidden background tab, user's tab never switched: passed |
+| Model (server) | Real websites (`real-sites`, 5 tasks) | QA benchmark (`qa-bugs`, 12 cases) | `real-llm` (page question, login, search, vision) | Avg time per QA case |
+|---|---|---|---|---|
+| `unsloth/Qwen3.8-Flash-Next-GGUF` UD-Q4_K_XL (Unsloth Studio) | 5/5 (three runs) | 60/60 correct over five runs, every case performed | 4/4 including vision (screenshots understood) | 22 s |
+| `unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL` (Unsloth Studio) | 5/5 | 12/12 | 3/3 | 28 s |
+| `unsloth/Qwen3.8-27B-GGUF:BF16` (Unsloth Studio) | 5/5 | 12/12 | 3/3 | 41 s |
+| `qwen3:8b` Q4_K_M, `num_ctx` 16384 (Ollama) | 5/5 | 12/12 verdicts, but 2 cases were judged without performing the steps | 3/3 (no vision) | 35 s |
 
-Test machine: Apple M5 Max, 128 GB RAM, macOS 26.7 · Ollama 0.40.14 · Google Chrome 156 · Playwright 1.64 (Chrome for Testing 156).
+Also with Flash-Next: the Automation tab end to end (`QA=1 … automation-real`: buggy site → 6 FAIL, clean site → 6 PASS, 3.7 min) and the installed Google Chrome check (`LLM=1 npm run test:chrome`: httpbin form and Naver search in a hidden background tab, 20/20). Thinking was on for every model. The final build of 6 Nov (Playwright export, risky-click confirmation, snapshot naming fixes) was re-verified with Flash-Next: QA benchmark 12/12 in 4.2 min, real sites 5/5, real apps 11/11, headed Chrome 20/20.
 
-Not yet tried with a real model: LM Studio, Unsloth Studio, llama.cpp server, vLLM, OpenAI, Anthropic, Gemini, OpenRouter, and vision models (screenshots). Their request/response formats are covered by unit tests and the OpenAI-compatible path by the mock server, but how well those models drive the browser is untested. Bigger models should make fewer wrong choices than an 8B model.
+Observations:
+
+- All three Unsloth models drove the browser reliably; Flash-Next is the fastest and was never wrong. The 27B models explain their verdicts in more detail. The 8B Ollama model is usable but occasionally skips steps (answers from what it already sees, e.g. a weather widget on the Naver home page, instead of searching as asked), and its thinking can take 40 s on long pages.
+- Evidence noise is filtered: favicon.ico 404s, third-party trackers that an ad blocker or DNS refused (`ERR_BLOCKED_BY_CLIENT`, `ERR_NAME_NOT_RESOLVED` on another host) and third-party beacons cut off by a navigation (`canceled`, `ERR_ABORTED`) are not reported as failures of the site under test.
+- Public QA practice sites (`REAL_APPS=1 … real-apps`, Flash-Next): the first trial on saucedemo.com was 2/5 with three cases running out of steps (638 s) and the-internet.herokuapp.com 4/6 (571 s). The causes were all on the extension's side — the cart badge was an unnamed `link "1"`, avatar images were not in the snapshot so there was nothing to hover, tracker failures were presented as evidence, one verdict line was missing. After the fixes (control hints, images as targets, the noise filter, the verdict follow-up) the same cases went 5/5 in 183 s and 6/6 in 112 s, on the final build 5/5 in 162 s and 6/6 in 128 s, and after the navigation fix below 5/5 in 186 s and 6/6 in 121 s. Some runs in between failed every saucedemo case after the first: the login button stopped reacting to clicks and Enter (typing still worked, no JavaScript errors), and once a tab was in that state even Playwright's own clicks were dropped until a new tab was opened. The trigger was on the extension's side: after an action that starts a navigation (the login click, the between-case jump to the start URL) the settle wait injected its DOM watcher into the document that was being replaced, and the tab was deaf to synthetic input afterwards. The wait now lets a navigation begin and finish before injecting anything, and the load wait no longer trusts the previous page's "complete"; the three-login reproduction then passed 9/9 instead of failing every time.
+- The risky-click confirmation is a chat-tab feature and the unattended specs opt out of it (`confirmRisky: false`); with it on, the QA benchmark's newsletter and order cases and the httpbin "Submit order" form wait for a human instead of finishing.
+- Runaway generations happen: one `qwen3:8b` call kept thinking for over 14 minutes and stalled a QA case. Local servers therefore get an output cap of 8192 tokens per call (`num_predict` for Ollama, `max_tokens` for OpenAI-compatible servers), which still leaves room for long reasoning.
+- Memory matters: with a 27B BF16 model still loaded in Unsloth Studio, the Ollama 8B model timed out on 2 tests; run alone it passed everything. Unsloth Studio also refused to load a model with its full 262k context while Ollama held memory ("the largest that fits is 195,840 tokens"). Unload what you are not using.
+- A model call takes 2–15 s per step depending on the model and page; browser actions take about 1 s each (the panel waits for the network and the DOM to go quiet, in parallel). Local servers cache the prompt prefix (Unsloth Studio: an identical 8k-token prefix costs 0.1 s instead of 9.5 s), so the per-step cost is mostly the new page snapshot; after an action that only changed values on the same page (typing, ticking a box) the extension therefore sends a short `<page_changes>` block instead of the whole snapshot. With that change Flash-Next still judged the QA benchmark 12/12 (4.0 min instead of 4.5) and passed the real-site tasks 5/5 (httpbin form 29 s instead of 33 s).
+- Mock-LLM suites (`npm test`, `npm run test:e2e`): 47 unit tests and 32 end-to-end tests, including the Automation tab (failure screenshots, variables, stop at first failure, HTML report, verdict follow-up, Playwright export), the risky-click confirmation, same-origin iframes, file upload, backup, the language switch and the snapshot delta.
+
+Test machine: Apple M5 Max, 128 GB RAM, macOS 26.7 · Unsloth Studio (llama.cpp backend) · Ollama 0.40.14 · Google Chrome 156 · Playwright 1.64 (Chrome for Testing 156).
+
+Not yet tried with a real model: LM Studio, llama.cpp server, vLLM, OpenAI, Anthropic, Gemini, OpenRouter. Their request/response formats are covered by unit tests and the OpenAI-compatible path by Unsloth Studio and the mock server, but how well those models drive the browser is untested.
 
 ## Project layout
 
@@ -78,15 +123,18 @@ src/lib/providers/           Ollama / OpenAI-compatible / Anthropic adapters, au
 src/lib/browser/injected.ts  page snapshot, element lookup (injected into the page)
 src/lib/browser/actions.ts   click / type / scroll / navigate (CDP Input)
 src/lib/browser/dialogs.ts   answers alert / confirm / "leave page?" dialogs during a run
-src/lib/browser/network.ts   network log, HAR
-src/lib/agent/               agent loop, tool definitions, history pruning
+src/lib/browser/newtabs.ts   pages the tab opens in a new tab (window.open) are loaded in the agent's tab instead
+src/lib/browser/console.ts   page JavaScript errors / console.error (CDP Runtime + Log), reported to the model
+src/lib/browser/network.ts   network log, HAR, request inspection for the model
+src/lib/agent/               agent loop, tool definitions, history pruning, prompt builder
+src/lib/agent/batch.ts       automation runs: test cases → PASS/FAIL + collected errors → Markdown/JSON
 src/lib/files/store.ts       connected folders (File System Access API)
-src/sidepanel/               React UI
+src/sidepanel/               React UI (chat, automation, network, files, settings)
 ```
 
 ## Chrome Web Store release checklist
 
 - [ ] `npm run zip` → upload `browser-pilot.zip`
 - [ ] Privacy policy URL (required): page content, network logs, and files are sent only to the model server the user chooses; nothing goes to a developer server
-- [ ] Permission justifications: `debugger` (input events, network log), `<all_urls>` (read and control the page the user asks about), `scripting`, `sidePanel`, `storage`, `tabs`, `declarativeNetRequest` (local LLM Origin header)
+- [ ] Permission justifications: `debugger` (input events, network log, page errors), `<all_urls>` (read and control the page the user asks about, link checks), `scripting`, `sidePanel`, `storage`, `unlimitedStorage` (run history with screenshots), `contextMenus` (right-click entry), `notifications` (run-finished notice), `tabs`, `declarativeNetRequest` (local LLM Origin header), `contextMenus` (right-click → ask about the selection)
 - [ ] Screenshots (1280×800 or 640×400) and a 128px icon (`public/icons/icon128.png`)

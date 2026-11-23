@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
 import { startMockLLM, startSite } from '../e2e/servers.ts';
 
-const EXT = join(import.meta.dirname, '../../dist');
+const EXT = process.env.EXT_DIR ?? join(import.meta.dirname, '../../dist');
 const CHROME = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const SHOTS = process.env.SHOTS_DIR;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -45,8 +45,10 @@ const settings = {
     },
   ],
   activeProviderId: 'mock',
+  language: 'ko',
   maxSteps: 15,
   autoAttachPage: true,
+  confirmRisky: false, // unattended: nobody is there to press Allow
 };
 
 const profile = mkdtempSync(join(tmpdir(), 'browser-pilot-chrome-'));
@@ -173,7 +175,7 @@ try {
   }
   const newChat = async (name) => {
     if (SHOTS) await panel.screenshot({ path: join(SHOTS, `${name.replace(/\W+/g, '_')}.png`) }).catch(() => {});
-    await panel.click('[title="새 대화"]');
+    await panel.click('[data-testid=new-chat]');
   };
   const ask = async (name, prompt) => {
     const t0 = Date.now();

@@ -1,0 +1,18 @@
+import { describe, expect, it } from 'vitest';
+import { normalizeTable, toCSV, toMarkdownTable } from '../../src/lib/agent/table';
+
+describe('present_table normalization', () => {
+  it('accepts arrays, objects and JSON strings', () => {
+    expect(normalizeTable({ columns: ['a', 'b'], rows: [['1', '2'], ['3']] })).toEqual({ title: undefined, columns: ['a', 'b'], rows: [['1', '2'], ['3', '']] });
+    expect(normalizeTable({ columns: 'a, b', rows: [{ a: 1, b: 'x' }] }).rows).toEqual([['1', 'x']]);
+    expect(normalizeTable({ columns: '["a","b"]', rows: '[["1","2"]]', title: 'T' })).toEqual({ title: 'T', columns: ['a', 'b'], rows: [['1', '2']] });
+    expect(normalizeTable({ rows: [{ name: 'x', n: 2 }] })).toEqual({ title: undefined, columns: ['name', 'n'], rows: [['x', '2']] });
+    expect(normalizeTable({ columns: ['a'], rows: [] }).rows).toEqual([]);
+  });
+
+  it('exports CSV and Markdown with escaping', () => {
+    const t = { title: 'T', columns: ['name', 'note'], rows: [['A, Inc', 'say "hi"'], ['B|C', 'line\nbreak']] };
+    expect(toCSV(t)).toBe('name,note\r\n"A, Inc","say ""hi"""\r\nB|C,"line\nbreak"');
+    expect(toMarkdownTable(t)).toBe('**T**\n\n| name | note |\n|---|---|\n| A, Inc | say "hi" |\n| B\\|C | line break |');
+  });
+});

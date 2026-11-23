@@ -6,7 +6,7 @@ import { parseAnthropicResponse, toAnthropicMessages } from '../../src/lib/provi
 import { parseOllamaResponse, toOllamaMessages } from '../../src/lib/providers/ollama';
 import { parseOpenAIResponse, toOpenAIMessages } from '../../src/lib/providers/openai';
 import type { ChatMessage } from '../../src/lib/providers/types';
-import { parseArgs, stripThink } from '../../src/lib/providers/util';
+import { extractTextToolCalls, isLocalUrl, parseArgs, stripThink } from '../../src/lib/providers/util';
 
 const IMG = 'data:image/jpeg;base64,AAAA';
 
@@ -79,6 +79,34 @@ describe('helpers', () => {
     expect(parseArgs('')).toEqual({});
     expect(parseArgs('nope')).toEqual({ _raw: 'nope' });
   });
+  it('stripThink treats text before an orphan </think> as reasoning', () => {
+    const r = stripThink('Okay, the user wants [2].\n</think>\n\nI clicked it.');
+    expect(r.content).toBe('I clicked it.');
+    expect(r.reasoning).toBe('Okay, the user wants [2].');
+    expect(stripThink('plain').reasoning).toBeUndefined();
+  });
+
+  it('extractTextToolCalls parses <tool_call> blocks left in the text', () => {
+    const r = extractTextToolCalls('Let me click.\n<tool_call>\n{"name": "click", "arguments": {"ref": 4}}\n</tool_call>');
+    expect(r.content).toBe('Let me click.');
+    expect(r.calls).toEqual([{ name: 'click', arguments: { ref: 4 } }]);
+    expect(extractTextToolCalls('no calls').calls).toEqual([]);
+    expect(parseOpenAIResponse({ choices: [{ message: { content: '<tool_call>{"name":"get_page","arguments":"{}"}</tool_call>' } }] }).toolCalls[0].name).toBe('get_page');
+  });
+
+  it('parseArgs keeps apostrophes inside valid-looking JSON', () => {
+    expect(parseArgs('{"ref":3,"text":"don\'t stop",}')).toEqual({ ref: 3, text: "don't stop" });
+  });
+
+  it('isLocalUrl', () => {
+    expect(isLocalUrl('http://localhost:8888/v1')).toBe(true);
+    expect(isLocalUrl('http://127.0.0.1:1234/v1')).toBe(true);
+    expect(isLocalUrl('http://192.168.0.10:8000/v1')).toBe(true);
+    expect(isLocalUrl('https://api.openai.com/v1')).toBe(false);
+    expect(isLocalUrl('https://openrouter.ai/api/v1')).toBe(false);
+    expect(isLocalUrl('nonsense')).toBe(false);
+  });
+
   it('stripThink handles unterminated think', () => {
     expect(stripThink('<think>abc').content).toBe('');
     expect(stripThink('plain').content).toBe('plain');
@@ -152,6 +180,12 @@ describe('announcesAction', () => {
     expect(announcesAction("Now I'll click the comments link.")).toBe(true);
     expect(announcesAction('Let me search for it')).toBe(true);
   });
+  it('ignores closing courtesies', () => {
+    expect(announcesAction("The form has been submitted. I'll be here if you need anything else.")).toBe(false);
+    expect(announcesAction('Done. Let me know if you need anything else.')).toBe(false);
+    expect(announcesAction('완료했습니다. 더 필요하시면 말씀해 주세요.')).toBe(false);
+  });
+
   it('ignores final answers', () => {
     expect(announcesAction('대한민국의 수도는 서울입니다.')).toBe(false);
     expect(announcesAction('로그인을 완료했습니다.')).toBe(false);
@@ -164,6 +198,12 @@ describe('delegatesAction', () => {
     expect(delegatesAction('1위 글의 제목은 X입니다. 댓글 페이지로 이동하려면 [17]번 요소(댓글 링크)를 클릭하세요.')).toBe(true);
     expect(delegatesAction('You can click [4] to log in.')).toBe(true);
   });
+  it('ignores numbers that are not instructions', () => {
+    expect(delegatesAction('According to the article [3], you should select the premium plan.')).toBe(false);
+    expect(delegatesAction('[17]번 링크를 클릭하세요.')).toBe(true);
+    expect(delegatesAction('Click the [17] link to continue.')).toBe(true);
+  });
+
   it('ignores normal answers', () => {
     expect(delegatesAction('대한민국의 수도는 서울특별시입니다.')).toBe(false);
     expect(delegatesAction('검색창에 입력하고 결과를 확인했습니다. 현재 기온은 8.4°C입니다.')).toBe(false);

@@ -1,7 +1,9 @@
 import { debuggerManager } from './debugger';
 import { formatSnapshot } from './format';
 import {
+  type ElementMeta,
   domSnapshot,
+  hasText,
   keepInTab,
   locateRef,
   pageText,
@@ -9,14 +11,17 @@ import {
   scrollInfo,
   selectContents,
   selectOption,
+  setFileInput,
   setInputValue,
   waitForDomQuiet,
   type ElementPoint,
   type PageSnapshot,
 } from './injected';
 import { sleep } from '../timers';
+import { a11yAudit, collectLinks, type A11yReport, type PageLink } from './audit';
 import { parseKeyCombo } from './keys';
 import { networkLog } from './network';
+import { t } from '../i18n';
 
 async function exec<A extends any[], R>(tabId: number, func: (...args: A) => R, args: A): Promise<R> {
   try {
@@ -25,11 +30,14 @@ async function exec<A extends any[], R>(tabId: number, func: (...args: A) => R, 
   } catch (e) {
     const msg = (e as Error).message || String(e);
     if (/cannot be scripted|cannot access|chrome:\/\/|extensions gallery/i.test(msg)) {
-      throw new Error('이 페이지(chrome://, 웹스토어, PDF 뷰어 등)는 확장 프로그램이 읽거나 제어할 수 없습니다.');
+      throw new Error(t('이 페이지(chrome://, 웹스토어, PDF 뷰어 등)는 확장 프로그램이 읽거나 제어할 수 없습니다.', 'This page (chrome://, the Web Store, the PDF viewer, …) cannot be read or controlled by extensions.'));
     }
     throw new Error(msg);
   }
 }
+
+/** The target tab is gone or can never be controlled; the run should stop instead of retrying. */
+export class FatalPageError extends Error {}
 
 export function isControllableUrl(url?: string) {
   if (!url) return false;
@@ -50,6 +58,9 @@ const FORMATS: Record<string, string> = {
 };
 
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
+/** Editing shortcuts CDP only performs when the command is named (and on macOS they live on ⌘). */
+const EDIT_COMMANDS: Record<string, string> = { a: 'selectAll', c: 'copy', v: 'paste', x: 'cut', z: 'undo', y: 'redo' };
 /** Typed text counts as landed if the field contains it, ignoring formatting (e.g. phone dashes). */
 function matches(value: string, typed: string) {
   return value.includes(typed) || norm(value).includes(norm(typed));
@@ -57,22 +68,41 @@ function matches(value: string, typed: string) {
 
 /** Executes browser actions on one tab. */
 export class BrowserController {
-  constructor(public tabId: number) {}
+  /** The element the last click/type/select/hover/upload targeted (for replayable step records). */
+  lastTarget?: ElementMeta;
+
+  constructor(
+    public tabId: number,
+    /** Aborting it cuts waits short so "stop" is immediate. */
+    public signal?: AbortSignal,
+  ) {}
 
   async tab() {
-    return chrome.tabs.get(this.tabId);
+    try {
+      return await chrome.tabs.get(this.tabId);
+    } catch {
+      throw new FatalPageError(t('대상 탭이 닫혔습니다. 탭을 다시 선택하고 새 대화를 시작하세요.', 'The target tab was closed. Pick a tab again and start a new chat.'));
+    }
   }
 
   async snapshot(opts = { maxElements: 150, maxOffscreen: 40, maxText: 2500 }): Promise<PageSnapshot> {
     const tab = await this.tab();
     if (!isControllableUrl(tab.url)) {
-      throw new Error(`현재 탭(${tab.url || '빈 탭'})은 제어할 수 없는 페이지입니다. 일반 웹페이지(http/https)로 이동하세요.`);
+      throw new Error(t(`현재 탭(${tab.url || '빈 탭'})은 제어할 수 없는 페이지입니다. 일반 웹페이지(http/https)로 이동하세요.`, `The current tab (${tab.url || 'empty tab'}) cannot be controlled. Go to a normal web page (http/https).`));
     }
     return exec(this.tabId, domSnapshot, [opts]);
   }
 
   async snapshotText() {
     return formatSnapshot(await this.snapshot());
+  }
+
+  async links(): Promise<{ origin: string; links: PageLink[] }> {
+    return exec(this.tabId, collectLinks, []);
+  }
+
+  async accessibilityAudit(): Promise<A11yReport> {
+    return exec(this.tabId, a11yAudit, []);
   }
 
   async fullText(offset = 0, maxChars = 12000) {
@@ -94,28 +124,64 @@ export class BrowserController {
    */
   async settle(maxMs = 10000) {
     const start = Date.now();
-    await sleep(300);
+    // Give a navigation the action may have started (form submit, link) a moment to begin and
+    // let it finish before anything is injected into the page: a script injected into a
+    // document that is being replaced has left the tab deaf to clicks and keys afterwards.
+    await sleep(300, this.signal);
+    while (Date.now() - start < maxMs && !this.signal?.aborted) {
+      const tab = await this.tab().catch(() => null);
+      if (!tab) return;
+      if (tab.status !== 'loading') break;
+      await sleep(100, this.signal);
+    }
+    // Watch the DOM alongside the network wait, instead of after it: on a quiet page both
+    // finish together (~0.9s per action).
+    let domQuietAt = 0;
+    const domQuiet = exec(this.tabId, waitForDomQuiet, [400, 2500, 600]).then(
+      () => (domQuietAt = Date.now()),
+      () => (domQuietAt = Date.now()),
+    );
     let idleSince = 0;
-    while (Date.now() - start < maxMs) {
+    let rechecked = false;
+    while (Date.now() - start < maxMs && !this.signal?.aborted) {
       const tab = await this.tab().catch(() => null);
       if (!tab) return;
       const loading = tab.status === 'loading';
       if (!loading && networkLog.inflightCount(this.tabId) === 0) {
         if (!idleSince) idleSince = Date.now();
-        if (Date.now() - idleSince >= 300) break;
+        if (Date.now() - idleSince >= 300) {
+          // A navigation may start a little later (validation, debounce, fetch then redirect):
+          // look once more before trusting the quiet moment.
+          if (rechecked) break;
+          rechecked = true;
+          await sleep(250, this.signal);
+          continue;
+        }
       } else idleSince = 0;
       // Long-polling / streaming / beacon requests may never finish; don't wait on them forever.
       if (!loading && Date.now() - start > 3000) break;
-      await sleep(100);
+      await sleep(100, this.signal);
     }
-    await exec(this.tabId, waitForDomQuiet, [400, 2500]).catch(() => {});
+    if (this.signal?.aborted) return;
+    const netIdleAt = Date.now();
+    await Promise.race([domQuiet, sleep(3000, this.signal)]).catch(() => {});
+    // The watch gave up (or the page navigated) before the network went quiet: late
+    // responses may still be rendering, so look once more.
+    if (!domQuietAt || domQuietAt < netIdleAt - 100) await exec(this.tabId, waitForDomQuiet, [300, 1500]).catch(() => {});
   }
 
   private async locate(ref: number): Promise<Required<Pick<ElementPoint, 'x' | 'y'>> & ElementPoint> {
     const p = await exec(this.tabId, locateRef, [ref, true]);
     if (!p?.ok) throw new Error(p?.error ?? `ref ${ref} not found`);
+    this.lastTarget = p.target;
     await sleep(60);
     return p as any;
+  }
+
+  /** What [ref] is (role, name, test id…) without scrolling, highlighting or acting on it. */
+  async describe(ref: number): Promise<ElementMeta | undefined> {
+    const p = await exec(this.tabId, locateRef, [ref, false]).catch(() => null);
+    return p?.ok ? p.target : undefined;
   }
 
   private async mouseClick(x: number, y: number, clickCount = 1) {
@@ -125,13 +191,22 @@ export class BrowserController {
   }
 
   async pressKey(combo: string) {
-    const { spec, modifiers } = parseKeyCombo(combo);
+    const parsed = parseKeyCombo(combo);
+    const { spec } = parsed;
+    let { modifiers } = parsed;
+    let commands: string[] | undefined;
+    const edit = modifiers & 2 && !(modifiers & 4) ? EDIT_COMMANDS[spec.key.toLowerCase()] : undefined;
+    if (edit) {
+      commands = [edit];
+      if (IS_MAC) modifiers = (modifiers & ~2) | 4; // Control+A means ⌘A here
+    }
     const base = {
       key: spec.key,
       code: spec.code,
       windowsVirtualKeyCode: spec.keyCode,
       nativeVirtualKeyCode: spec.keyCode,
       modifiers,
+      ...(commands ? { commands } : {}),
     };
     await debuggerManager.send(this.tabId, 'Input.dispatchKeyEvent', {
       type: spec.text ? 'keyDown' : 'rawKeyDown',
@@ -186,9 +261,38 @@ export class BrowserController {
     return `Typed ${JSON.stringify(text.length > 60 ? text.slice(0, 60) + '…' : text)} into [${ref}]${note}${opts.submit ? ' and pressed Enter' : ''}`;
   }
 
+  async hover(ref: number): Promise<string> {
+    const p = await this.locate(ref);
+    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
+    await sleep(300);
+    return `Hovered over [${ref}] <${p.tag}>`;
+  }
+
+  /** Polls until the page text contains `text`. Returns the seconds waited, or null on timeout. */
+  async waitForText(text: string, maxMs: number): Promise<number | null> {
+    const start = Date.now();
+    for (;;) {
+      const found = await exec(this.tabId, hasText, [text]).catch(() => false);
+      if (found) return Math.round((Date.now() - start) / 100) / 10;
+      if (Date.now() - start >= maxMs || this.signal?.aborted) return null;
+      await sleep(500, this.signal);
+    }
+  }
+
+  /** Chooses `file` in the file input [ref] (or the file input behind a styled upload button). */
+  async setFile(ref: number, file: File): Promise<string> {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const r = await exec(this.tabId, setFileInput, [ref, file.name, file.type || 'application/octet-stream', btoa(bin)]);
+    if (!r.ok) throw new Error(r.error);
+    return `Chose file "${file.name}" (${file.size} bytes) in [${ref}]${r.count && r.count > 1 ? ` (${r.count} files selected)` : ''}`;
+  }
+
   async select(ref: number, option: string): Promise<string> {
     const r = await exec(this.tabId, selectOption, [ref, option]);
     if (!r.ok) throw new Error(r.error);
+    this.lastTarget = r.target;
     return `Selected "${r.selected}" in [${ref}]`;
   }
 
@@ -223,11 +327,22 @@ export class BrowserController {
 
   private async waitForLoad(maxMs = 15000) {
     const start = Date.now();
-    await sleep(300);
-    while (Date.now() - start < maxMs) {
+    // tabs.update/goBack resolve before the navigation starts, so the previous page's
+    // "complete" must not end the wait: see the load begin (or give it 2 s) first.
+    let started = false;
+    while (Date.now() - start < 2000 && !this.signal?.aborted) {
+      const t = await this.tab();
+      if (t.status === 'loading') {
+        started = true;
+        break;
+      }
+      await sleep(50, this.signal);
+    }
+    if (!started) await sleep(300, this.signal);
+    while (Date.now() - start < maxMs && !this.signal?.aborted) {
       const t = await this.tab();
       if (t.status === 'complete') return;
-      await sleep(200);
+      await sleep(100, this.signal);
     }
   }
 }
