@@ -1,10 +1,12 @@
 # Browser Pilot
 
 A Chrome extension that lets a **local LLM** (Ollama, LM Studio, Unsloth Studio, llama.cpp…) read the current tab and **click, type, and scroll** on it.
-The network requests each action triggers are recorded Burp Suite–style.
+The network requests each action triggers are recorded Burp Suite–style. It also **translates pages and the text inside images** (comics, webtoons, screenshots) in place, into 24 languages.
 
 ## Features
 
+- **Page translation in place** (Translate tab, `Alt+Shift+T`, or right-click): each paragraph gets its translation underneath (or is replaced by it, with links kept). Only what is near the screen is sent, on-screen text first, so a long page shows translations within seconds and the rest follows as you scroll; pages that change (infinite scroll, SPAs) are followed, and turning it off restores the page exactly. 24 target languages, a glossary for names, results cached, optional Chrome built-in translator for language pairs already on the device. Can stay on for the next pages of a site, or always on for chosen sites
+- **Comics, webtoons and photos**: a vision model reads the text in pictures and the translation is drawn over the picture, on the speech bubble itself (the bubble is found from the pixels, so a roughly placed box still lands on it) in the bubble's colour. Long webtoon strips are read piece by piece as they scroll into view. Works on cross-origin images (downloaded with the page as Referer) and on canvases or locked images (screen capture). Hover to see the original; right-click an image → "Translate this image"; right-click a selection → "Translate selection" shows a card next to it
 - **Side panel chat**: ask in plain language, e.g. "fill in this form" or "summarize this page"
 - **Automation tab (QA runs)**: paste test cases separated by blank lines; the AI runs them one by one on the target tab, each in a fresh conversation, and judges **PASS/FAIL**. Failed requests (4xx/5xx) and JavaScript errors that happened during a case are collected independently of the model's verdict. Results survive closing the panel and export as Markdown/JSON. Templates for smoke tests and form validation are built in
 - **Page errors are visible to the AI**: uncaught exceptions and `console.error` output during an action are reported back to the model (and listed in the Network tab), so a button that fails silently is judged as a failure, not as "nothing happened"
@@ -37,6 +39,7 @@ While the AI controls a tab, Chrome shows a "Browser Pilot started debugging thi
 - **Repetitive browser work**: filling forms from your own files, moving data between pages, going through lists of items, uploading files. Pay/buy/delete/send clicks wait for your Allow
 - **Reading and extracting**: summaries, questions about a page, tables of products/prices/links exported as CSV
 - **Debugging and API inspection**: the Burp-style network log shows every request an action caused, with headers, bodies, cURL and HAR export; the AI can inspect failed requests itself
+- **Reading in other languages**: articles, docs and forums translated under each paragraph; manga, webtoons and screenshots translated on the picture, with the model on your own machine
 - **Privacy**: everything runs against a model you choose, typically a local one; the extension has no server of its own
 
 ## Install (development)
@@ -83,6 +86,8 @@ EXT_DIR=/path/to/other-build npx playwright test --output=test-results-dev   # t
 npm run test:chrome      # installed Google Chrome: real side panel, picked tab working in a hidden background tab
 LLM=1 npm run test:chrome                        # + real sites with a real model, in a background tab
 SCREENSHOTS=1 npx playwright test screenshots   # UI screenshots → screenshots/
+# Translation with a real vision model: a drawn comic page and a 720×5000 webtoon strip (TRANSLATE_SITE=1 adds ja.wikipedia.org):
+TRANSLATE=1 PROVIDER=openai BASE_URL=http://localhost:1234/v1 MODEL=google/gemma-4-12b-qat SHOT_DIR=/tmp npx playwright test real-translate
 ```
 
 `test:chrome` shows a Chrome window for a minute or two (side panels and hidden background tabs only exist in a visible browser), so run it when you're not using the computer. It uses a throwaway profile, not your own.
@@ -109,16 +114,26 @@ Observations:
 - Runaway generations happen: one `qwen3:8b` call kept thinking for over 14 minutes and stalled a QA case. Local servers therefore get an output cap of 8192 tokens per call (`num_predict` for Ollama, `max_tokens` for OpenAI-compatible servers), which still leaves room for long reasoning.
 - Memory matters: with a 27B BF16 model still loaded in Unsloth Studio, the Ollama 8B model timed out on 2 tests; run alone it passed everything. Unsloth Studio also refused to load a model with its full 262k context while Ollama held memory ("the largest that fits is 195,840 tokens"). Unload what you are not using.
 - A model call takes 2–15 s per step depending on the model and page; browser actions take about 1 s each (the panel waits for the network and the DOM to go quiet, in parallel). Local servers cache the prompt prefix (Unsloth Studio: an identical 8k-token prefix costs 0.1 s instead of 9.5 s), so the per-step cost is mostly the new page snapshot; after an action that only changed values on the same page (typing, ticking a box) the extension therefore sends a short `<page_changes>` block instead of the whole snapshot. With that change Flash-Next still judged the QA benchmark 12/12 (4.0 min instead of 4.5) and passed the real-site tasks 5/5 (httpbin form 29 s instead of 33 s).
-- Mock-LLM suites (`npm test`, `npm run test:e2e`): 47 unit tests and 32 end-to-end tests, including the Automation tab (failure screenshots, variables, stop at first failure, HTML report, verdict follow-up, Playwright export), the risky-click confirmation, same-origin iframes, file upload, backup, the language switch and the snapshot delta.
+- Mock-LLM suites (`npm test`, `npm run test:e2e`), as of 23 Nov: 70 unit tests and 38 end-to-end tests (7 of them translation: lazy order, dynamic and rewritten text, exact restore, translation-only with links kept, staying on across pages, cross-origin images with Referer, webtoon pieces, right-click). On 6 Nov: 47 unit tests and 32 end-to-end tests, including the Automation tab (failure screenshots, variables, stop at first failure, HTML report, verdict follow-up, Playwright export), the risky-click confirmation, same-origin iframes, file upload, backup, the language switch and the snapshot delta.
+
+**Translation** (23 November 2026, `real-translate`, Gemma 4 12B QAT Q4_0 in LM Studio, vision on):
+
+| Test | Result |
+|---|---|
+| Comic page, 3 Japanese speech bubbles | 3/3 found, translated and placed on the bubble; page text 0.8–1.3 s, the three bubbles 2.8–3.3 s |
+| Webtoon strip 720×5000, 4 bubbles, read while scrolling | 4/4, first bubble 1.8 s |
+| Japanese Wikipedia "漫画" (long article) | first translation 2.5 s, 77 paragraphs after 20 s, more as it scrolls |
+
+What the real model showed, and what was changed for it: LM Studio ignores `chat_template_kwargs` for Gemma 4, which then thought ~1,800 tokens per paragraph (34 s for one paragraph); `reasoning_effort: "none"` turns that off (0.8 s) and is now sent to local servers whenever thinking is off. The model's boxes were up to 8% of a piece off the text, hence the snapping to the bubble found in the pixels; one reply closed a JSON object with `]`, hence the bracket repair.
 
 Test machine: Apple M5 Max, 128 GB RAM, macOS 26.7 · Unsloth Studio (llama.cpp backend) · Ollama 0.40.14 · Google Chrome 156 · Playwright 1.64 (Chrome for Testing 156).
 
-Not yet tried with a real model: LM Studio, llama.cpp server, vLLM, OpenAI, Anthropic, Gemini, OpenRouter. Their request/response formats are covered by unit tests and the OpenAI-compatible path by Unsloth Studio and the mock server, but how well those models drive the browser is untested.
+Not yet tried with a real model for driving the browser: LM Studio (used for translation above), llama.cpp server, vLLM, OpenAI, Anthropic, Gemini, OpenRouter. Their request/response formats are covered by unit tests and the OpenAI-compatible path by Unsloth Studio and the mock server, but how well those models drive the browser is untested.
 
 ## Project layout
 
 ```
-src/background.ts            service worker (open side panel, Origin header rule)
+src/background.ts            service worker (open side panel, Origin header rule, translation menus/shortcut/always-on sites)
 src/lib/providers/           Ollama / OpenAI-compatible / Anthropic adapters, auto-detect
 src/lib/browser/injected.ts  page snapshot, element lookup (injected into the page)
 src/lib/browser/actions.ts   click / type / scroll / navigate (CDP Input)
@@ -129,7 +144,9 @@ src/lib/browser/network.ts   network log, HAR, request inspection for the model
 src/lib/agent/               agent loop, tool definitions, history pruning, prompt builder
 src/lib/agent/batch.ts       automation runs: test cases → PASS/FAIL + collected errors → Markdown/JSON
 src/lib/files/store.ts       connected folders (File System Access API)
-src/sidepanel/               React UI (chat, automation, network, files, settings)
+src/lib/translate/           translation: prompts and tolerant parsers, image pieces and bubble finding, model queue + cache (service worker), pixel download/capture
+src/translate/               translation content script (built as dist/translate.js, injected on demand): paragraphs, image overlay, selection card
+src/sidepanel/               React UI (chat, automation, translate, network, files, settings)
 ```
 
 ## Chrome Web Store release checklist
