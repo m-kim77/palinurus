@@ -120,6 +120,26 @@ export function parseArgs(raw: unknown): Record<string, unknown> {
   }
 }
 
+/**
+ * The message in an error body: OpenAI-style {error: {message}} or {error: "…"} (Unsloth
+ * Studio's /v1 too), FastAPI's {detail: "…"} / {detail: [{msg}]}, or vLLM's {message}.
+ */
+export function errorText(body: unknown): string | undefined {
+  const b = body as { error?: unknown; detail?: unknown } | undefined;
+  if (!b || typeof b !== 'object') return undefined;
+  if (typeof b.error === 'string') return b.error;
+  if (b.error && typeof b.error === 'object' && typeof (b.error as { message?: unknown }).message === 'string') return (b.error as { message: string }).message;
+  if (typeof b.detail === 'string') return b.detail;
+  // vLLM: {object: "error", message, type, code}
+  if (typeof (b as { message?: unknown }).message === 'string') return (b as { message: string }).message;
+  if (Array.isArray(b.detail)) {
+    const parts = b.detail.map((d) => (d && typeof d === 'object' ? String((d as { msg?: unknown }).msg ?? '') : String(d))).filter(Boolean);
+    if (parts.length) return parts.join('; ');
+  }
+  if (b.detail && typeof b.detail === 'object' && typeof (b.detail as { message?: unknown }).message === 'string') return (b.detail as { message: string }).message;
+  return undefined;
+}
+
 export async function fetchJson(url: string, init: RequestInit & { timeoutMs?: number } = {}) {
   const { timeoutMs, signal, ...rest } = init;
   const ctrl = new AbortController();
@@ -136,12 +156,14 @@ export async function fetchJson(url: string, init: RequestInit & { timeoutMs?: n
       body = text;
     }
     if (!res.ok) {
-      const msg =
-        (body as { error?: { message?: string } | string })?.error &&
-        (typeof (body as { error: unknown }).error === 'string'
-          ? (body as { error: string }).error
-          : (body as { error: { message?: string } }).error.message);
-      throw new LLMError(`HTTP ${res.status}: ${msg || text.slice(0, 300) || res.statusText}`, res.status);
+      const err = (body as { error?: { code?: unknown; param?: unknown } } | undefined)?.error;
+      const field = (v: unknown) => (typeof v === 'string' ? v : undefined);
+      throw new LLMError(
+        `HTTP ${res.status}: ${errorText(body) || text.slice(0, 300) || res.statusText}`,
+        res.status,
+        err && typeof err === 'object' ? field(err.code) : undefined,
+        err && typeof err === 'object' ? field(err.param) : undefined,
+      );
     }
     return body as any;
   } catch (e) {

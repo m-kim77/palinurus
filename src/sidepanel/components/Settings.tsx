@@ -4,7 +4,8 @@ import { isLocalUrl } from '../../lib/providers/util';
 import { getLang, t, type LangSetting } from '../../lib/i18n';
 import { effectiveQuickPrompts, QUICK_PROMPTS, type Settings } from '../../lib/settings';
 
-const VISION_HINT = /(vl|vision|llava|gemma3|gemma-3|gemma4|pixtral|minicpm-v|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|qwen2\.5vl|qwen3-vl|moondream)/i;
+// Qwen 3.5 and later are natively multimodal (Unsloth's Qwen3.8 GGUFs ship an mmproj).
+const VISION_HINT = /(vl|vision|llava|gemma3|gemma-3|gemma4|gemma-4|pixtral|minicpm-v|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|qwen2\.5vl|qwen3-vl|qwen3\.[5-9]|moondream)/i;
 
 function newProvider(preset: Preset, model = ''): ProviderConfig {
   return {
@@ -314,7 +315,13 @@ function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; 
     const t0 = performance.now();
     try {
       const r = await createClient(p).chat([{ role: 'user', content: 'Reply with just: OK' }], []);
-      setStatus({ ok: true, text: `${t('연결 성공', 'Connected')} (${Math.round(performance.now() - t0)}ms): ${r.content.slice(0, 60) || t('(빈 응답)', '(empty reply)')}` });
+      const served = r.servedModel
+        ? t(
+            ` — ${p.model} 모델은 서버에 올라가 있지 않아, 지금 올라간 모델(${r.servedModel})이 답했습니다. 그 모델을 고르면 매번 같은 모델로 연결됩니다.`,
+            ` — ${p.model} is not loaded on the server, so its loaded model (${r.servedModel}) answered. Pick that model to make this explicit.`,
+          )
+        : '';
+      setStatus({ ok: true, text: `${t('연결 성공', 'Connected')} (${Math.round(performance.now() - t0)}ms): ${r.content.slice(0, 60) || t('(빈 응답)', '(empty reply)')}${served}` });
     } catch (e) {
       setStatus({ ok: false, text: (e as Error).message });
     } finally {

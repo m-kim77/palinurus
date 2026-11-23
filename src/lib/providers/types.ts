@@ -55,6 +55,8 @@ export interface ChatResult {
   reasoning?: string;
   /** Prompt tokens actually processed, when the server reports it. */
   promptTokens?: number;
+  /** Set when the server answered with its loaded model instead of the configured one. */
+  servedModel?: string;
 }
 
 export interface LLMClient {
@@ -63,7 +65,13 @@ export interface LLMClient {
 }
 
 export class LLMError extends Error {
-  constructor(message: string, public status?: number) {
+  constructor(
+    message: string,
+    public status?: number,
+    /** OpenAI-style error code and param from the body (e.g. "model_not_found", "model"). */
+    public code?: string,
+    public param?: string,
+  ) {
     super(message);
   }
 }

@@ -87,6 +87,37 @@ export function parseOpenAIResponse(body: any): ChatResult {
   };
 }
 
+/**
+ * Unsloth Studio lists speech, TTS, audio and image/video generation models in /v1/models
+ * too, each with a `task`; chat models carry none (or a chat-like one on other servers).
+ */
+const CHAT_TASK = /text-generation|chat|conversational|image-text-to-text/i;
+
+/**
+ * Model ids from a /v1/models reply: chat models only, the ones the server has
+ * loaded first (Unsloth Studio marks them `loaded`; it also lists every
+ * downloaded model), then by name. The first entry is what a new connection picks.
+ */
+export function parseModelList(body: any): string[] {
+  const entries: any[] = Array.isArray(body?.data) ? body.data : [];
+  return entries
+    .filter((m) => m?.id && !(typeof m.task === 'string' && m.task && !CHAT_TASK.test(m.task)))
+    .sort((a, b) => Number(!!b.loaded) - Number(!!a.loaded) || (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0))
+    .map((m) => String(m.id));
+}
+
+/** "baseUrl|model" pairs the server refused to switch to; later calls go straight to its loaded model. */
+const servedByLoaded = new Set<string>();
+
+/**
+ * Unsloth Studio's answer when the request names a model it hasn't loaded and "Switch model by
+ * request" is off: 404 {error: {code: "model_not_found", param: "model"}}. Only that code counts —
+ * vLLM's "model does not exist" (a typo, a missing LoRA adapter) must stay an error.
+ */
+function isModelNotLoaded(e: LLMError): boolean {
+  return e.status === 404 && (e.code === 'model_not_found' || e.param === 'model' || /\bmodel not found\b/i.test(e.message));
+}
+
 export class OpenAIClient implements LLMClient {
   constructor(private cfg: ProviderConfig) {}
 
@@ -124,21 +155,46 @@ export class OpenAIClient implements LLMClient {
         signal,
         timeoutMs: CHAT_TIMEOUT_MS,
       });
-    let res;
-    try {
-      res = await post();
-    } catch (e) {
-      // Servers that only know low/medium/high (vLLM) reject "none": ask again without it.
-      if (!(e instanceof LLMError && e.status === 400 && body.reasoning_effort && /reasoning/i.test(e.message))) throw e;
-      delete body.reasoning_effort;
-      res = await post();
+    const fallbackKey = `${trimSlash(this.cfg.baseUrl)}|${this.cfg.model}`;
+    let fellBack = false;
+    if (local && body.model && servedByLoaded.has(fallbackKey)) {
+      delete body.model;
+      fellBack = true;
     }
-    return parseOpenAIResponse(res);
+    let res;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await post();
+        break;
+      } catch (e) {
+        if (!(e instanceof LLMError) || attempt >= 2) throw e;
+        if (e.status === 400 && body.reasoning_effort && /reasoning/i.test(e.message)) {
+          // Servers that only know low/medium/high (vLLM) reject "none": ask again without it.
+          delete body.reasoning_effort;
+        } else if (local && body.model && isModelNotLoaded(e)) {
+          // Unsloth Studio serves only its loaded model unless "Switch model by request" is on;
+          // with no model named it uses the loaded one. Remember, so the next call skips the 404.
+          delete body.model;
+          fellBack = true;
+        } else if (local && e.status === 400 && /no model loaded/i.test(e.message)) {
+          throw new LLMError(
+            t(`서버에 올라간 모델이 없습니다. Unsloth Studio 등에서 모델을 Load 하세요. (${e.message})`, `No model is loaded on the server. Load one (e.g. in Unsloth Studio). (${e.message})`),
+            400,
+            e.code,
+            e.param,
+          );
+        } else throw e;
+      }
+    }
+    if (fellBack) servedByLoaded.add(fallbackKey);
+    const result = parseOpenAIResponse(res);
+    if (fellBack) result.servedModel = typeof res?.model === 'string' && res.model ? res.model : t('서버에 올라간 모델', 'the loaded model');
+    return result;
   }
 
   async listModels(signal?: AbortSignal): Promise<string[]> {
     const res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/models`, { headers: this.headers(), signal, timeoutMs: 8000 });
     if (!Array.isArray(res?.data)) throw new LLMError(t(`${this.cfg.baseUrl} 는 OpenAI 호환 API 응답이 아닙니다. 주소(보통 …/v1로 끝남)를 확인하세요.`, `${this.cfg.baseUrl} did not return an OpenAI-compatible response. Check the address (it usually ends in /v1).`));
-    return res.data.map((m: any) => m.id).filter(Boolean).sort();
+    return parseModelList(res);
   }
 }
