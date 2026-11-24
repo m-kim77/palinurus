@@ -210,6 +210,15 @@ describe('Google results and relevance', () => {
     expect(looksUnrelated('크롬 확장 프로그램 사이드 패널 만들기', good)).toBe(false);
     expect(looksUnrelated('chrome extension side panel api', [{ title: 'chrome.sidePanel | API', url: 'https://developer.chrome.com/docs/extensions/reference/api/sidePanel', snippet: 'Use the side panel' }])).toBe(false);
     expect(looksUnrelated('x', [{ title: 'a', url: 'https://a.example/', snippet: '' }])).toBe(false);
+    // Words spread over several unrelated results don't add up to a match.
+    const scattered = [
+      { title: 'Java version history', url: 'https://en.wikipedia.org/wiki/Java_version_history', snippet: 'Internet Protocol version 6 (IPv6) support' },
+      { title: 'ChromeOS', url: 'https://en.wikipedia.org/wiki/ChromeOS', snippet: 'an operating system designed by Google' },
+    ];
+    expect(looksUnrelated('Chrome extension sidePanel API version support', scattered)).toBe(true);
+    // Question words don't count as terms the results must repeat.
+    expect(queryTerms('서울 날씨 어때')).toEqual(['서울', '날씨']);
+    expect(queryTerms('how to use the side panel')).toEqual(['use', 'side', 'panel']);
   });
 });
 

@@ -177,7 +177,11 @@ export function parseGoogle(doc: Document, pageUrl: string): SearchResult[] {
 
 // ---- Relevance: some engines answer anonymous requests with results for another query ----
 
-const STOP = new Set(['the', 'a', 'an', 'of', 'and', 'or', 'to', 'in', 'on', 'for', 'is', 'are', 'how', 'what', 'why', 'with', 'by', 'vs', 'from', 'at', 'it', 'be', 'do', 'does', 'can', 'i', 'my']);
+const STOP = new Set([
+  'the', 'a', 'an', 'of', 'and', 'or', 'to', 'in', 'on', 'for', 'is', 'are', 'how', 'what', 'why', 'when', 'which', 'with', 'by', 'vs', 'from', 'at', 'it', 'be', 'do', 'does', 'can', 'i', 'my', 'about',
+  // Korean question words and endings that results rarely repeat.
+  '어때', '뭐야', '뭐', '무엇', '어떻게', '알려줘', '알려', '해줘', '좀', '대해', '관련', '있어', '있나', '방법은', '언제', '어디',
+]);
 
 export function queryTerms(query: string): string[] {
   return [
@@ -193,9 +197,11 @@ export function queryTerms(query: string): string[] {
 }
 
 /**
- * Share of the query's words found in the results' titles, snippets and URLs (0–1).
- * Korean words match on their first two syllables, so particles and endings don't count
- * against them (크롬은 / 크롬을, 만들기 / 만들어).
+ * How well the best single result matches the query: the share of the query's words in its
+ * title, snippet and URL (0–1). One result has to match most of the query; words scattered
+ * over several unrelated results don't add up ("Java version history" for a Chrome API
+ * question). Korean words match on their first two syllables, so particles and endings
+ * don't count against them (크롬은 / 크롬을, 만들기 / 만들어).
  */
 export function relevance(query: string, results: SearchResult[]): number {
   const terms = queryTerms(query);
@@ -207,9 +213,13 @@ export function relevance(query: string, results: SearchResult[]): number {
       return u;
     }
   };
-  const hay = results.map((r) => `${r.title} ${r.snippet} ${decode(r.url)}`.toLowerCase()).join(' \n ');
-  const hit = terms.filter((t) => hay.includes(t) || (/^[가-힣]{3,}$/.test(t) && hay.includes(t.slice(0, 2))));
-  return hit.length / terms.length;
+  let best = 0;
+  for (const r of results) {
+    const hay = `${r.title} ${r.snippet} ${decode(r.url)}`.toLowerCase();
+    const hit = terms.filter((t) => hay.includes(t) || (/^[가-힣]{3,}$/.test(t) && hay.includes(t.slice(0, 2))));
+    best = Math.max(best, hit.length / terms.length);
+  }
+  return best;
 }
 
 /** Results that look like an answer to some other query. */
