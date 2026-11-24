@@ -111,6 +111,17 @@ export async function startWebSite() {
       );
       return;
     }
+    if (url.pathname === '/g/search') {
+      // Google's results page, roughly: rendered by script (only a tab sees it), a > h3 titles.
+      const q = url.searchParams.get('q') ?? '';
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html><head><title>${q} - Google</title></head><body><div id="main"><div id="search"><div id="rso"></div></div></div>
+        <script>
+          const rows = [['Browser Pilot 2.0 released', 'http://news.test:${port}/article', 'Browser Pilot 2.0 adds web search']];
+          document.getElementById('rso').innerHTML = rows.map(([t, h, s]) => '<div class="MjjYud"><div data-hveid="1"><a href="' + h + '"><h3>' + t + '</h3></a><div class="VwiC3b">' + s + '</div></div></div>').join('');
+        </script></body></html>`);
+      return;
+    }
     if (url.pathname === '/article') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Set-Cookie': 'tracker=1' });
       res.end(`<!doctype html><html><head><title>Browser Pilot 2.0 released</title></head><body>

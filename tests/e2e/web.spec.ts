@@ -58,6 +58,18 @@ test('web_search finds pages, reads them as text (EUC-KR too) and shows the sour
   expect(String(first.body.messages[0].content)).toMatch(/Today is \d{4}-\d{2}-\d{2}/);
 });
 
+test('Google is searched in a background tab that closes again', async ({ openPanel, context }) => {
+  const { page, target } = await openPanel(site.url + '/', { ...settingsWithWeb(), web: { engine: 'google', googleUrl: `http://google.test:${web.port}/g` } });
+  await ask(page, `scenario:echo-tool tool=web_search args=${JSON.stringify({ query: 'browser pilot 2.0' })}`);
+  const answer = page.getByTestId('msg-assistant').last();
+  await expect(answer).toContainText('Web search "browser pilot 2.0" — Google, 1 result:');
+  await expect(answer).toContainText(`http://news.test:${web.port}/article`);
+  expect(web.log).toContain(`google.test:${web.port}/g/search?q=browser%20pilot%202.0`);
+  // The tab the user was on stayed in front, and the search tab is gone.
+  expect(await target.evaluate(() => document.visibilityState)).toBe('visible');
+  await expect.poll(() => context.pages().filter((p) => p.url().includes('google.test')).length).toBe(0);
+});
+
 test('local addresses are refused', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/', webSettings());
   await ask(page, `scenario:web-local url=${site.url}/`);
