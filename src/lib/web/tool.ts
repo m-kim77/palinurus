@@ -98,7 +98,8 @@ export async function runWebTool(args: Record<string, unknown>, opts: WebOptions
 async function searchTool(query: string, opts: WebOptions): Promise<WebToolOutput> {
   const r = await webSearch(query, opts);
   const notes: string[] = [];
-  const skipped = r.skipped.filter((s) => s.engine !== r.engine);
+  // The answering engine's own note matters only when it gave nothing (e.g. all on blocked sites).
+  const skipped = r.results.length ? r.skipped.filter((s) => s.engine !== r.engine) : r.skipped;
   if (skipped.length) notes.push(`Not used: ${skipped.map((s) => `${ENGINE_LABEL[s.engine]} (${s.reason})`).join(', ')}.`);
   if (r.hidden) notes.push(`${r.hidden} result${r.hidden === 1 ? '' : 's'} from blocked sites hidden.`);
   if (!r.results.length) {
@@ -141,6 +142,7 @@ async function readTool(url: string, offset: number, opts: WebOptions): Promise<
         : `${total} characters.`;
   const notes: string[] = [];
   if (page.truncated) notes.push('The page was very large; only its beginning was downloaded.');
+  if (page.note) notes.push(page.note);
   if (page.kind === 'HTML' && total < 200) {
     notes.push('Little text came back: the page probably builds its content with JavaScript or needs a login. To see it, use navigate to open it in the tab, then get_page_text.');
   }

@@ -80,19 +80,26 @@ export function isPrivateIp(ip: string): boolean {
   return isPrivateHost(h);
 }
 
-/** Hosts the user allowed web_search to read although they are local (an intranet wiki). */
-export function isAllowedHost(hostname: string, allow: string[] | undefined): boolean {
+/**
+ * Hosts the user allowed web_search to read although they are local (an intranet wiki). An
+ * entry with a port ("localhost:3000") allows that port only; without one, any port.
+ */
+export function isAllowedHost(target: URL | string, allow: string[] | undefined): boolean {
   if (!allow?.length) return false;
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  const url = typeof target === 'string' ? undefined : target;
+  const h = (url ? url.hostname : String(target)).toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  const port = url ? url.port || (url.protocol === 'https:' ? '443' : '80') : undefined;
   return allow.some((raw) => {
-    const d = raw
+    const entry = raw
       .trim()
       .toLowerCase()
       .replace(/^[a-z]+:\/\//, '')
       .replace(/^\*\./, '')
-      .replace(/[/?#].*$/, '')
-      .replace(/:\d+$/, '');
-    return !!d && (h === d || h.endsWith('.' + d));
+      .replace(/[/?#].*$/, '');
+    const m = /^(.*?)(?::(\d+))?$/.exec(entry);
+    const d = m?.[1].replace(/^\[|\]$/g, '');
+    if (!d || !(h === d || h.endsWith('.' + d))) return false;
+    return !m?.[2] || port === undefined || m[2] === port;
   });
 }
 
@@ -104,7 +111,11 @@ export function normalizeUrl(input: string): URL {
   let s = input.trim().replace(/^<|>$/g, '');
   if (/^\/\//.test(s)) s = 'https:' + s;
   // A bare host, with or without a port ("example.com:8080/docs"); "example.com:" is not a scheme.
-  else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s) && /^[\w-]+(\.[\w-]+)+(:\d+)?([/?#]|$)/.test(s)) s = 'https://' + s;
+  // Ports other than HTTPS's (8080, 8000, 3000…) almost always speak plain HTTP.
+  else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) {
+    const bare = /^[\w-]+(\.[\w-]+)+(?::(\d+))?([/?#]|$)/.exec(s);
+    if (bare) s = (bare[2] && bare[2] !== '443' && bare[2] !== '8443' ? 'http://' : 'https://') + s;
+  }
   let url: URL;
   try {
     url = new URL(s);
@@ -117,7 +128,7 @@ export function normalizeUrl(input: string): URL {
 }
 
 export function assertPublic(url: URL, allow?: string[]) {
-  if (isPrivateHost(url.hostname) && !isAllowedHost(url.hostname, allow)) {
+  if (isPrivateHost(url.hostname) && !isAllowedHost(url, allow)) {
     throw new WebError(
       `${url.host} is a local or private network address; web_search only reads public websites. To look at a local page, use navigate to open it in the tab.`,
       'private',
@@ -145,23 +156,48 @@ function knownCharset(label: string | undefined): string | undefined {
  * first bytes. A label nobody knows is skipped, as Chrome does, instead of forcing UTF-8.
  */
 export function sniffCharset(bytes: Uint8Array, contentType: string): string {
+  return declaredCharset(bytes, contentType) ?? 'utf-8';
+}
+
+/** The charset the response declares (BOM, header, <meta>, <?xml?>), or undefined. */
+function declaredCharset(bytes: Uint8Array, contentType: string): string | undefined {
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return 'utf-8';
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return 'utf-16be';
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return 'utf-16le';
   const header = knownCharset(/charset\s*=\s*["']?([\w.:-]+)/i.exec(contentType)?.[1]);
   if (header) return header;
   const head = new TextDecoder('windows-1252').decode(bytes.subarray(0, 4096));
-  const meta = knownCharset(/<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)/i.exec(head)?.[1]) ?? knownCharset(/<\?xml[^>]+encoding\s*=\s*["']([\w.:-]+)/i.exec(head)?.[1]);
-  return meta ?? 'utf-8';
+  return knownCharset(/<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)/i.exec(head)?.[1]) ?? knownCharset(/<\?xml[^>]+encoding\s*=\s*["']([\w.:-]+)/i.exec(head)?.[1]);
 }
 
+const replacementShare = (s: string) => {
+  const sample = s.slice(0, 20000);
+  let n = 0;
+  for (let i = 0; i < sample.length; i++) if (sample.charCodeAt(i) === 0xfffd) n++;
+  return sample.length ? n / sample.length : 0;
+};
+
+/**
+ * The body as text. With no charset declared anywhere, UTF-8 is tried first and, if that
+ * leaves replacement characters, the legacy CJK encodings (old Korean sites often declare
+ * nothing and are EUC-KR); the decoding with the fewest replacement characters wins.
+ */
 export function decodeBody(bytes: Uint8Array, contentType: string): string {
-  const charset = sniffCharset(bytes, contentType);
-  try {
-    return new TextDecoder(charset).decode(bytes);
-  } catch {
-    return new TextDecoder('utf-8').decode(bytes);
+  const declared = declaredCharset(bytes, contentType);
+  if (declared) return new TextDecoder(declared).decode(bytes);
+  const utf8 = new TextDecoder('utf-8').decode(bytes);
+  if (replacementShare(utf8) < 0.002) return utf8;
+  let best = utf8;
+  let bestShare = replacementShare(utf8);
+  for (const label of ['euc-kr', 'shift_jis', 'gb18030']) {
+    const text = new TextDecoder(label).decode(bytes);
+    const share = replacementShare(text);
+    if (share < bestShare) {
+      best = text;
+      bestShare = share;
+    }
   }
+  return best;
 }
 
 export interface FetchedPage {
@@ -182,12 +218,23 @@ export function looksBinary(bytes: Uint8Array, contentType: string): 'pdf' | 'bi
   const sig = String.fromCharCode(...bytes.subarray(0, 8));
   if (sig.startsWith('%PDF-')) return 'pdf';
   if (/^PK\x03\x04|^\xD0\xCF\x11\xE0|^Rar!|^7z\xBC\xAF|^\x1F\x8B|^\x89PNG|^GIF8|^\xFF\xD8\xFF/.test(sig)) return 'binary';
-  const n = Math.min(bytes.length, 4096);
-  let nul = 0;
-  for (let i = 0; i < n; i++) if (bytes[i] === 0) nul++;
-  // UTF-16 text has NUL bytes too, but then a BOM or the header says so.
+  // Text has no NUL bytes; compressed or encrypted data has a few per kilobyte. UTF-16 text has
+  // many, but then a BOM or the header says so.
   const utf16 = /utf-16/i.test(contentType) || (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff);
-  return nul > n / 200 && !utf16 ? 'binary' : undefined;
+  if (!utf16 && bytes.subarray(0, 4096).includes(0)) return 'binary';
+  return undefined;
+}
+
+/** Decoded text that is mostly replacement characters or control codes was not text. */
+export function looksGarbled(text: string): boolean {
+  const sample = text.slice(0, 4000);
+  if (sample.length < 40) return false;
+  let bad = 0;
+  for (const ch of sample) {
+    const c = ch.charCodeAt(0);
+    if (c === 0xfffd || (c < 32 && c !== 9 && c !== 10 && c !== 13)) bad++;
+  }
+  return bad / sample.length > 0.05;
 }
 
 /** One signal that fires when the caller's does or when the time is up. */
@@ -252,8 +299,14 @@ export async function fetchPage(
     if (res.type === 'opaqueredirect') return { status: res.status, type: res.type, url, contentType: '', text: '', truncated: false };
     const contentType = res.headers.get('content-type') ?? '';
     const { bytes, truncated } = await readLimited(res, opts.maxBytes ?? 4 * 1024 * 1024);
-    const binary = looksBinary(bytes, contentType);
-    return { status: res.status, type: res.type, url: res.url || url, contentType, text: binary ? '' : decodeBody(bytes, contentType), truncated, binary };
+    let binary = looksBinary(bytes, contentType);
+    let text = binary ? '' : decodeBody(bytes, contentType);
+    // Attachments sent as text/plain or an unknown type; HTML and JSON are text whatever they hold.
+    if (!binary && !/html|xml|json/i.test(contentType) && looksGarbled(text)) {
+      binary = 'binary';
+      text = '';
+    }
+    return { status: res.status, type: res.type, url: res.url || url, contentType, text, truncated, binary };
   } catch (e) {
     // The abort reason is what fetch rejects with, so ask the signal which one fired.
     if (t.timedOut()) throw new WebError(`No answer within ${Math.round((opts.timeoutMs ?? 15000) / 1000)}s.`, 'timeout');

@@ -136,7 +136,14 @@ export function googleUrl(query: string, region: Region, base = 'https://www.goo
 }
 
 /** Google itself (the results page, maps, images…) — not its product sites like support.google.com or cloud.google.com, which are real results. */
-const GOOGLE_HOST = /^(www\.|maps\.|images\.|news\.|books\.|translate\.|accounts\.|policies\.|webcache\.|consent\.)?google\.[a-z]{2,3}(\.[a-z]{2})?$/;
+const GOOGLE_SITE = /^(www\.)?google\.[a-z]{2,3}(\.[a-z]{2})?$/;
+const GOOGLE_SERVICE = /^(maps|images|news|translate|accounts|policies|webcache|consent)\.google\.[a-z]{2,3}(\.[a-z]{2})?$/;
+/** The results page's own links (more results, maps, image search, settings): not results. Product pages on www.google.com (/chrome/, /gmail/about/) are. */
+function isGoogleNavigation(u: URL): boolean {
+  if (GOOGLE_SERVICE.test(u.hostname)) return true;
+  if (!GOOGLE_SITE.test(u.hostname)) return false;
+  return u.pathname === '/' || /^\/(search|url|maps|imgres|preferences|setprefs|advanced_search|webhp|sorry|travel|shopping|finance)\b/.test(u.pathname);
+}
 
 /** The rendered results page as HTML (outerHTML of the tab), parsed here. pageUrl resolves relative links. */
 export function parseGoogle(doc: Document, pageUrl: string): SearchResult[] {
@@ -152,11 +159,11 @@ export function parseGoogle(doc: Document, pageUrl: string): SearchResult[] {
     let href: string | undefined;
     try {
       const u = new URL(a?.getAttribute('href') ?? '', pageUrl);
-      href = GOOGLE_HOST.test(u.hostname) && u.pathname === '/url' ? httpUrl(u.searchParams.get('q') ?? u.searchParams.get('url')) : httpUrl(u.href);
+      href = GOOGLE_SITE.test(u.hostname) && u.pathname === '/url' ? httpUrl(u.searchParams.get('q') ?? u.searchParams.get('url')) : httpUrl(u.href);
     } catch {
       href = undefined;
     }
-    if (!a || !href || GOOGLE_HOST.test(new URL(href).hostname) || seen.has(href)) continue;
+    if (!a || !href || isGoogleNavigation(new URL(href)) || seen.has(href)) continue;
     seen.add(href);
     const title = clean(h3.textContent);
     const block = a.closest('div[data-hveid], div.g, div.MjjYud, div[data-rpos]') ?? a.parentElement;
@@ -191,11 +198,34 @@ export function queryTerms(query: string): string[] {
         .replace(/\b(site|inurl|intitle|filetype):\S+/g, ' ')
         .replace(/[-+"'“”‘’()[\]{}:;,.!?|/\\<>*~^]+/g, ' ')
         .split(/\s+/)
-        // "nextjs라우팅", "chatgpt로": Latin and Hangul written together are separate words.
-        .flatMap((w) => w.match(/[a-z0-9]+|[가-힣]+|[^a-z0-9가-힣]+/g) ?? [])
+        // "nextjs라우팅", "chatgpt로": Hangul and other letters written together are separate
+        // words; accented Latin letters stay inside their word ("günstige", "thời").
+        .flatMap((w) => w.split(/(?<=[가-힣])(?=[^가-힣])|(?<=[^가-힣])(?=[가-힣])/))
         .filter((w) => w.length >= 2 && !STOP.has(w)),
     ),
   ];
+}
+
+/**
+ * Korean words that English pages write in English: developer searches in Korean often get
+ * English answers ("리액트 useEffect 무한 루프" → "Infinite loop in useEffect").
+ */
+const KO_EN: Record<string, string[]> = {
+  크롬: ['chrome'], 파이썬: ['python'], 자바스크립트: ['javascript'], 타입스크립트: ['typescript'], 자바: ['java'], 리액트: ['react'], 노드: ['node'],
+  리눅스: ['linux'], 윈도우: ['windows'], 맥북: ['macbook'], 아이폰: ['iphone'], 안드로이드: ['android'], 구글: ['google'], 유튜브: ['youtube'], 깃허브: ['github'], 도커: ['docker'],
+  확장: ['extension'], 프로그램: ['program', 'app'], 사이드: ['side'], 패널: ['panel'], 무한: ['infinite'], 루프: ['loop'], 리스트: ['list'], 정렬: ['sort'],
+  설치: ['install'], 다운로드: ['download'], 오류: ['error'], 에러: ['error'], 버전: ['version'], 함수: ['function'], 배열: ['array'], 문자열: ['string'], 변수: ['variable'],
+  클래스: ['class'], 라우팅: ['rout'], 라우터: ['router'], 설정: ['config', 'setting', 'setup'], 만들: ['create', 'build', 'make'], 개발: ['develop'], 가격: ['price', 'pricing'], 요금: ['pricing', 'price'],
+  날씨: ['weather'], 뉴스: ['news'], 출시: ['release', 'launch'], 업데이트: ['update'], 서버: ['server'], 데이터베이스: ['database'], 이미지: ['image'], 동영상: ['video'], 비디오: ['video'],
+  검색: ['search'], 번역: ['translat'], 모델: ['model'], 사용법: ['how to', 'usage', 'guide'], 예제: ['example'], 튜토리얼: ['tutorial'], 문서: ['doc'], 비교: ['vs', 'compar'],
+  성능: ['performance'], 보안: ['security'], 로그인: ['login', 'sign in'], 브라우저: ['browser'], 웹: ['web'], 앱: ['app'], 게임: ['game'], 여행: ['travel', 'trip'], 코스: ['course', 'itinerary'],
+  사용: ['use'], 방법: ['how'], 차이: ['differ', 'vs'], 최신: ['latest', 'new'], 지원: ['support'], 테스트: ['test'], 자동화: ['automat'], 컴포넌트: ['component'], 상태: ['state'],
+};
+const HANGUL = /[가-힣]/;
+
+/** English words a Korean query word stands for (by its start, so endings don't matter). */
+function englishFor(term: string): string[] | undefined {
+  for (const [ko, en] of Object.entries(KO_EN)) if (term.startsWith(ko)) return en;
 }
 
 /**
@@ -203,7 +233,8 @@ export function queryTerms(query: string): string[] {
  * title, snippet and URL (0–1). One result has to match most of the query; words scattered
  * over several unrelated results don't add up ("Java version history" for a Chrome API
  * question). Korean words match on their first two syllables, so particles and endings
- * don't count against them (크롬은 / 크롬을, 만들기 / 만들어).
+ * don't count against them (크롬은 / 크롬을, 만들기 / 만들어). Against a result with no Korean
+ * in it, a Korean word counts through its English equivalent, or not at all when it has none.
  */
 export function relevance(query: string, results: SearchResult[]): number {
   const terms = queryTerms(query);
@@ -218,8 +249,22 @@ export function relevance(query: string, results: SearchResult[]): number {
   let best = 0;
   for (const r of results) {
     const hay = `${r.title} ${r.snippet} ${decode(r.url)}`.toLowerCase();
-    const hit = terms.filter((t) => hay.includes(t) || (/^[가-힣]{3,}$/.test(t) && hay.includes(t.slice(0, 2))));
-    best = Math.max(best, hit.length / terms.length);
+    const korean = HANGUL.test(`${r.title} ${r.snippet}`);
+    let counted = 0;
+    let hit = 0;
+    for (const t of terms) {
+      if (hay.includes(t) || (/^[가-힣]{3,}$/.test(t) && hay.includes(t.slice(0, 2)))) {
+        counted++;
+        hit++;
+        continue;
+      }
+      const en = HANGUL.test(t) ? englishFor(t) : undefined;
+      if (en?.some((w) => hay.includes(w))) {
+        counted++;
+        hit++;
+      } else if (!HANGUL.test(t) || korean || en) counted++;
+    }
+    if (counted) best = Math.max(best, hit / counted);
   }
   return best;
 }

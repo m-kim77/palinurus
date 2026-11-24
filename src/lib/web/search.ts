@@ -23,7 +23,7 @@ import {
   type SearchResult,
 } from './engines';
 import { assertPublic, fetchPage, isAllowedHost, isPrivateIp, normalizeUrl, parseHtml, WebError, type FetchedPage } from './fetch';
-import { behindProxy, netWatchAvailable, waitForRecord, watchNetwork } from './netwatch';
+import { behindProxy, netWatchAvailable, proxyState, resolvesPrivate, waitForRecord, watchNetwork } from './netwatch';
 import { extractReadable } from './readable';
 import { renderInTab } from './tab';
 
@@ -235,6 +235,8 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
   };
   /** An engine that worked but found nothing (or only blocked sites). */
   let answered: EngineId | undefined;
+  /** Results hidden by the blocked list across the engines that found only blocked sites. */
+  let hiddenWhenEmpty = 0;
   /** The best of the result lists that did not look like an answer to this query. */
   let unrelated: { out: SearchOutcome; score: number } | undefined;
   const attempt = async (engine: EngineId, wikipediaOnly: boolean): Promise<SearchOutcome | undefined> => {
@@ -255,6 +257,7 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
       if (out.results.length) return out;
       // Engines differ a lot on rarer (and non-English) queries: let the next one try.
       answered ??= engine;
+      hiddenWhenEmpty += out.hidden;
       note(engine, list.length ? 'all results were on blocked sites' : 'no results');
     } catch (e) {
       if (e instanceof WebError && e.kind === 'aborted') throw e;
@@ -279,7 +282,8 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
     const best = unrelated.out;
     return { ...best, skipped: skipped.filter((s) => s.engine !== best.engine), weak: true };
   }
-  if (answered) return finish(answered, [], false);
+  // Nothing found: the blocked list may be why, and the model should be able to say so.
+  if (answered) return { ...finish(answered, [], false), hidden: hiddenWhenEmpty };
   throw new WebError(`Web search failed: ${skipped.map((s) => `${ENGINE_LABEL[s.engine]} ${s.reason}`).join('; ')}.`, 'network');
 }
 
@@ -298,6 +302,8 @@ export interface ReadPage {
   kind: string;
   /** The download stopped at the size limit. */
   truncated: boolean;
+  /** Something the model should know about how the page was read. */
+  note?: string;
 }
 
 const PAGE_TIMEOUT_MS = 15000;
@@ -319,36 +325,50 @@ const MAX_REDIRECTS = 6;
  * (127.0.0.1.nip.io, DNS rebinding) reaches the user's network. A refusal after connecting
  * reads exactly like a failed connection, so the answers don't map which local ports are open.
  */
-async function fetchPublic(start: URL, opts: Pick<WebOptions, 'signal' | 'blocked' | 'allowHosts'>): Promise<FetchedPage & { finalUrl: URL }> {
+async function fetchPublic(start: URL, opts: Pick<WebOptions, 'signal' | 'blocked' | 'allowHosts'>): Promise<FetchedPage & { finalUrl: URL; note?: string }> {
   const watch = netWatchAvailable();
-  if (watch) watchNetwork();
+  const refused = (u: URL) => new WebError(`Could not connect to ${u.host}.`, 'network');
+  let note: string | undefined;
+  /** Behind a proxy the connected address is the proxy's: look the name up instead. */
+  const checkName = async (u: URL) => {
+    const local = await resolvesPrivate(u.hostname, opts.signal);
+    if (local) throw refused(u);
+    if (local === undefined) note = 'Behind your proxy the address of this page could not be checked.';
+  };
   let url = start;
   for (let hop = 0; ; hop++) {
     assertPublic(url, opts.allowHosts);
     if (isBlockedHost(url.hostname, opts.blocked)) {
       throw new WebError(hop ? `The page redirected to ${url.hostname}, which is on the blocked sites list in Settings.` : `${url.hostname} is on the blocked sites list in Settings.`, 'unsupported');
     }
-    const since = Date.now();
-    const res = await fetchPage(url.href, { signal: opts.signal, timeoutMs: PAGE_TIMEOUT_MS, redirect: watch ? 'manual' : 'follow' });
-    if (watch) {
-      const rec = await waitForRecord(url.href, since);
-      const ip = rec && 'ip' in rec ? rec.ip : undefined;
-      if (ip && isPrivateIp(ip) && !isAllowedHost(url.hostname, opts.allowHosts) && !(await behindProxy(opts.signal))) {
-        throw new WebError(`Could not connect to ${url.host}.`, 'network');
-      }
-      if (res.type === 'opaqueredirect') {
-        if (hop >= MAX_REDIRECTS) throw new WebError(`Too many redirects from ${start.host}.`, 'http');
-        if (rec?.kind !== 'redirect') throw new WebError(`${url.host} redirected, but the new address could not be read.`, 'http');
-        url = normalizeUrl(rec.redirectUrl);
-        continue;
-      }
-      return { ...res, finalUrl: url };
+    const allowed = isAllowedHost(url, opts.allowHosts);
+    if (!watch) {
+      // Without webRequest (tests): redirects are followed by fetch; check where they ended.
+      const res = await fetchPage(url.href, { signal: opts.signal, timeoutMs: PAGE_TIMEOUT_MS });
+      const final = normalizeUrl(res.url);
+      assertPublic(final, opts.allowHosts);
+      if (isBlockedHost(final.hostname, opts.blocked)) throw new WebError(`The page redirected to ${final.hostname}, which is on the blocked sites list in Settings.`, 'unsupported');
+      return { ...res, finalUrl: final };
     }
-    // Without webRequest (tests): redirects were followed by fetch; check where they ended.
-    const final = normalizeUrl(res.url);
-    assertPublic(final, opts.allowHosts);
-    if (isBlockedHost(final.hostname, opts.blocked)) throw new WebError(`The page redirected to ${final.hostname}, which is on the blocked sites list in Settings.`, 'unsupported');
-    return { ...res, finalUrl: final };
+    if (!allowed && proxyState() === 'proxied') await checkName(url);
+    const mark = watchNetwork();
+    const res = await fetchPage(url.href, { signal: opts.signal, timeoutMs: PAGE_TIMEOUT_MS, redirect: 'manual' });
+    // This request's own record (a redirect to the same URL is a new request with a new record).
+    const rec = await waitForRecord(url.href, mark);
+    const ip = rec && rec.kind !== 'error' ? rec.ip : undefined;
+    // No address reported means it can't be checked: refuse rather than guess.
+    if (!ip && !allowed) throw refused(url);
+    if (ip && isPrivateIp(ip) && !allowed) {
+      if (!(await behindProxy(opts.signal))) throw refused(url);
+      await checkName(url);
+    }
+    if (res.type === 'opaqueredirect') {
+      if (hop >= MAX_REDIRECTS) throw new WebError(`Too many redirects from ${start.host}.`, 'http');
+      if (rec?.kind !== 'redirect') throw new WebError(`${url.host} redirected, but the new address could not be read.`, 'http');
+      url = normalizeUrl(rec.redirectUrl);
+      continue;
+    }
+    return { ...res, finalUrl: url, note };
   }
 }
 
@@ -359,7 +379,13 @@ function mimeOf(contentType: string): string {
 }
 
 /** One downloaded document as text, or the frame/redirect it points to. */
-function toPage(res: FetchedPage & { finalUrl: URL }): { page: ReadPage; follow?: string } {
+function toPage(res: FetchedPage & { finalUrl: URL; note?: string }): { page: ReadPage; follow?: string } {
+  const out = toPageInner(res);
+  if (res.note) out.page.note = res.note;
+  return out;
+}
+
+function toPageInner(res: FetchedPage & { finalUrl: URL }): { page: ReadPage; follow?: string } {
   const final = res.finalUrl;
   if (res.status >= 400) {
     const hint = res.status === 403 || res.status === 429 || res.status === 503 ? ' The site may block automated reading; use navigate to open it in the tab instead.' : '';
@@ -390,8 +416,8 @@ function toPage(res: FetchedPage & { finalUrl: URL }): { page: ReadPage; follow?
 
 /**
  * A public web page as text. A near-empty page that only holds a frame or a meta refresh
- * (old framesets, Naver blog) is followed up to twice; the follow is kept only when it has
- * more text than the page itself.
+ * (old framesets, Naver blog) is followed up to twice; the result is whichever page of the
+ * chain has the most text.
  */
 export async function readPage(input: string, opts: Pick<WebOptions, 'signal' | 'blocked' | 'allowHosts'> = {}): Promise<ReadPage> {
   const start = normalizeUrl(input);
@@ -399,18 +425,21 @@ export async function readPage(input: string, opts: Pick<WebOptions, 'signal' | 
   if (isBlockedHost(start.hostname, opts.blocked)) throw new WebError(`${start.hostname} is on the blocked sites list in Settings.`, 'unsupported');
   const hit = cache.get(start.href);
   if (hit && Date.now() - hit.at < CACHE_MS && !isBlockedHost(new URL(hit.page.url).hostname, opts.blocked)) return hit.page;
-  let { page, follow } = toPage(await fetchPublic(start, opts));
-  for (let hop = 0; follow && hop < 2 && follow !== page.url; hop++) {
-    let next: ReturnType<typeof toPage>;
+  const first = toPage(await fetchPublic(start, opts));
+  // Follow the chain (meta refresh → frameset → frame) and keep the page with the most text:
+  // the pages in between are near-empty by definition.
+  let page = first.page;
+  let at = first;
+  const seen = new Set([page.url]);
+  for (let hop = 0; at.follow && hop < 2 && !seen.has(at.follow); hop++) {
     try {
-      next = toPage(await fetchPublic(normalizeUrl(follow), opts));
+      at = toPage(await fetchPublic(normalizeUrl(at.follow), opts));
     } catch (e) {
       if (e instanceof WebError && e.kind === 'aborted') throw e;
       break;
     }
-    if (next.page.text.length <= page.text.length) break;
-    page = next.page;
-    follow = next.follow;
+    seen.add(at.page.url);
+    if (at.page.text.length > page.text.length) page = at.page;
   }
   // Under both addresses: the model continues with the URL the result names (after redirects).
   remember(start.href, page);

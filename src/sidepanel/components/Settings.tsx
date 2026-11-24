@@ -150,8 +150,8 @@ function WebSearchSection({ settings, save }: { settings: Settings; save: (s: Se
           </label>
           <p className="hint small">
             {t(
-              '모델은 로컬이어도 검색어는 검색 엔진으로 전송됩니다. 고른 엔진이 막히거나 결과가 없으면 다른 엔진(DuckDuckGo, Bing, 위 설정을 켰다면 Google)에도 보냅니다. "Wikipedia만"은 Wikipedia에만 보냅니다. 페이지는 로그인 정보(쿠키) 없이 읽고, 내 컴퓨터·사내망 주소(localhost, 192.168.x, 그런 주소로 이어지는 이름과 리다이렉트)는 위에 적은 곳이 아니면 읽지 않습니다. 자동화 탭의 테스트 실행에는 쓰지 않습니다.',
-              'Even with a local model, search queries go to a search engine. When the chosen engine blocks or finds nothing, they also go to the others (DuckDuckGo, Bing, and Google if allowed above); "Wikipedia only" sends them to Wikipedia alone. Pages are read without your login (no cookies), and local or private addresses (localhost, 192.168.x, names and redirects that lead there) are not read unless listed above. Automation runs do not use web search.',
+              '모델은 로컬이어도 검색어는 검색 엔진으로 전송됩니다. 고른 엔진이 막히거나, 결과가 없거나, 검색어와 상관없는 결과를 주면 다른 엔진(DuckDuckGo, Bing, 위 설정을 켰다면 Google, 마지막으로 Wikipedia)에도 보냅니다. "Wikipedia만"은 Wikipedia에만 보냅니다. 페이지는 로그인 정보(쿠키) 없이 읽고, 내 컴퓨터·사내망 주소(localhost, 192.168.x, 그런 주소로 이어지는 이름과 리다이렉트)는 위에 적은 곳이 아니면 읽지 않습니다. 프록시를 쓰면 이름을 DNS-over-HTTPS(Cloudflare)로 조회해 확인합니다. 자동화 탭의 테스트 실행에는 쓰지 않습니다.',
+              'Even with a local model, search queries go to a search engine. When the chosen engine blocks, finds nothing or returns unrelated results, they also go to the others (DuckDuckGo, Bing, Google if allowed above, and finally Wikipedia); "Wikipedia only" sends them to Wikipedia alone. Pages are read without your login (no cookies), and local or private addresses (localhost, 192.168.x, names and redirects that lead there) are not read unless listed above; behind a proxy, names are checked with a DNS-over-HTTPS lookup (Cloudflare). Automation runs do not use web search.',
             )}
           </p>
         </>

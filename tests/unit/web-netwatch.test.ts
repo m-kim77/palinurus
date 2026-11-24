@@ -15,14 +15,22 @@ const initiator = 'chrome-extension://testext';
 const { readPage } = await import('../../src/lib/web/search');
 const { resetNetWatch } = await import('../../src/lib/web/netwatch');
 
-/** A server per URL: { redirect } answers 302, { ip, body } answers 200 from that address. */
-type Route = { redirect: string; ip?: string } | { ip: string; body?: string } | { fail: true };
-let routes: Record<string, Route> = {};
+/** A server per URL: { redirect } answers 302, { ip, body } answers 200 from that address. A list answers in turn. */
+type Route = { redirect: string; ip?: string } | { ip: string; body?: string } | { fail: true } | { silent: true };
+let routes: Record<string, Route | Route[]> = {};
 let requested: string[] = [];
+let dns: Record<string, string[]> = {};
 
 vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
   requested.push(url);
-  const r = routes[url];
+  const doh = /^https:\/\/cloudflare-dns\.com\/dns-query\?name=([^&]+)&type=(A|AAAA)$/.exec(url);
+  if (doh) {
+    const ips = (dns[decodeURIComponent(doh[1])] ?? []).filter((ip) => (doh[2] === 'A' ? !ip.includes(':') : ip.includes(':')));
+    return new Response(JSON.stringify({ Answer: ips.map((data) => ({ type: doh[2] === 'A' ? 1 : 28, data })) }), { headers: { 'Content-Type': 'application/dns-json' } });
+  }
+  const entry = routes[url];
+  const r = Array.isArray(entry) ? entry.shift() : entry;
+  if (r && 'silent' in r) return new Response('<p>no webRequest event for this one</p>', { headers: { 'Content-Type': 'text/html' } });
   if (!r || 'fail' in r) {
     wr.onErrorOccurred.emit({ url, error: 'net::ERR_CONNECTION_REFUSED', initiator });
     throw new TypeError('Failed to fetch');
@@ -42,6 +50,7 @@ describe('reading pages with the connected address in view', () => {
   beforeEach(() => {
     resetNetWatch();
     requested = [];
+    dns = {};
     routes = { [PROBE]: { ip: '185.15.59.224' } };
   });
 
@@ -68,18 +77,48 @@ describe('reading pages with the connected address in view', () => {
     expect(await readPage('https://closed.example.com/').catch((e) => e.message)).toBe('Could not connect to closed.example.com.');
   });
 
-  it('cannot tell behind a proxy (every answer comes from it), so it reads by name then', async () => {
+  it('a redirect to the same URL is a new request with its own address (DNS rebinding)', async () => {
+    routes['http://r.attacker.example.com:8080/x'] = [{ redirect: 'http://r.attacker.example.com:8080/x', ip: '93.184.215.14' }, { ip: '192.168.0.1', body: 'ROUTER ADMIN' }];
+    await expect(readPage('http://r.attacker.example.com:8080/x')).rejects.toThrow('Could not connect to r.attacker.example.com:8080.');
+  });
+
+  it('refuses a page whose address Chrome did not report', async () => {
+    routes['https://quiet.example.com/'] = { silent: true };
+    await expect(readPage('https://quiet.example.com/')).rejects.toThrow('Could not connect to quiet.example.com.');
+  });
+
+  it('behind a proxy (every answer comes from it), looks the name up over DNS-over-HTTPS', async () => {
     routes[PROBE] = { ip: '10.0.0.1' };
     routes['https://news.example.com/'] = { ip: '10.0.0.1' };
+    dns['news.example.com'] = ['93.184.215.14'];
     const page = await readPage('https://news.example.com/');
     expect(page.text).toContain('Public text.');
     expect(requested).toContain(PROBE);
+    // A name that resolves to the user's network is refused, through the proxy too.
+    routes['http://ollama.attacker.example.com:11434/api/tags'] = { ip: '10.0.0.1', body: '{"models":[]}' };
+    dns['ollama.attacker.example.com'] = ['127.0.0.1'];
+    await expect(readPage('http://ollama.attacker.example.com:11434/api/tags')).rejects.toThrow('Could not connect');
+    // When the lookup fails, the page is read and the model is told it could not be checked.
+    routes['https://nodns.example.com/'] = { ip: '10.0.0.1' };
+    const unchecked = await readPage('https://nodns.example.com/');
+    expect(unchecked.note).toMatch(/could not be checked/);
   });
 
-  it('reads local hosts the user allowed', async () => {
+  it('a page the model picked cannot switch the proxy detection on', async () => {
+    // A DNS blocker answers 127.0.0.1 for a well-known ad host; reading it must not count as "proxy".
+    routes['http://adservice.google.com:11434/api/tags'] = { ip: '127.0.0.1', body: 'ollama' };
+    await expect(readPage('http://adservice.google.com:11434/api/tags')).rejects.toThrow('Could not connect');
+    routes['https://rebind2.example.com/'] = { ip: '127.0.0.1', body: 'local' };
+    await expect(readPage('https://rebind2.example.com/')).rejects.toThrow('Could not connect');
+  });
+
+  it('reads local hosts the user allowed, on the port they named', async () => {
     routes['http://wiki.corp.internal/start'] = { ip: '10.1.2.3' };
     await expect(readPage('http://wiki.corp.internal/start')).rejects.toThrow(/local or private/);
     const page = await readPage('http://wiki.corp.internal/start', { allowHosts: ['corp.internal'] });
     expect(page.url).toBe('http://wiki.corp.internal/start');
+    routes['http://localhost:3000/'] = { ip: '127.0.0.1' };
+    expect((await readPage('http://localhost:3000/', { allowHosts: ['localhost:3000'] })).url).toBe('http://localhost:3000/');
+    await expect(readPage('http://localhost:11434/api/tags', { allowHosts: ['localhost:3000'] })).rejects.toThrow(/local or private/);
   });
 });

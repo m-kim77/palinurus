@@ -5,18 +5,25 @@
 import { isPrivateIp } from './fetch';
 
 export type NetRecord =
-  | { kind: 'redirect'; url: string; redirectUrl: string; ip?: string; at: number }
-  | { kind: 'response'; url: string; ip?: string; at: number }
-  | { kind: 'error'; url: string; error: string; at: number };
+  | { kind: 'redirect'; url: string; redirectUrl: string; ip?: string; seq: number }
+  | { kind: 'response'; url: string; ip?: string; seq: number }
+  | { kind: 'error'; url: string; error: string; seq: number };
 
 const records: NetRecord[] = [];
 const waiters = new Set<() => void>();
 let installed = false;
-/** Behind an HTTP proxy every response comes from the proxy's (often private) address. */
+/** Every record gets the next number: a request only ever looks at records made after it started. */
+let seq = 0;
+/**
+ * Behind an HTTP proxy every response comes from the proxy's (often private) address. Decided
+ * only by the probe below, never by a page the model picked (a DNS blocker that answers
+ * 127.0.0.1 for some well-known host must not switch the check off).
+ */
 let proxy: 'unknown' | 'direct' | 'proxied' = 'unknown';
-
-/** Hosts that are certainly public: if they answer from a private address, there is a proxy. */
-const PUBLIC_PROBE = /(^|\.)(wikipedia\.org|duckduckgo\.com|bing\.com|google\.com|brave\.com)$/;
+let probeFailedAt = 0;
+const PROBE_URL = 'https://www.wikipedia.org/static/favicon/wikipedia.ico';
+const PROBE_TIMEOUT_MS = 4000;
+const PROBE_RETRY_MS = 5 * 60 * 1000;
 
 function api(): typeof chrome.webRequest | undefined {
   return typeof chrome !== 'undefined' ? chrome.webRequest : undefined;
@@ -26,17 +33,11 @@ export function netWatchAvailable(): boolean {
   return !!api()?.onResponseStarted;
 }
 
-function push(r: NetRecord) {
-  const cutoff = Date.now() - 60_000;
-  while (records.length && records[0].at < cutoff) records.shift();
-  records.push(r);
-  if ('ip' in r && r.ip) {
-    try {
-      if (PUBLIC_PROBE.test(new URL(r.url).hostname)) proxy = isPrivateIp(r.ip) ? 'proxied' : 'direct';
-    } catch {
-      // ignore
-    }
-  }
+type Unnumbered<T> = T extends unknown ? Omit<T, 'seq'> : never;
+
+function push(r: Unnumbered<NetRecord>) {
+  while (records.length > 200) records.shift();
+  records.push({ ...r, seq: ++seq } as NetRecord);
   for (const w of [...waiters]) w();
 }
 
@@ -50,38 +51,49 @@ function install() {
   installed = true;
   const filter = { urls: ['<all_urls>'], types: ['xmlhttprequest' as chrome.webRequest.ResourceType] };
   wr.onBeforeRedirect.addListener((d) => {
-    if (ours(d)) push({ kind: 'redirect', url: d.url, redirectUrl: d.redirectUrl, ip: d.ip, at: Date.now() });
+    if (ours(d)) push({ kind: 'redirect', url: d.url, redirectUrl: d.redirectUrl, ip: d.ip });
   }, filter);
   wr.onResponseStarted.addListener((d) => {
-    if (ours(d)) push({ kind: 'response', url: d.url, ip: d.ip, at: Date.now() });
+    if (ours(d)) push({ kind: 'response', url: d.url, ip: d.ip });
   }, filter);
   wr.onErrorOccurred.addListener((d) => {
-    if (ours(d)) push({ kind: 'error', url: d.url, error: d.error, at: Date.now() });
+    if (ours(d)) push({ kind: 'error', url: d.url, error: d.error });
   }, filter);
 }
 
-/** Starts listening; call before making the request whose record you want. */
-export function watchNetwork() {
+/** Starts listening and returns a mark: pass it to waitForRecord for the request you make next. */
+export function watchNetwork(): number {
   install();
+  return seq;
 }
 
 /**
- * The first record for url made at or after `since`, waiting up to timeoutMs: the webRequest
- * event can arrive a moment after fetch() has resolved.
+ * The record of the request to url that started after `mark` (a redirect or a response; an
+ * error only when nothing else came), waiting up to timeoutMs because the webRequest event can
+ * arrive a moment after fetch() has resolved. The record is consumed, so a second request to
+ * the same URL (a redirect to itself) never sees the first one's address.
  */
-export function waitForRecord(url: string, since: number, timeoutMs = 1500): Promise<NetRecord | undefined> {
-  const find = () => records.find((r) => r.url === url && r.at >= since && (r.kind !== 'error' || !records.some((x) => x !== r && x.url === url && x.at >= since && x.kind !== 'error')));
+export function waitForRecord(url: string, mark: number, timeoutMs = 1500): Promise<NetRecord | undefined> {
+  const find = () => {
+    const mine = records.filter((r) => r.url === url && r.seq > mark);
+    return mine.find((r) => r.kind !== 'error') ?? mine[0];
+  };
+  const take = (r: NetRecord | undefined) => {
+    if (r) records.splice(records.indexOf(r), 1);
+    return r;
+  };
   return new Promise((resolve) => {
     const hit = find();
-    if (hit || !netWatchAvailable()) return resolve(hit);
+    if (hit && hit.kind !== 'error') return resolve(take(hit));
+    if (!netWatchAvailable()) return resolve(undefined);
     const done = (r: NetRecord | undefined) => {
       clearTimeout(timer);
       waiters.delete(check);
-      resolve(r);
+      resolve(take(r));
     };
     const check = () => {
       const r = find();
-      if (r) done(r);
+      if (r && r.kind !== 'error') done(r);
     };
     const timer = setTimeout(() => done(find()), timeoutMs);
     waiters.add(check);
@@ -89,26 +101,71 @@ export function waitForRecord(url: string, since: number, timeoutMs = 1500): Pro
 }
 
 /**
- * Whether responses come through a proxy. Unknown until a well-known public site has answered;
- * then asks Wikipedia once (a HEAD request) and looks at the address it answered from.
+ * Whether responses come through a proxy: asks Wikipedia once (a HEAD request, a few seconds at
+ * most) and looks at the address it answered from. A failed probe counts as a direct
+ * connection (the safe answer) and is retried after a few minutes.
  */
 export async function behindProxy(signal?: AbortSignal): Promise<boolean> {
-  if (proxy !== 'unknown') return proxy === 'proxied';
-  install();
-  const url = 'https://www.wikipedia.org/static/favicon/wikipedia.ico';
-  const since = Date.now();
+  if (proxy !== 'unknown' || Date.now() - probeFailedAt < PROBE_RETRY_MS) return proxy === 'proxied';
+  const mark = watchNetwork();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
+  const onAbort = () => ctrl.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
-    await fetch(url, { method: 'HEAD', credentials: 'omit', cache: 'no-store', signal });
-    const r = await waitForRecord(url, since);
-    if (r && 'ip' in r && r.ip) proxy = isPrivateIp(r.ip) ? 'proxied' : 'direct';
+    await fetch(PROBE_URL, { method: 'HEAD', credentials: 'omit', cache: 'no-store', signal: ctrl.signal });
+    const r = await waitForRecord(PROBE_URL, mark);
+    if (r && r.kind !== 'error' && r.ip) proxy = isPrivateIp(r.ip) ? 'proxied' : 'direct';
+    else probeFailedAt = Date.now();
   } catch {
-    // Offline or blocked: assume a direct connection (the safe answer for the caller).
+    probeFailedAt = Date.now();
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
   return proxy === 'proxied';
+}
+
+export function proxyState() {
+  return proxy;
 }
 
 /** For tests. */
 export function resetNetWatch(state: 'unknown' | 'direct' | 'proxied' = 'unknown') {
   records.length = 0;
   proxy = state;
+  probeFailedAt = 0;
+}
+
+/**
+ * Behind a proxy the connected address is the proxy's, so names are looked up over DNS-over-HTTPS
+ * instead: true when the name resolves to a local or private address, false when it resolves
+ * to public ones only, undefined when the lookup failed.
+ */
+export async function resolvesPrivate(host: string, signal?: AbortSignal): Promise<boolean | undefined> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
+  const onAbort = () => ctrl.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const answers: string[] = [];
+    for (const type of ['A', 'AAAA']) {
+      const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=${type}`, {
+        headers: { Accept: 'application/dns-json' },
+        credentials: 'omit',
+        cache: 'no-store',
+        signal: ctrl.signal,
+      });
+      if (!res.ok) return undefined;
+      const body = (await res.json()) as { Answer?: { type: number; data: string }[] };
+      for (const a of body.Answer ?? []) if (a.type === 1 || a.type === 28) answers.push(a.data);
+    }
+    if (!answers.length) return undefined;
+    return answers.some((ip) => isPrivateIp(ip));
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
 }

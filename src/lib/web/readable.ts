@@ -5,10 +5,12 @@
 const DROP =
   'script,style,noscript,template,svg,canvas,iframe,frame,frameset,object,embed,video,audio,map,input,select,textarea,dialog,[hidden],[aria-hidden="true"],[role="dialog"],[role="alertdialog"],[role="search"]';
 /**
- * Buttons are dropped (Share, Like, Close…) except where they carry the content: accordion and
- * FAQ questions (a button inside a heading or <summary>, or one that opens a panel).
+ * Buttons are dropped (Share, Like, Close, menus, dialogs…) except where they carry the
+ * content: accordion and FAQ questions, which sit in a heading, <summary> or <dt>, or open a
+ * collapsible panel.
  */
-const CONTENT_BUTTON = 'h1 button, h2 button, h3 button, h4 button, h5 button, h6 button, summary button, button[aria-expanded], button[aria-controls], button[data-bs-toggle], button[data-toggle]';
+const CONTENT_BUTTON =
+  'h1 button, h2 button, h3 button, h4 button, h5 button, h6 button, summary button, dt button, button[data-bs-toggle="collapse"], button[data-toggle="collapse"]';
 /** Site furniture around the content. */
 const FURNITURE = 'nav,aside,[role="navigation"],[role="banner"],[role="contentinfo"],[role="complementary"]';
 /** Common clutter inside the content (Wikipedia edit links and footnote marks, cookie banners, skip links). */

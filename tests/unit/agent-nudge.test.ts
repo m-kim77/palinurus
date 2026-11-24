@@ -1,0 +1,44 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { ChatMessage, ChatResult, LLMClient } from '../../src/lib/providers/types';
+
+vi.stubGlobal('chrome', {
+  debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } },
+  tabs: { onCreated: { addListener: () => {} } },
+});
+const { runAgent } = await import('../../src/lib/agent/agent');
+
+/** A model that gives these replies in turn and counts its calls. */
+function model(replies: string[]): LLMClient & { calls: number } {
+  const c = {
+    calls: 0,
+    async chat(): Promise<ChatResult> {
+      return { content: replies[c.calls++] ?? 'done', toolCalls: [] };
+    },
+    async listModels() {
+      return [];
+    },
+  };
+  return c;
+}
+
+async function answer(reply: string) {
+  const client = model([reply, 'final']);
+  const history: ChatMessage[] = [
+    { role: 'user', content: 'User request: 파이썬 최신 버전 찾아줘' },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'a', name: 'web_search', arguments: { query: 'python latest' } }] },
+    { role: 'tool', toolCallId: 'a', name: 'web_search', content: 'Web search "python latest" — Bing, 2 results: …' },
+    { role: 'user', content: 'User request: 한국어로 짧게' },
+  ];
+  await runAgent({ client, ctx: { browser: {} as never, folders: [], vision: false }, history, maxSteps: 5, signal: new AbortController().signal, onEvent: () => {} });
+  return client.calls;
+}
+
+describe('the "you told me to click" nudge', () => {
+  it('leaves citations of web results alone, in later turns too', async () => {
+    expect(await answer('파이썬 3.14가 최신입니다 [1]. 자세한 내용은 [1] 링크를 열어 확인하세요: https://www.python.org/downloads/')).toBe(1);
+  });
+
+  it('still catches a real "click [12]" after a web search', async () => {
+    expect(await answer('폼을 채웠습니다. 이제 [12]번 버튼을 클릭하세요.')).toBe(2);
+  });
+});
