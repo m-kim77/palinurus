@@ -1,7 +1,7 @@
 /** Opt-in UI screenshots (also usable for the Chrome Web Store): SCREENSHOTS=1 npx playwright test screenshots */
 import { mkdirSync } from 'node:fs';
 import { ask, expect, mockSettings, test } from './fixtures';
-import { startMockLLM, startSite } from './servers';
+import { startMockLLM, startSite, startWebSite } from './servers';
 
 test.skip(!process.env.SCREENSHOTS, 'set SCREENSHOTS=1');
 const OUT = process.env.SCREENSHOTS_DIR ?? 'screenshots';
@@ -43,5 +43,21 @@ test('capture translation screens', async ({ openPanel }) => {
   await page.screenshot({ path: `${OUT}/5-translate-panel.png` });
   await target.screenshot({ path: `${OUT}/6-translate-page.png` });
   site.close();
+  llm.close();
+});
+
+test('capture web search screens', async ({ openPanel }) => {
+  mkdirSync(OUT, { recursive: true });
+  const site = await startSite();
+  const web = await startWebSite();
+  const llm = await startMockLLM();
+  const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url, { name: 'LM Studio', model: 'gemma-4-12b' }), web: { engine: 'searxng', searxngUrl: web.url } });
+  await ask(page, '브라우저 파일럿 2.0 소식 찾아줘 scenario:web');
+  await page.screenshot({ path: `${OUT}/7-web-search.png` });
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('web-settings').scrollIntoViewIfNeeded();
+  await page.getByTestId('web-settings').screenshot({ path: `${OUT}/8-web-settings.png` });
+  site.close();
+  web.close();
   llm.close();
 });
