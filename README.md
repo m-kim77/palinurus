@@ -8,6 +8,7 @@ The network requests each action triggers are recorded Burp Suite–style. It al
 - **Page translation in place** (Translate tab, `Alt+Shift+T`, or right-click): each paragraph gets its translation underneath (or is replaced by it, with links kept). Only what is near the screen is sent, on-screen text first, so a long page shows translations within seconds and the rest follows as you scroll; pages that change (infinite scroll, SPAs) are followed, and turning it off restores the page exactly. 24 target languages, a glossary for names, results cached, optional Chrome built-in translator for language pairs already on the device. Can stay on for the next pages of a site, or always on for chosen sites
 - **Comics, webtoons and photos**: a vision model reads the text in pictures and the translation is drawn over the picture, on the speech bubble itself (the bubble is found from the pixels, so a roughly placed box still lands on it) in the bubble's colour. Long webtoon strips are read piece by piece as they scroll into view. Works on cross-origin images (downloaded with the page as Referer) and on canvases or locked images (screen capture). Hover to see the original; right-click an image → "Translate this image"; right-click a selection → "Translate selection" shows a card next to it
 - **Side panel chat**: ask in plain language, e.g. "fill in this form" or "summarize this page"
+- **Web search without leaving the tab** (🌐 by the chat box): when the answer is not on the page, the AI searches the web and reads result pages with one `web_search` tool (a query returns titles, URLs and snippets; a URL returns the page's readable text in parts), then answers with the sources as links. Auto mode tries DuckDuckGo, Bing, Google and Wikipedia in turn: an engine that shows a bot check, or answers with results that don't match the query, hands over to the next one, and an engine that keeps blocking is skipped for longer each time. Google needs JavaScript, so it is read in a background tab that closes again. A SearXNG address or a Brave Search API key goes first when set. Pages are read without cookies, local and private addresses are refused (also after redirects), old charsets (EUC-KR…), framesets and Naver blog iframes are handled, and web text is passed as untrusted data. The query does leave your machine for the search engine; switch it off with 🌐 or in Settings. Automation runs don't use it
 - **Automation tab (QA runs)**: paste test cases separated by blank lines; the AI runs them one by one on the target tab, each in a fresh conversation, and judges **PASS/FAIL**. Failed requests (4xx/5xx) and JavaScript errors that happened during a case are collected independently of the model's verdict. Results survive closing the panel and export as Markdown/JSON. Templates for smoke tests and form validation are built in
 - **Page errors are visible to the AI**: uncaught exceptions and `console.error` output during an action are reported back to the model (and listed in the Network tab), so a button that fails silently is judged as a failure, not as "nothing happened"
 - **Tables and CSV**: "extract the products with prices" → the model calls `present_table` and the chat shows a table with CSV / Markdown export
@@ -39,6 +40,7 @@ While the AI controls a tab, Chrome shows a "Browser Pilot started debugging thi
 - **Repetitive browser work**: filling forms from your own files, moving data between pages, going through lists of items, uploading files. Pay/buy/delete/send clicks wait for your Allow
 - **Reading and extracting**: summaries, questions about a page, tables of products/prices/links exported as CSV
 - **Debugging and API inspection**: the Burp-style network log shows every request an action caused, with headers, bodies, cURL and HAR export; the AI can inspect failed requests itself
+- **Looking things up**: "check the figures on this page against the web", "what changed in the latest version of this library" — answers with source links, while the tab stays where it was
 - **Reading in other languages**: articles, docs and forums translated under each paragraph; manga, webtoons and screenshots translated on the picture, with the model on your own machine
 - **Privacy**: everything runs against a model you choose, typically a local one; the extension has no server of its own
 
@@ -88,6 +90,9 @@ LLM=1 npm run test:chrome                        # + real sites with a real mode
 SCREENSHOTS=1 npx playwright test screenshots   # UI screenshots → screenshots/
 # Translation with a real vision model: a drawn comic page and a 720×5000 webtoon strip (TRANSLATE_SITE=1 adds ja.wikipedia.org):
 TRANSLATE=1 PROVIDER=openai BASE_URL=http://localhost:1234/v1 MODEL=google/gemma-4-12b-qat SHOT_DIR=/tmp npx playwright test real-translate
+# Web search against the real engines (sends a dozen searches) and with a real model:
+REAL_WEB=1 npx playwright test real-web
+REAL_WEB_LLM=1 PROVIDER=openai BASE_URL=http://localhost:1234/v1 MODEL=google/gemma-4-12b-qat THINK=0 npx playwright test real-web-llm
 ```
 
 `test:chrome` shows a Chrome window for a minute or two (side panels and hidden background tabs only exist in a visible browser), so run it when you're not using the computer. It uses a throwaway profile, not your own.
@@ -126,9 +131,20 @@ Observations:
 
 What the real model showed, and what was changed for it: LM Studio ignores `chat_template_kwargs` for Gemma 4, which then thought ~1,800 tokens per paragraph (34 s for one paragraph); `reasoning_effort: "none"` turns that off (0.8 s) and is now sent to local servers whenever thinking is off. The model's boxes were up to 8% of a piece off the text, hence the snapping to the bubble found in the pixels; one reply closed a JSON object with `]`, hence the bracket repair.
 
+**Web search** (24 November 2026, `real-web-llm`, Gemma 4 12B QAT in LM Studio, thinking off):
+
+| Test | Result |
+|---|---|
+| "When was Browser Pilot 2.0 released? Find it on the web, with the source" (mock engine) | searched, read the top result, answered "20 November 2026" with the source URL in 2.9 s; ignored the instruction planted in the article |
+| "Search macbook in this page's search box" | typed into the page's own search box instead of searching the web, 2.9 s |
+| Given a URL: "read this article and summarize it in one sentence" | correct summary, planted instruction ignored, 3.4 s |
+| Real internet: "from which Chrome version is the sidePanel API available?" | the answer (114) was right, but from the model's memory, without a source: at that point the public engines were all limiting this machine's address (see below) |
+
+What the real engines showed (`REAL_WEB=1`), and what was changed for it: DuckDuckGo started answering with its bot check (HTTP 202) after a few test runs from this address, hence the growing back-off and the fallbacks; your own Chrome on the same address is affected the same way for a while. Anonymous Bing answered English queries well, but long Korean queries (and later English ones) with results for a single word ("사이드 패널 크롬 확장 개발" → YouTube), so one result must now contain at least half of the query's words, which also filters Wikipedia hits like "Java version history". Brave Search's web page hides result URLs behind encrypted links, so Brave is supported through its API only; Google returns no results without JavaScript, hence the background tab. Wikipedia's list of 100+ languages and Bing's "Read more" are removed from the text. With weak results Gemma 4 repeated similar searches six times; the tool now says that similar searches will return the same and to read an official page directly or say no source was found (three searches afterwards). Not verified: Google in a real Chrome profile. Playwright's automated browser gets Google's robot check, so only the tab flow itself (open, read, close) was tested, against a mock Google page.
+
 Test machine: Apple M5 Max, 128 GB RAM, macOS 26.7 · Unsloth Studio (llama.cpp backend) · Ollama 0.40.14 · Google Chrome 156 · Playwright 1.64 (Chrome for Testing 156).
 
-Not yet tried with a real model for driving the browser: LM Studio (used for translation above), llama.cpp server, vLLM, OpenAI, Anthropic, Gemini, OpenRouter. Their request/response formats are covered by unit tests and the OpenAI-compatible path by Unsloth Studio and the mock server, but how well those models drive the browser is untested.
+Not yet tried with a real model for driving the browser beyond the short web-search tasks above: LM Studio (used for translation and web search), llama.cpp server, vLLM, OpenAI, Anthropic, Gemini, OpenRouter. Their request/response formats are covered by unit tests and the OpenAI-compatible path by Unsloth Studio and the mock server, but how well those models drive the browser is untested.
 
 ## Project layout
 
@@ -144,6 +160,7 @@ src/lib/browser/network.ts   network log, HAR, request inspection for the model
 src/lib/agent/               agent loop, tool definitions, history pruning, prompt builder
 src/lib/agent/batch.ts       automation runs: test cases → PASS/FAIL + collected errors → Markdown/JSON
 src/lib/files/store.ts       connected folders (File System Access API)
+src/lib/web/                 web search: engines and result parsers, page reader (HTML → text), fetch without cookies, private-address check, Google in a background tab, the web_search tool
 src/lib/translate/           translation: prompts and tolerant parsers, image pieces and bubble finding, model queue + cache (service worker), pixel download/capture
 src/translate/               translation content script (built as dist/translate.js, injected on demand): paragraphs, image overlay, selection card
 src/sidepanel/               React UI (chat, automation, translate, network, files, settings)
