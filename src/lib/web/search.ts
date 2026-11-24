@@ -1,0 +1,309 @@
+// web_search: one query through the chosen engine, falling back to the others when an
+// engine blocks or fails, and reading a page as text.
+import {
+  bingUrl,
+  braveUrl,
+  duckduckgoUrl,
+  ENGINE_LABEL,
+  parseBing,
+  parseBrave,
+  parseDuckDuckGo,
+  parseSearxngHtml,
+  parseSearxngJson,
+  parseWikipedia,
+  searxngUrl,
+  wikipediaLang,
+  wikipediaUrl,
+  type EngineId,
+  type Region,
+  type SearchResult,
+} from './engines';
+import { assertPublic, fetchPage, normalizeUrl, parseHtml, WebError, type FetchedPage } from './fetch';
+import { extractReadable } from './readable';
+
+export type EngineSetting = 'auto' | EngineId;
+export type RegionSetting = 'auto' | Region;
+
+export interface WebOptions {
+  engine?: EngineSetting;
+  region?: RegionSetting;
+  searxngUrl?: string;
+  braveKey?: string;
+  /** Results given to the model (default 5). */
+  results?: number;
+  /** Sites never shown or read, one domain per entry ("example.com" also covers its subdomains). */
+  blocked?: string[];
+  signal?: AbortSignal;
+}
+
+export interface SearchOutcome {
+  query: string;
+  engine: EngineId;
+  region: Region;
+  results: SearchResult[];
+  /** Engines tried before the one that answered, with why they did not. */
+  skipped: { engine: EngineId; reason: string }[];
+  /** Results came from Wikipedia because every web engine failed. */
+  wikipediaOnly: boolean;
+  /** Results hidden by the blocked-sites list. */
+  hidden: number;
+}
+
+/** General web engines tried in order by "auto"; Wikipedia is the last resort. */
+const AUTO_ORDER: EngineId[] = ['duckduckgo', 'bing'];
+const ENGINE_TIMEOUT_MS = 9000;
+/** An engine that just blocked us is skipped for a while (unless nothing else is left). */
+const HOLD_MS = 2 * 60 * 1000;
+const failedAt = new Map<EngineId, number>();
+
+export function resolveRegion(setting: RegionSetting | undefined, query: string): Region {
+  if (setting && setting !== 'auto') return setting;
+  if (/[가-힣]/.test(query)) return 'kr';
+  if (/[぀-ヿ]/.test(query)) return 'jp';
+  return 'global';
+}
+
+export function normalizeDomain(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z]+:\/\//, '')
+    .replace(/^\*\./, '')
+    .replace(/^www\./, '')
+    .replace(/[/:?#].*$/, '');
+}
+
+export function isBlockedHost(hostname: string, blocked: string[] | undefined): boolean {
+  if (!blocked?.length) return false;
+  const h = hostname.toLowerCase().replace(/^www\./, '');
+  return blocked.some((d) => {
+    const n = normalizeDomain(d);
+    return !!n && (h === n || h.endsWith('.' + n));
+  });
+}
+
+/** The engines to try for a setting, in order. */
+export function engineOrder(setting: EngineSetting | undefined, opts: Pick<WebOptions, 'searxngUrl' | 'braveKey'>): EngineId[] {
+  const chosen = !setting || setting === 'auto' ? [] : [setting];
+  // A configured SearXNG or Brave key is the user's preferred engine even in auto.
+  const preferred: EngineId[] = [...(opts.searxngUrl ? (['searxng'] as const) : []), ...(opts.braveKey ? (['brave'] as const) : [])];
+  const order = [...chosen, ...(setting === 'auto' || !setting ? preferred : []), ...AUTO_ORDER];
+  return [...new Set(order)].filter((e) => e !== 'wikipedia' || chosen.includes('wikipedia'));
+}
+
+function reasonOf(e: unknown): string {
+  if (e instanceof WebError) {
+    if (e.kind === 'blocked') return 'blocked automated searches (bot check)';
+    if (e.kind === 'timeout') return 'timed out';
+    if (e.kind === 'http') return e.status ? `HTTP ${e.status}` : e.message;
+    return e.message;
+  }
+  return (e as Error)?.message ?? String(e);
+}
+
+async function getJson(url: string, opts: WebOptions, headers?: Record<string, string>): Promise<any> {
+  const page = await fetchPage(url, { signal: opts.signal, timeoutMs: ENGINE_TIMEOUT_MS, accept: 'application/json', headers });
+  checkStatus(page);
+  try {
+    return JSON.parse(page.text);
+  } catch {
+    throw new WebError(`Expected JSON from ${new URL(url).host}.`, 'http', page.status);
+  }
+}
+
+function checkStatus(page: FetchedPage) {
+  if (page.status === 429 || page.status === 403 || page.status === 202) throw new WebError(`HTTP ${page.status}`, 'blocked', page.status);
+  if (page.status >= 400) throw new WebError(`HTTP ${page.status}`, 'http', page.status);
+}
+
+async function runEngine(engine: EngineId, query: string, region: Region, want: number, opts: WebOptions): Promise<SearchResult[]> {
+  switch (engine) {
+    case 'duckduckgo': {
+      const page = await fetchPage(duckduckgoUrl(query, region), { signal: opts.signal, timeoutMs: ENGINE_TIMEOUT_MS });
+      // DuckDuckGo answers its bot check with 202.
+      checkStatus(page);
+      return parseDuckDuckGo(parseHtml(page.text));
+    }
+    case 'bing': {
+      const page = await fetchPage(bingUrl(query, region), { signal: opts.signal, timeoutMs: ENGINE_TIMEOUT_MS });
+      checkStatus(page);
+      return parseBing(parseHtml(page.text));
+    }
+    case 'wikipedia': {
+      const lang = wikipediaLang(query, region);
+      return parseWikipedia(await getJson(wikipediaUrl(query, lang, want), opts), lang);
+    }
+    case 'searxng': {
+      if (!opts.searxngUrl) throw new WebError('No SearXNG address is set in Settings.', 'unsupported');
+      try {
+        return parseSearxngJson(await getJson(searxngUrl(opts.searxngUrl, query, region, true), opts));
+      } catch (e) {
+        // format=json is off by default in SearXNG (403); its HTML page works everywhere.
+        if (e instanceof WebError && (e.kind === 'aborted' || e.kind === 'timeout' || e.kind === 'network')) throw e;
+        const page = await fetchPage(searxngUrl(opts.searxngUrl, query, region, false), { signal: opts.signal, timeoutMs: ENGINE_TIMEOUT_MS });
+        checkStatus(page);
+        return parseSearxngHtml(parseHtml(page.text), page.url);
+      }
+    }
+    case 'brave': {
+      if (!opts.braveKey) throw new WebError('No Brave Search API key is set in Settings.', 'unsupported');
+      return parseBrave(await getJson(braveUrl(query, region, want * 2), opts, { 'X-Subscription-Token': opts.braveKey }));
+    }
+  }
+}
+
+function dedupeKey(url: string) {
+  try {
+    const u = new URL(url);
+    return `${u.hostname.replace(/^www\./, '')}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+  } catch {
+    return url;
+  }
+}
+
+export async function webSearch(query: string, opts: WebOptions = {}): Promise<SearchOutcome> {
+  const q = query.trim();
+  const want = Math.min(10, Math.max(1, opts.results ?? 5));
+  const region = resolveRegion(opts.region, q);
+  const skipped: SearchOutcome['skipped'] = [];
+  const order = engineOrder(opts.engine, opts);
+  const now = Date.now();
+  const fresh = order.filter((e) => now - (failedAt.get(e) ?? 0) > HOLD_MS);
+  const held = order.filter((e) => !fresh.includes(e));
+  for (const e of held) skipped.push({ engine: e, reason: 'skipped: blocked us a moment ago' });
+  let hidden = 0;
+  const finish = (engine: EngineId, list: SearchResult[], wikipediaOnly: boolean): SearchOutcome => {
+    const seen = new Set<string>();
+    const results: SearchResult[] = [];
+    for (const r of list) {
+      let host = '';
+      try {
+        host = new URL(r.url).hostname;
+      } catch {
+        continue;
+      }
+      if (isBlockedHost(host, opts.blocked)) {
+        hidden++;
+        continue;
+      }
+      const key = dedupeKey(r.url);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push(r);
+      if (results.length >= want) break;
+    }
+    return { query: q, engine, region, results, skipped, wikipediaOnly, hidden };
+  };
+  const note = (engine: EngineId, reason: string) => {
+    const i = skipped.findIndex((s) => s.engine === engine);
+    if (i >= 0) skipped.splice(i, 1);
+    skipped.push({ engine, reason });
+  };
+  /** An engine that worked but found nothing (or only blocked sites). */
+  let answered: EngineId | undefined;
+  const attempt = async (engine: EngineId, wikipediaOnly: boolean): Promise<SearchOutcome | undefined> => {
+    if (opts.signal?.aborted) throw new WebError('Cancelled.', 'aborted');
+    try {
+      const list = await runEngine(engine, q, region, want, opts);
+      failedAt.delete(engine);
+      const i = skipped.findIndex((s) => s.engine === engine);
+      if (i >= 0) skipped.splice(i, 1);
+      const out = finish(engine, list, wikipediaOnly);
+      if (out.results.length) return out;
+      // Engines differ a lot on rarer (and non-English) queries: let the next one try.
+      answered ??= engine;
+      note(engine, list.length ? 'all results were on blocked sites' : 'no results');
+    } catch (e) {
+      if (e instanceof WebError && e.kind === 'aborted') throw e;
+      if (e instanceof WebError && (e.kind === 'blocked' || e.kind === 'timeout' || e.kind === 'network')) failedAt.set(engine, Date.now());
+      note(engine, reasonOf(e));
+    }
+  };
+  // Held engines go last: better a second try than no answer.
+  for (const engine of [...fresh, ...held]) {
+    const out = await attempt(engine, false);
+    if (out) return out;
+  }
+  // Last resort, like Unsloth Studio: an encyclopedia search still answers many questions.
+  if (!order.includes('wikipedia')) {
+    const out = await attempt('wikipedia', true);
+    if (out) return out;
+  }
+  if (answered) return finish(answered, [], false);
+  throw new WebError(`Web search failed: ${skipped.map((s) => `${ENGINE_LABEL[s.engine]} ${s.reason}`).join('; ')}.`, 'network');
+}
+
+/** For tests: forget which engines failed recently. */
+export function resetEngineHolds() {
+  failedAt.clear();
+}
+
+// ---- Reading a page ----
+
+export interface ReadPage {
+  url: string;
+  title: string;
+  text: string;
+  /** What the page was (html, text, json…), for the result line. */
+  kind: string;
+  /** The download stopped at the size limit. */
+  truncated: boolean;
+}
+
+const PAGE_TIMEOUT_MS = 15000;
+const cache = new Map<string, { page: ReadPage; at: number }>();
+const CACHE_MS = 10 * 60 * 1000;
+
+function remember(key: string, page: ReadPage) {
+  cache.delete(key);
+  cache.set(key, { page, at: Date.now() });
+  while (cache.size > 12) cache.delete(cache.keys().next().value!);
+}
+
+/** A public web page as text, following one frame or meta-refresh hop for near-empty pages. */
+export async function readPage(input: string, opts: Pick<WebOptions, 'signal' | 'blocked'> = {}): Promise<ReadPage> {
+  const start = normalizeUrl(input);
+  const hit = cache.get(start.href);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.page;
+  let url = start;
+  for (let hop = 0; ; hop++) {
+    assertPublic(url);
+    if (isBlockedHost(url.hostname, opts.blocked)) throw new WebError(`${url.hostname} is on the blocked sites list in Settings.`, 'unsupported');
+    const res = await fetchPage(url.href, { signal: opts.signal, timeoutMs: PAGE_TIMEOUT_MS });
+    const final = normalizeUrl(res.url);
+    // A redirect may land somewhere the request itself was not allowed to go.
+    assertPublic(final);
+    if (isBlockedHost(final.hostname, opts.blocked)) throw new WebError(`${url.hostname} redirected to ${final.hostname}, which is on the blocked sites list.`, 'unsupported');
+    if (res.status >= 400) {
+      const hint = res.status === 403 || res.status === 429 || res.status === 503 ? ' The site may block automated reading; use navigate to open it in the tab instead.' : '';
+      throw new WebError(`HTTP ${res.status} from ${final.host}.${hint}`, res.status === 403 || res.status === 429 ? 'blocked' : 'http', res.status);
+    }
+    const type = res.contentType.toLowerCase();
+    let page: ReadPage;
+    if (/pdf/.test(type) || /^%PDF-/.test(res.text)) {
+      throw new WebError('This is a PDF, which web_search cannot read as text. Use navigate to open it in the tab.', 'unsupported');
+    } else if (/^(image|audio|video|font)\/|octet-stream|zip|msword|officedocument/.test(type)) {
+      throw new WebError(`This address is a ${type.split(';')[0]} file, not a web page.`, 'unsupported');
+    } else if (/json/.test(type)) {
+      let text = res.text;
+      try {
+        text = JSON.stringify(JSON.parse(res.text), null, 1);
+      } catch {
+        // keep as is
+      }
+      page = { url: final.href, title: '', text, kind: 'JSON', truncated: res.truncated };
+    } else if (/html|xml/.test(type) || (!type && /^\s*</.test(res.text))) {
+      const doc = parseHtml(res.text);
+      const r = extractReadable(doc, final.href);
+      if (r.follow && hop < 2 && r.follow !== final.href) {
+        url = normalizeUrl(r.follow);
+        continue;
+      }
+      page = { url: final.href, title: r.title, text: r.text, kind: 'HTML', truncated: res.truncated };
+    } else {
+      page = { url: final.href, title: '', text: res.text.trim(), kind: type.split(';')[0] || 'text', truncated: res.truncated };
+    }
+    remember(start.href, page);
+    return page;
+  }
+}

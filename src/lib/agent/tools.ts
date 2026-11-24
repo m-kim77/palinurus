@@ -12,6 +12,8 @@ import { parseBool, parseRef } from './history';
 import { normalizeTable, type TableData } from './table';
 import type { Step } from './steps';
 import { isRiskyLabel } from './risky';
+import type { WebOptions } from '../web/search';
+import { describeWebCall, runWebTool, WEB_TOOL } from '../web/tool';
 
 export interface ToolContext {
   browser: BrowserController;
@@ -22,6 +24,8 @@ export interface ToolContext {
   memo?: SnapshotMemo;
   /** Asks the user before a click on a pay/buy/delete/send control; absent in unattended runs. */
   confirm?: (what: string) => Promise<boolean>;
+  /** Settings for the web_search tool; absent = no web search (turned off, or an automation run). */
+  web?: WebOptions;
 }
 
 export interface ToolOutput {
@@ -36,6 +40,8 @@ export interface ToolOutput {
   table?: TableData;
   /** The browser action that was performed, recorded for replay (Playwright export). */
   step?: Step;
+  /** Web pages a web_search call found or read, shown to the user as links. */
+  sources?: { title: string; url: string; date?: string }[];
 }
 
 const REF = { type: 'integer', description: 'Element number shown in [brackets] in the latest page snapshot' };
@@ -201,8 +207,13 @@ const UPLOAD_TOOL: ToolDef = {
   },
 };
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision'>): ToolDef[] {
-  return [...BROWSER_TOOLS, ...(ctx.vision ? [SCREENSHOT_TOOL] : []), ...(ctx.folders.length ? [...FILE_TOOLS, UPLOAD_TOOL] : [])];
+export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web'>): ToolDef[] {
+  return [
+    ...BROWSER_TOOLS,
+    ...(ctx.web ? [WEB_TOOL] : []),
+    ...(ctx.vision ? [SCREENSHOT_TOOL] : []),
+    ...(ctx.folders.length ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
+  ];
 }
 
 export function describeCall(name: string, args: Record<string, unknown>): string {
@@ -252,6 +263,8 @@ function describeAction(name: string, args: Record<string, unknown>): string {
       return `${t('파일 읽기', 'Read file')} ${args.path}`;
     case 'upload_file':
       return `${t('파일 올리기', 'Upload file')} [${args.ref}] ${args.path}`;
+    case 'web_search':
+      return describeWebCall(args, t);
     default:
       return name;
   }
@@ -325,6 +338,10 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       return {
         text: `File ${path} (${r.total} chars${r.more ? `, showing from ${Number(args.offset) || 0}; call again with offset=${r.nextOffset} for more` : ''}):\n${r.text}`,
       };
+    }
+    if (name === 'web_search') {
+      if (!ctx.web) return { text: 'Web search is turned off (Settings → Web search). Answer from the page, or use navigate to open a search site.', error: true };
+      return await runWebTool(args, { ...ctx.web, signal: ctx.signal });
     }
     if (!ACTIONS.has(name)) return { text: `Unknown tool "${name}".`, error: true };
 

@@ -2,6 +2,24 @@
 // translation content script can use them too. The React hook lives in settings.ts.
 import { getLang, type Lang, type LangSetting } from './i18n';
 import type { ProviderConfig } from './providers/types';
+import type { EngineSetting, RegionSetting, WebOptions } from './web/search';
+
+export interface WebSettings {
+  /** Give the chat's AI the web_search tool (default on). */
+  enabled?: boolean;
+  /** 'auto' = DuckDuckGo, then Bing, then Wikipedia (a SearXNG address or Brave key set below goes first). */
+  engine?: EngineSetting;
+  /** 'auto' = from the query's script (Hangul → Korea). */
+  region?: RegionSetting;
+  /** A SearXNG instance, e.g. http://localhost:8080. */
+  searxngUrl?: string;
+  /** Brave Search API subscription token. */
+  braveKey?: string;
+  /** Results per search (default 5). */
+  results?: number;
+  /** Sites never shown or read: one domain per line. */
+  blocked?: string;
+}
 
 export type TranslateMode = 'dual' | 'replace';
 export type TranslateStyle = 'plain' | 'dim' | 'underline' | 'highlight';
@@ -52,6 +70,28 @@ export interface Settings {
   /** Chat: ask before the AI clicks pay/buy/delete/send controls (default on). Automation runs are unattended and never ask. */
   confirmRisky?: boolean;
   translate?: TranslateSettings;
+  web?: WebSettings;
+}
+
+export function webEnabled(s: Settings): boolean {
+  return s.web?.enabled !== false;
+}
+
+/** What the web_search tool runs with, or undefined when it is turned off. */
+export function webToolOptions(s: Settings): WebOptions | undefined {
+  if (!webEnabled(s)) return undefined;
+  const w = s.web ?? {};
+  return {
+    engine: w.engine ?? 'auto',
+    region: w.region ?? 'auto',
+    searxngUrl: w.searxngUrl?.trim() || undefined,
+    braveKey: w.braveKey?.trim() || undefined,
+    results: w.results,
+    blocked: (w.blocked ?? '')
+      .split(/[\n,]/)
+      .map((l) => l.trim())
+      .filter(Boolean),
+  };
 }
 
 export const QUICK_PROMPTS: Record<Lang, string[]> = {

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createClient, detectLocalServers, PRESETS, type DetectedServer, type Preset, type ProviderConfig } from '../../lib/providers';
 import { isLocalUrl } from '../../lib/providers/util';
 import { getLang, t, type LangSetting } from '../../lib/i18n';
-import { effectiveQuickPrompts, QUICK_PROMPTS, type Settings } from '../../lib/settings';
+import { effectiveQuickPrompts, QUICK_PROMPTS, webEnabled, type Settings, type WebSettings } from '../../lib/settings';
 
 // Qwen 3.5 and later are natively multimodal (Unsloth's Qwen3.8 GGUFs ship an mmproj).
 const VISION_HINT = /(vl|vision|llava|gemma3|gemma-3|gemma4|gemma-4|pixtral|minicpm-v|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|qwen2\.5vl|qwen3-vl|qwen3\.[5-9]|moondream)/i;
@@ -43,6 +43,108 @@ function NumberField({ value, min, max, onCommit, ...rest }: { value: number; mi
         if (e.key === 'Enter') commit();
       }}
     />
+  );
+}
+
+/** A text field (or textarea) that saves when it loses focus, not on every keystroke. */
+function CommitText({
+  value,
+  onCommit,
+  multiline,
+  testId,
+  ...rest
+}: { value: string; onCommit: (v: string) => void; multiline?: boolean; testId?: string; placeholder?: string; type?: string; autoComplete?: string }) {
+  const [text, setText] = useState(value);
+  useEffect(() => setText(value), [value]);
+  const commit = () => {
+    if (text.trim() !== value.trim()) onCommit(text.trim());
+  };
+  if (multiline) return <textarea rows={3} data-testid={testId} placeholder={rest.placeholder} value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} />;
+  return (
+    <input
+      {...rest}
+      data-testid={testId}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit();
+      }}
+    />
+  );
+}
+
+function WebSearchSection({ settings, save }: { settings: Settings; save: (s: Settings) => void }) {
+  const w = settings.web ?? {};
+  const set = (patch: Partial<WebSettings>) => save({ ...settings, web: { ...w, ...patch } });
+  const on = webEnabled(settings);
+  const engine = w.engine ?? 'auto';
+  return (
+    <section data-testid="web-settings">
+      <h3>{t('웹 검색', 'Web search')}</h3>
+      <label className="check">
+        <input type="checkbox" data-testid="web-enabled" checked={on} onChange={(e) => set({ enabled: e.target.checked })} />
+        {t('채팅에서 AI가 필요하면 웹을 검색하고 페이지를 읽게 하기 (입력창의 🌐 버튼과 같음)', 'Let the chat AI search the web and read pages when it needs to (same as the 🌐 button by the chat box)')}
+      </label>
+      {on && (
+        <>
+          <label className="field">
+            <span>{t('검색 엔진', 'Search engine')}</span>
+            <select data-testid="web-engine" value={engine} onChange={(e) => set({ engine: e.target.value as WebSettings['engine'] })}>
+              <option value="auto">{t('자동 (DuckDuckGo → Bing → Wikipedia)', 'Auto (DuckDuckGo → Bing → Wikipedia)')}</option>
+              <option value="duckduckgo">DuckDuckGo</option>
+              <option value="bing">Bing</option>
+              <option value="wikipedia">{t('Wikipedia만', 'Wikipedia only')}</option>
+              <option value="searxng">{t('SearXNG (내 검색 서버)', 'SearXNG (your own search server)')}</option>
+              <option value="brave">{t('Brave Search API (키 필요)', 'Brave Search API (needs a key)')}</option>
+            </select>
+          </label>
+          {(engine === 'searxng' || !!w.searxngUrl) && (
+            <label className="field">
+              <span>{t('SearXNG 주소 — 자동 모드에서도 가장 먼저 씁니다', 'SearXNG address — used first in Auto mode too')}</span>
+              <CommitText testId="web-searxng" placeholder="http://localhost:8080" value={w.searxngUrl ?? ''} onCommit={(v) => set({ searxngUrl: v || undefined })} />
+            </label>
+          )}
+          {(engine === 'brave' || !!w.braveKey) && (
+            <label className="field">
+              <span>
+                {t('Brave Search API 키 — 자동 모드에서도 먼저 씁니다', 'Brave Search API key — used first in Auto mode too')}{' '}
+                <a href="https://api-dashboard.search.brave.com/" target="_blank" rel="noreferrer">
+                  {t('키 발급 ↗', 'Get a key ↗')}
+                </a>
+              </span>
+              <CommitText testId="web-brave-key" type="password" autoComplete="off" value={w.braveKey ?? ''} onCommit={(v) => set({ braveKey: v || undefined })} />
+            </label>
+          )}
+          <div className="row tight">
+            <label className="field grow">
+              <span>{t('지역', 'Region')}</span>
+              <select data-testid="web-region" value={w.region ?? 'auto'} onChange={(e) => set({ region: e.target.value as WebSettings['region'] })}>
+                <option value="auto">{t('자동 (검색어가 한글이면 한국)', 'Auto (Korea for Korean queries)')}</option>
+                <option value="kr">{t('한국', 'Korea')}</option>
+                <option value="us">{t('미국', 'United States')}</option>
+                <option value="jp">{t('일본', 'Japan')}</option>
+                <option value="global">{t('전 세계', 'Worldwide')}</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>{t('결과 수', 'Results')}</span>
+              <NumberField min={1} max={10} value={w.results ?? 5} onCommit={(n) => set({ results: n })} data-testid="web-results" />
+            </label>
+          </div>
+          <label className="field">
+            <span>{t('제외할 사이트 (한 줄에 하나, 예: example.com)', 'Sites to leave out (one per line, e.g. example.com)')}</span>
+            <CommitText multiline testId="web-blocked" placeholder="example.com" value={w.blocked ?? ''} onCommit={(v) => set({ blocked: v || undefined })} />
+          </label>
+          <p className="hint small">
+            {t(
+              '모델은 로컬이어도 검색어는 고른 검색 엔진으로 전송됩니다. 페이지는 로그인 정보(쿠키) 없이 읽고, 내 컴퓨터·사내망 주소(localhost, 192.168.x 등)는 읽지 않습니다. 자동화 탭의 테스트 실행에는 쓰지 않습니다.',
+              'Even with a local model, search queries go to the chosen search engine. Pages are read without your login (no cookies), and local or private network addresses (localhost, 192.168.x, …) are never read. Automation runs do not use web search.',
+            )}
+          </p>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -255,6 +357,8 @@ export function SettingsView({ settings, save }: { settings: Settings; save: (s:
           {t('결제·구매·삭제·전송 버튼은 누르기 전에 물어보기 (채팅 탭)', 'Ask before clicking pay / buy / delete / send buttons (chat tab)')}
         </label>
       </section>
+
+      <WebSearchSection settings={settings} save={save} />
 
       <section>
         <h3>{t('빠른 작업', 'Quick actions')}</h3>

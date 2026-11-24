@@ -5,6 +5,7 @@ import { runLock } from '../../lib/agent/runlock';
 import { toCSV, toMarkdownTable, type TableData } from '../../lib/agent/table';
 import { toPlaywright, type ScriptCase, type Step } from '../../lib/agent/steps';
 import { describeCall } from '../../lib/agent/tools';
+import { hasLink, linkParts } from '../../lib/web/links';
 import { BrowserController, isControllableUrl } from '../../lib/browser/actions';
 import type { SnapshotMemo } from '../../lib/browser/delta';
 import { debuggerManager } from '../../lib/browser/debugger';
@@ -13,16 +14,18 @@ import { newTabs } from '../../lib/browser/newtabs';
 import { fileToDataUrl, formatSize, isImageFile, isProbablyText, readTextFile, type FolderSource } from '../../lib/files/store';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import { t, t as i18n } from '../../lib/i18n';
-import { activeProvider, effectiveQuickPrompts, type Settings } from '../../lib/settings';
+import { activeProvider, effectiveQuickPrompts, webEnabled, webToolOptions, type Settings } from '../../lib/settings';
 import { useTabList, type TargetTab } from '../hooks';
 
 type UIItem =
   | { id: number; kind: 'user'; text: string; attachments: string[]; url?: string }
   | { id: number; kind: 'assistant'; text: string; reasoning?: string }
-  | { id: number; kind: 'tool'; label: string; status: 'running' | 'ok' | 'error'; detail?: string; ms?: number; llmMs?: number; step?: Step }
+  | { id: number; kind: 'tool'; label: string; status: 'running' | 'ok' | 'error'; detail?: string; ms?: number; llmMs?: number; step?: Step; sources?: Source[] }
   | { id: number; kind: 'error'; text: string }
   | { id: number; kind: 'info'; text: string }
   | ({ id: number; kind: 'table' } & TableData);
+
+type Source = { title: string; url: string; date?: string };
 
 let uid = 1;
 
@@ -57,6 +60,7 @@ export function chatToMarkdown(items: UIItem[], model?: string): string {
         break;
       case 'tool':
         out.push(`- ${it.status === 'error' ? '✕' : '✓'} ${it.label}${it.ms != null ? ` (${(it.ms / 1000).toFixed(1)}s)` : ''}`);
+        for (const src of it.sources ?? []) out.push(`  - [${src.title.replace(/[[\]]/g, '')}](${src.url})`);
         break;
       case 'table':
         out.push('', toMarkdownTable(it), '');
@@ -173,7 +177,7 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
         case 'tool-end': {
           const id = toolItems.get(e.call.id);
           toolTotal += e.output.ms ?? 0;
-          if (id) patch(id, { status: e.output.error ? 'error' : 'ok', detail: e.output.text, ms: e.output.ms, step: e.output.error ? undefined : e.output.step });
+          if (id) patch(id, { status: e.output.error ? 'error' : 'ok', detail: e.output.text, ms: e.output.ms, step: e.output.error ? undefined : e.output.step, sources: e.output.sources });
           if (e.output.table) push({ kind: 'table', ...e.output.table });
           break;
         }
@@ -207,6 +211,7 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
           vision,
           signal: ctrl.signal,
           memo: memo.current,
+          web: webToolOptions(settings),
           confirm:
             settings.confirmRisky === false
               ? undefined
@@ -275,6 +280,7 @@ export function Chat({
   const fileRef = useRef<HTMLInputElement>(null);
   const provider = activeProvider(settings);
   const quickPrompts = effectiveQuickPrompts(settings);
+  const webOn = webEnabled(settings);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
@@ -518,6 +524,20 @@ export function Chat({
           <button className="ghost" onClick={() => fileRef.current?.click()} title={t('파일 첨부', 'Attach a file')}>
             📎
           </button>
+          <button
+            className={`ghost web-toggle ${webOn ? 'on' : ''}`}
+            data-testid="web-toggle"
+            aria-pressed={webOn}
+            disabled={chat.running}
+            onClick={() => saveSettings({ ...settings, web: { ...settings.web, enabled: !webOn } })}
+            title={
+              webOn
+                ? t('웹 검색 켜짐: AI가 필요하면 인터넷을 검색하고 페이지를 읽습니다. 누르면 끕니다.', 'Web search on: the AI may search the internet and read pages when it needs to. Click to turn off.')
+                : t('웹 검색 꺼짐: AI는 현재 탭과 파일만 봅니다. 누르면 켭니다.', 'Web search off: the AI only sees the current tab and your files. Click to turn on.')
+            }
+          >
+            🌐
+          </button>
           {chat.running ? (
             <button className="danger" data-testid="stop" onClick={chat.stop}>
               {t('중지', 'Stop')}
@@ -552,7 +572,9 @@ function Item({ item }: { item: UIItem }) {
               <pre>{item.reasoning}</pre>
             </details>
           )}
-          <div className="text">{item.text}</div>
+          <div className="text">
+            <Linkified text={item.text} />
+          </div>
         </div>
       );
     case 'tool':
@@ -568,6 +590,7 @@ function Item({ item }: { item: UIItem }) {
               </small>
             )}
           </button>
+          {item.sources && item.sources.length > 0 && <Sources list={item.sources} />}
           {open && item.detail && <pre className="tool-detail">{item.detail}</pre>}
         </div>
       );
@@ -582,6 +605,50 @@ function Item({ item }: { item: UIItem }) {
     case 'table':
       return <TableItem item={item} />;
   }
+}
+
+function hostOf(url: string) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
+/** Pages a web_search found or read, as links the user can open. */
+function Sources({ list }: { list: Source[] }) {
+  return (
+    <ol className="sources" data-testid="sources">
+      {list.map((s, i) => (
+        <li key={i}>
+          <a href={s.url} target="_blank" rel="noreferrer" title={s.url}>
+            {s.title}
+          </a>{' '}
+          <small className="muted">
+            {hostOf(s.url)}
+            {s.date ? ` · ${s.date}` : ''}
+          </small>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Linkified({ text }: { text: string }) {
+  if (!hasLink(text)) return <>{text}</>;
+  return (
+    <>
+      {linkParts(text).map((p, i) =>
+        'url' in p ? (
+          <a key={i} href={p.url} target="_blank" rel="noreferrer">
+            {p.text}
+          </a>
+        ) : (
+          <span key={i}>{p.text}</span>
+        ),
+      )}
+    </>
+  );
 }
 
 const TABLE_PREVIEW_ROWS = 100;

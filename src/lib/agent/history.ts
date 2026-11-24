@@ -1,27 +1,44 @@
 import { SNAPSHOT_CLOSE, SNAPSHOT_OPEN } from '../browser/format';
 import type { ChatMessage } from '../providers/types';
+import { WEB_CLOSE, WEB_OPEN } from '../web/tool';
 
 const SNAP_RE = new RegExp(`${SNAPSHOT_OPEN}[\\s\\S]*?${SNAPSHOT_CLOSE}`, 'g');
 export const OLD_SNAPSHOT = `${SNAPSHOT_OPEN}(older snapshot removed — refs from it are no longer valid)${SNAPSHOT_CLOSE}`;
 
+/** Web pages kept whole in the history; older ones are cut to their beginning. */
+const KEEP_WEB = 2;
+const OLD_WEB_CHARS = 1500;
+const WEB_RE = new RegExp(`${WEB_OPEN}([\\s\\S]*?)${WEB_CLOSE}`, 'g');
+
+function trimWeb(content: string) {
+  return content.replace(WEB_RE, (whole, inner: string) =>
+    inner.length <= OLD_WEB_CHARS + 200 ? whole : `${WEB_OPEN}${inner.slice(0, OLD_WEB_CHARS)}\n…(older web text trimmed; read the page again with web_search if you need it)\n${WEB_CLOSE}`,
+  );
+}
+
 /**
  * Keeps only the latest page snapshot and the latest screenshot. Older ones
  * are replaced with a placeholder so small local models don't overflow their
- * context and don't act on stale element refs.
+ * context and don't act on stale element refs. Web pages read with web_search
+ * stay whole for the latest two only.
  */
 export function pruneHistory(messages: ChatMessage[]): ChatMessage[] {
   let lastSnap = -1;
   let lastImg = -1;
+  const webAt: number[] = [];
   messages.forEach((m, i) => {
     if (m.role !== 'system' && m.content.includes(SNAPSHOT_OPEN)) lastSnap = i;
     if ((m.role === 'tool' || (m.role === 'user' && !m.keepImages)) && m.images?.length) lastImg = i;
+    if (m.role === 'tool' && m.content.includes(WEB_OPEN)) webAt.push(i);
   });
+  const oldWeb = new Set(webAt.slice(0, Math.max(0, webAt.length - KEEP_WEB)));
   return messages.map((m, i) => {
     if (m.role === 'system') return m;
     let next: ChatMessage = m;
     if (i < lastSnap && m.content.includes(SNAPSHOT_OPEN)) {
       next = { ...m, content: m.content.replace(SNAP_RE, OLD_SNAPSHOT) };
     }
+    if (oldWeb.has(i)) next = { ...next, content: trimWeb(next.content) };
     if (i !== lastImg && (next.role === 'tool' || (next.role === 'user' && !next.keepImages)) && next.images?.length) {
       next = { ...next, images: undefined, content: next.content + '\n(screenshot removed)' };
     }
