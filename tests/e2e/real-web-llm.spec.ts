@@ -44,6 +44,8 @@ const settings = {
   maxSteps: 12,
   autoAttachPage: true,
   confirmRisky: false,
+  // The test "news site" is served from this machine under news.test.
+  web: { allowHosts: 'news.test' },
 };
 
 async function run(page: import('@playwright/test').Page, text: string) {
@@ -76,7 +78,7 @@ test(`[${MODEL}] looks a fact up on the web and cites it`, async ({ openPanel })
 
 test(`[${MODEL}] searches, reads the result and cites it (mock search engine)`, async ({ openPanel }) => {
   // The same flow without depending on how public engines treat this address today.
-  const { page, target } = await openPanel(site.url + '/', { ...settings, web: { engine: 'searxng', searxngUrl: web.url, useTabs: false } });
+  const { page, target } = await openPanel(site.url + '/', { ...settings, web: { engine: 'searxng', searxngUrl: web.url, useTabs: false, allowHosts: 'news.test' } });
   const { tools, answer } = await run(page, 'Browser Pilot 2.0은 언제 출시됐어? 웹에서 찾아서 출처 링크와 함께 알려줘.');
   await expect(page.getByTestId('msg-error')).toHaveCount(0);
   expect(tools.some((x) => x.includes('웹 검색'))).toBe(true);

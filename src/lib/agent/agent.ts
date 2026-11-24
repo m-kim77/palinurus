@@ -73,6 +73,8 @@ async function chatWithRetry(client: LLMClient, messages: ChatMessage[], tools: 
 export async function runAgent({ client, contextLimit, ctx, history, maxSteps, signal, onEvent }: RunOptions) {
   let warned = false;
   let nudged = false;
+  /** web_search ran in this request: "[1]" in the answer is then a citation, not an element. */
+  let searched = false;
   const tools = getToolDefs(ctx);
   const system: ChatMessage = { role: 'system', content: buildSystemPrompt(ctx) };
   try {
@@ -95,13 +97,14 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         // click an element themselves, or run out of tokens while thinking and return
         // nothing at all. Nudge once.
         const empty = !res.content.trim();
-        if (!nudged && step < maxSteps - 1 && (empty || announcesAction(res.content) || delegatesAction(res.content))) {
+        const delegates = !searched && delegatesAction(res.content);
+        if (!nudged && step < maxSteps - 1 && (empty || announcesAction(res.content) || delegates)) {
           nudged = true;
           history.push({
             role: 'user',
             content: empty
               ? 'Your reply had no text and no tool call. If the task is not finished, call the tool now. If it is finished, give the final answer as text (keep thinking short).'
-              : delegatesAction(res.content)
+              : delegates
                 ? 'You told me to operate an element myself, but I cannot see the [numbers] and expect you to do it. If my request needs that step, call the tool now. If not, give the final answer without element numbers.'
                 : 'You described a next step but did not call a tool, so nothing happened. If the task is not finished, call the tool now. If it is finished, give the final answer.',
           });
@@ -115,6 +118,7 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
           continue;
         }
         onEvent({ type: 'tool-start', call });
+        if (call.name === 'web_search') searched = true;
         const output = await executeTool(call.name, call.arguments, ctx);
         history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: output.text, images: output.images });
         onEvent({ type: 'tool-end', call, output });

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { searchTabs } from '../lib/web/tab';
 import { debuggerManager } from '../lib/browser/debugger';
 import { loadFolders, type FolderSource } from '../lib/files/store';
 
@@ -133,7 +134,7 @@ export function useDetachOnClose() {
   useEffect(() => {
     let port: chrome.runtime.Port | null = null;
     let closed = false;
-    const report = () => port?.postMessage({ attached: debuggerManager.attachedTabs() });
+    const report = () => port?.postMessage({ attached: debuggerManager.attachedTabs(), searchTabs: searchTabs.list() });
     const connect = () => {
       port = chrome.runtime.connect({ name: 'sidepanel' });
       // The worker is stopped when idle, which drops the port; reconnect so it
@@ -146,6 +147,7 @@ export function useDetachOnClose() {
     };
     connect();
     const off = debuggerManager.onChange(report);
+    const offSearch = searchTabs.onChange(report);
     const onHide = () => {
       debuggerManager.detachAll(); // best effort; the worker covers the rest
     };
@@ -153,6 +155,7 @@ export function useDetachOnClose() {
     return () => {
       closed = true;
       off();
+      offSearch();
       port?.disconnect();
       window.removeEventListener('pagehide', onHide);
     };

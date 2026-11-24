@@ -14,8 +14,22 @@ export class WebError extends Error {
   }
 }
 
-/** Names that only resolve inside a home or office network. */
-const LOCAL_SUFFIX = /(^|\.)(localhost|local|internal|intranet|lan|home|corp|home\.arpa)$/i;
+/**
+ * Names that only resolve inside a home or office network, reserved test names (Laravel
+ * Valet and friends serve local dev sites as *.test), and public wildcard-DNS services that
+ * answer with whatever IP is written in the name (127.0.0.1.nip.io → 127.0.0.1).
+ */
+const LOCAL_SUFFIX =
+  /(^|\.)(localhost|local|internal|intranet|lan|home|corp|home\.arpa|test|nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me|vcap\.me|lacolhost\.com|localhost\.direct)$/i;
+
+/** A private IPv4 address written inside a name: 192.168.0.1.example.com, 10-0-0-1.example.com. */
+function embedsPrivateV4(h: string): boolean {
+  for (const m of h.matchAll(/(?:^|[.-])(\d{1,3})[.-](\d{1,3})[.-](\d{1,3})[.-](\d{1,3})(?=$|[.-])/g)) {
+    const parts = m.slice(1, 5).map(Number);
+    if (parts.every((n) => n <= 255) && privateV4(parts[0], parts[1])) return true;
+  }
+  return false;
+}
 
 function privateV4(a: number, b: number): boolean {
   return (
@@ -56,7 +70,30 @@ export function isPrivateHost(hostname: string): boolean {
   }
   // A single label ("router", "nas") is a local name.
   if (!h.includes('.')) return true;
-  return LOCAL_SUFFIX.test(h);
+  return LOCAL_SUFFIX.test(h) || embedsPrivateV4(h);
+}
+
+/** An IP address as Chrome reports it (webRequest details.ip): is it loopback, private, link-local…? */
+export function isPrivateIp(ip: string): boolean {
+  const h = ip.trim().replace(/^\[|\]$/g, '');
+  if (!/^[\d.]+$/.test(h) && !h.includes(':')) return false;
+  return isPrivateHost(h);
+}
+
+/** Hosts the user allowed web_search to read although they are local (an intranet wiki). */
+export function isAllowedHost(hostname: string, allow: string[] | undefined): boolean {
+  if (!allow?.length) return false;
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  return allow.some((raw) => {
+    const d = raw
+      .trim()
+      .toLowerCase()
+      .replace(/^[a-z]+:\/\//, '')
+      .replace(/^\*\./, '')
+      .replace(/[/?#].*$/, '')
+      .replace(/:\d+$/, '');
+    return !!d && (h === d || h.endsWith('.' + d));
+  });
 }
 
 /**
@@ -66,7 +103,8 @@ export function isPrivateHost(hostname: string): boolean {
 export function normalizeUrl(input: string): URL {
   let s = input.trim().replace(/^<|>$/g, '');
   if (/^\/\//.test(s)) s = 'https:' + s;
-  else if (!/^[a-z][a-z0-9+.-]*:/i.test(s) && /^[\w-]+(\.[\w-]+)+(:\d+)?([/?#]|$)/.test(s)) s = 'https://' + s;
+  // A bare host, with or without a port ("example.com:8080/docs"); "example.com:" is not a scheme.
+  else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s) && /^[\w-]+(\.[\w-]+)+(:\d+)?([/?#]|$)/.test(s)) s = 'https://' + s;
   let url: URL;
   try {
     url = new URL(s);
@@ -78,8 +116,8 @@ export function normalizeUrl(input: string): URL {
   return url;
 }
 
-export function assertPublic(url: URL) {
-  if (isPrivateHost(url.hostname)) {
+export function assertPublic(url: URL, allow?: string[]) {
+  if (isPrivateHost(url.hostname) && !isAllowedHost(url.hostname, allow)) {
     throw new WebError(
       `${url.host} is a local or private network address; web_search only reads public websites. To look at a local page, use navigate to open it in the tab.`,
       'private',
@@ -87,15 +125,33 @@ export function assertPublic(url: URL) {
   }
 }
 
-/** The charset of a response: BOM, then the Content-Type header, then <meta>/<?xml?> in the first bytes. */
+/** Labels Windows and Java servers send that browsers know under another name. */
+const CHARSET_ALIASES: Record<string, string> = { ms949: 'euc-kr', cp949: 'euc-kr', 'x-windows-949': 'euc-kr', uhc: 'euc-kr', 'ms932': 'shift_jis', cp932: 'shift_jis', ms936: 'gbk', cp936: 'gbk' };
+
+/** A label TextDecoder knows (after the aliases above), or undefined. */
+function knownCharset(label: string | undefined): string | undefined {
+  if (!label) return;
+  const l = CHARSET_ALIASES[label.toLowerCase()] ?? label;
+  try {
+    new TextDecoder(l);
+    return l;
+  } catch {
+    return;
+  }
+}
+
+/**
+ * The charset of a response: BOM, then the Content-Type header, then <meta>/<?xml?> in the
+ * first bytes. A label nobody knows is skipped, as Chrome does, instead of forcing UTF-8.
+ */
 export function sniffCharset(bytes: Uint8Array, contentType: string): string {
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return 'utf-8';
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return 'utf-16be';
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return 'utf-16le';
-  const header = /charset\s*=\s*["']?([\w.:-]+)/i.exec(contentType)?.[1];
+  const header = knownCharset(/charset\s*=\s*["']?([\w.:-]+)/i.exec(contentType)?.[1]);
   if (header) return header;
   const head = new TextDecoder('windows-1252').decode(bytes.subarray(0, 4096));
-  const meta = /<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)/i.exec(head)?.[1] ?? /<\?xml[^>]+encoding\s*=\s*["']([\w.:-]+)/i.exec(head)?.[1];
+  const meta = knownCharset(/<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)/i.exec(head)?.[1]) ?? knownCharset(/<\?xml[^>]+encoding\s*=\s*["']([\w.:-]+)/i.exec(head)?.[1]);
   return meta ?? 'utf-8';
 }
 
@@ -110,11 +166,28 @@ export function decodeBody(bytes: Uint8Array, contentType: string): string {
 
 export interface FetchedPage {
   status: number;
+  /** 'opaqueredirect' when the request was made with redirect: 'manual' and the server redirected. */
+  type: ResponseType;
   url: string;
   contentType: string;
   text: string;
   /** The body was longer than maxBytes and was cut there. */
   truncated: boolean;
+  /** The body is not text (NUL bytes, or a PDF/ZIP/… signature): text is empty then. */
+  binary?: 'pdf' | 'binary';
+}
+
+/** File signatures and NUL bytes: attachments that servers label text/plain or something unknown. */
+export function looksBinary(bytes: Uint8Array, contentType: string): 'pdf' | 'binary' | undefined {
+  const sig = String.fromCharCode(...bytes.subarray(0, 8));
+  if (sig.startsWith('%PDF-')) return 'pdf';
+  if (/^PK\x03\x04|^\xD0\xCF\x11\xE0|^Rar!|^7z\xBC\xAF|^\x1F\x8B|^\x89PNG|^GIF8|^\xFF\xD8\xFF/.test(sig)) return 'binary';
+  const n = Math.min(bytes.length, 4096);
+  let nul = 0;
+  for (let i = 0; i < n; i++) if (bytes[i] === 0) nul++;
+  // UTF-16 text has NUL bytes too, but then a BOM or the header says so.
+  const utf16 = /utf-16/i.test(contentType) || (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff);
+  return nul > n / 200 && !utf16 ? 'binary' : undefined;
 }
 
 /** One signal that fires when the caller's does or when the time is up. */
@@ -164,27 +237,36 @@ async function readLimited(res: Response, maxBytes: number): Promise<{ bytes: Ui
 
 export async function fetchPage(
   url: string,
-  opts: { signal?: AbortSignal; timeoutMs?: number; maxBytes?: number; headers?: Record<string, string>; accept?: string } = {},
+  opts: { signal?: AbortSignal; timeoutMs?: number; maxBytes?: number; headers?: Record<string, string>; accept?: string; redirect?: RequestRedirect } = {},
 ): Promise<FetchedPage> {
   const t = withTimeout(opts.signal, opts.timeoutMs ?? 15000);
   try {
     const res = await fetch(url, {
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
-      redirect: 'follow',
+      redirect: opts.redirect ?? 'follow',
       cache: 'no-store',
       signal: t.signal,
       headers: { Accept: opts.accept ?? 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8', ...opts.headers },
     });
+    if (res.type === 'opaqueredirect') return { status: res.status, type: res.type, url, contentType: '', text: '', truncated: false };
     const contentType = res.headers.get('content-type') ?? '';
     const { bytes, truncated } = await readLimited(res, opts.maxBytes ?? 4 * 1024 * 1024);
-    return { status: res.status, url: res.url || url, contentType, text: decodeBody(bytes, contentType), truncated };
+    const binary = looksBinary(bytes, contentType);
+    return { status: res.status, type: res.type, url: res.url || url, contentType, text: binary ? '' : decodeBody(bytes, contentType), truncated, binary };
   } catch (e) {
     // The abort reason is what fetch rejects with, so ask the signal which one fired.
     if (t.timedOut()) throw new WebError(`No answer within ${Math.round((opts.timeoutMs ?? 15000) / 1000)}s.`, 'timeout');
     if (opts.signal?.aborted) throw new WebError('Cancelled.', 'aborted');
     if (e instanceof WebError) throw e;
-    throw new WebError(`Could not connect (${(e as Error).message}).`, 'network');
+    // Same words as a refusal after connecting to a private address (search.ts), on purpose.
+    let host = url;
+    try {
+      host = new URL(url).host;
+    } catch {
+      // keep the URL
+    }
+    throw new WebError(`Could not connect to ${host}.`, 'network');
   } finally {
     t.done();
   }

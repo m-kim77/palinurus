@@ -23,6 +23,8 @@ export interface WebSettings {
   useTabs?: boolean;
   /** Google's address, e.g. https://www.google.co.kr (tests point it at a local page). */
   googleUrl?: string;
+  /** Local or intranet hosts web_search may read anyway, one per line (an internal wiki). */
+  allowHosts?: string;
 }
 
 export type TranslateMode = 'dual' | 'replace';
@@ -77,6 +79,12 @@ export interface Settings {
   web?: WebSettings;
 }
 
+const lines = (v: string | undefined) =>
+  (v ?? '')
+    .split(/[\n,]/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
 export function webEnabled(s: Settings): boolean {
   return s.web?.enabled !== false;
 }
@@ -93,10 +101,8 @@ export function webToolOptions(s: Settings): WebOptions | undefined {
     results: w.results,
     useTabs: w.useTabs !== false,
     googleUrl: w.googleUrl?.trim() || undefined,
-    blocked: (w.blocked ?? '')
-      .split(/[\n,]/)
-      .map((l) => l.trim())
-      .filter(Boolean),
+    blocked: lines(w.blocked),
+    allowHosts: lines(w.allowHosts),
   };
 }
 

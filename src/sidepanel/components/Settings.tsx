@@ -144,10 +144,14 @@ function WebSearchSection({ settings, save }: { settings: Settings; save: (s: Se
             <span>{t('제외할 사이트 (한 줄에 하나, 예: example.com)', 'Sites to leave out (one per line, e.g. example.com)')}</span>
             <CommitText multiline testId="web-blocked" placeholder="example.com" value={w.blocked ?? ''} onCommit={(v) => set({ blocked: v || undefined })} />
           </label>
+          <label className="field">
+            <span>{t('읽어도 되는 사내망·로컬 주소 (한 줄에 하나, 예: wiki.mycompany.local)', 'Local or intranet hosts it may read anyway (one per line, e.g. wiki.mycompany.local)')}</span>
+            <CommitText multiline testId="web-allow" placeholder="wiki.mycompany.local" value={w.allowHosts ?? ''} onCommit={(v) => set({ allowHosts: v || undefined })} />
+          </label>
           <p className="hint small">
             {t(
-              '모델은 로컬이어도 검색어는 고른 검색 엔진으로 전송됩니다. 페이지는 로그인 정보(쿠키) 없이 읽고, 내 컴퓨터·사내망 주소(localhost, 192.168.x 등)는 읽지 않습니다. 자동화 탭의 테스트 실행에는 쓰지 않습니다.',
-              'Even with a local model, search queries go to the chosen search engine. Pages are read without your login (no cookies), and local or private network addresses (localhost, 192.168.x, …) are never read. Automation runs do not use web search.',
+              '모델은 로컬이어도 검색어는 검색 엔진으로 전송됩니다. 고른 엔진이 막히거나 결과가 없으면 다른 엔진(DuckDuckGo, Bing, 위 설정을 켰다면 Google)에도 보냅니다. "Wikipedia만"은 Wikipedia에만 보냅니다. 페이지는 로그인 정보(쿠키) 없이 읽고, 내 컴퓨터·사내망 주소(localhost, 192.168.x, 그런 주소로 이어지는 이름과 리다이렉트)는 위에 적은 곳이 아니면 읽지 않습니다. 자동화 탭의 테스트 실행에는 쓰지 않습니다.',
+              'Even with a local model, search queries go to a search engine. When the chosen engine blocks or finds nothing, they also go to the others (DuckDuckGo, Bing, and Google if allowed above); "Wikipedia only" sends them to Wikipedia alone. Pages are read without your login (no cookies), and local or private addresses (localhost, 192.168.x, names and redirects that lead there) are not read unless listed above. Automation runs do not use web search.',
             )}
           </p>
         </>

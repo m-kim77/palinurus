@@ -85,10 +85,11 @@ export async function runWebTool(args: Record<string, unknown>, opts: WebOptions
     return await searchTool(a.query, { ...opts, results: a.max ?? opts.results });
   } catch (e) {
     if (e instanceof WebError && e.kind === 'aborted') return { text: 'Cancelled by user.', error: true };
+    // Error text can carry what a server sent (a content type, a redirect target): defang it too.
     const msg = (e as Error).message;
-    if (a.url) return { text: `Could not read ${a.url}: ${msg}`, error: true };
+    if (a.url) return { text: defang(`Could not read ${a.url}: ${msg}`), error: true };
     return {
-      text: `${msg} Wait a minute and try again, read a page you already know with web_search {"url": "…"}, or use navigate to open a search site in the tab.`,
+      text: defang(`${msg} Wait a minute and try again, read a page you already know with web_search {"url": "…"}, or use navigate to open a search site in the tab.`),
       error: true,
     };
   }
@@ -127,7 +128,7 @@ async function searchTool(query: string, opts: WebOptions): Promise<WebToolOutpu
 }
 
 async function readTool(url: string, offset: number, opts: WebOptions): Promise<WebToolOutput> {
-  const page = await readPage(url, { signal: opts.signal, blocked: opts.blocked });
+  const page = await readPage(url, { signal: opts.signal, blocked: opts.blocked, allowHosts: opts.allowHosts });
   const total = page.text.length;
   if (offset && offset >= total) return { text: `offset ${offset} is past the end of ${page.url} (${total} characters).`, error: true };
   const part = page.text.slice(offset, offset + PAGE_CHUNK);

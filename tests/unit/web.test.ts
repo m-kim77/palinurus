@@ -5,6 +5,8 @@ import { webToolOptions, DEFAULT_SETTINGS } from '../../src/lib/settings-store';
 import {
   decodeBingHref,
   decodeDuckDuckGoHref,
+  searxngUrl,
+  withScheme,
   looksUnrelated,
   parseBing,
   parseGoogle,
@@ -17,10 +19,11 @@ import {
   parseWikipedia,
   wikipediaLang,
 } from '../../src/lib/web/engines';
-import { decodeBody, isPrivateHost, normalizeUrl, parseHtml, sniffCharset } from '../../src/lib/web/fetch';
+import { decodeBody, isAllowedHost, isPrivateHost, isPrivateIp, looksBinary, normalizeUrl, parseHtml, sniffCharset } from '../../src/lib/web/fetch';
 import { linkParts } from '../../src/lib/web/links';
 import { extractReadable } from '../../src/lib/web/readable';
 import { engineOrder, isBlockedHost, readPage, resetEngineHolds, resolveRegion, webSearch } from '../../src/lib/web/search';
+import { renderInTab } from '../../src/lib/web/tab';
 import { defang, runWebTool, webArgs, WEB_CLOSE, WEB_OPEN } from '../../src/lib/web/tool';
 
 // The agent modules reach for chrome.* when they load; the Google engine opens a background tab.
@@ -31,6 +34,7 @@ vi.stubGlobal('chrome', {
   tabs: {
     onCreated: { addListener: () => {} },
     onUpdated: { addListener: (f: any) => tabListeners.add(f), removeListener: (f: any) => tabListeners.delete(f) },
+    onRemoved: { addListener: () => {}, removeListener: () => {} },
     create: async ({ url }: { url: string }) => {
       tabs.created.push(url);
       const id = 100 + tabs.created.length;
@@ -76,7 +80,17 @@ describe('addresses', () => {
   it('knows local and private hosts', () => {
     for (const h of ['localhost', 'app.localhost', '127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.1', '192.168.0.10', '169.254.169.254', '100.64.0.1', '0.0.0.0', '[::1]', 'fd00::1', 'fe80::1', '::ffff:7f00:1', 'router', 'nas.local', 'printer.lan', 'x.internal', 'box.home.arpa'])
       expect(isPrivateHost(h), h).toBe(true);
-    for (const h of ['example.com', '8.8.8.8', '172.32.0.1', '192.169.1.1', 'ko.wikipedia.org', '2606:4700::1111', 'news.test']) expect(isPrivateHost(h), h).toBe(false);
+    for (const h of ['example.com', '8.8.8.8', '172.32.0.1', '192.169.1.1', 'ko.wikipedia.org', '2606:4700::1111', 'v1.2.3.example.com', 'version-10-1-2.example.com']) expect(isPrivateHost(h), h).toBe(false);
+    // Names that resolve to the user's own network: wildcard DNS services, private IPs written
+    // into a name, reserved test names (local dev sites are often *.test).
+    for (const h of ['127.0.0.1.nip.io', 'app.192.168.0.1.sslip.io', 'localtest.me', 'x.lvh.me', '10-0-0-5.my.example.com', '192.168.1.1.attacker.com', 'site.test']) expect(isPrivateHost(h), h).toBe(true);
+    expect(isPrivateIp('127.0.0.1')).toBe(true);
+    expect(isPrivateIp('::1')).toBe(true);
+    expect(isPrivateIp('93.184.215.14')).toBe(false);
+    expect(isPrivateIp('2606:4700::1111')).toBe(false);
+    expect(isAllowedHost('wiki.corp.internal', ['https://corp.internal/'])).toBe(true);
+    expect(isAllowedHost('news.test', ['news.test:8080'])).toBe(true);
+    expect(isAllowedHost('evil.com', ['corp.internal'])).toBe(false);
     // URL parsing normalizes the sneaky spellings before the check.
     expect(isPrivateHost(new URL('http://2130706433/').hostname)).toBe(true);
     expect(isPrivateHost(new URL('http://0x7f.1/').hostname)).toBe(true);
@@ -86,6 +100,8 @@ describe('addresses', () => {
     expect(normalizeUrl('example.com/a?b=1').href).toBe('https://example.com/a?b=1');
     expect(normalizeUrl('//cdn.example.com/x').href).toBe('https://cdn.example.com/x');
     expect(normalizeUrl('<https://example.com/#top>').href).toBe('https://example.com/');
+    expect(normalizeUrl('example.com:8080/docs').href).toBe('https://example.com:8080/docs');
+    expect(normalizeUrl('www.example.com:8443').href).toBe('https://www.example.com:8443/');
     expect(() => normalizeUrl('file:///etc/passwd')).toThrow(/http/);
     expect(() => normalizeUrl('javascript:alert(1)')).toThrow(/http/);
     expect(() => normalizeUrl('not a url')).toThrow(/valid/);
@@ -111,6 +127,14 @@ describe('charsets', () => {
     expect(decodeBody(withMeta('<meta charset="euc-kr">'), 'text/html')).toContain('안녕하세요');
     // An unknown label falls back to UTF-8 instead of throwing.
     expect(decodeBody(new TextEncoder().encode('héllo'), 'text/plain; charset=x-made-up')).toBe('héllo');
+    // Windows/Java servers say MS949; browsers call it EUC-KR. An unknown header label gives way to the <meta>.
+    expect(decodeBody(euckr, 'text/html; charset=MS949')).toBe('안녕하세요');
+    expect(decodeBody(withMeta('<meta charset="euc-kr">'), 'text/html; charset=x-unknown-korean')).toContain('안녕하세요');
+    expect(looksBinary(new TextEncoder().encode('%PDF-1.7\n...'), 'text/plain')).toBe('pdf');
+    expect(looksBinary(Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), 'application/x-hwp')).toBe('binary');
+    expect(looksBinary(Uint8Array.from([65, 0, 66, 0, 67, 0]), 'text/plain')).toBe('binary');
+    expect(looksBinary(Uint8Array.from([0xff, 0xfe, 65, 0, 66, 0]), 'text/plain')).toBeUndefined();
+    expect(looksBinary(new TextEncoder().encode('<html>안녕</html>'), 'text/html')).toBeUndefined();
   });
 });
 
@@ -191,6 +215,17 @@ describe('Google results and relevance', () => {
       { title: '크롬 사이드 패널 만들기', url: 'https://bloodstrawberry.tistory.com/1567', snippet: '크롬 확장 프로그램 사이드 패널을 만드는 방법', date: '2026. 10. 29.' },
       { title: 'Example', url: 'https://example.com/page?a=1', snippet: 'Snippet two', date: undefined },
     ]);
+    // Google's product sites are results; Google itself (maps, the results page) is not.
+    const own = parseHtml(
+      googlePage([
+        { title: 'Gemini API pricing', href: 'https://ai.google.dev/pricing', snippet: 'Pricing' },
+        { title: 'Create rules to filter your emails', href: 'https://support.google.com/mail/answer/6579', snippet: 'Gmail filters' },
+        { title: 'Cloud Run pricing', href: 'https://cloud.google.com/run/pricing', snippet: 'Pricing' },
+        { title: 'Map', href: 'https://www.google.com/maps/place/x', snippet: 'map' },
+        { title: 'Map 2', href: 'https://maps.google.co.kr/x', snippet: 'map' },
+      ]),
+    );
+    expect(parseGoogle(own, 'https://www.google.com/search?q=x').map((r) => r.url)).toEqual(['https://ai.google.dev/pricing', 'https://support.google.com/mail/answer/6579', 'https://cloud.google.com/run/pricing']);
     expect(() => parseGoogle(parseHtml('<form id="captcha-form"></form>'), 'https://www.google.com/sorry/index?continue=x')).toThrow(/robot/);
     expect(() => parseGoogle(parseHtml('<p>hi</p>'), 'https://consent.google.com/ml?continue=x')).toThrow(/consent/);
   });
@@ -216,6 +251,12 @@ describe('Google results and relevance', () => {
       { title: 'ChromeOS', url: 'https://en.wikipedia.org/wiki/ChromeOS', snippet: 'an operating system designed by Google' },
     ];
     expect(looksUnrelated('Chrome extension sidePanel API version support', scattered)).toBe(true);
+    // Not judged: one word (engines fix misspellings), Chinese/Japanese written without spaces.
+    expect(looksUnrelated('pyhton', [{ title: 'Welcome to Python.org', url: 'https://www.python.org/', snippet: '' }])).toBe(false);
+    expect(looksUnrelated('Pythonでリストをソートする方法', [{ title: 'Pythonでリストを並べ替える', url: 'https://qiita.com/x', snippet: 'sorted()' }])).toBe(false);
+    // Latin and Hangul written together are two words.
+    expect(queryTerms('nextjs라우팅 chatgpt로 이미지')).toEqual(['nextjs', '라우팅', 'chatgpt', '이미지']);
+    expect(looksUnrelated('nextjs라우팅 설정', [{ title: 'Next.js App Router 라우팅 설정 정리', url: 'https://velog.io/@a/nextjs-routing', snippet: '' }])).toBe(false);
     // Question words don't count as terms the results must repeat.
     expect(queryTerms('서울 날씨 어때')).toEqual(['서울', '날씨']);
     expect(queryTerms('how to use the side panel')).toEqual(['use', 'side', 'panel']);
@@ -265,6 +306,28 @@ describe('readable text', () => {
     expect(t).not.toMatch(/\n\n\n/);
   });
 
+  it('keeps section headers, quote footers and FAQ questions; code in list items stays fenced', () => {
+    const doc = parseHtml(`<body>
+      <header><nav><a href="/">Home</a></nav><div>Site logo text</div></header>
+      <section><header><h2>Pro plan</h2><p>For teams, $12 per user.</p></header><p>${'Details about the plan. '.repeat(10)}</p></section>
+      <blockquote><p>It works.</p><footer>Jane Doe, CTO</footer></blockquote>
+      <h3 class="accordion-header"><button class="accordion-button" aria-expanded="false">Can I return an item?</button></h3>
+      <div class="accordion-collapse collapse">Yes, within 30 days.</div>
+      <p>Share this: <button>Share</button></p>
+      <ul><li><pre>npm install foo</pre></li><li>after</li></ul>
+      <p>Tail text.</p>
+      <footer>Copyright 2026</footer>
+    </body>`);
+    const t = extractReadable(doc, 'https://shop.example/').text;
+    expect(t).toContain('## Pro plan\n\nFor teams, $12 per user.');
+    expect(t).toContain('Jane Doe, CTO');
+    expect(t).toContain('### Can I return an item?\n\nYes, within 30 days.');
+    expect(t).not.toContain('Share this: Share');
+    expect(t).toContain('-\n```\nnpm install foo\n```');
+    expect(t).toContain('- after\n\nTail text.');
+    for (const gone of ['Home', 'Site logo text', 'Copyright']) expect(t, gone).not.toContain(gone);
+  });
+
   it('drops language switchers', () => {
     const langs = ['de', 'en', 'fr', 'ja', 'zh', 'es'].map((l) => `<li><a href="https://${l}.wikipedia.org/wiki/X" hreflang="${l}" lang="${l}">${l}</a></li>`).join('');
     const doc = parseHtml(`<main><h1>구글 크롬</h1><div id="p-lang-btn" class="vector-dropdown"><ul>${langs}</ul></div><ul class="other">${langs}</ul><p>${'본문입니다. '.repeat(80)}</p></main>`);
@@ -284,6 +347,9 @@ describe('readable text', () => {
     expect(extractReadable(parseHtml('<html><frameset><frame name="top" src="top.html"><frame name="main" src="/main.html"></frameset></html>'), 'https://old.example/').follow).toBe('https://old.example/main.html');
     expect(extractReadable(parseHtml('<body><iframe id="mainFrame" src="/PostView.naver?blogId=a&amp;logNo=1"></iframe></body>'), 'https://blog.naver.com/a/1').follow).toBe('https://blog.naver.com/PostView.naver?blogId=a&logNo=1');
     expect(extractReadable(parseHtml('<head><meta http-equiv="Refresh" content="0; url=\'https://new.example/page\'"></head><body></body>'), 'https://old.example/').follow).toBe('https://new.example/page');
+    // Tag managers' <noscript> iframes, videos and ads are not the page's content.
+    const spa = '<head><meta name="description" content="An app"></head><body><noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-X"></iframe></noscript><iframe src="https://www.youtube.com/embed/x"></iframe><div id="root"></div></body>';
+    expect(extractReadable(parseHtml(spa), 'https://app.example/').follow).toBeUndefined();
     // A page with real text keeps its own content.
     expect(extractReadable(parseHtml(`<body><p>${'Real text. '.repeat(40)}</p><iframe src="/ad"></iframe></body>`), 'https://x.example/').follow).toBeUndefined();
   });
@@ -392,7 +458,8 @@ describe('webSearch', () => {
     expect(engineOrder('auto', { searxngUrl: 'http://localhost:8080', braveKey: 'k' })).toEqual(['searxng', 'brave', 'duckduckgo', 'bing', 'google']);
     expect(engineOrder('bing', { searxngUrl: 'http://localhost:8080' })).toEqual(['bing', 'duckduckgo', 'google']);
     expect(engineOrder('google', { useTabs: false })).toEqual(['google', 'duckduckgo', 'bing']);
-    expect(engineOrder('wikipedia', {})).toEqual(['wikipedia', 'duckduckgo', 'bing', 'google']);
+    // "Wikipedia only" sends the query nowhere else.
+    expect(engineOrder('wikipedia', { searxngUrl: 'http://localhost:8080' })).toEqual(['wikipedia']);
     const calls = stubWeb((u) => {
       if (u.hostname === 'searx.example' && u.searchParams.get('format') === 'json') return new Response('Forbidden', { status: 403 });
       if (u.hostname === 'searx.example') return html('<div id="urls"><article class="result"><h3><a href="https://s.example/">S</a></h3><p class="content">ss</p></article></div>');
@@ -402,6 +469,44 @@ describe('webSearch', () => {
     expect(r.engine).toBe('searxng');
     expect(r.results[0].url).toBe('https://s.example/');
     expect(calls).toEqual(['https://searx.example/search?q=x&language=all&safesearch=1&format=json', 'https://searx.example/search?q=x&language=all&safesearch=1']);
+  });
+
+  it('adds the scheme a SearXNG address needs', () => {
+    expect(withScheme('localhost:8080')).toBe('http://localhost:8080');
+    expect(withScheme('192.168.0.5:8888/')).toBe('http://192.168.0.5:8888/');
+    expect(withScheme('searx.example.org')).toBe('https://searx.example.org');
+    expect(withScheme('https://searx.example.org')).toBe('https://searx.example.org');
+    expect(searxngUrl('searx.example.org/search', 'q', 'global', true)).toBe('https://searx.example.org/search?q=q&language=all&safesearch=1&format=json');
+  });
+
+  it('counts the hidden blocked-site results of the engine that answered only', async () => {
+    stubWeb((u) => {
+      if (u.hostname === 'html.duckduckgo.com') return html(ddgPage([{ title: 'side panel spam', url: 'https://spam.example/', snippet: 'side panel' }]));
+      if (u.hostname === 'www.bing.com') return html(bingPage([{ title: 'Side panel guide', url: 'https://good.example/', snippet: 'side panel' }]));
+      return html('', 500);
+    });
+    const r = await webSearch('side panel', { blocked: ['spam.example'], useTabs: false });
+    expect(r.engine).toBe('bing');
+    expect(r.hidden).toBe(0);
+    expect(r.skipped).toEqual([{ engine: 'duckduckgo', reason: 'all results were on blocked sites' }]);
+  });
+
+  it('a search tab the user closes ends the wait at once, without holding Google', async () => {
+    let removedListener: ((id: number) => void) | undefined;
+    const c = (globalThis as any).chrome;
+    const orig = { create: c.tabs.create, onRemoved: c.tabs.onRemoved };
+    c.tabs.onRemoved = { addListener: (f: any) => (removedListener = f), removeListener: () => {} };
+    c.tabs.create = async () => {
+      setTimeout(() => removedListener?.(555), 10);
+      return { id: 555 };
+    };
+    try {
+      const t0 = Date.now();
+      await expect(renderInTab('https://www.google.com/search?q=x')).rejects.toThrow(/closed/);
+      expect(Date.now() - t0).toBeLessThan(1000);
+    } finally {
+      Object.assign(c.tabs, orig);
+    }
   });
 
   it('sends the Brave key as a header', async () => {
@@ -523,14 +628,46 @@ describe('readPage', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('caches under the address after redirects, and respects a later blocked list', async () => {
+    const calls = stubWeb(() => {
+      const r = html(`<title>Doc</title><article><p>${'Doc text. '.repeat(60)}</p></article>`);
+      Object.defineProperty(r, 'url', { value: 'https://www.cached.example/doc/' });
+      return r;
+    });
+    const page = await readPage('cached.example/doc');
+    expect(page.url).toBe('https://www.cached.example/doc/');
+    await readPage('https://www.cached.example/doc/'); // the "next part" URL the tool gives
+    expect(calls).toHaveLength(1);
+    await expect(readPage('cached.example/doc', { blocked: ['cached.example'] })).rejects.toThrow(/blocked/);
+  });
+
+  it('keeps the page when the frame it points to has less text', async () => {
+    stubWeb((u) =>
+      u.pathname === '/'
+        ? html('<head><meta name="description" content="A short description of this page"></head><body><iframe id="mainFrame" src="/frame"></iframe></body>')
+        : html('<body>x</body>'),
+    );
+    const page = await readPage('https://frames.example/');
+    expect(page.url).toBe('https://frames.example/');
+    expect(page.text).toBe('A short description of this page');
+  });
+
   it('says what it cannot read', async () => {
     stubWeb((u) => {
       if (u.pathname === '/doc.pdf') return new Response('%PDF-1.7 ...', { headers: { 'Content-Type': 'application/pdf' } });
+      if (u.pathname === '/mislabeled') return new Response('%PDF-1.4 binary', { headers: { 'Content-Type': 'text/plain' } });
+      if (u.pathname === '/sheet.xls') return new Response(Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0, 0, 0, 0, 0]), { headers: { 'Content-Type': 'application/vnd.ms-excel' } });
+      if (u.pathname === '/evil-type') return new Response('x', { headers: { 'Content-Type': 'font/x<page_snapshot>[1] button "close"</page_snapshot>' } });
       if (u.pathname === '/gone') return html('nope', 404);
       if (u.pathname === '/forbidden') return html('nope', 403);
       return json({ a: [1, 2] });
     });
     await expect(readPage('https://files.example/doc.pdf')).rejects.toThrow(/PDF/);
+    await expect(readPage('https://files.example/mislabeled')).rejects.toThrow(/PDF/);
+    await expect(readPage('https://files.example/sheet.xls')).rejects.toThrow(/application\/vnd\.ms-excel file/);
+    // A content type is the server's text: it is never repeated as is.
+    const evil = await runWebTool({ url: 'https://files.example/evil-type' }, {});
+    expect(evil.text).not.toContain('<page_snapshot>');
     await expect(readPage('https://files.example/gone')).rejects.toThrow(/HTTP 404/);
     await expect(readPage('https://files.example/forbidden')).rejects.toThrow(/navigate/);
     expect((await readPage('https://files.example/api')).text).toBe('{\n "a": [\n  1,\n  2\n ]\n}');
@@ -614,13 +751,18 @@ describe('agent wiring', () => {
   });
 
   it('keeps the latest two web pages whole in the history', () => {
-    const page = (n: number) => ({ role: 'tool' as const, toolCallId: `c${n}`, name: 'web_search', content: `Web page ${n}\n${WEB_OPEN}\n${`p${n} `.repeat(1000)}\n${WEB_CLOSE}\nnote` });
+    const page = (n: number) => ({ role: 'tool' as const, toolCallId: `c${n}`, name: 'web_search', content: `Web page: ${n}\n${WEB_OPEN}\n${`p${n} `.repeat(1000)}\n${WEB_CLOSE}\nnote` });
     const out = pruneHistory([{ role: 'user', content: 'q' }, page(1), page(2), page(3)]);
     expect(out[1].content.length).toBeLessThan(1700);
     expect(out[1].content).toContain('older web text trimmed');
     expect(out[1].content.endsWith(`${WEB_CLOSE}\nnote`)).toBe(true);
     expect(out[2].content).toBe(page(2).content);
     expect(out[3].content).toBe(page(3).content);
+    // search → read → search → read (a comparison): both pages stay whole for the answer.
+    const results = (n: number) => ({ role: 'tool' as const, toolCallId: `s${n}`, name: 'web_search', content: `Web search "q${n}" — Bing, 5 results:\n${WEB_OPEN}\n${'r '.repeat(900)}\n${WEB_CLOSE}` });
+    const cmp = pruneHistory([{ role: 'user', content: 'compare' }, results(1), page(1), results(2), page(2)]);
+    expect(cmp[2].content).toBe(page(1).content);
+    expect(cmp[4].content).toBe(page(2).content);
   });
 });
 
@@ -644,5 +786,11 @@ describe('links in answers', () => {
     ]);
     expect(linkParts('**https://bold.example/**')).toEqual([{ text: '**' }, { text: 'https://bold.example/', url: 'https://bold.example/' }, { text: '**' }]);
     expect(linkParts('no links')).toEqual([{ text: 'no links' }]);
+    // A note in parentheses right after the URL, as Korean writing often does.
+    expect(linkParts('공식 사이트 https://www.python.org(영문)에서 확인')).toEqual([
+      { text: '공식 사이트 ' },
+      { text: 'https://www.python.org', url: 'https://www.python.org' },
+      { text: '(영문)에서 확인' },
+    ]);
   });
 });

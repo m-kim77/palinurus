@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "description": "Let a local LLM (Ollama, LM Studio, Unsloth…) see and operate your current tab, with a Burp-style network log.",
   "minimum_chrome_version": "116",
-  "permissions": ["sidePanel", "storage", "tabs", "scripting", "debugger", "declarativeNetRequest", "unlimitedStorage", "contextMenus", "notifications"],
+  "permissions": ["sidePanel", "storage", "tabs", "scripting", "debugger", "declarativeNetRequest", "unlimitedStorage", "contextMenus", "notifications", "webRequest"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js", "type": "module" },
   "side_panel": { "default_path": "sidepanel.html" },

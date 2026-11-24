@@ -3,7 +3,12 @@
 
 /** Never content. */
 const DROP =
-  'script,style,noscript,template,svg,canvas,iframe,frame,frameset,object,embed,video,audio,map,input,select,textarea,button,dialog,[hidden],[aria-hidden="true"],[role="dialog"],[role="alertdialog"],[role="search"]';
+  'script,style,noscript,template,svg,canvas,iframe,frame,frameset,object,embed,video,audio,map,input,select,textarea,dialog,[hidden],[aria-hidden="true"],[role="dialog"],[role="alertdialog"],[role="search"]';
+/**
+ * Buttons are dropped (Share, Like, Close…) except where they carry the content: accordion and
+ * FAQ questions (a button inside a heading or <summary>, or one that opens a panel).
+ */
+const CONTENT_BUTTON = 'h1 button, h2 button, h3 button, h4 button, h5 button, h6 button, summary button, button[aria-expanded], button[aria-controls], button[data-bs-toggle], button[data-toggle]';
 /** Site furniture around the content. */
 const FURNITURE = 'nav,aside,[role="navigation"],[role="banner"],[role="contentinfo"],[role="complementary"]';
 /** Common clutter inside the content (Wikipedia edit links and footnote marks, cookie banners, skip links). */
@@ -46,8 +51,10 @@ function followTarget(doc: Document, base: string): string | undefined {
   const refresh = meta(doc, 'http-equiv', 'refresh');
   const m = refresh && /url\s*=\s*['"]?([^'"\s;]+)/i.exec(refresh);
   if (m) return absolute(m[1], base);
-  const frames = Array.from(doc.querySelectorAll('frame[src], iframe[src]'));
-  const main = frames.find((f) => /main|content|body|post/i.test(`${f.id} ${f.getAttribute('name') ?? ''}`)) ?? frames.find((f) => f.tagName === 'FRAME') ?? frames[0];
+  // Tag managers put an <iframe> in <noscript>; ads and videos are iframes too. Only a frameset's
+  // frame or an iframe named as the content (Naver blog's #mainFrame) holds the page.
+  const frames = Array.from(doc.querySelectorAll('frame[src], iframe[src]')).filter((f) => !f.closest('noscript'));
+  const main = frames.find((f) => /main|content|body|post/i.test(`${f.id} ${f.getAttribute('name') ?? ''}`)) ?? frames.find((f) => f.tagName.toUpperCase() === 'FRAME');
   return main ? absolute(main.getAttribute('src'), base) : undefined;
 }
 
@@ -137,7 +144,9 @@ class Writer {
       const list = el.parentElement;
       const n = list?.tagName.toUpperCase() === 'OL' ? `${Array.from(list.children).indexOf(el) + 1}. ` : '- ';
       const depth = Math.max(0, countAncestors(el, 'UL,OL') - 1);
-      return `\n${INDENT.repeat(Math.min(depth, 4))}${n}${kids().trim()}\n`;
+      const body = kids().trim();
+      // A code block in a list item must keep its fence on a line of its own.
+      return `\n${INDENT.repeat(Math.min(depth, 4))}${n}${body.startsWith('```') ? '\n' : ''}${body}\n`;
     }
     if (tag === 'TABLE') return this.table(el, pre);
     if (tag === 'TR' || tag === 'TD' || tag === 'TH') {
@@ -234,8 +243,13 @@ export function extractReadable(doc: Document, baseUrl: string): Readable {
     if (list.querySelectorAll(':scope > li > a[hreflang], :scope > li > a[lang]').length >= 5) list.remove();
   });
   // A page header or footer is furniture; an article's own header (title, byline) is content.
+  // A page header or footer is furniture; a section's own header (its heading and intro) or a
+  // quote's footer (who said it) is content.
   doc.querySelectorAll('header, footer').forEach((e) => {
-    if (!e.parentElement?.closest('article, main, [role="main"]')) e.remove();
+    if (!e.parentElement?.closest('article, main, section, aside, nav, blockquote, figure, [role="main"]')) e.remove();
+  });
+  doc.querySelectorAll('button').forEach((b) => {
+    if (!b.matches(CONTENT_BUTTON)) b.remove();
   });
 
   const root = pickRoot(doc);

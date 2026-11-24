@@ -22,7 +22,8 @@ import {
   type Region,
   type SearchResult,
 } from './engines';
-import { assertPublic, fetchPage, normalizeUrl, parseHtml, WebError, type FetchedPage } from './fetch';
+import { assertPublic, fetchPage, isAllowedHost, isPrivateIp, normalizeUrl, parseHtml, WebError, type FetchedPage } from './fetch';
+import { behindProxy, netWatchAvailable, waitForRecord, watchNetwork } from './netwatch';
 import { extractReadable } from './readable';
 import { renderInTab } from './tab';
 
@@ -42,6 +43,8 @@ export interface WebOptions {
   useTabs?: boolean;
   /** Google's address (default https://www.google.com); tests point it at a local page. */
   googleUrl?: string;
+  /** Local or intranet hosts the user lets web_search read anyway (an internal wiki). */
+  allowHosts?: string[];
   signal?: AbortSignal;
 }
 
@@ -107,12 +110,14 @@ export function isBlockedHost(hostname: string, blocked: string[] | undefined): 
  * (plain requests), then Google in a background tab. Wikipedia comes after all of them.
  */
 export function engineOrder(setting: EngineSetting | undefined, opts: Pick<WebOptions, 'searxngUrl' | 'braveKey' | 'useTabs'>): EngineId[] {
+  // "Wikipedia only" means it: the query goes nowhere else.
+  if (setting === 'wikipedia') return ['wikipedia'];
   const chosen = !setting || setting === 'auto' ? [] : [setting];
   // A configured SearXNG or Brave key is the user's preferred engine even in auto.
   const preferred: EngineId[] = [...(opts.searxngUrl ? (['searxng'] as const) : []), ...(opts.braveKey ? (['brave'] as const) : [])];
   const fallback: EngineId[] = ['duckduckgo', 'bing', ...(opts.useTabs === false ? [] : (['google'] as const))];
   const order = [...chosen, ...(setting === 'auto' || !setting ? preferred : []), ...fallback];
-  return [...new Set(order)].filter((e) => e !== 'wikipedia' || chosen.includes('wikipedia'));
+  return [...new Set(order)].filter((e) => e !== 'wikipedia');
 }
 
 function reasonOf(e: unknown): string {
@@ -199,8 +204,9 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
   const fresh = order.filter((e) => now >= heldUntil(e));
   const held = order.filter((e) => !fresh.includes(e));
   for (const e of held) skipped.push({ engine: e, reason: 'skipped: it blocked us a moment ago' });
-  let hidden = 0;
   const finish = (engine: EngineId, list: SearchResult[], wikipediaOnly: boolean): SearchOutcome => {
+    // Counted per engine: the note is about the results the model is shown.
+    let hidden = 0;
     const seen = new Set<string>();
     const results: SearchResult[] = [];
     for (const r of list) {
@@ -304,50 +310,110 @@ function remember(key: string, page: ReadPage) {
   while (cache.size > 12) cache.delete(cache.keys().next().value!);
 }
 
-/** A public web page as text, following one frame or meta-refresh hop for near-empty pages. */
-export async function readPage(input: string, opts: Pick<WebOptions, 'signal' | 'blocked'> = {}): Promise<ReadPage> {
-  const start = normalizeUrl(input);
-  const hit = cache.get(start.href);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.page;
+const MAX_REDIRECTS = 6;
+
+/**
+ * Downloads a public page, following redirects one hop at a time. Every hop is checked by name
+ * before the request goes out, and by the address Chrome actually connected to afterwards
+ * (webRequest), so neither a redirect nor a public name that resolves to a local address
+ * (127.0.0.1.nip.io, DNS rebinding) reaches the user's network. A refusal after connecting
+ * reads exactly like a failed connection, so the answers don't map which local ports are open.
+ */
+async function fetchPublic(start: URL, opts: Pick<WebOptions, 'signal' | 'blocked' | 'allowHosts'>): Promise<FetchedPage & { finalUrl: URL }> {
+  const watch = netWatchAvailable();
+  if (watch) watchNetwork();
   let url = start;
   for (let hop = 0; ; hop++) {
-    assertPublic(url);
-    if (isBlockedHost(url.hostname, opts.blocked)) throw new WebError(`${url.hostname} is on the blocked sites list in Settings.`, 'unsupported');
-    const res = await fetchPage(url.href, { signal: opts.signal, timeoutMs: PAGE_TIMEOUT_MS });
-    const final = normalizeUrl(res.url);
-    // A redirect may land somewhere the request itself was not allowed to go.
-    assertPublic(final);
-    if (isBlockedHost(final.hostname, opts.blocked)) throw new WebError(`${url.hostname} redirected to ${final.hostname}, which is on the blocked sites list.`, 'unsupported');
-    if (res.status >= 400) {
-      const hint = res.status === 403 || res.status === 429 || res.status === 503 ? ' The site may block automated reading; use navigate to open it in the tab instead.' : '';
-      throw new WebError(`HTTP ${res.status} from ${final.host}.${hint}`, res.status === 403 || res.status === 429 ? 'blocked' : 'http', res.status);
+    assertPublic(url, opts.allowHosts);
+    if (isBlockedHost(url.hostname, opts.blocked)) {
+      throw new WebError(hop ? `The page redirected to ${url.hostname}, which is on the blocked sites list in Settings.` : `${url.hostname} is on the blocked sites list in Settings.`, 'unsupported');
     }
-    const type = res.contentType.toLowerCase();
-    let page: ReadPage;
-    if (/pdf/.test(type) || /^%PDF-/.test(res.text)) {
-      throw new WebError('This is a PDF, which web_search cannot read as text. Use navigate to open it in the tab.', 'unsupported');
-    } else if (/^(image|audio|video|font)\/|octet-stream|zip|msword|officedocument/.test(type)) {
-      throw new WebError(`This address is a ${type.split(';')[0]} file, not a web page.`, 'unsupported');
-    } else if (/json/.test(type)) {
-      let text = res.text;
-      try {
-        text = JSON.stringify(JSON.parse(res.text), null, 1);
-      } catch {
-        // keep as is
+    const since = Date.now();
+    const res = await fetchPage(url.href, { signal: opts.signal, timeoutMs: PAGE_TIMEOUT_MS, redirect: watch ? 'manual' : 'follow' });
+    if (watch) {
+      const rec = await waitForRecord(url.href, since);
+      const ip = rec && 'ip' in rec ? rec.ip : undefined;
+      if (ip && isPrivateIp(ip) && !isAllowedHost(url.hostname, opts.allowHosts) && !(await behindProxy(opts.signal))) {
+        throw new WebError(`Could not connect to ${url.host}.`, 'network');
       }
-      page = { url: final.href, title: '', text, kind: 'JSON', truncated: res.truncated };
-    } else if (/html|xml/.test(type) || (!type && /^\s*</.test(res.text))) {
-      const doc = parseHtml(res.text);
-      const r = extractReadable(doc, final.href);
-      if (r.follow && hop < 2 && r.follow !== final.href) {
-        url = normalizeUrl(r.follow);
+      if (res.type === 'opaqueredirect') {
+        if (hop >= MAX_REDIRECTS) throw new WebError(`Too many redirects from ${start.host}.`, 'http');
+        if (rec?.kind !== 'redirect') throw new WebError(`${url.host} redirected, but the new address could not be read.`, 'http');
+        url = normalizeUrl(rec.redirectUrl);
         continue;
       }
-      page = { url: final.href, title: r.title, text: r.text, kind: 'HTML', truncated: res.truncated };
-    } else {
-      page = { url: final.href, title: '', text: res.text.trim(), kind: type.split(';')[0] || 'text', truncated: res.truncated };
+      return { ...res, finalUrl: url };
     }
-    remember(start.href, page);
-    return page;
+    // Without webRequest (tests): redirects were followed by fetch; check where they ended.
+    const final = normalizeUrl(res.url);
+    assertPublic(final, opts.allowHosts);
+    if (isBlockedHost(final.hostname, opts.blocked)) throw new WebError(`The page redirected to ${final.hostname}, which is on the blocked sites list in Settings.`, 'unsupported');
+    return { ...res, finalUrl: final };
   }
+}
+
+/** A MIME type safe to repeat to the model (the header is the server's text). */
+function mimeOf(contentType: string): string {
+  const m = contentType.split(';')[0].trim().toLowerCase();
+  return /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(m) ? m : '';
+}
+
+/** One downloaded document as text, or the frame/redirect it points to. */
+function toPage(res: FetchedPage & { finalUrl: URL }): { page: ReadPage; follow?: string } {
+  const final = res.finalUrl;
+  if (res.status >= 400) {
+    const hint = res.status === 403 || res.status === 429 || res.status === 503 ? ' The site may block automated reading; use navigate to open it in the tab instead.' : '';
+    throw new WebError(`HTTP ${res.status} from ${final.host}.${hint}`, res.status === 403 || res.status === 429 ? 'blocked' : 'http', res.status);
+  }
+  const type = mimeOf(res.contentType);
+  if (/pdf/.test(type) || res.binary === 'pdf') {
+    throw new WebError('This is a PDF, which web_search cannot read as text. Use navigate to open it in the tab.', 'unsupported');
+  }
+  if (res.binary || /^(image|audio|video|font)\/|octet-stream|zip|compressed|msword|ms-excel|ms-powerpoint|officedocument|hwp|x-tar|msdownload|x-rar|x-7z/.test(type)) {
+    throw new WebError(`This address is a ${type || 'binary'} file (PDF, document, archive or media), not a web page.`, 'unsupported');
+  }
+  if (/json/.test(type)) {
+    let text = res.text;
+    try {
+      text = JSON.stringify(JSON.parse(res.text), null, 1);
+    } catch {
+      // keep as is
+    }
+    return { page: { url: final.href, title: '', text, kind: 'JSON', truncated: res.truncated } };
+  }
+  if (/html|xml/.test(type) || (!type && /^\s*</.test(res.text))) {
+    const r = extractReadable(parseHtml(res.text), final.href);
+    return { page: { url: final.href, title: r.title, text: r.text, kind: 'HTML', truncated: res.truncated }, follow: r.follow };
+  }
+  return { page: { url: final.href, title: '', text: res.text.trim(), kind: type || 'text', truncated: res.truncated } };
+}
+
+/**
+ * A public web page as text. A near-empty page that only holds a frame or a meta refresh
+ * (old framesets, Naver blog) is followed up to twice; the follow is kept only when it has
+ * more text than the page itself.
+ */
+export async function readPage(input: string, opts: Pick<WebOptions, 'signal' | 'blocked' | 'allowHosts'> = {}): Promise<ReadPage> {
+  const start = normalizeUrl(input);
+  assertPublic(start, opts.allowHosts);
+  if (isBlockedHost(start.hostname, opts.blocked)) throw new WebError(`${start.hostname} is on the blocked sites list in Settings.`, 'unsupported');
+  const hit = cache.get(start.href);
+  if (hit && Date.now() - hit.at < CACHE_MS && !isBlockedHost(new URL(hit.page.url).hostname, opts.blocked)) return hit.page;
+  let { page, follow } = toPage(await fetchPublic(start, opts));
+  for (let hop = 0; follow && hop < 2 && follow !== page.url; hop++) {
+    let next: ReturnType<typeof toPage>;
+    try {
+      next = toPage(await fetchPublic(normalizeUrl(follow), opts));
+    } catch (e) {
+      if (e instanceof WebError && e.kind === 'aborted') throw e;
+      break;
+    }
+    if (next.page.text.length <= page.text.length) break;
+    page = next.page;
+    follow = next.follow;
+  }
+  // Under both addresses: the model continues with the URL the result names (after redirects).
+  remember(start.href, page);
+  if (page.url !== start.href) remember(page.url, page);
+  return page;
 }

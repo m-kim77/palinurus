@@ -20,8 +20,9 @@ export const test = base.extend<{
       channel: 'chromium',
       headless: !process.env.HEADED,
       viewport: { width: 1200, height: 800 },
-      // *.test hosts reach the local test servers, so web_search can read "public" pages in tests.
-      args: [`--disable-extensions-except=${EXT_DIR}`, `--load-extension=${EXT_DIR}`, '--host-resolver-rules=MAP *.test 127.0.0.1'],
+      // *.test hosts reach the local test servers (web_search tests list them as allowed local
+      // hosts); rebind.example.com stands for a public name whose DNS answers 127.0.0.1.
+      args: [`--disable-extensions-except=${EXT_DIR}`, `--load-extension=${EXT_DIR}`, '--host-resolver-rules=MAP *.test 127.0.0.1, MAP rebind.example.com 127.0.0.1'],
     });
     await use(context);
     await context.close();

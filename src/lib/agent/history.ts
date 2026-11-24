@@ -29,7 +29,9 @@ export function pruneHistory(messages: ChatMessage[]): ChatMessage[] {
   messages.forEach((m, i) => {
     if (m.role !== 'system' && m.content.includes(SNAPSHOT_OPEN)) lastSnap = i;
     if ((m.role === 'tool' || (m.role === 'user' && !m.keepImages)) && m.images?.length) lastImg = i;
-    if (m.role === 'tool' && m.content.includes(WEB_OPEN)) webAt.push(i);
+    // Page reads only: search result lists are short, and counting them would cut the first
+    // page of a search → read → search → read comparison before the answer.
+    if (m.role === 'tool' && m.content.startsWith('Web page:') && m.content.includes(WEB_OPEN)) webAt.push(i);
   });
   const oldWeb = new Set(webAt.slice(0, Math.max(0, webAt.length - KEEP_WEB)));
   return messages.map((m, i) => {

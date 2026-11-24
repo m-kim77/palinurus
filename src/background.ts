@@ -90,11 +90,15 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'sidepanel') return;
   let tabs: number[] = [];
-  port.onMessage.addListener((msg: { attached?: number[] }) => {
+  // Background tabs web_search opened for Google; closed here if the panel goes away mid-search.
+  let searchTabs: number[] = [];
+  port.onMessage.addListener((msg: { attached?: number[]; searchTabs?: number[] }) => {
     if (Array.isArray(msg?.attached)) tabs = msg.attached;
+    if (Array.isArray(msg?.searchTabs)) searchTabs = msg.searchTabs;
   });
   port.onDisconnect.addListener(() => {
     for (const tabId of tabs) chrome.debugger.detach({ tabId }).catch(() => {});
+    for (const tabId of searchTabs) chrome.tabs.remove(tabId).catch(() => {});
   });
 });
 

@@ -135,8 +135,8 @@ export function googleUrl(query: string, region: Region, base = 'https://www.goo
   return `${base.replace(/\/+$/, '')}/search?q=${encodeURIComponent(query)}${GOOGLE_REGION[region]}`;
 }
 
-/** Google's own pages (maps, images, "more results") are not results. */
-const GOOGLE_HOST = /(^|\.)google\.[a-z.]+$/;
+/** Google itself (the results page, maps, images…) — not its product sites like support.google.com or cloud.google.com, which are real results. */
+const GOOGLE_HOST = /^(www\.|maps\.|images\.|news\.|books\.|translate\.|accounts\.|policies\.|webcache\.|consent\.)?google\.[a-z]{2,3}(\.[a-z]{2})?$/;
 
 /** The rendered results page as HTML (outerHTML of the tab), parsed here. pageUrl resolves relative links. */
 export function parseGoogle(doc: Document, pageUrl: string): SearchResult[] {
@@ -191,6 +191,8 @@ export function queryTerms(query: string): string[] {
         .replace(/\b(site|inurl|intitle|filetype):\S+/g, ' ')
         .replace(/[-+"'“”‘’()[\]{}:;,.!?|/\\<>*~^]+/g, ' ')
         .split(/\s+/)
+        // "nextjs라우팅", "chatgpt로": Latin and Hangul written together are separate words.
+        .flatMap((w) => w.match(/[a-z0-9]+|[가-힣]+|[^a-z0-9가-힣]+/g) ?? [])
         .filter((w) => w.length >= 2 && !STOP.has(w)),
     ),
   ];
@@ -222,12 +224,15 @@ export function relevance(query: string, results: SearchResult[]): number {
   return best;
 }
 
-/** Results that look like an answer to some other query. */
+/**
+ * Results that look like an answer to some other query. Not judged when the query is a
+ * single word (engines correct misspellings: "pyhton") or has Chinese or Japanese in it
+ * (written without spaces, so its words can't be matched one by one).
+ */
 export function looksUnrelated(query: string, results: SearchResult[]): boolean {
-  const n = queryTerms(query).length;
-  if (!n || !results.length) return false;
-  const r = relevance(query, results);
-  return n === 1 ? r === 0 : r < 0.5;
+  const terms = queryTerms(query);
+  if (terms.length < 2 || !results.length || terms.some((t) => /[\u3040-\u30ff\u3400-\u9fff]/.test(t))) return false;
+  return relevance(query, results) < 0.5;
 }
 
 // ---- Wikipedia (MediaWiki search API; the fallback when web engines fail) ----
@@ -260,8 +265,17 @@ export function parseWikipedia(body: any, lang: string): SearchResult[] {
 
 const SEARX_LANG: Record<Region, string> = { kr: 'ko-KR', us: 'en-US', jp: 'ja-JP', global: 'all' };
 
+/** "searx.example.org" or "localhost:8080" as typed in Settings: add the scheme it needs. */
+export function withScheme(address: string): string {
+  const a = address.trim();
+  if (/^https?:\/\//i.test(a)) return a;
+  const host = a.replace(/[/:?#].*$/, '');
+  const local = host === 'localhost' || !host.includes('.') || /^(127|10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(host) || /\.(local|lan|internal|home\.arpa)$/i.test(host);
+  return `${local ? 'http' : 'https'}://${a}`;
+}
+
 export function searxngUrl(base: string, query: string, region: Region, json: boolean) {
-  const b = base.trim().replace(/\/+$/, '').replace(/\/search$/, '');
+  const b = withScheme(base).replace(/\/+$/, '').replace(/\/search$/, '');
   return `${b}/search?q=${encodeURIComponent(query)}&language=${SEARX_LANG[region]}&safesearch=1${json ? '&format=json' : ''}`;
 }
 

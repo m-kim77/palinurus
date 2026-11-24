@@ -122,6 +122,11 @@ export async function startWebSite() {
         </script></body></html>`);
       return;
     }
+    if (url.pathname === '/to-local') {
+      res.writeHead(302, { Location: url.searchParams.get('to') ?? '/' });
+      res.end();
+      return;
+    }
     if (url.pathname === '/article') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Set-Cookie': 'tracker=1' });
       res.end(`<!doctype html><html><head><title>Browser Pilot 2.0 released</title></head><body>

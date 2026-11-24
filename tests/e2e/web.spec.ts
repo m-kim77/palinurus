@@ -21,7 +21,7 @@ test.beforeEach(() => {
 });
 
 const settingsWithWeb = () => mockSettings(llm.url, {});
-const webSettings = (extra: object = {}) => ({ ...settingsWithWeb(), web: { engine: 'searxng', searxngUrl: web.url, ...extra } });
+const webSettings = (extra: object = {}) => ({ ...settingsWithWeb(), web: { engine: 'searxng', searxngUrl: web.url, allowHosts: 'news.test', ...extra } });
 const toolNames = (r: any) => (r.body.tools ?? []).map((t: any) => t.function.name);
 
 test('web_search finds pages, reads them as text (EUC-KR too) and shows the sources', async ({ openPanel }) => {
@@ -75,6 +75,23 @@ test('local addresses are refused', async ({ openPanel }) => {
   await ask(page, `scenario:web-local url=${site.url}/`);
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('local refused');
   await expect(page.getByTestId('msg-tool').first()).toHaveAttribute('data-status', 'error');
+});
+
+test('a public name that resolves to this machine, and a redirect to it, are not read', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', webSettings());
+  const read = async (url: string) => {
+    await ask(page, `scenario:echo-tool tool=web_search args=${JSON.stringify({ url })}`);
+    return (await page.getByTestId('msg-assistant').last().textContent()) ?? '';
+  };
+  // Chrome connected to 127.0.0.1: refused in the same words as a failed connection.
+  expect(await read(`http://rebind.example.com:${web.port}/article`)).toBe(`Could not read http://rebind.example.com:${web.port}/article: Could not connect to rebind.example.com:${web.port}.`);
+  expect(web.log).toContain(`rebind.example.com:${web.port}/article`); // it was requested, but not returned
+  // An allowed host redirecting to a local address: that hop is never requested.
+  web.log.length = 0;
+  expect(await read(`http://news.test:${web.port}/to-local?to=${encodeURIComponent(`http://127.0.0.1:${web.port}/secret`)}`)).toContain(`127.0.0.1:${web.port} is a local or private network address`);
+  expect(web.log).toEqual([`news.test:${web.port}/to-local?to=${encodeURIComponent(`http://127.0.0.1:${web.port}/secret`)}`]);
+  // Redirects between public pages are followed.
+  expect(await read(`http://news.test:${web.port}/to-local?to=${encodeURIComponent(`http://news.test:${web.port}/article`)}`)).toContain(`URL: http://news.test:${web.port}/article`);
 });
 
 test('the 🌐 button turns web search off and on', async ({ openPanel }) => {

@@ -20,8 +20,12 @@ export function linkParts(text: string): LinkPart[] {
     let url = m[2];
     if (!url) {
       // Trailing punctuation belongs to the sentence; a closing paren only when it has no partner.
-      raw = raw.replace(/[.,;:!?*'\]]+$/, '');
-      while (raw.endsWith(')') && (raw.match(/\(/g)?.length ?? 0) < (raw.match(/\)/g)?.length ?? 0)) raw = raw.slice(0, -1);
+      // "https://www.python.org(영문)": the URL stopped at the Hangul, leaving a dangling "(".
+      for (let prev = ''; prev !== raw; ) {
+        prev = raw;
+        raw = raw.replace(/[.,;:!?*'\]]+$/, '').replace(/[([{]+$/, '');
+        while (raw.endsWith(')') && (raw.match(/\(/g)?.length ?? 0) < (raw.match(/\)/g)?.length ?? 0)) raw = raw.slice(0, -1);
+      }
       url = raw;
       label = raw;
     }
