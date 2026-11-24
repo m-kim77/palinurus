@@ -5,7 +5,11 @@ import { webToolOptions, DEFAULT_SETTINGS } from '../../src/lib/settings-store';
 import {
   decodeBingHref,
   decodeDuckDuckGoHref,
+  looksUnrelated,
   parseBing,
+  parseGoogle,
+  queryTerms,
+  relevance,
   parseBrave,
   parseDuckDuckGo,
   parseSearxngHtml,
@@ -19,10 +23,24 @@ import { extractReadable } from '../../src/lib/web/readable';
 import { engineOrder, isBlockedHost, readPage, resetEngineHolds, resolveRegion, webSearch } from '../../src/lib/web/search';
 import { defang, runWebTool, webArgs, WEB_CLOSE, WEB_OPEN } from '../../src/lib/web/tool';
 
-// The agent modules reach for chrome.* when they load.
+// The agent modules reach for chrome.* when they load; the Google engine opens a background tab.
+const tabs = { page: undefined as undefined | { html: string; url: string }, created: [] as string[], removed: [] as number[] };
+const tabListeners = new Set<(id: number, info: { status?: string }) => void>();
 vi.stubGlobal('chrome', {
   debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } },
-  tabs: { onCreated: { addListener: () => {} } },
+  tabs: {
+    onCreated: { addListener: () => {} },
+    onUpdated: { addListener: (f: any) => tabListeners.add(f), removeListener: (f: any) => tabListeners.delete(f) },
+    create: async ({ url }: { url: string }) => {
+      tabs.created.push(url);
+      const id = 100 + tabs.created.length;
+      setTimeout(() => tabListeners.forEach((f) => f(id, { status: 'complete' })), 5);
+      return { id };
+    },
+    get: async (id: number) => ({ id, status: 'loading', url: '' }),
+    remove: async (id: number) => void tabs.removed.push(id),
+  },
+  scripting: { executeScript: async () => [{ result: tabs.page }] },
 });
 const { buildSystemPrompt, todayLine } = await import('../../src/lib/agent/agent');
 const { getToolDefs } = await import('../../src/lib/agent/tools');
@@ -152,6 +170,49 @@ describe('result pages', () => {
   });
 });
 
+// The structure of Google's rendered results page (a > h3 titles, /url?q= links on some).
+function googlePage(results: { title: string; href: string; snippet: string }[]) {
+  return `<html><body><div id="main"><div id="search"><div id="rso">${results
+    .map((r) => `<div class="MjjYud"><div data-hveid="CA${r.title.length}"><div><a href="${r.href}" ping="/url?sa=t"><h3 class="LC20lb">${r.title}</h3><cite>${r.href}</cite></a></div><div class="VwiC3b">${r.snippet}</div></div></div>`)
+    .join('')}</div></div></div></body></html>`;
+}
+
+describe('Google results and relevance', () => {
+  it('parses the rendered page and skips Google\'s own links', () => {
+    const doc = parseHtml(
+      googlePage([
+        { title: '크롬 사이드 패널 만들기', href: 'https://bloodstrawberry.tistory.com/1567', snippet: '2026. 10. 29. — 크롬 확장 프로그램 사이드 패널을 만드는 방법' },
+        { title: 'Example', href: '/url?q=https://example.com/page%3Fa%3D1&sa=U', snippet: 'Snippet two' },
+        { title: 'Maps', href: 'https://maps.google.com/place', snippet: 'map' },
+        { title: '크롬 사이드 패널 만들기', href: 'https://bloodstrawberry.tistory.com/1567', snippet: 'duplicate' },
+      ]),
+    );
+    expect(parseGoogle(doc, 'https://www.google.com/search?q=x')).toEqual([
+      { title: '크롬 사이드 패널 만들기', url: 'https://bloodstrawberry.tistory.com/1567', snippet: '크롬 확장 프로그램 사이드 패널을 만드는 방법', date: '2026. 10. 29.' },
+      { title: 'Example', url: 'https://example.com/page?a=1', snippet: 'Snippet two', date: undefined },
+    ]);
+    expect(() => parseGoogle(parseHtml('<form id="captcha-form"></form>'), 'https://www.google.com/sorry/index?continue=x')).toThrow(/robot/);
+    expect(() => parseGoogle(parseHtml('<p>hi</p>'), 'https://consent.google.com/ml?continue=x')).toThrow(/consent/);
+  });
+
+  it('tells results for another query apart', () => {
+    expect(queryTerms('site:blog.naver.com 크롬 확장 "추천"')).toEqual(['크롬', '확장', '추천']);
+    // What anonymous Bing returned for these: results for one word, or for nothing at all.
+    const youtube = [{ title: 'YouTube', url: 'https://www.youtube.com/', snippet: 'Enjoy the videos' }, { title: '유튜브코리아 - YouTube', url: 'https://www.youtube.com/korea', snippet: '' }];
+    expect(looksUnrelated('사이드 패널 크롬 확장 개발', youtube)).toBe(true);
+    const pythonOrg = [{ title: 'Welcome to Python.org', url: 'https://www.python.org/', snippet: 'The official home of the Python Programming Language' }];
+    expect(looksUnrelated('python asyncio gather 예외 처리', pythonOrg)).toBe(true);
+    const chromeDl = [{ title: 'Chrome 웹브라우저 - Google', url: 'https://www.google.com/intl/ko/chrome/', snippet: 'Chrome은 강력한 성능을 발휘하도록 만들어졌습니다.' }];
+    expect(looksUnrelated('크롬 확장 프로그램 사이드 패널 만들기', chromeDl)).toBe(true);
+    // Real answers: words appear, Korean endings differ.
+    const good = [{ title: '크롬 사이드패널 설정하는 법', url: 'https://my-wikipedia.tistory.com/208', snippet: '크롬 확장 프로그램으로 사이드 패널을 만들어 봅니다' }];
+    expect(relevance('크롬 확장 프로그램 사이드 패널 만들기', good)).toBe(1);
+    expect(looksUnrelated('크롬 확장 프로그램 사이드 패널 만들기', good)).toBe(false);
+    expect(looksUnrelated('chrome extension side panel api', [{ title: 'chrome.sidePanel | API', url: 'https://developer.chrome.com/docs/extensions/reference/api/sidePanel', snippet: 'Use the side panel' }])).toBe(false);
+    expect(looksUnrelated('x', [{ title: 'a', url: 'https://a.example/', snippet: '' }])).toBe(false);
+  });
+});
+
 describe('readable text', () => {
   it('keeps the article and drops the site around it', () => {
     const doc = parseHtml(`<html><head><title>Doc title</title><meta property="og:title" content="OG title"><script>var x=1</script></head><body>
@@ -193,6 +254,13 @@ describe('readable text', () => {
     expect(t).toContain('js link top mail');
     for (const gone of ['Home', 'About', 'Related stuff', 'Copyright', 'We use cookies', 'var x', 'Share', 'secret']) expect(t, gone).not.toContain(gone);
     expect(t).not.toMatch(/\n\n\n/);
+  });
+
+  it('drops language switchers', () => {
+    const langs = ['de', 'en', 'fr', 'ja', 'zh', 'es'].map((l) => `<li><a href="https://${l}.wikipedia.org/wiki/X" hreflang="${l}" lang="${l}">${l}</a></li>`).join('');
+    const doc = parseHtml(`<main><h1>구글 크롬</h1><div id="p-lang-btn" class="vector-dropdown"><ul>${langs}</ul></div><ul class="other">${langs}</ul><p>${'본문입니다. '.repeat(80)}</p></main>`);
+    const t = extractReadable(doc, 'https://ko.wikipedia.org/wiki/X').text;
+    expect(t.startsWith('# 구글 크롬\n\n본문입니다.')).toBe(true);
   });
 
   it('reads old layout tables as text, not as one huge table', () => {
@@ -238,12 +306,17 @@ const html = (body: string, status = 200, type = 'text/html; charset=utf-8') => 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 describe('webSearch', () => {
-  beforeEach(() => resetEngineHolds());
+  beforeEach(() => {
+    resetEngineHolds();
+    tabs.page = undefined;
+    tabs.created.length = 0;
+    tabs.removed.length = 0;
+  });
   afterEach(() => vi.stubGlobal('fetch', undefined));
 
   const ddgOk = ddgPage([
-    { title: 'One', url: 'https://one.example/', snippet: 's1' },
-    { title: 'Two', url: 'https://www.two.example/a', snippet: 's2' },
+    { title: '크롬 사이드 패널 One', url: 'https://one.example/', snippet: 's1' },
+    { title: 'Two', url: 'https://www.two.example/a', snippet: '크롬 사이드 패널 s2' },
     { title: 'Two again', url: 'https://two.example/a/', snippet: 'dup' },
     { title: 'Three', url: 'https://sub.blocked.example/x', snippet: 's3' },
   ]);
@@ -261,7 +334,7 @@ describe('webSearch', () => {
   it('falls back to Bing when DuckDuckGo shows its bot check, and skips DuckDuckGo for a while', async () => {
     const calls = stubWeb((u) => {
       if (u.hostname === 'html.duckduckgo.com') return html('<div class="anomaly-modal">bots</div>', 202);
-      if (u.hostname === 'www.bing.com') return html(bingPage([{ title: 'B1', url: 'https://b1.example/', snippet: 'x' }]));
+      if (u.hostname === 'www.bing.com') return html(bingPage([{ title: 'Side panel B1', url: 'https://b1.example/', snippet: 'x' }]));
       return html('', 500);
     });
     const r = await webSearch('side panel');
@@ -281,30 +354,36 @@ describe('webSearch', () => {
       if (u.hostname === 'en.wikipedia.org') return json({ query: { search: [{ title: 'Side panel', snippet: 'a <b>panel</b>' }] } });
       return html('', 500);
     });
-    const r = await webSearch('side panel');
+    const r = await webSearch('side panel', { useTabs: false });
     expect(r.engine).toBe('wikipedia');
     expect(r.wikipediaOnly).toBe(true);
     expect(r.results[0]).toMatchObject({ title: 'Side panel', url: 'https://en.wikipedia.org/wiki/Side_panel', snippet: 'a panel' });
     expect(r.skipped.map((s) => `${s.engine}: ${s.reason}`)).toEqual(['duckduckgo: no results', 'bing: blocked automated searches (bot check)']);
+    expect(tabs.created).toEqual([]);
   });
 
   it('answers "no results" when engines worked but found nothing, and fails when none worked', async () => {
     stubWeb((u) => (u.hostname === 'en.wikipedia.org' ? json({ query: { search: [] } }) : html('<div id="links"></div><ol id="b_results"></ol>')));
+    tabs.page = { html: '<div id="search"><div id="rso"></div></div>', url: 'https://www.google.com/search?q=zzqx' };
     const empty = await webSearch('zzqx');
     expect(empty.results).toEqual([]);
 
     resetEngineHolds();
+    tabs.page = undefined;
     stubWeb(() => {
       throw new TypeError('Failed to fetch');
     });
-    await expect(webSearch('anything')).rejects.toThrow(/Web search failed: DuckDuckGo Could not connect.*Bing.*Wikipedia/);
+    await expect(webSearch('anything')).rejects.toThrow(/Web search failed: DuckDuckGo Could not connect.*Bing.*Google Could not read the search tab.*Wikipedia/);
+    expect(tabs.removed).toHaveLength(tabs.created.length);
   });
 
   it('puts a configured SearXNG or Brave key first and reads SearXNG HTML when JSON is off', async () => {
-    expect(engineOrder('auto', {})).toEqual(['duckduckgo', 'bing']);
-    expect(engineOrder('auto', { searxngUrl: 'http://localhost:8080', braveKey: 'k' })).toEqual(['searxng', 'brave', 'duckduckgo', 'bing']);
-    expect(engineOrder('bing', { searxngUrl: 'http://localhost:8080' })).toEqual(['bing', 'duckduckgo']);
-    expect(engineOrder('wikipedia', {})).toEqual(['wikipedia', 'duckduckgo', 'bing']);
+    expect(engineOrder('auto', {})).toEqual(['duckduckgo', 'bing', 'google']);
+    expect(engineOrder('auto', { useTabs: false })).toEqual(['duckduckgo', 'bing']);
+    expect(engineOrder('auto', { searxngUrl: 'http://localhost:8080', braveKey: 'k' })).toEqual(['searxng', 'brave', 'duckduckgo', 'bing', 'google']);
+    expect(engineOrder('bing', { searxngUrl: 'http://localhost:8080' })).toEqual(['bing', 'duckduckgo', 'google']);
+    expect(engineOrder('google', { useTabs: false })).toEqual(['google', 'duckduckgo', 'bing']);
+    expect(engineOrder('wikipedia', {})).toEqual(['wikipedia', 'duckduckgo', 'bing', 'google']);
     const calls = stubWeb((u) => {
       if (u.hostname === 'searx.example' && u.searchParams.get('format') === 'json') return new Response('Forbidden', { status: 403 });
       if (u.hostname === 'searx.example') return html('<div id="urls"><article class="result"><h3><a href="https://s.example/">S</a></h3><p class="content">ss</p></article></div>');
@@ -325,6 +404,67 @@ describe('webSearch', () => {
     const r = await webSearch('x', { engine: 'brave', braveKey: 'BSA-test' });
     expect(r.engine).toBe('brave');
     expect(token).toBe('BSA-test');
+  });
+
+  it('moves on from unrelated Bing results to Google in a background tab, and closes the tab', async () => {
+    stubWeb((u) => {
+      if (u.hostname === 'html.duckduckgo.com') return html('<div class="anomaly-modal">bots</div>', 202);
+      if (u.hostname === 'www.bing.com') return html(bingPage([{ title: 'YouTube', url: 'https://www.youtube.com/', snippet: 'Enjoy' }]));
+      return html('', 500);
+    });
+    tabs.page = {
+      html: googlePage([{ title: '크롬 사이드 패널 만들기', href: 'https://bloodstrawberry.tistory.com/1567', snippet: '크롬 확장 프로그램 사이드 패널 개발' }]),
+      url: 'https://www.google.com/search?q=x',
+    };
+    const r = await webSearch('사이드 패널 크롬 확장 개발');
+    expect(r.engine).toBe('google');
+    expect(r.results.map((x) => x.url)).toEqual(['https://bloodstrawberry.tistory.com/1567']);
+    expect(r.skipped).toEqual([
+      { engine: 'duckduckgo', reason: 'blocked automated searches (bot check)' },
+      { engine: 'bing', reason: 'results did not match the query' },
+    ]);
+    expect(tabs.created).toEqual(['https://www.google.com/search?q=%EC%82%AC%EC%9D%B4%EB%93%9C%20%ED%8C%A8%EB%84%90%20%ED%81%AC%EB%A1%AC%20%ED%99%95%EC%9E%A5%20%EA%B0%9C%EB%B0%9C&hl=ko&gl=kr']);
+    expect(tabs.removed).toEqual([101]);
+  });
+
+  it('returns the closest results, marked weak, when every engine misses', async () => {
+    stubWeb((u) => {
+      if (u.hostname === 'html.duckduckgo.com') return html(ddgPage([{ title: 'Python', url: 'https://www.python.org/', snippet: 'python' }]));
+      if (u.hostname === 'www.bing.com') return html(bingPage([{ title: 'YouTube', url: 'https://www.youtube.com/', snippet: 'Enjoy' }]));
+      if (u.hostname === 'en.wikipedia.org') return json({ query: { search: [] } });
+      return html('', 500);
+    });
+    const r = await webSearch('python asyncio gather exceptions', { useTabs: false });
+    expect(r.weak).toBe(true);
+    expect(r.engine).toBe('duckduckgo');
+    expect(r.results[0].url).toBe('https://www.python.org/');
+  });
+
+  it('waits longer each time an engine keeps blocking', async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const calls = stubWeb((u) => {
+        if (u.hostname === 'html.duckduckgo.com') return html('<div class="anomaly-modal">bots</div>', 202);
+        return html(bingPage([{ title: 'Side panel', url: 'https://b.example/', snippet: 'side panel' }]));
+      });
+      const ddgTried = async () => {
+        calls.length = 0;
+        await webSearch('side panel', { useTabs: false });
+        return calls.some((c) => c.includes('duckduckgo'));
+      };
+      expect(await ddgTried()).toBe(true); // blocked: held 2 minutes
+      now += 60_000;
+      expect(await ddgTried()).toBe(false);
+      now += 90_000;
+      expect(await ddgTried()).toBe(true); // blocked again: held 4 minutes
+      now += 3 * 60_000;
+      expect(await ddgTried()).toBe(false);
+      now += 2 * 60_000;
+      expect(await ddgTried()).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('stops when the run is cancelled', async () => {

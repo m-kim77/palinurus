@@ -106,6 +106,7 @@ async function searchTool(query: string, opts: WebOptions): Promise<WebToolOutpu
   const lines = r.results.map((x, i) => defang(`${i + 1}. ${x.title || x.url}\n   ${x.url}\n   ${x.date ? `[${x.date}] ` : ''}${x.snippet || '(no snippet)'}`));
   const head = `Web search "${r.query}" — ${ENGINE_LABEL[r.engine]}, ${r.results.length} result${r.results.length === 1 ? '' : 's'}:`;
   if (r.wikipediaOnly) notes.unshift('The web search engines were unavailable or found nothing, so these are Wikipedia-only results, not current web coverage.');
+  if (r.weak) notes.unshift('No engine returned results that match the query well (they may be limiting automated searches); these are the closest. Try other keywords, or English keywords.');
   return {
     text: [
       head,

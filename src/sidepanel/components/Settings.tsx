@@ -91,9 +91,10 @@ function WebSearchSection({ settings, save }: { settings: Settings; save: (s: Se
           <label className="field">
             <span>{t('검색 엔진', 'Search engine')}</span>
             <select data-testid="web-engine" value={engine} onChange={(e) => set({ engine: e.target.value as WebSettings['engine'] })}>
-              <option value="auto">{t('자동 (DuckDuckGo → Bing → Wikipedia)', 'Auto (DuckDuckGo → Bing → Wikipedia)')}</option>
+              <option value="auto">{t('자동 (DuckDuckGo → Bing → Google → Wikipedia)', 'Auto (DuckDuckGo → Bing → Google → Wikipedia)')}</option>
               <option value="duckduckgo">DuckDuckGo</option>
               <option value="bing">Bing</option>
+              <option value="google">{t('Google (백그라운드 탭)', 'Google (background tab)')}</option>
               <option value="wikipedia">{t('Wikipedia만', 'Wikipedia only')}</option>
               <option value="searxng">{t('SearXNG (내 검색 서버)', 'SearXNG (your own search server)')}</option>
               <option value="brave">{t('Brave Search API (키 필요)', 'Brave Search API (needs a key)')}</option>
@@ -132,6 +133,13 @@ function WebSearchSection({ settings, save }: { settings: Settings; save: (s: Se
               <NumberField min={1} max={10} value={w.results ?? 5} onCommit={(n) => set({ results: n })} data-testid="web-results" />
             </label>
           </div>
+          <label className="check">
+            <input type="checkbox" data-testid="web-tabs" checked={w.useTabs !== false} onChange={(e) => set({ useTabs: e.target.checked })} />
+            {t(
+              '다른 엔진이 막히거나 엉뚱한 결과를 주면 백그라운드 탭을 잠깐 열어 Google에서 검색 (Google에 로그인돼 있으면 검색 기록에 남을 수 있음)',
+              'When the other engines block or return unrelated results, search Google in a background tab for a moment (if you are signed in to Google, the search may appear in your history)',
+            )}
+          </label>
           <label className="field">
             <span>{t('제외할 사이트 (한 줄에 하나, 예: example.com)', 'Sites to leave out (one per line, e.g. example.com)')}</span>
             <CommitText multiline testId="web-blocked" placeholder="example.com" value={w.blocked ?? ''} onCommit={(v) => set({ blocked: v || undefined })} />

@@ -2,7 +2,7 @@
 // parsed Document so they can be tested without a network.
 import { htmlToPlain, WebError } from './fetch';
 
-export type EngineId = 'duckduckgo' | 'bing' | 'wikipedia' | 'searxng' | 'brave';
+export type EngineId = 'duckduckgo' | 'bing' | 'google' | 'wikipedia' | 'searxng' | 'brave';
 export type Region = 'kr' | 'us' | 'jp' | 'global';
 
 export interface SearchResult {
@@ -16,6 +16,7 @@ export interface SearchResult {
 export const ENGINE_LABEL: Record<EngineId, string> = {
   duckduckgo: 'DuckDuckGo',
   bing: 'Bing',
+  google: 'Google',
   wikipedia: 'Wikipedia',
   searxng: 'SearXNG',
   brave: 'Brave Search',
@@ -109,7 +110,7 @@ export function parseBing(doc: Document): SearchResult[] {
     const url = decodeBingHref(a?.getAttribute('href') ?? null);
     if (!a || !url) continue;
     const snippetEl = r.querySelector('.b_caption p, p[class*="b_lineclamp"], .b_algoSlug, .b_snippet, .b_caption');
-    let snippet = clean(snippetEl?.textContent);
+    let snippet = clean(snippetEl?.textContent).replace(/\s*…?\s*(Read more|자세히 읽기|더 보기)$/i, '…');
     let date: string | undefined;
     // "2026년 10월 29일 · text" / "Oct 29, 2026 · text"
     const m = /^(.{6,24}?)\s*·\s*(.+)$/.exec(snippet);
@@ -124,6 +125,99 @@ export function parseBing(doc: Document): SearchResult[] {
     throw new WebError('Bing returned a page without results (it may be blocking automated searches).', 'blocked');
   }
   return out;
+}
+
+// ---- Google (rendered in a background tab: its results page needs JavaScript) ----
+
+const GOOGLE_REGION: Record<Region, string> = { kr: '&hl=ko&gl=kr', us: '&hl=en&gl=us', jp: '&hl=ja&gl=jp', global: '' };
+
+export function googleUrl(query: string, region: Region, base = 'https://www.google.com') {
+  return `${base.replace(/\/+$/, '')}/search?q=${encodeURIComponent(query)}${GOOGLE_REGION[region]}`;
+}
+
+/** Google's own pages (maps, images, "more results") are not results. */
+const GOOGLE_HOST = /(^|\.)google\.[a-z.]+$/;
+
+/** The rendered results page as HTML (outerHTML of the tab), parsed here. pageUrl resolves relative links. */
+export function parseGoogle(doc: Document, pageUrl: string): SearchResult[] {
+  const loc = new URL(pageUrl);
+  if (/^\/sorry\//.test(loc.pathname) || doc.querySelector('#captcha-form, form[action*="/sorry/"], #recaptcha')) {
+    throw new WebError('Google asked to prove this is not a robot.', 'blocked');
+  }
+  if (/^consent\./.test(loc.hostname)) throw new WebError('Google showed its cookie consent page instead of results.', 'blocked');
+  const out: SearchResult[] = [];
+  const seen = new Set<string>();
+  for (const h3 of Array.from(doc.querySelectorAll('#search a h3, #rso a h3, #botstuff a h3, #main a h3'))) {
+    const a = h3.closest('a');
+    let href: string | undefined;
+    try {
+      const u = new URL(a?.getAttribute('href') ?? '', pageUrl);
+      href = GOOGLE_HOST.test(u.hostname) && u.pathname === '/url' ? httpUrl(u.searchParams.get('q') ?? u.searchParams.get('url')) : httpUrl(u.href);
+    } catch {
+      href = undefined;
+    }
+    if (!a || !href || GOOGLE_HOST.test(new URL(href).hostname) || seen.has(href)) continue;
+    seen.add(href);
+    const title = clean(h3.textContent);
+    const block = a.closest('div[data-hveid], div.g, div.MjjYud, div[data-rpos]') ?? a.parentElement;
+    let snippet = clean(block?.querySelector('div[data-sncf], .VwiC3b, div[style*="-webkit-line-clamp"]')?.textContent);
+    if (!snippet && block) snippet = clean(block.textContent).replace(title, '').trim();
+    let date: string | undefined;
+    // "2026. 10. 29. — text", "Oct 29, 2026 — text", "3 days ago — text"
+    const m = /^(.{6,24}?)\s+[—–]\s+(.+)$/.exec(snippet);
+    if (m && /\d/.test(m[1]) && m[1].trim().split(/\s+/).length <= 5) {
+      date = m[1];
+      snippet = m[2];
+    }
+    out.push({ title, url: href, snippet: snippet.slice(0, 400), date });
+  }
+  if (!out.length && !doc.querySelector('#search, #rso, #topstuff, #res')) throw new WebError('Google returned a page without results.', 'blocked');
+  return out;
+}
+
+// ---- Relevance: some engines answer anonymous requests with results for another query ----
+
+const STOP = new Set(['the', 'a', 'an', 'of', 'and', 'or', 'to', 'in', 'on', 'for', 'is', 'are', 'how', 'what', 'why', 'with', 'by', 'vs', 'from', 'at', 'it', 'be', 'do', 'does', 'can', 'i', 'my']);
+
+export function queryTerms(query: string): string[] {
+  return [
+    ...new Set(
+      query
+        .toLowerCase()
+        .replace(/\b(site|inurl|intitle|filetype):\S+/g, ' ')
+        .replace(/[-+"'“”‘’()[\]{}:;,.!?|/\\<>*~^]+/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 2 && !STOP.has(w)),
+    ),
+  ];
+}
+
+/**
+ * Share of the query's words found in the results' titles, snippets and URLs (0–1).
+ * Korean words match on their first two syllables, so particles and endings don't count
+ * against them (크롬은 / 크롬을, 만들기 / 만들어).
+ */
+export function relevance(query: string, results: SearchResult[]): number {
+  const terms = queryTerms(query);
+  if (!terms.length || !results.length) return 1;
+  const decode = (u: string) => {
+    try {
+      return decodeURIComponent(u);
+    } catch {
+      return u;
+    }
+  };
+  const hay = results.map((r) => `${r.title} ${r.snippet} ${decode(r.url)}`.toLowerCase()).join(' \n ');
+  const hit = terms.filter((t) => hay.includes(t) || (/^[가-힣]{3,}$/.test(t) && hay.includes(t.slice(0, 2))));
+  return hit.length / terms.length;
+}
+
+/** Results that look like an answer to some other query. */
+export function looksUnrelated(query: string, results: SearchResult[]): boolean {
+  const n = queryTerms(query).length;
+  if (!n || !results.length) return false;
+  const r = relevance(query, results);
+  return n === 1 ? r === 0 : r < 0.5;
 }
 
 // ---- Wikipedia (MediaWiki search API; the fallback when web engines fail) ----

@@ -5,12 +5,16 @@ import {
   braveUrl,
   duckduckgoUrl,
   ENGINE_LABEL,
+  googleUrl,
+  looksUnrelated,
   parseBing,
   parseBrave,
   parseDuckDuckGo,
+  parseGoogle,
   parseSearxngHtml,
   parseSearxngJson,
   parseWikipedia,
+  relevance,
   searxngUrl,
   wikipediaLang,
   wikipediaUrl,
@@ -20,6 +24,7 @@ import {
 } from './engines';
 import { assertPublic, fetchPage, normalizeUrl, parseHtml, WebError, type FetchedPage } from './fetch';
 import { extractReadable } from './readable';
+import { renderInTab } from './tab';
 
 export type EngineSetting = 'auto' | EngineId;
 export type RegionSetting = 'auto' | Region;
@@ -33,6 +38,10 @@ export interface WebOptions {
   results?: number;
   /** Sites never shown or read, one domain per entry ("example.com" also covers its subdomains). */
   blocked?: string[];
+  /** May search Google in a background tab when the other engines fail (default true). */
+  useTabs?: boolean;
+  /** Google's address (default https://www.google.com); tests point it at a local page. */
+  googleUrl?: string;
   signal?: AbortSignal;
 }
 
@@ -47,14 +56,25 @@ export interface SearchOutcome {
   wikipediaOnly: boolean;
   /** Results hidden by the blocked-sites list. */
   hidden: number;
+  /** No engine gave results that matched the query well; these are the closest. */
+  weak?: boolean;
 }
 
-/** General web engines tried in order by "auto"; Wikipedia is the last resort. */
-const AUTO_ORDER: EngineId[] = ['duckduckgo', 'bing'];
 const ENGINE_TIMEOUT_MS = 9000;
-/** An engine that just blocked us is skipped for a while (unless nothing else is left). */
+const TAB_TIMEOUT_MS = 15000;
+/**
+ * An engine that blocked us is skipped for a while (unless nothing else is left): two
+ * minutes, doubling while it keeps blocking, up to half an hour. DuckDuckGo shows its bot
+ * check to an address for a good while after a burst of searches.
+ */
 const HOLD_MS = 2 * 60 * 1000;
-const failedAt = new Map<EngineId, number>();
+const MAX_HOLD_MS = 30 * 60 * 1000;
+const failures = new Map<EngineId, { at: number; count: number }>();
+
+function heldUntil(engine: EngineId): number {
+  const f = failures.get(engine);
+  return f ? f.at + Math.min(MAX_HOLD_MS, HOLD_MS * 2 ** (f.count - 1)) : 0;
+}
 
 export function resolveRegion(setting: RegionSetting | undefined, query: string): Region {
   if (setting && setting !== 'auto') return setting;
@@ -82,12 +102,16 @@ export function isBlockedHost(hostname: string, blocked: string[] | undefined): 
   });
 }
 
-/** The engines to try for a setting, in order. */
-export function engineOrder(setting: EngineSetting | undefined, opts: Pick<WebOptions, 'searxngUrl' | 'braveKey'>): EngineId[] {
+/**
+ * The engines to try for a setting, in order: the chosen one, then DuckDuckGo and Bing
+ * (plain requests), then Google in a background tab. Wikipedia comes after all of them.
+ */
+export function engineOrder(setting: EngineSetting | undefined, opts: Pick<WebOptions, 'searxngUrl' | 'braveKey' | 'useTabs'>): EngineId[] {
   const chosen = !setting || setting === 'auto' ? [] : [setting];
   // A configured SearXNG or Brave key is the user's preferred engine even in auto.
   const preferred: EngineId[] = [...(opts.searxngUrl ? (['searxng'] as const) : []), ...(opts.braveKey ? (['brave'] as const) : [])];
-  const order = [...chosen, ...(setting === 'auto' || !setting ? preferred : []), ...AUTO_ORDER];
+  const fallback: EngineId[] = ['duckduckgo', 'bing', ...(opts.useTabs === false ? [] : (['google'] as const))];
+  const order = [...chosen, ...(setting === 'auto' || !setting ? preferred : []), ...fallback];
   return [...new Set(order)].filter((e) => e !== 'wikipedia' || chosen.includes('wikipedia'));
 }
 
@@ -129,6 +153,10 @@ async function runEngine(engine: EngineId, query: string, region: Region, want: 
       checkStatus(page);
       return parseBing(parseHtml(page.text));
     }
+    case 'google': {
+      const page = await renderInTab(googleUrl(query, region, opts.googleUrl), { signal: opts.signal, timeoutMs: TAB_TIMEOUT_MS });
+      return parseGoogle(parseHtml(page.html), page.url);
+    }
     case 'wikipedia': {
       const lang = wikipediaLang(query, region);
       return parseWikipedia(await getJson(wikipediaUrl(query, lang, want), opts), lang);
@@ -168,9 +196,9 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
   const skipped: SearchOutcome['skipped'] = [];
   const order = engineOrder(opts.engine, opts);
   const now = Date.now();
-  const fresh = order.filter((e) => now - (failedAt.get(e) ?? 0) > HOLD_MS);
+  const fresh = order.filter((e) => now >= heldUntil(e));
   const held = order.filter((e) => !fresh.includes(e));
-  for (const e of held) skipped.push({ engine: e, reason: 'skipped: blocked us a moment ago' });
+  for (const e of held) skipped.push({ engine: e, reason: 'skipped: it blocked us a moment ago' });
   let hidden = 0;
   const finish = (engine: EngineId, list: SearchResult[], wikipediaOnly: boolean): SearchOutcome => {
     const seen = new Set<string>();
@@ -201,21 +229,32 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
   };
   /** An engine that worked but found nothing (or only blocked sites). */
   let answered: EngineId | undefined;
+  /** The best of the result lists that did not look like an answer to this query. */
+  let unrelated: { out: SearchOutcome; score: number } | undefined;
   const attempt = async (engine: EngineId, wikipediaOnly: boolean): Promise<SearchOutcome | undefined> => {
     if (opts.signal?.aborted) throw new WebError('Cancelled.', 'aborted');
     try {
       const list = await runEngine(engine, q, region, want, opts);
-      failedAt.delete(engine);
+      failures.delete(engine);
       const i = skipped.findIndex((s) => s.engine === engine);
       if (i >= 0) skipped.splice(i, 1);
       const out = finish(engine, list, wikipediaOnly);
+      if (out.results.length && looksUnrelated(q, out.results)) {
+        // Bing answers some anonymous requests with results for a single word of the query.
+        const score = relevance(q, out.results);
+        if (!unrelated || score > unrelated.score) unrelated = { out, score };
+        note(engine, 'results did not match the query');
+        return;
+      }
       if (out.results.length) return out;
       // Engines differ a lot on rarer (and non-English) queries: let the next one try.
       answered ??= engine;
       note(engine, list.length ? 'all results were on blocked sites' : 'no results');
     } catch (e) {
       if (e instanceof WebError && e.kind === 'aborted') throw e;
-      if (e instanceof WebError && (e.kind === 'blocked' || e.kind === 'timeout' || e.kind === 'network')) failedAt.set(engine, Date.now());
+      if (e instanceof WebError && (e.kind === 'blocked' || e.kind === 'timeout' || e.kind === 'network')) {
+        failures.set(engine, { at: Date.now(), count: (failures.get(engine)?.count ?? 0) + 1 });
+      }
       note(engine, reasonOf(e));
     }
   };
@@ -229,13 +268,18 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
     const out = await attempt('wikipedia', true);
     if (out) return out;
   }
+  if (unrelated) {
+    // Better weak results, marked as such, than none.
+    const best = unrelated.out;
+    return { ...best, skipped: skipped.filter((s) => s.engine !== best.engine), weak: true };
+  }
   if (answered) return finish(answered, [], false);
   throw new WebError(`Web search failed: ${skipped.map((s) => `${ENGINE_LABEL[s.engine]} ${s.reason}`).join('; ')}.`, 'network');
 }
 
 /** For tests: forget which engines failed recently. */
 export function resetEngineHolds() {
-  failedAt.clear();
+  failures.clear();
 }
 
 // ---- Reading a page ----

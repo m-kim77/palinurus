@@ -363,6 +363,12 @@ export async function startMockLLM() {
         }
         return reply(/hello\.txt:\d+/.test(snap) ? 'upload ok' : `upload fail: ${textOf(messages[messages.length - 1]).slice(0, 200)}`);
       }
+      if (firstUser.includes('scenario:echo-tool')) {
+        // Calls one tool with the JSON after "args=" in the latest request and answers with its result verbatim.
+        const m = /tool=(\w+) args=(\{.*\})/.exec(textOf(messages[lastUserIdx]))!;
+        if (step === 0) return reply('', [call(m[1], JSON.parse(m[2]))]);
+        return reply(textOf(messages[messages.length - 1]));
+      }
       if (firstUser.includes('scenario:web-local')) {
         const target = /url=(\S+)/.exec(firstUser)![1];
         if (step === 0) return reply('', [call('web_search', { url: target })]);

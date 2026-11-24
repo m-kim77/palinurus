@@ -8,7 +8,7 @@ const DROP =
 const FURNITURE = 'nav,aside,[role="navigation"],[role="banner"],[role="contentinfo"],[role="complementary"]';
 /** Common clutter inside the content (Wikipedia edit links and footnote marks, cookie banners, skip links). */
 const CLUTTER =
-  '.mw-editsection,sup.reference,.navbox,.mw-jump-link,.printfooter,.catlinks,#toc,.toc,.vector-page-toolbar,.vector-column-start,.vector-header-container,#onetrust-banner-sdk,#CybotCookiebotDialog,.cookie-banner,#cookie-banner,.cc-window,.skip-link,.skip-to-content,.sr-only,.visually-hidden';
+  '.mw-editsection,sup.reference,.navbox,.mw-jump-link,.printfooter,.catlinks,#toc,.toc,.vector-page-toolbar,.vector-column-start,.vector-header-container,.vector-dropdown,.mw-portlet-lang,#p-lang-btn,.mw-indicators,#siteSub,#contentSub,#onetrust-banner-sdk,#CybotCookiebotDialog,.cookie-banner,#cookie-banner,.cc-window,.skip-link,.skip-to-content,.sr-only,.visually-hidden';
 
 const MAX_LINKS = 80;
 /** Nested-list indentation that survives the whitespace cleanup (becomes two spaces). */
@@ -229,6 +229,10 @@ export function extractReadable(doc: Document, baseUrl: string): Readable {
   doc.querySelectorAll(DROP).forEach((e) => e.remove());
   doc.querySelectorAll(CLUTTER).forEach((e) => e.remove());
   doc.querySelectorAll(FURNITURE).forEach((e) => e.remove());
+  // Language switchers: lists of links to the same page in other languages.
+  doc.querySelectorAll('ul, ol').forEach((list) => {
+    if (list.querySelectorAll(':scope > li > a[hreflang], :scope > li > a[lang]').length >= 5) list.remove();
+  });
   // A page header or footer is furniture; an article's own header (title, byline) is content.
   doc.querySelectorAll('header, footer').forEach((e) => {
     if (!e.parentElement?.closest('article, main, [role="main"]')) e.remove();

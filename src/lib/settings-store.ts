@@ -7,7 +7,7 @@ import type { EngineSetting, RegionSetting, WebOptions } from './web/search';
 export interface WebSettings {
   /** Give the chat's AI the web_search tool (default on). */
   enabled?: boolean;
-  /** 'auto' = DuckDuckGo, then Bing, then Wikipedia (a SearXNG address or Brave key set below goes first). */
+  /** 'auto' = DuckDuckGo, Bing, Google (background tab), then Wikipedia; a SearXNG address or Brave key set below goes first. */
   engine?: EngineSetting;
   /** 'auto' = from the query's script (Hangul → Korea). */
   region?: RegionSetting;
@@ -19,6 +19,10 @@ export interface WebSettings {
   results?: number;
   /** Sites never shown or read: one domain per line. */
   blocked?: string;
+  /** Search Google in a background tab when the other engines fail (default on). */
+  useTabs?: boolean;
+  /** Google's address, e.g. https://www.google.co.kr (tests point it at a local page). */
+  googleUrl?: string;
 }
 
 export type TranslateMode = 'dual' | 'replace';
@@ -87,6 +91,8 @@ export function webToolOptions(s: Settings): WebOptions | undefined {
     searxngUrl: w.searxngUrl?.trim() || undefined,
     braveKey: w.braveKey?.trim() || undefined,
     results: w.results,
+    useTabs: w.useTabs !== false,
+    googleUrl: w.googleUrl?.trim() || undefined,
     blocked: (w.blocked ?? '')
       .split(/[\n,]/)
       .map((l) => l.trim())
