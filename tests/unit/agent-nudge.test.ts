@@ -39,6 +39,19 @@ describe('the "you told me to click" nudge', () => {
     expect(await answer('파이썬 3.14는 2025-10-07에 나왔습니다 [1]. 자세한 내용은 [1] 링크를 열어 확인하세요.')).toBe(1);
   });
 
+  it('a page attached to a later request makes "[12]" an element again', async () => {
+    const client = model(['[12]번 다운로드 링크를 클릭하세요.', 'final']);
+    const history: ChatMessage[] = [
+      { role: 'user', content: 'User request: 파이썬 최신 버전 찾아줘' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'a', name: 'web_search', arguments: {} }] },
+      { role: 'tool', toolCallId: 'a', name: 'web_search', content: 'Web search "python" — Bing, 2 results: …' },
+      { role: 'assistant', content: '3.14입니다 [1].' },
+      { role: 'user', content: 'Current page:\n<page_snapshot>\n[12] link "Download Python 3.14.0"\n</page_snapshot>\n\nUser request: 다운로드 버튼 눌러줘' },
+    ];
+    await runAgent({ client, ctx: { browser: {} as never, folders: [], vision: false }, history, maxSteps: 5, signal: new AbortController().signal, onEvent: () => {} });
+    expect(client.calls).toBe(2);
+  });
+
   it('still catches a real "click [12]" after a page action, even with a URL in the reply', async () => {
     expect(await answer('https://github.com/login 페이지를 열었습니다. 이제 [12]번 버튼을 클릭하세요.', 'navigate')).toBe(2);
     expect(await answer('폼을 채웠습니다. 이제 [12]번 버튼을 클릭하세요.', 'type')).toBe(2);

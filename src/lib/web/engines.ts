@@ -215,17 +215,23 @@ export function queryTerms(query: string): string[] {
 const KO_EN: Record<string, string[]> = {
   크롬: ['chrome'], 파이썬: ['python'], 자바스크립트: ['javascript'], 타입스크립트: ['typescript'], 자바: ['java'], 리액트: ['react'], 노드: ['node'],
   리눅스: ['linux'], 윈도우: ['windows'], 맥북: ['macbook'], 아이폰: ['iphone'], 안드로이드: ['android'], 구글: ['google'], 유튜브: ['youtube'], 깃허브: ['github'], 도커: ['docker'],
-  확장: ['extension'], 프로그램: ['program', 'app'], 사이드: ['side'], 패널: ['panel'], 무한: ['infinite'], 루프: ['loop'], 리스트: ['list'], 정렬: ['sort'],
-  설치: ['install'], 다운로드: ['download'], 오류: ['error'], 에러: ['error'], 버전: ['version'], 함수: ['function'], 배열: ['array'], 문자열: ['string'], 변수: ['variable'],
-  클래스: ['class'], 라우팅: ['rout'], 라우터: ['router'], 설정: ['config', 'setting', 'setup'], 만들: ['create', 'build', 'make'], 개발: ['develop'], 가격: ['price', 'pricing'], 요금: ['pricing', 'price'],
-  날씨: ['weather'], 뉴스: ['news'], 출시: ['release', 'launch'], 업데이트: ['update'], 서버: ['server'], 데이터베이스: ['database'], 이미지: ['image'], 동영상: ['video'], 비디오: ['video'],
-  검색: ['search'], 번역: ['translat'], 모델: ['model'], 사용법: ['how to', 'usage', 'guide'], 예제: ['example'], 튜토리얼: ['tutorial'], 문서: ['doc'], 비교: ['vs', 'compar'],
-  성능: ['performance'], 보안: ['security'], 로그인: ['login', 'sign in'], 브라우저: ['browser'], 웹: ['web'], 앱: ['app'], 게임: ['game'], 여행: ['travel', 'trip'], 코스: ['course', 'itinerary'],
-  사용: ['use'], 방법: ['how'], 차이: ['differ', 'vs'], 최신: ['latest', 'new'], 지원: ['support'], 테스트: ['test'], 자동화: ['automat'], 컴포넌트: ['component'], 상태: ['state'],
-  북마크: ['bookmark'], 동기화: ['sync'], 광고: ['ad'], 차단: ['block'], 삭제: ['delete', 'remove'], 단축키: ['shortcut'], 가상환경: ['virtual', 'venv'], 비밀번호: ['password'],
-  계정: ['account'], 결제: ['payment', 'billing'], 환율: ['exchange rate'], 주가: ['stock', 'share price'], 항공권: ['flight'], 호텔: ['hotel'], 맛집: ['restaurant'], 레시피: ['recipe'],
-  안됨: ['not working', "doesn't work", 'fix'], 안되: ['not working', 'fix'], 해결: ['fix', 'solv'], 원인: ['cause', 'why'], 느림: ['slow'], 속도: ['speed'], 메모리: ['memory'], 파일: ['file'],
+  확장: ['extension*'], 프로그램: ['program*', 'app'], 사이드: ['side'], 패널: ['panel'], 무한: ['infinite'], 루프: ['loop'], 리스트: ['list'], 정렬: ['sort*'],
+  설치: ['install*'], 다운로드: ['download*'], 오류: ['error'], 에러: ['error'], 버전: ['version*'], 함수: ['function*'], 배열: ['array'], 문자열: ['string'], 변수: ['variable*'],
+  클래스: ['class*'], 라우팅: ['routing', 'router', 'route'], 라우터: ['router'], 설정: ['config*', 'setting*', 'setup'], 만들: ['create', 'build', 'make'], 개발: ['develop*'], 가격: ['price', 'pricing'], 요금: ['pricing', 'price'],
+  날씨: ['weather'], 뉴스: ['news'], 출시: ['release*', 'launch*'], 업데이트: ['update*'], 서버: ['server'], 데이터베이스: ['database'], 이미지: ['image'], 동영상: ['video'], 비디오: ['video'],
+  검색: ['search*'], 번역: ['translat*'], 모델: ['model'], 사용법: ['how to', 'usage', 'guide'], 예제: ['example'], 튜토리얼: ['tutorial'], 문서: ['doc', 'documentation'], 비교: ['vs', 'compar*'],
+  성능: ['performance'], 보안: ['security'], 로그인: ['login', 'sign in'], 브라우저: ['browser'], 웹: ['web'], 앱: ['app'], 게임: ['game'], 여행: ['travel*', 'trip'], 코스: ['course', 'itinerary'],
+  사용: ['use', 'using'], 방법: ['how'], 차이: ['differ*', 'vs'], 최신: ['latest', 'new'], 지원: ['support*'], 테스트: ['test*'], 자동화: ['automat*'], 컴포넌트: ['component*'], 상태: ['state'],
+  북마크: ['bookmark*'], 동기화: ['sync*'], 광고: ['ad', 'advert*', 'adblock*'], 차단: ['block*'], 삭제: ['delete', 'remove', 'deleting', 'removing'], 단축키: ['shortcut*'], 가상환경: ['virtualenv', 'venv', 'virtual environment'], 비밀번호: ['password*'],
+  계정: ['account*'], 결제: ['payment*', 'billing'], 환율: ['exchange rate*'], 주가: ['stock', 'share price'], 항공권: ['flight*'], 호텔: ['hotel'], 맛집: ['restaurant*'], 레시피: ['recipe'],
+  안됨: ['not working', "doesn't work", 'fix'], 안되: ['not working', 'fix'], 해결: ['fix', 'solve', 'solution', 'solving'], 원인: ['cause', 'why'], 느림: ['slow'], 속도: ['speed'], 메모리: ['memory'], 파일: ['file'],
 };
+
+/** "stem*" matches anywhere ("translat*" → translation); a plain word only as a whole word (plural too), so "ad" isn't found in "download". */
+function hasWord(hay: string, w: string): boolean {
+  if (w.endsWith('*')) return hay.includes(w.slice(0, -1));
+  return new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s?($|[^a-z0-9])`).test(hay);
+}
 const HANGUL = /[가-힣]/;
 
 /** English words a Korean query word stands for (by its start, so endings don't matter). */
@@ -255,6 +261,12 @@ export function relevance(query: string, results: SearchResult[]): number {
   for (const r of results) {
     const hay = `${r.title} ${r.snippet} ${decode(r.url)}`.toLowerCase();
     const korean = HANGUL.test(`${r.title} ${r.snippet}`);
+    let landing = true;
+    try {
+      landing = new URL(r.url).pathname.split('/').filter(Boolean).length <= 1;
+    } catch {
+      // keep true
+    }
     let counted = 0;
     let hit = 0;
     for (const t of terms) {
@@ -264,13 +276,15 @@ export function relevance(query: string, results: SearchResult[]): number {
         continue;
       }
       const en = HANGUL.test(t) ? englishFor(t) : undefined;
-      if (en?.some((w) => hay.includes(w))) {
+      if (en?.some((w) => hasWord(hay, w))) {
         counted++;
         hit++;
       } else if (!HANGUL.test(t) || korean || en) counted++;
       // A Korean word with no English equivalent we know can't be checked against an English
-      // page: it counts half, so one matching word among several can't make junk look relevant.
-      else counted += 0.5;
+      // page. Against a site's front page (the shape of the junk: youtube.com/, python.org/)
+      // it counts half, so one brand word can't carry it; against a deeper page, not at all,
+      // so loanword-heavy coding questions still match their Stack Overflow answer.
+      else if (landing) counted += 0.5;
     }
     if (counted) best = Math.max(best, hit / counted);
   }

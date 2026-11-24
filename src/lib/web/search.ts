@@ -332,6 +332,8 @@ async function fetchPublic(start: URL, opts: Pick<WebOptions, 'signal' | 'blocke
    * empty lookup (an intranet-only name, NXDOMAIN) is refused.
    */
   const checkName = async (u: URL) => {
+    // An IP literal already passed assertPublic; there is no name to look up.
+    if (/^[\d.]+$|^\[.*\]$/.test(u.hostname)) return;
     if ((await resolvesPrivate(u.hostname, opts.signal)) !== false) throw refused(u);
   };
   let url = start;
@@ -361,7 +363,11 @@ async function fetchPublic(start: URL, opts: Pick<WebOptions, 'signal' | 'blocke
     if (!ip && !allowed && !internalRedirect) throw refused(url);
     if (ip && isPrivateIp(ip) && !allowed) {
       // A private address is either the user's proxy (then check the name) or their network.
-      if (ip !== (await proxyAddress(opts.signal))) throw refused(url);
+      // Offices spread a proxy over several addresses (PAC, round robin, IPv4 and IPv6): an
+      // address other than the last probe's asks again; behind a proxy the name decides.
+      let proxy = await proxyAddress(opts.signal);
+      if (ip !== proxy) proxy = await proxyAddress(opts.signal, true);
+      if (!proxy) throw refused(url);
       await checkName(url);
     }
     if (res.type === 'opaqueredirect') {

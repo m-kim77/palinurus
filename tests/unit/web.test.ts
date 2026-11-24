@@ -145,6 +145,14 @@ describe('charsets', () => {
     // No charset declared anywhere: an old Korean page in EUC-KR is still read as Korean.
     const bare = Uint8Array.from([60, 112, 62, ...Array(20).fill([190, 200, 179, 231, 199, 207, 188, 188, 191, 228, 32]).flat(), 60, 47, 112, 62]);
     expect(decodeBody(bare, 'text/html')).toContain('안녕하세요');
+    // Undeclared UTF-8 Korean with one broken byte (an excerpt cut mid-character) stays UTF-8.
+    const cut = Uint8Array.from([...new TextEncoder().encode('<p>' + '정상적인 한국어 문장입니다. '.repeat(30)), 0xec, 0x95, ...new TextEncoder().encode('…</p>')]);
+    expect(decodeBody(cut, 'text/html')).toContain('정상적인 한국어 문장입니다.');
+    // An undeclared GB2312 page behind a lot of ASCII markup is read as Chinese, not EUC-KR.
+    const gb = Uint8Array.from([...new TextEncoder().encode('<style>' + 'a{color:red}'.repeat(1500) + '</style><p>'), ...Array(20).fill([0xd6, 0xd0, 0xce, 0xc4, 0xca, 0xc7, 0xd2, 0xbb, 0xd6, 0xd6]).flat(), ...new TextEncoder().encode('</p>')]);
+    expect(decodeBody(gb, 'text/html')).toContain('中文是一种');
+    const sjis = Uint8Array.from([...new TextEncoder().encode('<p>'), ...Array(10).fill([147, 250, 150, 123, 140, 234, 130, 204, 131, 101, 131, 76, 131, 88, 131, 103, 130, 197, 130, 183, 129, 66]).flat(), ...new TextEncoder().encode('</p>')]);
+    expect(decodeBody(sjis, 'text/html')).toContain('日本語のテキストです。');
     // …and an old Western page without a charset is windows-1252, as Chrome shows it.
     const latin = Uint8Array.from([...new TextEncoder().encode('<p>'), 0x93, ...new TextEncoder().encode('Gr'), 0xfc, 0xdf, ...new TextEncoder().encode('e aus M'), 0xfc, ...new TextEncoder().encode('nchen'), 0x94, ...new TextEncoder().encode(' '.repeat(10) + 'caf'), 0xe9, ...new TextEncoder().encode(' ok</p>')]);
     expect(decodeBody(latin, 'text/html')).toContain('“Grüße aus München” ' + ' '.repeat(9) + 'café ok');
@@ -304,6 +312,14 @@ describe('Google results and relevance', () => {
     const chromeHome = [{ title: 'Google Chrome - The Fast & Secure Web Browser', url: 'https://www.google.com/chrome/', snippet: 'Chrome is the official web browser from Google' }];
     expect(looksUnrelated('크롬 확장앱 설치오류 왜그럼', chromeHome)).toBe(true);
     expect(looksUnrelated('크롬 북마크 동기화 안됨', chromeHome)).toBe(true);
+    // A short English word only counts as a whole word ("ad" is not in "upload").
+    const youtubeHome = [{ title: 'YouTube', url: 'https://www.youtube.com/', snippet: 'Enjoy the videos you love, upload original content' }];
+    expect(looksUnrelated('유튜브 광고 차단 방법', youtubeHome)).toBe(true);
+    // Coding questions full of loanwords still match a deep English answer page.
+    const so = (title: string) => [{ title, url: 'https://stackoverflow.com/questions/1/x', snippet: title }];
+    expect(looksUnrelated('파이썬 데코레이터 인자 전달', so('How to pass arguments to a Python decorator'))).toBe(false);
+    expect(looksUnrelated('도커 컨테이너 포트 포워딩', so('Docker: forward a port to a container'))).toBe(false);
+    expect(looksUnrelated('자바스크립트 비동기 프로미스 체이닝', so('JavaScript promise chaining with async'))).toBe(false);
     // Question words don't count as terms the results must repeat.
     expect(queryTerms('서울 날씨 어때')).toEqual(['서울', '날씨']);
     expect(queryTerms('how to use the side panel')).toEqual(['use', 'side', 'panel']);
@@ -867,12 +883,12 @@ describe('links in answers', () => {
     expect(linkParts('**https://bold.example/**')).toEqual([{ text: '**' }, { text: 'https://bold.example/', url: 'https://bold.example/' }, { text: '**' }]);
     expect(linkParts('no links')).toEqual([{ text: 'no links' }]);
     const urls = (t: string) => linkParts(t).flatMap((p) => ('url' in p ? [p.url] : []));
-    // Decoded Hangul paths keep their words (minus a particle); notes glued to a URL are not part of it.
-    expect(urls('https://ko.wikipedia.org/wiki/파이썬')).toEqual(['https://ko.wikipedia.org/wiki/파이썬']);
-    // Multi-syllable particles come off; a one-syllable ending stays (민주주의, 가을 end in them).
-    expect(urls('https://ko.wikipedia.org/wiki/파이썬에서 보세요')).toEqual(['https://ko.wikipedia.org/wiki/파이썬']);
-    expect(urls('https://ko.wikipedia.org/wiki/구글_크롬에서')).toEqual(['https://ko.wikipedia.org/wiki/구글_크롬']);
-    expect(urls('https://namu.wiki/w/파이썬')).toEqual(['https://namu.wiki/w/파이썬']);
+    // Korean (or Japanese) text glued to a URL is the sentence, whatever the ending: the model is
+    // given percent-encoded addresses, so a decoded Hangul path is the rare case.
+    for (const tail of ['로 가세요.', '에 있습니다.', '입니다.', '이에요.', '로, 문서는', '에서만 받으세요', '이며 무료입니다', '로부터']) {
+      expect(urls(`다운로드: https://www.python.org/downloads/${tail}`), tail).toEqual(['https://www.python.org/downloads/']);
+    }
+    expect(urls('「https://example.com/」を参照してください')).toEqual(['https://example.com/']);
     expect(urls('https://ko.wikipedia.org/wiki/%EA%B5%AC%EA%B8%80에서')).toEqual(['https://ko.wikipedia.org/wiki/%EA%B5%AC%EA%B8%80']);
     expect(urls('https://www.python.org(English)에서')).toEqual(['https://www.python.org']);
     expect(urls('보고서 https://example.go.kr/report.pdf(PDF)를')).toEqual(['https://example.go.kr/report.pdf']);
@@ -881,7 +897,8 @@ describe('links in answers', () => {
     expect(urls('설치 파일은 https://www.python.org/downloads/에 있습니다.')).toEqual(['https://www.python.org/downloads/']);
     expect(urls('https://en.wikipedia.org/wiki/Iron(III)_oxide')).toEqual(['https://en.wikipedia.org/wiki/Iron(III)_oxide']);
     expect(urls('https://msdn.microsoft.com/en-us/library/ms644990(v=vs.85).aspx')).toEqual(['https://msdn.microsoft.com/en-us/library/ms644990(v=vs.85).aspx']);
-    expect(urls('https://ko.wikipedia.org/wiki/민주주의')).toEqual(['https://ko.wikipedia.org/wiki/민주주의']);
+    expect(urls('Docs: https://learn.microsoft.com/en-us/previous-versions/windows/desktop/legacy/ms644990(v=vs.85)')).toEqual(['https://learn.microsoft.com/en-us/previous-versions/windows/desktop/legacy/ms644990(v=vs.85)']);
+    expect(urls('https://learn.microsoft.com/x/hh831568(v=ws.11) 참고')).toEqual(['https://learn.microsoft.com/x/hh831568(v=ws.11)']);
     expect(urls('https://한글.kr 에 가 보세요')).toEqual(['https://한글.kr']);
     expect(urls('https://한글.kr에서')).toEqual(['https://한글.kr']);
     // A note in parentheses right after the URL, as Korean writing often does.

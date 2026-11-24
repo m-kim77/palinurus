@@ -107,8 +107,8 @@ export function waitForRecord(url: string, mark: number, timeoutMs = 1500): Prom
  * is kept for a few minutes, so leaving or joining a proxy is noticed. A failed probe counts
  * as a direct connection, the safe answer: private addresses are then refused.
  */
-export async function proxyAddress(signal?: AbortSignal): Promise<string | null> {
-  if (Date.now() - probedAt < PROBE_TTL_MS) return proxyIp;
+export async function proxyAddress(signal?: AbortSignal, fresh = false): Promise<string | null> {
+  if (!fresh && Date.now() - probedAt < PROBE_TTL_MS) return proxyIp;
   const mark = watchNetwork();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);

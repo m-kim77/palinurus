@@ -95,10 +95,10 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         // click an element themselves, or run out of tokens while thinking and return
         // nothing at all. Nudge once.
         const empty = !res.content.trim();
-        // Right after web results (in this request or an earlier one), "[1]" is a citation of a
-        // result, not an element the user must click; after a page action it is an element.
-        const lastTool = history.findLast((m) => m.role === 'tool');
-        const delegates = delegatesAction(res.content) && lastTool?.name !== 'web_search';
+        // "[1]" after web results is a citation; after a page snapshot (an action's result, or
+        // the page attached to a new request) it is an element. Whichever came last decides.
+        const latest = history.findLast((m) => (m.role === 'tool' && m.name === 'web_search') || /<page_snapshot>|<page_changes>|^Current page:/m.test(m.content));
+        const delegates = delegatesAction(res.content) && !(latest?.role === 'tool' && latest.name === 'web_search');
         if (!nudged && step < maxSteps - 1 && (empty || announcesAction(res.content) || delegates)) {
           nudged = true;
           history.push({

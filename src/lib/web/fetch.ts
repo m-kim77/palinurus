@@ -170,40 +170,68 @@ function declaredCharset(bytes: Uint8Array, contentType: string): string | undef
   return knownCharset(/<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)/i.exec(head)?.[1]) ?? knownCharset(/<\?xml[^>]+encoding\s*=\s*["']([\w.:-]+)/i.exec(head)?.[1]);
 }
 
-const replacementShare = (s: string) => {
-  const sample = s.slice(0, 20000);
+/** Share of characters in [from, to] among the text's non-ASCII characters. */
+function shareOf(s: string, from: number, to: number): number {
   let n = 0;
-  for (let i = 0; i < sample.length; i++) if (sample.charCodeAt(i) === 0xfffd) n++;
-  return sample.length ? n / sample.length : 0;
+  let total = 0;
+  for (const ch of s.slice(0, 20000)) {
+    const c = ch.charCodeAt(0);
+    if (c < 0x80) continue;
+    total++;
+    if (c >= from && c <= to) n++;
+  }
+  return total ? n / total : 0;
+}
+
+/** Share of replacement characters in the text (or, with nonAscii, among its non-ASCII characters). */
+const replacementShare = (s: string, nonAscii = false) => {
+  const sample = s.slice(0, 20000);
+  let bad = 0;
+  let total = 0;
+  for (let i = 0; i < sample.length; i++) {
+    const c = sample.charCodeAt(i);
+    if (nonAscii && c < 0x80) continue;
+    total++;
+    if (c === 0xfffd) bad++;
+  }
+  return total ? bad / total : 0;
 };
 
 /**
- * The body as text. With no charset declared anywhere: UTF-8 when it decodes cleanly; else a
- * legacy CJK encoding when the high bytes come in pairs (old Korean sites often declare
- * nothing and are EUC-KR); else windows-1252, what Chrome uses for undeclared Western pages
- * (single accented letters between ASCII, which the CJK decoders would glue to the next letter).
+ * The body as text. With no charset declared anywhere: UTF-8 when it decodes cleanly; else the
+ * legacy CJK encoding whose result looks like that language (old Korean sites often declare
+ * nothing and are EUC-KR); else UTF-8 if it is mostly valid (an excerpt cut mid-character);
+ * else windows-1252, what Chrome uses for undeclared Western pages.
  */
 export function decodeBody(bytes: Uint8Array, contentType: string): string {
   const declared = declaredCharset(bytes, contentType);
   if (declared) return new TextDecoder(declared).decode(bytes);
   const utf8 = new TextDecoder('utf-8').decode(bytes);
   if (replacementShare(utf8) < 0.002) return utf8;
-  let paired = 0;
-  let single = 0;
+  // Double-byte text: a lead byte followed by a second byte in the GB2312/EUC-KR range.
+  let leads = 0;
+  let pairs = 0;
   const n = Math.min(bytes.length, 200_000);
   for (let i = 0; i < n; i++) {
-    if (bytes[i] < 0x80) continue;
-    if (i + 1 < n && bytes[i + 1] >= 0x80) {
-      paired++;
-      i++;
-    } else single++;
+    if (bytes[i] < 0x81) continue;
+    leads++;
+    if (i + 1 < n && bytes[i + 1] >= 0xa1) pairs++;
+    i++;
   }
-  if (paired > single) {
-    for (const label of ['euc-kr', 'shift_jis', 'gb18030']) {
-      const text = new TextDecoder(label).decode(bytes);
-      if (replacementShare(text) < 0.0005) return text;
-    }
+  const plausible: Record<string, (t: string) => boolean> = {
+    'euc-kr': (t) => shareOf(t, 0xac00, 0xd7a3) >= 0.3,
+    shift_jis: (t) => shareOf(t, 0x3040, 0x30ff) >= 0.1 && shareOf(t, 0xff61, 0xff9f) <= 0.3,
+    gb18030: (t) => leads > 0 && pairs / leads >= 0.7 && shareOf(t, 0x4e00, 0x9fff) >= 0.5,
+  };
+  for (const label of ['euc-kr', 'shift_jis', 'gb18030']) {
+    const text = new TextDecoder(label).decode(bytes);
+    if (replacementShare(text, true) < 0.002 && plausible[label](text)) return text;
   }
+  // UTF-8 with more good characters than broken ones (Korean text with a cut excerpt) stays UTF-8;
+  // Latin-1 text has no valid multi-byte sequences at all.
+  const nonAscii = [...utf8.slice(0, 20000)].filter((ch) => ch.charCodeAt(0) >= 0x80);
+  const broken = nonAscii.filter((ch) => ch === '\ufffd').length;
+  if (nonAscii.length - broken > broken) return utf8;
   return new TextDecoder('windows-1252').decode(bytes);
 }
 

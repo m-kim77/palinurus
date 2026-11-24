@@ -108,7 +108,25 @@ describe('reading pages with the connected address in view', () => {
     // A name the lookup can't confirm as public (an intranet-only name, NXDOMAIN) is refused too.
     routes['https://jira.company.com/'] = { ip: '10.0.0.1', body: 'INTERNAL' };
     await expect(readPage('https://jira.company.com/')).rejects.toThrow('Could not connect');
-    // A private address that is not the proxy's is a direct connection into the network.
+    // A public IP address needs no lookup.
+    routes['http://93.184.215.14/'] = { ip: '10.0.0.1' };
+    expect((await readPage('http://93.184.215.14/')).url).toBe('http://93.184.215.14/');
+  });
+
+  it('a proxy spread over several addresses: another address asks again, then the name decides', async () => {
+    routes[PROBE] = [{ ip: '10.0.0.1' }, { ip: '10.0.0.2' }];
+    routes['https://www.python.org/'] = { ip: '10.0.0.2' };
+    dns['www.python.org'] = ['151.101.0.223'];
+    // First read: the probe sees 10.0.0.1; the page came through 10.0.0.2 → probe again → still a proxy.
+    routes['https://docs.python.org/'] = { ip: '10.0.0.1' };
+    dns['docs.python.org'] = ['151.101.0.223'];
+    expect((await readPage('https://docs.python.org/')).url).toBe('https://docs.python.org/');
+    expect((await readPage('https://www.python.org/')).url).toBe('https://www.python.org/');
+  });
+
+  it('a private address after leaving the proxy is the user\'s network', async () => {
+    resetNetWatch('10.0.0.1'); // a probe a moment ago said "proxy at 10.0.0.1"
+    routes[PROBE] = { ip: '185.15.59.224' }; // …now the connection is direct
     routes['http://nas.attacker.example.com:5000/'] = { ip: '192.168.0.10', body: 'NAS' };
     dns['nas.attacker.example.com'] = ['93.184.215.14'];
     await expect(readPage('http://nas.attacker.example.com:5000/')).rejects.toThrow('Could not connect');
