@@ -22,8 +22,8 @@ import {
   type Region,
   type SearchResult,
 } from './engines';
-import { assertPublic, fetchPage, isAllowedHost, isPrivateIp, normalizeUrl, parseHtml, WebError, type FetchedPage } from './fetch';
-import { behindProxy, netWatchAvailable, proxyState, resolvesPrivate, waitForRecord, watchNetwork } from './netwatch';
+import { ANSI, assertPublic, fetchPage, isAllowedHost, isPrivateIp, normalizeUrl, parseHtml, WebError, type FetchedPage } from './fetch';
+import { knownProxy, netWatchAvailable, proxyAddress, resolvesPrivate, waitForRecord, watchNetwork } from './netwatch';
 import { extractReadable } from './readable';
 import { renderInTab } from './tab';
 
@@ -204,9 +204,11 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
   const fresh = order.filter((e) => now >= heldUntil(e));
   const held = order.filter((e) => !fresh.includes(e));
   for (const e of held) skipped.push({ engine: e, reason: 'skipped: it blocked us a moment ago' });
-  const finish = (engine: EngineId, list: SearchResult[], wikipediaOnly: boolean): SearchOutcome => {
+  /** Distinct pages the blocked list hid from engines that found nothing else. */
+  const hiddenWhenEmpty = new Set<string>();
+  const finish = (engine: EngineId, list: SearchResult[], wikipediaOnly: boolean): SearchOutcome & { hiddenKeys: string[] } => {
     // Counted per engine: the note is about the results the model is shown.
-    let hidden = 0;
+    const hiddenKeys: string[] = [];
     const seen = new Set<string>();
     const results: SearchResult[] = [];
     for (const r of list) {
@@ -217,7 +219,7 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
         continue;
       }
       if (isBlockedHost(host, opts.blocked)) {
-        hidden++;
+        if (!hiddenKeys.includes(dedupeKey(r.url))) hiddenKeys.push(dedupeKey(r.url));
         continue;
       }
       const key = dedupeKey(r.url);
@@ -226,7 +228,7 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
       results.push(r);
       if (results.length >= want) break;
     }
-    return { query: q, engine, region, results, skipped, wikipediaOnly, hidden };
+    return { query: q, engine, region, results, skipped, wikipediaOnly, hidden: hiddenKeys.length, hiddenKeys };
   };
   const note = (engine: EngineId, reason: string) => {
     const i = skipped.findIndex((s) => s.engine === engine);
@@ -235,8 +237,6 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
   };
   /** An engine that worked but found nothing (or only blocked sites). */
   let answered: EngineId | undefined;
-  /** Results hidden by the blocked list across the engines that found only blocked sites. */
-  let hiddenWhenEmpty = 0;
   /** The best of the result lists that did not look like an answer to this query. */
   let unrelated: { out: SearchOutcome; score: number } | undefined;
   const attempt = async (engine: EngineId, wikipediaOnly: boolean): Promise<SearchOutcome | undefined> => {
@@ -257,7 +257,7 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
       if (out.results.length) return out;
       // Engines differ a lot on rarer (and non-English) queries: let the next one try.
       answered ??= engine;
-      hiddenWhenEmpty += out.hidden;
+      for (const k of out.hiddenKeys) hiddenWhenEmpty.add(k);
       note(engine, list.length ? 'all results were on blocked sites' : 'no results');
     } catch (e) {
       if (e instanceof WebError && e.kind === 'aborted') throw e;
@@ -283,7 +283,7 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
     return { ...best, skipped: skipped.filter((s) => s.engine !== best.engine), weak: true };
   }
   // Nothing found: the blocked list may be why, and the model should be able to say so.
-  if (answered) return { ...finish(answered, [], false), hidden: hiddenWhenEmpty };
+  if (answered) return { ...finish(answered, [], false), hidden: hiddenWhenEmpty.size };
   throw new WebError(`Web search failed: ${skipped.map((s) => `${ENGINE_LABEL[s.engine]} ${s.reason}`).join('; ')}.`, 'network');
 }
 
@@ -302,8 +302,6 @@ export interface ReadPage {
   kind: string;
   /** The download stopped at the size limit. */
   truncated: boolean;
-  /** Something the model should know about how the page was read. */
-  note?: string;
 }
 
 const PAGE_TIMEOUT_MS = 15000;
@@ -325,15 +323,16 @@ const MAX_REDIRECTS = 6;
  * (127.0.0.1.nip.io, DNS rebinding) reaches the user's network. A refusal after connecting
  * reads exactly like a failed connection, so the answers don't map which local ports are open.
  */
-async function fetchPublic(start: URL, opts: Pick<WebOptions, 'signal' | 'blocked' | 'allowHosts'>): Promise<FetchedPage & { finalUrl: URL; note?: string }> {
+async function fetchPublic(start: URL, opts: Pick<WebOptions, 'signal' | 'blocked' | 'allowHosts'>): Promise<FetchedPage & { finalUrl: URL }> {
   const watch = netWatchAvailable();
   const refused = (u: URL) => new WebError(`Could not connect to ${u.host}.`, 'network');
-  let note: string | undefined;
-  /** Behind a proxy the connected address is the proxy's: look the name up instead. */
+  /**
+   * Through a proxy the connected address is the proxy's, so the name is looked up over
+   * DNS-over-HTTPS: only a name that resolves to public addresses there is read. A failed or
+   * empty lookup (an intranet-only name, NXDOMAIN) is refused.
+   */
   const checkName = async (u: URL) => {
-    const local = await resolvesPrivate(u.hostname, opts.signal);
-    if (local) throw refused(u);
-    if (local === undefined) note = 'Behind your proxy the address of this page could not be checked.';
+    if ((await resolvesPrivate(u.hostname, opts.signal)) !== false) throw refused(u);
   };
   let url = start;
   for (let hop = 0; ; hop++) {
@@ -350,16 +349,19 @@ async function fetchPublic(start: URL, opts: Pick<WebOptions, 'signal' | 'blocke
       if (isBlockedHost(final.hostname, opts.blocked)) throw new WebError(`The page redirected to ${final.hostname}, which is on the blocked sites list in Settings.`, 'unsupported');
       return { ...res, finalUrl: final };
     }
-    if (!allowed && proxyState() === 'proxied') await checkName(url);
+    if (!allowed && knownProxy()) await checkName(url);
     const mark = watchNetwork();
     const res = await fetchPage(url.href, { signal: opts.signal, timeoutMs: PAGE_TIMEOUT_MS, redirect: 'manual' });
     // This request's own record (a redirect to the same URL is a new request with a new record).
     const rec = await waitForRecord(url.href, mark);
     const ip = rec && rec.kind !== 'error' ? rec.ip : undefined;
-    // No address reported means it can't be checked: refuse rather than guess.
-    if (!ip && !allowed) throw refused(url);
+    // Chrome's own redirects (HSTS upgrading http:// to https://) connect nowhere and report no
+    // address; the next hop is checked as usual. Anything else without an address is refused.
+    const internalRedirect = res.type === 'opaqueredirect' && rec?.kind === 'redirect' && !ip;
+    if (!ip && !allowed && !internalRedirect) throw refused(url);
     if (ip && isPrivateIp(ip) && !allowed) {
-      if (!(await behindProxy(opts.signal))) throw refused(url);
+      // A private address is either the user's proxy (then check the name) or their network.
+      if (ip !== (await proxyAddress(opts.signal))) throw refused(url);
       await checkName(url);
     }
     if (res.type === 'opaqueredirect') {
@@ -368,7 +370,7 @@ async function fetchPublic(start: URL, opts: Pick<WebOptions, 'signal' | 'blocke
       url = normalizeUrl(rec.redirectUrl);
       continue;
     }
-    return { ...res, finalUrl: url, note };
+    return { ...res, finalUrl: url };
   }
 }
 
@@ -379,13 +381,7 @@ function mimeOf(contentType: string): string {
 }
 
 /** One downloaded document as text, or the frame/redirect it points to. */
-function toPage(res: FetchedPage & { finalUrl: URL; note?: string }): { page: ReadPage; follow?: string } {
-  const out = toPageInner(res);
-  if (res.note) out.page.note = res.note;
-  return out;
-}
-
-function toPageInner(res: FetchedPage & { finalUrl: URL }): { page: ReadPage; follow?: string } {
+function toPage(res: FetchedPage & { finalUrl: URL }): { page: ReadPage; follow?: string } {
   const final = res.finalUrl;
   if (res.status >= 400) {
     const hint = res.status === 403 || res.status === 429 || res.status === 503 ? ' The site may block automated reading; use navigate to open it in the tab instead.' : '';
@@ -411,7 +407,7 @@ function toPageInner(res: FetchedPage & { finalUrl: URL }): { page: ReadPage; fo
     const r = extractReadable(parseHtml(res.text), final.href);
     return { page: { url: final.href, title: r.title, text: r.text, kind: 'HTML', truncated: res.truncated }, follow: r.follow };
   }
-  return { page: { url: final.href, title: '', text: res.text.trim(), kind: type || 'text', truncated: res.truncated } };
+  return { page: { url: final.href, title: '', text: res.text.replace(ANSI, '').trim(), kind: type || 'text', truncated: res.truncated } };
 }
 
 /**

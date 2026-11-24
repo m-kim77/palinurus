@@ -19,11 +19,11 @@ let seq = 0;
  * only by the probe below, never by a page the model picked (a DNS blocker that answers
  * 127.0.0.1 for some well-known host must not switch the check off).
  */
-let proxy: 'unknown' | 'direct' | 'proxied' = 'unknown';
-let probeFailedAt = 0;
+let proxyIp: string | null = null;
+let probedAt = -Infinity;
 const PROBE_URL = 'https://www.wikipedia.org/static/favicon/wikipedia.ico';
 const PROBE_TIMEOUT_MS = 4000;
-const PROBE_RETRY_MS = 5 * 60 * 1000;
+const PROBE_TTL_MS = 5 * 60 * 1000;
 
 function api(): typeof chrome.webRequest | undefined {
   return typeof chrome !== 'undefined' ? chrome.webRequest : undefined;
@@ -101,40 +101,44 @@ export function waitForRecord(url: string, mark: number, timeoutMs = 1500): Prom
 }
 
 /**
- * Whether responses come through a proxy: asks Wikipedia once (a HEAD request, a few seconds at
- * most) and looks at the address it answered from. A failed probe counts as a direct
- * connection (the safe answer) and is retried after a few minutes.
+ * The proxy's address when responses come through an HTTP proxy at a private address (Burp,
+ * mitmproxy, an office proxy), or null for a direct connection. Found by asking Wikipedia (a
+ * HEAD request, a few seconds at most) and looking at the address that answered; the answer
+ * is kept for a few minutes, so leaving or joining a proxy is noticed. A failed probe counts
+ * as a direct connection, the safe answer: private addresses are then refused.
  */
-export async function behindProxy(signal?: AbortSignal): Promise<boolean> {
-  if (proxy !== 'unknown' || Date.now() - probeFailedAt < PROBE_RETRY_MS) return proxy === 'proxied';
+export async function proxyAddress(signal?: AbortSignal): Promise<string | null> {
+  if (Date.now() - probedAt < PROBE_TTL_MS) return proxyIp;
   const mark = watchNetwork();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
   const onAbort = () => ctrl.abort();
   signal?.addEventListener('abort', onAbort, { once: true });
+  proxyIp = null;
   try {
     await fetch(PROBE_URL, { method: 'HEAD', credentials: 'omit', cache: 'no-store', signal: ctrl.signal });
     const r = await waitForRecord(PROBE_URL, mark);
-    if (r && r.kind !== 'error' && r.ip) proxy = isPrivateIp(r.ip) ? 'proxied' : 'direct';
-    else probeFailedAt = Date.now();
+    if (r && r.kind !== 'error' && r.ip && isPrivateIp(r.ip)) proxyIp = r.ip;
   } catch {
-    probeFailedAt = Date.now();
+    // offline or blocked: direct
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
+    probedAt = Date.now();
   }
-  return proxy === 'proxied';
+  return proxyIp;
 }
 
-export function proxyState() {
-  return proxy;
+/** The last probe's answer while it is fresh: the proxy's address, null (direct) or undefined (not known). */
+export function knownProxy(): string | null | undefined {
+  return Date.now() - probedAt < PROBE_TTL_MS ? proxyIp : undefined;
 }
 
-/** For tests. */
-export function resetNetWatch(state: 'unknown' | 'direct' | 'proxied' = 'unknown') {
+/** For tests: forget records; optionally pretend a probe just found this proxy address (or none). */
+export function resetNetWatch(proxy?: string | null) {
   records.length = 0;
-  proxy = state;
-  probeFailedAt = 0;
+  proxyIp = proxy ?? null;
+  probedAt = proxy === undefined ? -Infinity : Date.now();
 }
 
 /**

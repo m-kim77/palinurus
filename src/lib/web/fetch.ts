@@ -178,26 +178,33 @@ const replacementShare = (s: string) => {
 };
 
 /**
- * The body as text. With no charset declared anywhere, UTF-8 is tried first and, if that
- * leaves replacement characters, the legacy CJK encodings (old Korean sites often declare
- * nothing and are EUC-KR); the decoding with the fewest replacement characters wins.
+ * The body as text. With no charset declared anywhere: UTF-8 when it decodes cleanly; else a
+ * legacy CJK encoding when the high bytes come in pairs (old Korean sites often declare
+ * nothing and are EUC-KR); else windows-1252, what Chrome uses for undeclared Western pages
+ * (single accented letters between ASCII, which the CJK decoders would glue to the next letter).
  */
 export function decodeBody(bytes: Uint8Array, contentType: string): string {
   const declared = declaredCharset(bytes, contentType);
   if (declared) return new TextDecoder(declared).decode(bytes);
   const utf8 = new TextDecoder('utf-8').decode(bytes);
   if (replacementShare(utf8) < 0.002) return utf8;
-  let best = utf8;
-  let bestShare = replacementShare(utf8);
-  for (const label of ['euc-kr', 'shift_jis', 'gb18030']) {
-    const text = new TextDecoder(label).decode(bytes);
-    const share = replacementShare(text);
-    if (share < bestShare) {
-      best = text;
-      bestShare = share;
+  let paired = 0;
+  let single = 0;
+  const n = Math.min(bytes.length, 200_000);
+  for (let i = 0; i < n; i++) {
+    if (bytes[i] < 0x80) continue;
+    if (i + 1 < n && bytes[i + 1] >= 0x80) {
+      paired++;
+      i++;
+    } else single++;
+  }
+  if (paired > single) {
+    for (const label of ['euc-kr', 'shift_jis', 'gb18030']) {
+      const text = new TextDecoder(label).decode(bytes);
+      if (replacementShare(text) < 0.0005) return text;
     }
   }
-  return best;
+  return new TextDecoder('windows-1252').decode(bytes);
 }
 
 export interface FetchedPage {
@@ -219,20 +226,31 @@ export function looksBinary(bytes: Uint8Array, contentType: string): 'pdf' | 'bi
   if (sig.startsWith('%PDF-')) return 'pdf';
   if (/^PK\x03\x04|^\xD0\xCF\x11\xE0|^Rar!|^7z\xBC\xAF|^\x1F\x8B|^\x89PNG|^GIF8|^\xFF\xD8\xFF/.test(sig)) return 'binary';
   // Text has no NUL bytes; compressed or encrypted data has a few per kilobyte. UTF-16 text has
-  // many, but then a BOM or the header says so.
+  // many, but then a BOM or the header says so. HTML/JSON/XML with a stray NUL (sloppy CMS
+  // output, which Chrome shows fine) is still text.
   const utf16 = /utf-16/i.test(contentType) || (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff);
-  if (!utf16 && bytes.subarray(0, 4096).includes(0)) return 'binary';
-  return undefined;
+  if (utf16) return undefined;
+  let nul = 0;
+  for (const b of bytes.subarray(0, 4096)) if (b === 0) nul++;
+  const markup = /html|xml|json/i.test(contentType);
+  return nul > (markup ? 2 : 0) ? 'binary' : undefined;
 }
 
-/** Decoded text that is mostly replacement characters or control codes was not text. */
+/** Terminal colour and cursor codes (coloured CI logs). */
+export const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][A-Z0-9]/g;
+
+/**
+ * Decoded text that is mostly replacement characters or control codes was not text. Terminal
+ * escape codes (ESC, backspace, form feed) are text: a coloured CI log is readable once they
+ * are removed.
+ */
 export function looksGarbled(text: string): boolean {
-  const sample = text.slice(0, 4000);
+  const sample = text.slice(0, 4000).replace(ANSI, '');
   if (sample.length < 40) return false;
   let bad = 0;
   for (const ch of sample) {
     const c = ch.charCodeAt(0);
-    if (c === 0xfffd || (c < 32 && c !== 9 && c !== 10 && c !== 13)) bad++;
+    if (c === 0xfffd || (c < 32 && c !== 9 && c !== 10 && c !== 13 && c !== 27 && c !== 8 && c !== 12)) bad++;
   }
   return bad / sample.length > 0.05;
 }

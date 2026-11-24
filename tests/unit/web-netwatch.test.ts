@@ -16,7 +16,7 @@ const { readPage } = await import('../../src/lib/web/search');
 const { resetNetWatch } = await import('../../src/lib/web/netwatch');
 
 /** A server per URL: { redirect } answers 302, { ip, body } answers 200 from that address. A list answers in turn. */
-type Route = { redirect: string; ip?: string } | { ip: string; body?: string } | { fail: true } | { silent: true };
+type Route = { redirect: string; ip?: string; internal?: boolean } | { ip: string; body?: string } | { fail: true } | { silent: true };
 let routes: Record<string, Route | Route[]> = {};
 let requested: string[] = [];
 let dns: Record<string, string[]> = {};
@@ -36,7 +36,8 @@ vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     throw new TypeError('Failed to fetch');
   }
   if ('redirect' in r) {
-    wr.onBeforeRedirect.emit({ url, redirectUrl: r.redirect, ip: r.ip ?? '93.184.215.14', initiator });
+    // Chrome's own redirects (HSTS) report no address.
+    wr.onBeforeRedirect.emit({ url, redirectUrl: r.redirect, ip: r.internal ? undefined : (r.ip ?? '93.184.215.14'), initiator });
     if (init.redirect !== 'manual') throw new Error('expected redirect: manual');
     return { type: 'opaqueredirect', status: 0, url, headers: new Headers(), body: null };
   }
@@ -87,6 +88,12 @@ describe('reading pages with the connected address in view', () => {
     await expect(readPage('https://quiet.example.com/')).rejects.toThrow('Could not connect to quiet.example.com.');
   });
 
+  it('follows Chrome\'s own http→https upgrade (HSTS), which reports no address', async () => {
+    routes['http://en.wikipedia.org/wiki/Python'] = { redirect: 'https://en.wikipedia.org/wiki/Python', internal: true };
+    routes['https://en.wikipedia.org/wiki/Python'] = { ip: '185.15.59.224' };
+    expect((await readPage('http://en.wikipedia.org/wiki/Python')).url).toBe('https://en.wikipedia.org/wiki/Python');
+  });
+
   it('behind a proxy (every answer comes from it), looks the name up over DNS-over-HTTPS', async () => {
     routes[PROBE] = { ip: '10.0.0.1' };
     routes['https://news.example.com/'] = { ip: '10.0.0.1' };
@@ -98,10 +105,13 @@ describe('reading pages with the connected address in view', () => {
     routes['http://ollama.attacker.example.com:11434/api/tags'] = { ip: '10.0.0.1', body: '{"models":[]}' };
     dns['ollama.attacker.example.com'] = ['127.0.0.1'];
     await expect(readPage('http://ollama.attacker.example.com:11434/api/tags')).rejects.toThrow('Could not connect');
-    // When the lookup fails, the page is read and the model is told it could not be checked.
-    routes['https://nodns.example.com/'] = { ip: '10.0.0.1' };
-    const unchecked = await readPage('https://nodns.example.com/');
-    expect(unchecked.note).toMatch(/could not be checked/);
+    // A name the lookup can't confirm as public (an intranet-only name, NXDOMAIN) is refused too.
+    routes['https://jira.company.com/'] = { ip: '10.0.0.1', body: 'INTERNAL' };
+    await expect(readPage('https://jira.company.com/')).rejects.toThrow('Could not connect');
+    // A private address that is not the proxy's is a direct connection into the network.
+    routes['http://nas.attacker.example.com:5000/'] = { ip: '192.168.0.10', body: 'NAS' };
+    dns['nas.attacker.example.com'] = ['93.184.215.14'];
+    await expect(readPage('http://nas.attacker.example.com:5000/')).rejects.toThrow('Could not connect');
   });
 
   it('a page the model picked cannot switch the proxy detection on', async () => {

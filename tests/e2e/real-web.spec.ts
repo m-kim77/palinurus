@@ -74,3 +74,10 @@ test('reads documentation, Wikipedia and a Naver blog post as text', async ({ op
   expect(blog).toMatch(/^URL: https:\/\/blog\.naver\.com\/PostView/m);
   expect(blog.match(/[가-힣]/g)?.length ?? 0).toBeGreaterThan(300);
 });
+
+test('follows Chrome\'s http→https upgrade (HSTS) to the page', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  const wiki = await webTool(page, { url: 'http://en.wikipedia.org/wiki/Google_Chrome' });
+  expect(wiki).toContain('URL: https://en.wikipedia.org/wiki/Google_Chrome');
+  expect(wiki).toContain('# Google Chrome');
+});

@@ -142,7 +142,9 @@ const GOOGLE_SERVICE = /^(maps|images|news|translate|accounts|policies|webcache|
 function isGoogleNavigation(u: URL): boolean {
   if (GOOGLE_SERVICE.test(u.hostname)) return true;
   if (!GOOGLE_SITE.test(u.hostname)) return false;
-  return u.pathname === '/' || /^\/(search|url|maps|imgres|preferences|setprefs|advanced_search|webhp|sorry|travel|shopping|finance)\b/.test(u.pathname);
+  // The results page's own endpoints only; /search/howsearchworks/, /maps/about/ and
+  // /finance/quote/… are real pages that show up as results.
+  return /^\/(|search|url|imgres|webhp|preferences|setprefs|advanced_search|maps)$/.test(u.pathname) || /^\/(sorry|maps\/(place|search|dir|@))\b/.test(u.pathname);
 }
 
 /** The rendered results page as HTML (outerHTML of the tab), parsed here. pageUrl resolves relative links. */
@@ -220,6 +222,9 @@ const KO_EN: Record<string, string[]> = {
   검색: ['search'], 번역: ['translat'], 모델: ['model'], 사용법: ['how to', 'usage', 'guide'], 예제: ['example'], 튜토리얼: ['tutorial'], 문서: ['doc'], 비교: ['vs', 'compar'],
   성능: ['performance'], 보안: ['security'], 로그인: ['login', 'sign in'], 브라우저: ['browser'], 웹: ['web'], 앱: ['app'], 게임: ['game'], 여행: ['travel', 'trip'], 코스: ['course', 'itinerary'],
   사용: ['use'], 방법: ['how'], 차이: ['differ', 'vs'], 최신: ['latest', 'new'], 지원: ['support'], 테스트: ['test'], 자동화: ['automat'], 컴포넌트: ['component'], 상태: ['state'],
+  북마크: ['bookmark'], 동기화: ['sync'], 광고: ['ad'], 차단: ['block'], 삭제: ['delete', 'remove'], 단축키: ['shortcut'], 가상환경: ['virtual', 'venv'], 비밀번호: ['password'],
+  계정: ['account'], 결제: ['payment', 'billing'], 환율: ['exchange rate'], 주가: ['stock', 'share price'], 항공권: ['flight'], 호텔: ['hotel'], 맛집: ['restaurant'], 레시피: ['recipe'],
+  안됨: ['not working', "doesn't work", 'fix'], 안되: ['not working', 'fix'], 해결: ['fix', 'solv'], 원인: ['cause', 'why'], 느림: ['slow'], 속도: ['speed'], 메모리: ['memory'], 파일: ['file'],
 };
 const HANGUL = /[가-힣]/;
 
@@ -263,6 +268,9 @@ export function relevance(query: string, results: SearchResult[]): number {
         counted++;
         hit++;
       } else if (!HANGUL.test(t) || korean || en) counted++;
+      // A Korean word with no English equivalent we know can't be checked against an English
+      // page: it counts half, so one matching word among several can't make junk look relevant.
+      else counted += 0.5;
     }
     if (counted) best = Math.max(best, hit / counted);
   }

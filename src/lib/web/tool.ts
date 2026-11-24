@@ -142,7 +142,6 @@ async function readTool(url: string, offset: number, opts: WebOptions): Promise<
         : `${total} characters.`;
   const notes: string[] = [];
   if (page.truncated) notes.push('The page was very large; only its beginning was downloaded.');
-  if (page.note) notes.push(page.note);
   if (page.kind === 'HTML' && total < 200) {
     notes.push('Little text came back: the page probably builds its content with JavaScript or needs a login. To see it, use navigate to open it in the tab, then get_page_text.');
   }

@@ -145,6 +145,12 @@ describe('charsets', () => {
     // No charset declared anywhere: an old Korean page in EUC-KR is still read as Korean.
     const bare = Uint8Array.from([60, 112, 62, ...Array(20).fill([190, 200, 179, 231, 199, 207, 188, 188, 191, 228, 32]).flat(), 60, 47, 112, 62]);
     expect(decodeBody(bare, 'text/html')).toContain('안녕하세요');
+    // …and an old Western page without a charset is windows-1252, as Chrome shows it.
+    const latin = Uint8Array.from([...new TextEncoder().encode('<p>'), 0x93, ...new TextEncoder().encode('Gr'), 0xfc, 0xdf, ...new TextEncoder().encode('e aus M'), 0xfc, ...new TextEncoder().encode('nchen'), 0x94, ...new TextEncoder().encode(' '.repeat(10) + 'caf'), 0xe9, ...new TextEncoder().encode(' ok</p>')]);
+    expect(decodeBody(latin, 'text/html')).toContain('“Grüße aus München” ' + ' '.repeat(9) + 'café ok');
+    // A stray NUL in HTML is still a page; coloured CI logs are text.
+    expect(looksBinary(Uint8Array.from([...new TextEncoder().encode('<html><p>hi'), 0, ...new TextEncoder().encode('</p></html>')]), 'text/html')).toBeUndefined();
+    expect(looksGarbled('\x1b[32m✓\x1b[0m test passes\n'.repeat(40))).toBe(false);
     expect(looksBinary(Uint8Array.from([0xff, 0xfe, 65, 0, 66, 0]), 'text/plain')).toBeUndefined();
     expect(looksBinary(new TextEncoder().encode('<html>안녕</html>'), 'text/html')).toBeUndefined();
   });
@@ -238,6 +244,9 @@ describe('Google results and relevance', () => {
         { title: 'Chrome 웹브라우저', href: 'https://www.google.com/intl/ko_kr/chrome/', snippet: 'Chrome' },
         { title: 'More results', href: '/search?q=x&start=10', snippet: '' },
         { title: 'A book', href: 'https://books.google.com/books/about/X.html', snippet: 'book' },
+        { title: 'How Search works', href: 'https://www.google.com/search/howsearchworks/', snippet: 'How Google Search works' },
+        { title: 'AAPL', href: 'https://www.google.com/finance/quote/AAPL:NASDAQ', snippet: 'Apple stock' },
+        { title: 'A place', href: 'https://www.google.com/maps/place/Seoul', snippet: 'map' },
       ]),
     );
     expect(parseGoogle(own, 'https://www.google.com/search?q=x').map((r) => r.url)).toEqual([
@@ -246,6 +255,8 @@ describe('Google results and relevance', () => {
       'https://cloud.google.com/run/pricing',
       'https://www.google.com/intl/ko_kr/chrome/',
       'https://books.google.com/books/about/X.html',
+      'https://www.google.com/search/howsearchworks/',
+      'https://www.google.com/finance/quote/AAPL:NASDAQ',
     ]);
     expect(() => parseGoogle(parseHtml('<form id="captcha-form"></form>'), 'https://www.google.com/sorry/index?continue=x')).toThrow(/robot/);
     expect(() => parseGoogle(parseHtml('<p>hi</p>'), 'https://consent.google.com/ml?continue=x')).toThrow(/consent/);
@@ -289,6 +300,10 @@ describe('Google results and relevance', () => {
     expect(queryTerms('günstige flüge berlin')).toEqual(['günstige', 'flüge', 'berlin']);
     expect(queryTerms('thời tiết hà nội')).toEqual(['thời', 'tiết', 'hà', 'nội']);
     expect(looksUnrelated('günstige flüge berlin', [{ title: 'YouTube', url: 'https://www.youtube.com/', snippet: 'videos' }])).toBe(true);
+    // One known word among several unknown ones does not make an English junk page relevant.
+    const chromeHome = [{ title: 'Google Chrome - The Fast & Secure Web Browser', url: 'https://www.google.com/chrome/', snippet: 'Chrome is the official web browser from Google' }];
+    expect(looksUnrelated('크롬 확장앱 설치오류 왜그럼', chromeHome)).toBe(true);
+    expect(looksUnrelated('크롬 북마크 동기화 안됨', chromeHome)).toBe(true);
     // Question words don't count as terms the results must repeat.
     expect(queryTerms('서울 날씨 어때')).toEqual(['서울', '날씨']);
     expect(queryTerms('how to use the side panel')).toEqual(['use', 'side', 'panel']);
@@ -533,6 +548,15 @@ describe('webSearch', () => {
     });
     const r = await runWebTool({ query: 'side panel' }, { blocked: ['spam.example'], useTabs: false });
     expect(r.text).toContain('3 results from blocked sites hidden.');
+    // The same pages found by two engines are counted once.
+    stubWeb((u) => {
+      if (u.hostname === 'html.duckduckgo.com') return html(ddgPage([1, 2].map((n) => ({ title: `side panel ${n}`, url: `https://spam.example/${n}`, snippet: 'side panel' }))));
+      if (u.hostname === 'www.bing.com') return html(bingPage([1, 2].map((n) => ({ title: `side panel ${n}`, url: `https://spam.example/${n}`, snippet: 'side panel' }))));
+      if (u.hostname === 'en.wikipedia.org') return json({ query: { search: [] } });
+      return html('', 500);
+    });
+    resetEngineHolds();
+    expect((await runWebTool({ query: 'side panel' }, { blocked: ['spam.example'], useTabs: false })).text).toContain('2 results from blocked sites hidden.');
     expect(r.text).toContain('DuckDuckGo (all results were on blocked sites)');
   });
 
@@ -845,13 +869,21 @@ describe('links in answers', () => {
     const urls = (t: string) => linkParts(t).flatMap((p) => ('url' in p ? [p.url] : []));
     // Decoded Hangul paths keep their words (minus a particle); notes glued to a URL are not part of it.
     expect(urls('https://ko.wikipedia.org/wiki/파이썬')).toEqual(['https://ko.wikipedia.org/wiki/파이썬']);
-    expect(urls('https://ko.wikipedia.org/wiki/파이썬을 보세요')).toEqual(['https://ko.wikipedia.org/wiki/파이썬']);
+    // Multi-syllable particles come off; a one-syllable ending stays (민주주의, 가을 end in them).
+    expect(urls('https://ko.wikipedia.org/wiki/파이썬에서 보세요')).toEqual(['https://ko.wikipedia.org/wiki/파이썬']);
     expect(urls('https://ko.wikipedia.org/wiki/구글_크롬에서')).toEqual(['https://ko.wikipedia.org/wiki/구글_크롬']);
     expect(urls('https://namu.wiki/w/파이썬')).toEqual(['https://namu.wiki/w/파이썬']);
     expect(urls('https://ko.wikipedia.org/wiki/%EA%B5%AC%EA%B8%80에서')).toEqual(['https://ko.wikipedia.org/wiki/%EA%B5%AC%EA%B8%80']);
     expect(urls('https://www.python.org(English)에서')).toEqual(['https://www.python.org']);
     expect(urls('보고서 https://example.go.kr/report.pdf(PDF)를')).toEqual(['https://example.go.kr/report.pdf']);
     expect(urls('https://example.com에서')).toEqual(['https://example.com']);
+    expect(urls('다운로드는 https://www.python.org/downloads/로 가세요.')).toEqual(['https://www.python.org/downloads/']);
+    expect(urls('설치 파일은 https://www.python.org/downloads/에 있습니다.')).toEqual(['https://www.python.org/downloads/']);
+    expect(urls('https://en.wikipedia.org/wiki/Iron(III)_oxide')).toEqual(['https://en.wikipedia.org/wiki/Iron(III)_oxide']);
+    expect(urls('https://msdn.microsoft.com/en-us/library/ms644990(v=vs.85).aspx')).toEqual(['https://msdn.microsoft.com/en-us/library/ms644990(v=vs.85).aspx']);
+    expect(urls('https://ko.wikipedia.org/wiki/민주주의')).toEqual(['https://ko.wikipedia.org/wiki/민주주의']);
+    expect(urls('https://한글.kr 에 가 보세요')).toEqual(['https://한글.kr']);
+    expect(urls('https://한글.kr에서')).toEqual(['https://한글.kr']);
     // A note in parentheses right after the URL, as Korean writing often does.
     expect(linkParts('공식 사이트 https://www.python.org(영문)에서 확인')).toEqual([
       { text: '공식 사이트 ' },
