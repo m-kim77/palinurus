@@ -20,7 +20,8 @@ export const test = base.extend<{
       channel: 'chromium',
       headless: !process.env.HEADED,
       viewport: { width: 1200, height: 800 },
-      args: [`--disable-extensions-except=${EXT_DIR}`, `--load-extension=${EXT_DIR}`],
+      // *.test hosts reach the local test servers, so web_search can read "public" pages in tests.
+      args: [`--disable-extensions-except=${EXT_DIR}`, `--load-extension=${EXT_DIR}`, '--host-resolver-rules=MAP *.test 127.0.0.1'],
     });
     await use(context);
     await context.close();
