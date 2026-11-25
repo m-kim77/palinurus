@@ -36,9 +36,15 @@ Rules:
 - Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.web ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough.' : ''}${folderLine}`;
 }
 
+export type StepStatus = 'pending' | 'running' | 'done' | 'failed';
+
 export type AgentEvent =
   | { type: 'thinking' }
-  | { type: 'assistant'; content: string; reasoning?: string; toolCalls: ToolCall[]; ms: number; promptTokens?: number }
+  /** step: set while a long request runs step by step (split.ts); the step's closing reply is its note. */
+  | { type: 'assistant'; content: string; reasoning?: string; toolCalls: ToolCall[]; ms: number; promptTokens?: number; step?: number }
+  /** A long request was planned as these steps (none: it runs as one task). */
+  | { type: 'plan'; steps: string[]; ms: number }
+  | { type: 'step'; index: number; status: StepStatus; note?: string }
   | { type: 'context-full'; used: number; limit: number }
   | { type: 'tool-start'; call: ToolCall }
   | { type: 'tool-end'; call: ToolCall; output: ToolOutput }
@@ -57,7 +63,7 @@ export interface RunOptions {
 }
 
 /** A dropped connection or a 5xx/429 from the server gets one retry; an unattended run shouldn't die on a hiccup. */
-async function chatWithRetry(client: LLMClient, messages: ChatMessage[], tools: ToolDef[], signal: AbortSignal) {
+export async function chatWithRetry(client: LLMClient, messages: ChatMessage[], tools: ToolDef[], signal: AbortSignal) {
   try {
     return await client.chat(messages, tools, signal);
   } catch (e) {

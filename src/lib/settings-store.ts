@@ -75,6 +75,8 @@ export interface Settings {
   language?: LangSetting;
   /** Chat: ask before the AI clicks pay/buy/delete/send controls (default on). Automation runs are unattended and never ask. */
   confirmRisky?: boolean;
+  /** Chat: plan long requests and do them step by step, each step in a fresh conversation (default on). */
+  splitTasks?: boolean;
   translate?: TranslateSettings;
   web?: WebSettings;
 }

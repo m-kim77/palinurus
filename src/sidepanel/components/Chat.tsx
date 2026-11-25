@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { runAgent, type AgentEvent } from '../../lib/agent/agent';
+import type { AgentEvent, StepStatus } from '../../lib/agent/agent';
+import { runTask } from '../../lib/agent/split';
 import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
 import { runLock } from '../../lib/agent/runlock';
 import { toCSV, toMarkdownTable, type TableData } from '../../lib/agent/table';
@@ -23,6 +24,7 @@ type UIItem =
   | { id: number; kind: 'tool'; label: string; status: 'running' | 'ok' | 'error'; detail?: string; ms?: number; llmMs?: number; step?: Step; sources?: Source[] }
   | { id: number; kind: 'error'; text: string }
   | { id: number; kind: 'info'; text: string }
+  | { id: number; kind: 'plan'; steps: { text: string; status: StepStatus; note?: string }[] }
   | ({ id: number; kind: 'table' } & TableData);
 
 type Source = { title: string; url: string; date?: string };
@@ -70,6 +72,13 @@ export function chatToMarkdown(items: UIItem[], model?: string): string {
         break;
       case 'info':
         out.push(`_${it.text}_`, '');
+        break;
+      case 'plan':
+        out.push(`**${t('계획', 'Plan')}:**`, '');
+        it.steps.forEach((st, i) => {
+          out.push(`${i + 1}. ${st.status === 'done' ? '✓' : st.status === 'failed' ? '✕' : '○'} ${st.text}${st.note ? ` — ${st.note}` : ''}`);
+        });
+        out.push('');
         break;
     }
   }
@@ -138,12 +147,20 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
     newTabs.begin(target.id);
     debuggerManager.setFocusEmulation(target.id, true);
 
-    const { content, images } = await buildUserTurn({ browser, tabUrl: target.url, attachPage: settings.autoAttachPage, vision, attachments, text, memo: memo.current });
+    const tabId = target.id;
     // The user's own images are reference material and must survive screenshot pruning.
     const keepImages = attachments.some((a) => !!a.image) || undefined;
-    history.current.push({ role: 'user', content, images: images.length ? images : undefined, keepImages });
+    const turn = async (request: string): Promise<ChatMessage> => {
+      // A step of a long request starts wherever the previous step left the tab.
+      const tabUrl = (await chrome.tabs.get(tabId).catch(() => null))?.url ?? target.url;
+      const { content, images } = await buildUserTurn({ browser, tabUrl, attachPage: settings.autoAttachPage, vision, attachments, text: request, memo: memo.current });
+      return { role: 'user', content, images: images.length ? images : undefined, keepImages };
+    };
 
     const toolItems = new Map<string, number>();
+    let planId = 0;
+    let planSteps: { text: string; status: StepStatus; note?: string }[] = [];
+    let warnedFull = false;
     let lastLlmMs = 0;
     let llmTotal = 0;
     let toolTotal = 0;
@@ -159,9 +176,27 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
           lastLlmMs = e.ms;
           llmTotal += e.ms;
           llmCalls += 1;
+          // A step's closing reply is its note, shown in the plan.
+          if (e.step != null && !e.toolCalls.length) break;
           if (e.content || (!e.toolCalls.length && e.reasoning)) push({ kind: 'assistant', text: e.content || t('(빈 응답)', '(empty reply)'), reasoning: e.reasoning });
           break;
+        case 'plan':
+          setThinking(false);
+          llmTotal += e.ms;
+          llmCalls += 1;
+          if (e.steps.length) {
+            planSteps = e.steps.map((s) => ({ text: s, status: 'pending' }));
+            planId = push({ kind: 'plan', steps: planSteps });
+          }
+          break;
+        case 'step':
+          planSteps = planSteps.map((s, i) => (i === e.index ? { ...s, status: e.status, note: e.note } : s));
+          patch(planId, { steps: planSteps });
+          if (e.status === 'running') push({ kind: 'info', text: `▶ ${e.index + 1}/${planSteps.length} ${planSteps[e.index].text}` });
+          break;
         case 'context-full':
+          if (warnedFull) break;
+          warnedFull = true;
           push({
             kind: 'info',
             text: t(
@@ -202,7 +237,11 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
     // Exposed for debugging from DevTools / tests: the raw conversation sent to the model.
     (window as unknown as { __bpHistory: ChatMessage[] }).__bpHistory = history.current;
     try {
-      await runAgent({
+      await runTask({
+        text,
+        turn,
+        split: settings.splitTasks !== false,
+        page: { url: target.url, title: target.title },
         client: createClient(provider),
         contextLimit: provider.numCtx || (provider.kind === 'ollama' ? 16384 : undefined),
         ctx: {
@@ -602,6 +641,23 @@ function Item({ item }: { item: UIItem }) {
       );
     case 'info':
       return <div className="msg info">{item.text}</div>;
+    case 'plan':
+      return (
+        <div className="msg plan" data-testid="plan">
+          <div className="plan-title">📋 {t(`긴 요청이라 ${item.steps.length}단계로 나눠서 진행합니다`, `A long request: doing it in ${item.steps.length} steps`)}</div>
+          <ol>
+            {item.steps.map((s, i) => (
+              <li key={i} className={s.status} data-testid="plan-step" data-status={s.status}>
+                <span className="plan-icon">{s.status === 'running' ? <span className="spinner" /> : s.status === 'done' ? '✓' : s.status === 'failed' ? '✕' : '○'}</span>
+                <span>
+                  {s.text}
+                  {s.note && <small className="plan-note">{s.note}</small>}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      );
     case 'table':
       return <TableItem item={item} />;
   }

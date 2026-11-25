@@ -368,6 +368,10 @@ export function SettingsView({ settings, save }: { settings: Settings; save: (s:
           <input type="checkbox" data-testid="confirm-risky" checked={settings.confirmRisky !== false} onChange={(e) => save({ ...settings, confirmRisky: e.target.checked })} />
           {t('결제·구매·삭제·전송 버튼은 누르기 전에 물어보기 (채팅 탭)', 'Ask before clicking pay / buy / delete / send buttons (chat tab)')}
         </label>
+        <label className="check">
+          <input type="checkbox" data-testid="split-tasks" checked={settings.splitTasks !== false} onChange={(e) => save({ ...settings, splitTasks: e.target.checked })} />
+          {t('긴 요청은 단계로 나눠서 실행 (단계마다 새 대화로 시작하고 앞 단계 결과만 넘겨, AI가 처음 지시를 잊지 않게)', 'Do long requests step by step (each step starts a fresh conversation with only the earlier steps\' results, so the AI keeps the request in view)')}
+        </label>
       </section>
 
       <WebSearchSection settings={settings} save={save} />

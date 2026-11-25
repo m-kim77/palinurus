@@ -233,6 +233,26 @@ export async function startMockLLM() {
     }
 
     try {
+      // Long requests are planned first (split.ts): one task unless the scenario wants steps.
+      if (system.startsWith('You plan browser tasks')) {
+        return reply(firstUser.includes('scenario:split') ? '1. 이메일 칸에 test@example.com 입력\n2. 비밀번호 hunter2 입력하고 Log in 누르기' : 'ONE');
+      }
+      const now = textOf(messages[lastUserIdx] ?? messages[0]);
+      if (now.includes('scenario:split')) {
+        if (now.includes('Now write the final answer')) return reply(now.includes('Welcome test@example.com') ? '나눠서 로그인까지 마쳤습니다.' : `final fail: ${now.slice(0, 400)}`);
+        if (now.includes('Do step 1 now')) {
+          if (step === 0) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Email'), text: 'test@example.com' })]);
+          return reply('이메일 입력 완료');
+        }
+        if (now.includes('Do step 2 now')) {
+          // A fresh conversation: step 1's note is in it, its actions are not.
+          if (step === 0 && (!now.includes('- Step 1: 이메일 입력 완료') || messages.some((m) => m.role === 'tool'))) return reply(`FAILED: step 2 is not fresh: ${now.slice(0, 300)}`);
+          if (step === 0) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Password'), text: 'hunter2' })]);
+          if (step === 1) return reply('', [call('click', { ref: refFor(snap, 'button', 'Log in') })]);
+          return reply(snap.includes('Welcome test@example.com') ? '로그인됨: Welcome test@example.com' : 'FAILED: no welcome text');
+        }
+        return reply(`mock: unexpected split turn: ${now.slice(0, 300)}`);
+      }
       if (firstUser.includes('scenario:login')) {
         if (step === 0) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Email'), text: 'test@example.com' })]);
         if (step === 1) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Password'), text: 'hunter2' })]);

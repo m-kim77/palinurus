@@ -121,6 +121,15 @@ pre { font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; word-b
 .sources a { text-decoration: none; }
 .sources a:hover { text-decoration: underline; }
 .msg.assistant .text a { word-break: break-all; }
+.msg.plan { background: var(--bg2); font-size: 12.5px; white-space: normal; }
+.plan-title { font-weight: 600; margin-bottom: 4px; }
+.msg.plan ol { list-style: none; margin: 0; padding: 0; }
+.msg.plan li { display: flex; gap: 6px; align-items: baseline; margin: 2px 0; line-height: 1.4; }
+.msg.plan li.pending { color: var(--muted); }
+.msg.plan li.done .plan-icon { color: var(--ok); }
+.msg.plan li.failed { color: var(--bad); }
+.plan-icon { width: 14px; flex: none; text-align: center; }
+.plan-note { display: block; color: var(--muted); font-size: 11.5px; white-space: pre-wrap; }
 .web-toggle { filter: grayscale(1); opacity: 0.55; }
 .web-toggle.on { filter: none; opacity: 1; border-color: var(--accent); }
 .reasoning summary { color: var(--muted); font-size: 11.5px; cursor: pointer; }

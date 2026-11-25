@@ -68,6 +68,46 @@ test('agent fills a form (type, select, checkbox, click) on the real page', asyn
   expect(fullSnapshots).toHaveLength(1);
 });
 
+test('a long request is planned and done step by step, each step in a fresh conversation', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await ask(page, 'scenario:split 다음을 해줘\n1. 이메일 칸에 test@example.com 입력\n2. 비밀번호 hunter2 입력하고 로그인');
+
+  await expect(page.getByTestId('plan')).toContainText('2단계로 나눠서');
+  await expect(page.locator('[data-testid=plan-step][data-status=done]')).toHaveCount(2);
+  await expect(page.getByTestId('plan-step').first()).toContainText('이메일 입력 완료');
+  // One answer at the end; the steps' own closing replies are notes in the plan.
+  await expect(page.getByTestId('msg-assistant')).toHaveCount(1);
+  await expect(page.getByTestId('msg-assistant')).toHaveText('나눠서 로그인까지 마쳤습니다.');
+  await expect(target.locator('#result')).toHaveText('Welcome test@example.com');
+  await expect(page.locator('[data-testid=msg-tool][data-status=ok]')).toHaveCount(3);
+  // planner, step 1 (2 calls), step 2 (3 calls), final answer
+  expect(llm.requests).toHaveLength(7);
+  expect(llm.requests[0].body.tools ?? []).toEqual([]);
+  // Step 2 began with nothing but the system prompt and its own turn (with a fresh page).
+  const step2 = llm.requests[3].body.messages;
+  expect(step2.map((m: any) => m.role)).toEqual(['system', 'user']);
+  expect(step2[1].content).toContain('Do step 2 now');
+  expect(step2[1].content).toContain('Interactive elements');
+
+  // The chat keeps the outcome, so a follow-up knows what happened, without the steps' traffic.
+  await ask(page, '방금 뭐 했어?');
+  const follow = llm.requests.at(-1)!.body.messages;
+  expect(follow.map((m: any) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
+  expect(follow[1].content).toContain('(Done in steps:\n1. [done] 이메일 칸에 test@example.com 입력');
+  expect(follow[2].content).toBe('나눠서 로그인까지 마쳤습니다.');
+});
+
+test('with step-by-step off in Settings, a long request runs as one task', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), splitTasks: false });
+  await ask(page, '1. 이메일 입력\n2. 비밀번호 입력\n3. 로그인');
+  await expect(page.getByTestId('msg-assistant')).toHaveText('OK');
+  await expect(page.getByTestId('plan')).toHaveCount(0);
+  expect(llm.requests).toHaveLength(1);
+  expect(llm.requests[0].body.tools.length).toBeGreaterThan(3);
+  await page.getByTestId('tab-settings').click();
+  await expect(page.getByTestId('split-tasks')).not.toBeChecked();
+});
+
 test('network log records the request triggered by the click, with bodies', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
   await ask(page, '로그인 해줘 scenario:login');
