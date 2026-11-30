@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { runAgent } from '../../lib/agent/agent';
-import { parseCases, runBatch, statusLabel, summarize, toHTML, toMarkdown, type CaseResult } from '../../lib/agent/batch';
+import { parseCases, runBatch, shownText, statusLabel, summarize, toHTML, toMarkdown, type CaseResult } from '../../lib/agent/batch';
 import { toPlaywright } from '../../lib/agent/steps';
 import { buildUserTurn } from '../../lib/agent/prompt';
 import { runLock } from '../../lib/agent/runlock';
@@ -355,7 +355,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
   const md = (images = false) => toMarkdown(shownResults, shown.meta ?? { model: provider?.model ?? '', startedAt: Date.now() }, { images });
   const playwright = () =>
     toPlaywright(
-      shownResults.map((r) => ({ title: r.title, text: r.text, status: statusLabel(r.status), verdict: r.verdict, startUrl: r.startUrl, steps: r.script ?? [] })),
+      shownResults.map((r) => ({ title: r.title, text: shownText(r), status: statusLabel(r.status), verdict: r.verdict, startUrl: r.startUrl, steps: r.script ?? [] })),
       shown.meta ?? { model: provider?.model ?? '', startedAt: Date.now() },
     );
   const compareWith = viewing != null ? history[viewing + 1] : previous;
@@ -555,7 +555,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
             )}
             {open === r.id && (
               <div className="case-detail">
-                <pre>{r.text}</pre>
+                <pre>{shownText(r)}</pre>
                 {r.tools.length > 0 && <div className="muted small">{t('동작', 'Actions')}: {r.tools.join(' → ')}</div>}
                 {r.toolErrors.length > 0 && <div className="small fail">{t('동작 오류', 'Action errors')}: {r.toolErrors.join(' / ')}</div>}
                 {r.answer && <pre className="answer">{r.answer}</pre>}

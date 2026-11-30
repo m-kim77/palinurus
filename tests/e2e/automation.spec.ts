@@ -255,3 +255,38 @@ test('cases imported from a settings backup show up in the open automation tab a
   await page.getByTestId('tab-auto').click();
   await expect(page.getByTestId('auto-cases')).toHaveValue('다시 고친 케이스');
 });
+
+test('a password named in the request or the case is masked in what is exported', async ({ openPanel }) => {
+  const fs = await import('node:fs/promises');
+  const read = async (p: Promise<import('@playwright/test').Download>) => fs.readFile((await (await p).path())!, 'utf8');
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  // Chat: the request itself names the password typed into the password field.
+  await page.getByTestId('chat-input').fill('비밀번호 hunter2 로 로그인 scenario:login');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
+  let download = page.waitForEvent('download');
+  await page.getByTestId('export-chat').click();
+  const md = await read(download);
+  expect(md).toContain('비밀번호 •••• 로 로그인');
+  expect(md).not.toContain('hunter2');
+  download = page.waitForEvent('download');
+  await page.getByTestId('export-playwright').click();
+  expect(await read(download)).not.toContain('hunter2');
+
+  // Automation: the same in a case, its report and its script.
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill('Password 칸에 hunter2 입력해서 로그인 scenario:login');
+  await page.getByTestId('auto-use-url').check();
+  await page.getByTestId('auto-url').fill(site.url + '/');
+  await page.getByTestId('auto-run').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId('auto-case')).toContainText('Password 칸에 •••• 입력');
+  for (const button of [page.getByRole('button', { name: '.md' }), page.getByTestId('auto-html'), page.getByTestId('auto-playwright')]) {
+    download = page.waitForEvent('download');
+    await button.click();
+    expect(await read(download)).not.toContain('hunter2');
+  }
+  // The case box keeps what the user wrote, and the case can still be rerun.
+  await expect(page.getByTestId('auto-cases')).toHaveValue(/hunter2/);
+  await expect(page.getByTestId('auto-rerun')).toBeVisible();
+});

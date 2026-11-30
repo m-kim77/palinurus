@@ -38,6 +38,44 @@ export function isSecretField(el?: Pick<ElementMeta, 'inputType' | 'name' | 'hin
 /** What stands in for a secret value in labels and messages. */
 export const MASK = '••••';
 
+/** Values this short also occur as ordinary text ("1", "ok"); they are not looked for. */
+const MIN_SECRET = 3;
+
+/** Where the secrets occur in text, as [start, end) ranges, merged and in order. */
+export function secretRanges(text: string, secrets: Iterable<string>): [number, number][] {
+  const found: [number, number][] = [];
+  for (const v of secrets) {
+    if (v.length < MIN_SECRET) continue;
+    for (let i = text.indexOf(v); i >= 0; i = text.indexOf(v, i + v.length)) found.push([i, i + v.length]);
+  }
+  found.sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const r of found) {
+    const last = out.at(-1);
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else out.push([...r]);
+  }
+  return out;
+}
+
+/** text with the given ranges replaced by MASK. */
+export function applyMask(text: string, ranges: [number, number][] | undefined): string {
+  if (!ranges?.length) return text;
+  let out = '';
+  let at = 0;
+  for (const [a, b] of ranges) {
+    if (a < at || b > text.length) continue;
+    out += text.slice(at, a) + MASK;
+    at = b;
+  }
+  return out + text.slice(at);
+}
+
+/** text with every occurrence of the secrets (values typed into password-like fields) replaced. */
+export function maskSecrets(text: string, secrets: Iterable<string>): string {
+  return applyMask(text, secretRanges(text, secrets));
+}
+
 export interface ScriptCase {
   title: string;
   text: string;

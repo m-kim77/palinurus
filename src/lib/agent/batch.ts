@@ -9,12 +9,12 @@ import { consoleLog } from '../browser/console';
 import { debuggerManager } from '../browser/debugger';
 import type { SnapshotMemo } from '../browser/delta';
 import { dialogs } from '../browser/dialogs';
-import { isNoiseRequest, networkLog, shortUrl } from '../browser/network';
+import { isNoiseRequest, networkLog, redactUrl, shortUrl } from '../browser/network';
 import { newTabs } from '../browser/newtabs';
 import type { FolderSource } from '../files/store';
 import { createClient, type ChatMessage, type ProviderConfig } from '../providers';
 import { buildSystemPrompt, runAgent } from './agent';
-import type { Step } from './steps';
+import { applyMask, maskSecrets, secretRanges, type Step } from './steps';
 import { pruneHistory } from './history';
 import { t } from '../i18n';
 import { hasKorean, buildUserTurn } from './prompt';
@@ -52,6 +52,13 @@ export interface CaseResult {
   screenshot?: string;
   /** The browser actions that succeeded, for the Playwright export. */
   script?: Step[];
+  /** Where values typed into password-like fields occur in `text`; reports and exports show them masked. */
+  textMask?: [number, number][];
+}
+
+/** The case text as reports and exports show it: secrets typed during the run masked. */
+export function shownText(r: Pick<CaseResult, 'text' | 'textMask'>): string {
+  return applyMask(r.text, r.textMask);
 }
 
 const VAR_LINE = /^\s*@([\w.-]+)\s*=\s*(.*)$/;
@@ -220,6 +227,8 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         const history: ChatMessage[] = [{ role: 'user', content: turn.content, images: turn.images.length ? turn.images : undefined }];
         let finalText = '';
         const toolIndex = new Map<string, number>();
+        /** Values typed into password-like fields in this case; in memory only. */
+        const secrets = new Set<string>();
         let runError: string | undefined;
         let reason = '';
         await runAgent({
@@ -239,6 +248,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             }
             // A typed secret is masked in the label once the action knows its field.
             if (e.type === 'tool-end' && e.output.label && toolIndex.has(e.call.id)) r.tools[toolIndex.get(e.call.id)!] = e.output.label;
+            if (e.type === 'tool-end' && e.output.secretValue) secrets.add(e.output.secretValue);
             if (e.type === 'tool-end' && e.output.error) r.toolErrors.push(`${e.output.label ?? describeCall(e.call.name, e.call.arguments)}: ${e.output.text.split('\n')[0].slice(0, 160)}`);
             if (e.type === 'tool-end' && !e.output.error && e.output.step) (r.script ??= []).push(e.output.step);
             if (e.type === 'done') {
@@ -273,7 +283,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             !isNoiseRequest(e.url, { errorText: e.errorText, pageUrl: r.startUrl }) &&
             (e.failed || (e.status ?? 0) >= 400),
         );
-        const describeNet = (e: (typeof bad)[number]) => `${e.method} ${shortUrl(e.url, 80)} → ${e.failed ? `FAILED ${e.errorText ?? ''}` : e.status}`;
+        const describeNet = (e: (typeof bad)[number]) => `${e.method} ${shortUrl(redactUrl(e.url), 80)} → ${e.failed ? `FAILED ${e.errorText ?? ''}` : e.status}`;
         r.netErrors = bad.map(describeNet);
         const errors = consoleLog.since(opts.tabId, t0).filter((e) => e.level === 'error');
         r.jsErrors = [...new Set(errors.map((e) => e.text))];
@@ -285,6 +295,16 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           minor: [...r.netErrors.filter((x) => !seriousNet.includes(x)), ...r.jsErrors.filter((x) => !exceptions.includes(x))],
         });
         r.verdict = v.line;
+        // A password written in the case, or repeated by the model, stays out of reports and exports.
+        if (secrets.size) {
+          r.textMask = secretRanges(r.text, secrets);
+          r.title = maskSecrets(r.title, secrets);
+          r.answer = maskSecrets(r.answer, secrets);
+          r.verdict = maskSecrets(r.verdict, secrets);
+          r.toolErrors = r.toolErrors.map((x) => maskSecrets(x, secrets));
+        }
+        r.startUrl = r.startUrl && redactUrl(r.startUrl);
+        r.endUrl = r.endUrl && redactUrl(r.endUrl);
         if (reason === 'aborted' || reason === 'declined') r.status = 'stopped';
         else if (runError) {
           r.status = 'error';
@@ -351,7 +371,7 @@ export function toMarkdown(results: CaseResult[], meta: { model: string; url?: s
   ];
   results.forEach((r, i) => {
     lines.push(`## ${i + 1}. ${r.title} — ${statusLabel(r.status)}`, '');
-    lines.push('```', r.text, '```', '');
+    lines.push('```', shownText(r), '```', '');
     if (r.startUrl) lines.push(`- URL: ${r.startUrl}${r.endUrl && r.endUrl !== r.startUrl ? ` → ${r.endUrl}` : ''}`);
     if (r.tools.length) lines.push(`- ${t('수행한 동작', 'Actions')} (${r.tools.length}): ${r.tools.join(' → ')}`);
     if (r.toolErrors.length) lines.push(`- ${t('동작 오류', 'Action errors')}: ${r.toolErrors.join(' / ')}`);
@@ -377,7 +397,7 @@ export function toHTML(results: CaseResult[], meta: { model: string; url?: strin
   const section = (r: CaseResult, i: number) =>
     [
       `<section id="case-${i + 1}" class="${r.status}"><h2>${i + 1}. ${escapeHtml(r.title)} — ${escapeHtml(statusLabel(r.status))}</h2>`,
-      `<pre>${escapeHtml(r.text)}</pre>`,
+      `<pre>${escapeHtml(shownText(r))}</pre>`,
       r.startUrl ? `<p>URL: ${escapeHtml(r.startUrl)}${r.endUrl && r.endUrl !== r.startUrl ? ` → ${escapeHtml(r.endUrl)}` : ''}</p>` : '',
       list(`${t('수행한 동작', 'Actions')} (${r.tools.length})`, r.tools),
       list(t('동작 오류', 'Action errors'), r.toolErrors),

@@ -119,3 +119,15 @@ describe('secret fields', () => {
     expect(code).toContain("fill(process.env.BP_SECRET ?? '')");
   });
 });
+
+describe('masking typed secrets in text', () => {
+  it('replaces every occurrence, merges overlaps and skips values too short to be told apart', async () => {
+    const { applyMask, maskSecrets, secretRanges } = await import('../../src/lib/agent/steps');
+    const text = 'Password 칸에 hunter2 입력, 다시 hunter2. PIN 1';
+    expect(maskSecrets(text, ['hunter2', '1'])).toBe('Password 칸에 •••• 입력, 다시 ••••. PIN 1');
+    expect(secretRanges('abcdef', ['abcd', 'cdef'])).toEqual([[0, 6]]);
+    expect(applyMask('abcdef', [[0, 6]])).toBe('••••');
+    expect(applyMask('short', [[2, 99]])).toBe('short');
+    expect(maskSecrets('nothing', [])).toBe('nothing');
+  });
+});

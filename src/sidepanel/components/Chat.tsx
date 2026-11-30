@@ -4,7 +4,7 @@ import { runTask } from '../../lib/agent/split';
 import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
 import { runLock } from '../../lib/agent/runlock';
 import { toCSV, toMarkdownTable, type TableData } from '../../lib/agent/table';
-import { toPlaywright, type ScriptCase, type Step } from '../../lib/agent/steps';
+import { maskSecrets, toPlaywright, type ScriptCase, type Step } from '../../lib/agent/steps';
 import { describeCall } from '../../lib/agent/tools';
 import { parseMarkdown, type Block, type Inline } from '../../lib/web/markdown';
 import { isControllableUrl } from '../../lib/browser/actions';
@@ -31,13 +31,14 @@ type Source = { title: string; url: string; date?: string };
 let uid = 1;
 
 /** Each user request as one Playwright test made of the browser actions that followed it. */
-export function chatToPlaywright(items: UIItem[], model?: string): string {
+export function chatToPlaywright(items: UIItem[], model?: string, secrets: Iterable<string> = []): string {
   const cases: ScriptCase[] = [];
   for (const it of items) {
     if (it.kind === 'user') cases.push({ title: it.text.split('\n')[0].slice(0, 80), text: it.text, status: '', verdict: '', startUrl: it.url, startTab: it.tab, steps: [] });
     else if (it.kind === 'tool' && it.step && cases.length) cases[cases.length - 1].steps.push(it.step);
   }
-  return toPlaywright(cases, { model: model ?? '', startedAt: Date.now() });
+  // Values typed into password-like fields stay out of the file, also where the request itself names them.
+  return maskSecrets(toPlaywright(cases, { model: model ?? '', startedAt: Date.now() }), secrets);
 }
 
 function downloadText(name: string, data: string, type: string) {
@@ -49,7 +50,7 @@ function downloadText(name: string, data: string, type: string) {
 }
 
 /** The conversation as Markdown (what the user saw, not the raw model history). */
-export function chatToMarkdown(items: UIItem[], model?: string): string {
+export function chatToMarkdown(items: UIItem[], model?: string, secrets: Iterable<string> = []): string {
   const out = [t('# Browser Pilot 대화', '# Browser Pilot chat'), '', `- ${new Date().toLocaleString()}${model ? ` · ${model}` : ''}`, ''];
   for (const it of items) {
     switch (it.kind) {
@@ -81,7 +82,7 @@ export function chatToMarkdown(items: UIItem[], model?: string): string {
         break;
     }
   }
-  return out.join('\n');
+  return maskSecrets(out.join('\n'), secrets);
 }
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -110,6 +111,9 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   };
   const patch = (id: number, p: Partial<UIItem>) => setItems((xs) => xs.map((x) => (x.id === id ? ({ ...x, ...p } as UIItem) : x)));
 
+  /** Values typed into password-like fields in this chat, masked in its exports. In memory only. */
+  const secrets = useRef(new Set<string>());
+
   const reset = () => {
     abort.current?.abort();
     history.current = [];
@@ -117,6 +121,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     lastTabId.current = null;
     setCurrentTab(null);
     aliases.current = new Map();
+    secrets.current = new Set();
     // A tab the chat took by itself is let go; tabs the user picked stay picked.
     if (target.scopeBy === 'chat') target.setScope([], 'chat');
     setItems([]);
@@ -259,6 +264,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         case 'tool-end': {
           const id = toolItems.get(e.call.id);
           toolTotal += e.output.ms ?? 0;
+          if (e.output.secretValue) secrets.current.add(e.output.secretValue);
           if (id) patch(id, { status: e.output.error ? 'error' : 'ok', detail: e.output.text, ms: e.output.ms, step: e.output.error ? undefined : e.output.step, sources: e.output.sources, ...(e.output.label ? { label: e.output.label } : {}) });
           if (e.output.table) push({ kind: 'table', ...e.output.table });
           break;
@@ -310,7 +316,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     }
   };
 
-  return { items, running, thinking, locked, send, stop, reset, pending, alias, currentTab };
+  return { items, running, thinking, locked, send, stop, reset, pending, alias, currentTab, secrets: secrets.current };
 }
 
 export type ChatState = ReturnType<typeof useChat>;
@@ -438,7 +444,7 @@ export function Chat({
           title={t('대화를 Markdown 파일로 저장', 'Save the chat as a Markdown file')}
           data-testid="export-chat"
           disabled={!chat.items.length}
-          onClick={() => downloadText(`browser-pilot-chat-${Date.now()}.md`, chatToMarkdown(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined), 'text/markdown')}
+          onClick={() => downloadText(`browser-pilot-chat-${Date.now()}.md`, chatToMarkdown(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/markdown')}
         >
           {t('내보내기', 'Export')}
         </button>
@@ -447,7 +453,7 @@ export function Chat({
           title={t('이 대화에서 수행한 동작을 Playwright 테스트 코드로 저장 (모델 없이 재실행)', 'Save the actions of this chat as a Playwright test (replay without a model)')}
           data-testid="export-playwright"
           disabled={!chat.items.some((it) => it.kind === 'tool' && it.step)}
-          onClick={() => downloadText(`browser-pilot-chat-${Date.now()}.spec.ts`, chatToPlaywright(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined), 'text/plain')}
+          onClick={() => downloadText(`browser-pilot-chat-${Date.now()}.spec.ts`, chatToPlaywright(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/plain')}
         >
           Playwright
         </button>

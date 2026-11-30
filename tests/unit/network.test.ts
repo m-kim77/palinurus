@@ -104,3 +104,14 @@ describe('requests during an action', () => {
     expect(text).not.toContain('other.test');
   });
 });
+
+describe('requests listed after an action', () => {
+  it('do not show the values of token-like query parameters', () => {
+    const log = new NetworkLog();
+    const id = log.beginAction('Click [1]', 1);
+    (log as any).handle(1, 'Network.requestWillBeSent', { requestId: 'r', type: 'Fetch', request: { method: 'GET', url: 'http://shop.test/api/me?token=s3cret&page=2', headers: {} } });
+    const text = log.summarizeAction(id, 1);
+    expect(text).not.toContain('s3cret');
+    expect(text).toContain('page=2');
+  });
+});

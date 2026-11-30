@@ -297,7 +297,7 @@ export class NetworkLog {
       (e) => e.actionId === actionId && (tabId == null || e.tabId === tabId) && !['Image', 'Font', 'Stylesheet', 'Media', 'Script'].includes(e.resourceType) && !isNoiseRequest(e.url),
     );
     if (!list.length) return '';
-    const lines = list.slice(0, limit).map((e) => `${e.method} ${shortUrl(e.url)} → ${e.failed ? 'FAILED ' + e.errorText : e.status ?? 'pending'}`);
+    const lines = list.slice(0, limit).map((e) => `${e.method} ${shortUrl(redactUrl(e.url))} → ${e.failed ? 'FAILED ' + e.errorText : e.status ?? 'pending'}`);
     if (list.length > limit) lines.push(`(+${list.length - limit} more)`);
     return `Network requests triggered:\n${lines.join('\n')}`;
   }
@@ -402,7 +402,8 @@ export function redactHeader(name: string, value: string): string {
   return `${scheme ? scheme + ' ' : ''}(redacted, ${value.length} chars)`;
 }
 
-function redactUrl(url: string): string {
+/** The URL with the values of password/token-like query parameters replaced. */
+export function redactUrl(url: string): string {
   try {
     const u = new URL(url);
     let changed = false;

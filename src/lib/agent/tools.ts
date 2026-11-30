@@ -52,6 +52,8 @@ export interface ToolOutput {
   declined?: boolean;
   /** Replaces describeCall's label once the action ran (a typed secret is masked). */
   label?: string;
+  /** The value typed into a password-like field: kept in memory only, to mask it in what is exported. */
+  secretValue?: string;
 }
 
 const REF = { type: 'integer', description: 'Element number shown in [brackets] in the latest page snapshot' };
@@ -497,7 +499,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     const net = networkLog.summarizeAction(actionId, b.tabId);
     const js = consoleLog.summarize(b.tabId, startedAt);
     const out = await withPage(ctx, msg + (notes.length ? `\n${notes.join('\n')}` : '') + (net ? `\n${net}` : '') + (js ? `\n${js}` : ''), true);
-    return { ...out, step, label: secret ? describeCall(name, { ...args, text: MASK }) : undefined };
+    return { ...out, step, ...(secret ? { label: describeCall(name, { ...args, text: MASK }), secretValue: String(args.text ?? '') } : {}) };
   } catch (e) {
     return { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
   }
