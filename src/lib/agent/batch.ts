@@ -87,15 +87,52 @@ export function parseCases(text: string): BatchCase[] {
   });
 }
 
-/** Last "결과: PASS|FAIL" / "Result: PASS|FAIL" line in an answer. */
+const VERDICT = /(?:결과|result|verdict)\s*[:：]?\s*[*`_]*\s*(PASS|FAIL)\b[*`_]*\s*(?:[-–—:]\s*(.*))?/gi;
+/** A line that is a verdict, not a sentence quoting one: it starts with the label (after Markdown marks). */
+const VERDICT_LINE = /^[\s>*_#`-]*(?:결과|result|verdict)\s*[:：]?\s*[*`_]*\s*(?:PASS|FAIL)\b/i;
+
+/**
+ * The verdict the prompt asks for: the last line that starts with "결과: PASS|FAIL" /
+ * "Result: PASS|FAIL" (after Markdown marks), else a last line that ends with one ("… 결과: PASS").
+ * A PASS/FAIL quoted inside a sentence does not count.
+ */
 export function parseVerdict(answer: string): { status: 'pass' | 'fail' | 'unknown'; line: string } {
-  const re = /(?:결과|result|verdict)\s*[:：]?\s*[*`_]*\s*(PASS|FAIL)\b[*`_]*\s*(?:[-–—:]\s*(.*))?/gi;
-  let last: RegExpExecArray | null = null;
-  for (let m = re.exec(answer); m; m = re.exec(answer)) last = m;
-  if (!last) return { status: 'unknown', line: '' };
-  const status = last[1].toUpperCase() === 'PASS' ? 'pass' : 'fail';
-  const reason = (last[2] ?? '').split('\n')[0].trim();
+  const lines = answer.split(/\r?\n/).filter((l) => l.replace(/[\s*_`]/g, ''));
+  const lastMatch = (line: string) => {
+    let m: RegExpExecArray | null = null;
+    VERDICT.lastIndex = 0;
+    for (let x = VERDICT.exec(line); x; x = VERDICT.exec(line)) m = x;
+    return m;
+  };
+  const head = lines.findLast((l) => VERDICT_LINE.test(l));
+  let m = head ? lastMatch(head) : null;
+  if (!m) {
+    const tail = lines.at(-1) ?? '';
+    const x = lastMatch(tail);
+    if (x && !tail.slice(x.index + x[0].length).replace(/[\s*_`.!。]/g, '')) m = x;
+  }
+  if (!m) return { status: 'unknown', line: '' };
+  const status = m[1].toUpperCase() === 'PASS' ? 'pass' : 'fail';
+  const reason = (m[2] ?? '').trim();
   return { status, line: `${status.toUpperCase()}${reason ? ` - ${reason}` : ''}` };
+}
+
+/**
+ * The page's own evidence weighed against the model's verdict. Uncaught exceptions, 5xx responses
+ * and requests that failed outright turn a PASS into a FAIL; 4xx responses and console.error output
+ * may be what the case expects (a rejected login), so they only flag the PASS for a look.
+ */
+export function applyEvidence(
+  v: { status: 'pass' | 'fail' | 'unknown'; line: string },
+  ev: { serious: string[]; minor: string[] },
+): { status: 'pass' | 'fail' | 'unknown'; line: string } {
+  if (v.status !== 'pass') return v;
+  if (ev.serious.length) {
+    const first = ev.serious[0] + (ev.serious.length > 1 ? ` (+${ev.serious.length - 1})` : '');
+    return { status: 'fail', line: t(`FAIL - 모델은 PASS로 판정했지만 실행 중 오류가 수집됐습니다: ${first}`, `FAIL - The model judged PASS, but errors were collected during the case: ${first}`) };
+  }
+  if (ev.minor.length) return { status: 'pass', line: `${v.line} ${t(`(수집된 오류 ${ev.minor.length}건 — 의도된 것인지 확인하세요)`, `(${ev.minor.length} error${ev.minor.length === 1 ? '' : 's'} collected — check they were expected)`)}` };
+  return v;
 }
 
 export function casePrompt(c: BatchCase): string {
@@ -167,7 +204,6 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       r.status = 'running';
       emit();
       const t0 = Date.now();
-      const netFrom = networkLog.entries.length;
       try {
         if (opts.startUrl) {
           await browser.navigate(opts.startUrl);
@@ -221,11 +257,26 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           }
         }
         r.endUrl = (await browser.tab().catch(() => ({ url: '' }))).url;
-        r.netErrors = networkLog.entries
-          .slice(netFrom)
-          .filter((e) => e.tabId === opts.tabId && !['Image', 'Font', 'Stylesheet', 'Media', 'Script'].includes(e.resourceType) && !isNoiseRequest(e.url, { errorText: e.errorText, pageUrl: r.startUrl }) && (e.failed || (e.status ?? 0) >= 400))
-          .map((e) => `${e.method} ${shortUrl(e.url, 80)} → ${e.failed ? `FAILED ${e.errorText ?? ''}` : e.status}`);
-        r.jsErrors = [...new Set(consoleLog.since(opts.tabId, t0).filter((e) => e.level === 'error').map((e) => e.text))];
+        // By time, not by position: the log drops its oldest entries when full and can be cleared mid-run.
+        const bad = networkLog.entries.filter(
+          (e) =>
+            e.tabId === opts.tabId &&
+            e.startedAt >= t0 &&
+            !['Image', 'Font', 'Stylesheet', 'Media', 'Script'].includes(e.resourceType) &&
+            !isNoiseRequest(e.url, { errorText: e.errorText, pageUrl: r.startUrl }) &&
+            (e.failed || (e.status ?? 0) >= 400),
+        );
+        const describeNet = (e: (typeof bad)[number]) => `${e.method} ${shortUrl(e.url, 80)} → ${e.failed ? `FAILED ${e.errorText ?? ''}` : e.status}`;
+        r.netErrors = bad.map(describeNet);
+        const errors = consoleLog.since(opts.tabId, t0).filter((e) => e.level === 'error');
+        r.jsErrors = [...new Set(errors.map((e) => e.text))];
+        const aborted = (e: (typeof bad)[number]) => !!e.failed && /^(net::ERR_ABORTED|canceled)$/i.test((e.errorText ?? '').trim());
+        const seriousNet = bad.filter((e) => (e.failed && !aborted(e)) || (e.status ?? 0) >= 500).map(describeNet);
+        const exceptions = [...new Set(errors.filter((e) => e.source === 'exception').map((e) => e.text))];
+        v = applyEvidence(v, {
+          serious: [...exceptions, ...seriousNet],
+          minor: [...r.netErrors.filter((x) => !seriousNet.includes(x)), ...r.jsErrors.filter((x) => !exceptions.includes(x))],
+        });
         r.verdict = v.line;
         if (reason === 'aborted') r.status = 'stopped';
         else if (runError) {

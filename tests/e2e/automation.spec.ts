@@ -205,3 +205,14 @@ test('a run, its results and unsent drafts survive a look at another tab', async
   await expect(page.getByTestId('auto-cases')).toHaveValue('새로 쓴 케이스');
   expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS']);
 });
+
+test('a PASS is overruled when the page threw during the case', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill('Break it 눌러보기 scenario:qa-blind-pass');
+  await page.getByTestId('auto-run').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['FAIL']);
+  await expect(page.getByTestId('auto-case')).toContainText('모델은 PASS로 판정했지만');
+  await expect(page.getByTestId('auto-case')).toContainText('TypeError');
+});

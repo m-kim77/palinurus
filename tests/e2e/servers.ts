@@ -353,6 +353,11 @@ export async function startMockLLM() {
         const last = textOf(messages[messages.length - 1]);
         return reply(/JavaScript errors/.test(last) ? '버튼을 눌렀지만 화면 변화가 없고 TypeError가 발생했습니다.\n**결과: FAIL** - 스크립트 오류' : '문제 없음\n결과: PASS');
       }
+      if (firstUser.includes('scenario:qa-blind-pass')) {
+        // Ignores the TypeError the click raises and says PASS anyway.
+        if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'button', 'Break it') })]);
+        return reply('눌렀습니다.\n결과: PASS');
+      }
       if (firstUser.includes('scenario:qa-slow')) {
         // Takes a while so a test can leave the tab mid-run.
         await new Promise((r) => setTimeout(r, 1500));
