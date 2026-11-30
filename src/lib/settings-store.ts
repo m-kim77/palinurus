@@ -149,9 +149,101 @@ export const DEFAULT_SETTINGS: Settings = {
 
 export const SETTINGS_KEY = 'settings';
 
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+const bool = (v: unknown) => (typeof v === 'boolean' ? v : undefined);
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+const oneOf = <T extends string>(v: unknown, list: readonly T[]) => (list.includes(v as T) ? (v as T) : undefined);
+/** Drops the keys whose value is undefined, so defaults fill them in. */
+const compact = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+
+function normalizeProvider(v: unknown): ProviderConfig | undefined {
+  if (!isObj(v)) return undefined;
+  const id = str(v.id);
+  const kind = oneOf(v.kind, ['ollama', 'openai', 'anthropic'] as const);
+  if (!id || !kind) return undefined;
+  return compact({
+    id,
+    name: str(v.name) ?? id,
+    kind,
+    baseUrl: str(v.baseUrl) ?? '',
+    apiKey: str(v.apiKey),
+    model: str(v.model) ?? '',
+    vision: bool(v.vision),
+    numCtx: num(v.numCtx),
+    think: bool(v.think),
+    temperature: num(v.temperature),
+  });
+}
+
+function normalizeTranslate(v: unknown): TranslateSettings | undefined {
+  if (!isObj(v)) return undefined;
+  const sites: Record<string, SiteRule> = {};
+  if (isObj(v.sites)) for (const [host, rule] of Object.entries(v.sites)) if (isObj(rule)) sites[host] = compact({ text: bool(rule.text), images: bool(rule.images) });
+  return compact({
+    target: str(v.target),
+    mode: oneOf(v.mode, ['dual', 'replace'] as const),
+    style: oneOf(v.style, ['plain', 'dim', 'underline', 'highlight'] as const),
+    engine: oneOf(v.engine, ['llm', 'chrome'] as const),
+    textProviderId: str(v.textProviderId),
+    imageProviderId: str(v.imageProviderId),
+    glossary: str(v.glossary),
+    sites: isObj(v.sites) ? sites : undefined,
+    imageMinSize: num(v.imageMinSize),
+    imageMaxSide: num(v.imageMaxSide),
+    boxFormat: oneOf(v.boxFormat, ['auto', 'norm1000', 'pixel'] as const),
+  });
+}
+
+function normalizeWeb(v: unknown): WebSettings | undefined {
+  if (!isObj(v)) return undefined;
+  return compact({
+    enabled: bool(v.enabled),
+    engine: oneOf(v.engine, ['auto', 'duckduckgo', 'bing', 'google', 'wikipedia', 'searxng', 'brave'] as const),
+    region: oneOf(v.region, ['auto', 'kr', 'us', 'jp', 'global'] as const),
+    searxngUrl: str(v.searxngUrl),
+    braveKey: str(v.braveKey),
+    results: num(v.results),
+    blocked: str(v.blocked),
+    useTabs: bool(v.useTabs),
+    googleUrl: str(v.googleUrl),
+    allowHosts: str(v.allowHosts),
+  });
+}
+
+/**
+ * Settings from storage or a backup file, field by field: a value of the wrong type is dropped
+ * (the default is used) instead of breaking the panel on every open.
+ */
+export function normalizeSettings(raw: unknown): Settings {
+  return { ...DEFAULT_SETTINGS, ...validSettingsFields(raw) };
+}
+
+/** Only the fields of `raw` that have the right type (providers always, possibly empty). */
+export function validSettingsFields(raw: unknown): Partial<Settings> & { providers: ProviderConfig[] } {
+  const v = isObj(raw) ? raw : {};
+  const providers = Array.isArray(v.providers) ? v.providers.map(normalizeProvider).filter((p): p is ProviderConfig => !!p) : [];
+  const ids = new Set<string>();
+  const unique = providers.filter((p) => !ids.has(p.id) && !!ids.add(p.id));
+  const maxSteps = num(v.maxSteps);
+  return compact({
+    providers: unique,
+    activeProviderId: str(v.activeProviderId),
+    maxSteps: maxSteps != null && maxSteps >= 1 ? Math.round(maxSteps) : undefined,
+    autoAttachPage: bool(v.autoAttachPage),
+    quickPrompts: Array.isArray(v.quickPrompts) ? v.quickPrompts.filter((p): p is string => typeof p === 'string') : undefined,
+    language: oneOf(v.language, ['auto', 'ko', 'en'] as const),
+    confirmRisky: bool(v.confirmRisky),
+    splitTasks: bool(v.splitTasks),
+    translate: normalizeTranslate(v.translate),
+    web: normalizeWeb(v.web),
+  });
+}
+
 export async function loadSettings(): Promise<Settings> {
   const r = await chrome.storage.local.get(SETTINGS_KEY);
-  return { ...DEFAULT_SETTINGS, ...((r[SETTINGS_KEY] as Partial<Settings>) ?? {}) };
+  return normalizeSettings(r[SETTINGS_KEY]);
 }
 
 export async function saveSettings(s: Settings) {

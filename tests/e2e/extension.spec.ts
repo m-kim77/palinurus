@@ -321,6 +321,18 @@ test('settings backup exports providers and quick prompts and imports them again
   await expect(fresh.getByText(/불러왔습니다: 모델 연결 1개/)).toBeVisible();
   await expect(fresh.getByTestId('provider-card')).toHaveCount(1);
   await expect(fresh.getByTestId('quick-prompts')).toHaveValue(/요약/);
+
+  // A backup with fields of the wrong type keeps the current values for those and the panel keeps working.
+  const bad = path + '.bad.json';
+  await fs.writeFile(bad, JSON.stringify({ ...data, settings: { ...data.settings, quickPrompts: 'oops', maxSteps: 'many', web: 1 }, automation: { text: 42 } }));
+  await fresh.getByTestId('backup-import').setInputFiles(bad);
+  await expect(fresh.getByText(/불러왔습니다: 모델 연결 1개$/)).toBeVisible();
+  await fresh.reload();
+  await expect(fresh.getByTestId('tab-chat')).toBeVisible();
+  await fresh.getByTestId('tab-settings').click();
+  await expect(fresh.getByTestId('quick-prompts')).toHaveValue(/요약/);
+  await fresh.getByTestId('tab-auto').click();
+  await expect(fresh.getByTestId('auto-cases')).toBeVisible();
 });
 
 test('settings: auto-detects local Ollama through the extension (Origin rule works)', async ({ openPanel }) => {

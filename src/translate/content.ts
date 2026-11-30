@@ -4,7 +4,7 @@
 import { getLang, setLang } from '../lib/i18n';
 import { defaultTarget } from '../lib/translate/languages';
 import { CMD, STATUS, type CommandMessage, type StatusMessage, type TranslateStatus } from '../lib/translate/protocol';
-import { loadSettings, SETTINGS_KEY, type Settings } from '../lib/settings-store';
+import { loadSettings, normalizeSettings, SETTINGS_KEY, type Settings } from '../lib/settings-store';
 import { Bridge } from './bridge';
 import { ImageTranslator } from './images';
 import { SelectionPopup } from './popup';
@@ -102,7 +102,7 @@ function init(): Instance {
 
   const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
     if (area !== 'local' || !changes[SETTINGS_KEY]) return;
-    settings = changes[SETTINGS_KEY].newValue as Settings;
+    settings = normalizeSettings(changes[SETTINGS_KEY].newValue);
     setLang(settings?.language);
     applyStyle();
     // A new target language or display mode redoes what is on.

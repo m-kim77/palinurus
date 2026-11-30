@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createClient, detectLocalServers, PRESETS, type DetectedServer, type Preset, type ProviderConfig } from '../../lib/providers';
 import { isLocalUrl } from '../../lib/providers/util';
 import { getLang, t, type LangSetting } from '../../lib/i18n';
-import { effectiveQuickPrompts, QUICK_PROMPTS, webEnabled, type Settings, type WebSettings } from '../../lib/settings';
+import { effectiveQuickPrompts, QUICK_PROMPTS, validSettingsFields, webEnabled, type Settings, type WebSettings } from '../../lib/settings';
 
 // Qwen 3.5 and later are natively multimodal (Unsloth's Qwen3.8 GGUFs ship an mmproj).
 const VISION_HINT = /(vl|vision|llava|gemma3|gemma-3|gemma4|gemma-4|pixtral|minicpm-v|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|qwen2\.5vl|qwen3-vl|qwen3\.[5-9]|moondream)/i;
@@ -198,7 +198,8 @@ function BackupButtons({ settings, save }: { settings: Settings; save: (s: Setti
     try {
       const data = JSON.parse(await file.text());
       if (data?.app !== 'browser-pilot' || !data.settings || !Array.isArray(data.settings.providers)) throw new Error(t('Browser Pilot 설정 파일이 아닙니다.', 'Not a Browser Pilot settings file.'));
-      const incoming = data.settings as Settings;
+      // Only the fields of the right type come in; anything else keeps the current value.
+      const incoming = validSettingsFields(data.settings);
       const providers = [...settings.providers];
       for (const p of incoming.providers) {
         const i = providers.findIndex((x) => x.id === p.id);
@@ -211,14 +212,23 @@ function BackupButtons({ settings, save }: { settings: Settings; save: (s: Setti
         providers,
         activeProviderId: providers.some((p) => p.id === incoming.activeProviderId) ? incoming.activeProviderId : settings.activeProviderId ?? providers[0]?.id,
       });
-      if (data.automation?.text) {
+      const cases = typeof data.automation?.text === 'string' ? data.automation.text : '';
+      if (cases) {
         const { automation } = await chrome.storage.local.get('automation');
-        await chrome.storage.local.set({ automation: { ...(automation ?? {}), ...data.automation } });
+        const a = data.automation;
+        await chrome.storage.local.set({
+          automation: {
+            ...(automation ?? {}),
+            text: cases,
+            ...(typeof a.startUrl === 'string' ? { startUrl: a.startUrl } : {}),
+            ...(typeof a.useStartUrl === 'boolean' ? { useStartUrl: a.useStartUrl } : {}),
+          },
+        });
       }
       setStatus(
         t(
-          `불러왔습니다: 모델 연결 ${incoming.providers.length}개${data.automation?.text ? ', 자동화 케이스' : ''}`,
-          `Imported: ${incoming.providers.length} model connection${incoming.providers.length === 1 ? '' : 's'}${data.automation?.text ? ', automation cases' : ''}`,
+          `불러왔습니다: 모델 연결 ${incoming.providers.length}개${cases ? ', 자동화 케이스' : ''}`,
+          `Imported: ${incoming.providers.length} model connection${incoming.providers.length === 1 ? '' : 's'}${cases ? ', automation cases' : ''}`,
         ),
       );
     } catch (e) {
