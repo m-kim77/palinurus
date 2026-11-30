@@ -30,6 +30,8 @@ export interface ToolContext {
   confirm?: (what: string) => Promise<boolean>;
   /** Settings for the web_search tool; absent = no web search (turned off, or an automation run). */
   web?: WebOptions;
+  /** Look only: no clicking, typing or other changes to the page, and navigation stays on the site (AI test suggestions). */
+  readOnly?: boolean;
 }
 
 export interface ToolOutput {
@@ -46,6 +48,8 @@ export interface ToolOutput {
   step?: Step;
   /** Web pages a web_search call found or read, shown to the user as links. */
   sources?: { title: string; url: string; date?: string }[];
+  /** The user said no to this action: the run ends here, whatever the model would do next. */
+  declined?: boolean;
 }
 
 const REF = { type: 'integer', description: 'Element number shown in [brackets] in the latest page snapshot' };
@@ -230,7 +234,15 @@ const TAB_TOOLS: ToolDef[] = [
   },
 ];
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs'>): ToolDef[] {
+/** The tools of a look-only run: reading and moving around, nothing that changes the page or reaches beyond it. */
+const READ_ONLY = new Set(['get_page', 'get_page_text', 'scroll', 'navigate', 'go_back', 'wait', 'screenshot', 'check_accessibility', 'inspect_request', 'list_tabs']);
+
+export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly'>): ToolDef[] {
+  const all = allToolDefs(ctx);
+  return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
+}
+
+function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs'>): ToolDef[] {
   return [
     ...BROWSER_TOOLS,
     ...(ctx.tabs ? TAB_TOOLS : []),
@@ -310,6 +322,8 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
 }
 
 async function executeToolInner(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  // Enforced here, not only by leaving the tools out: a model may call a tool it was not given.
+  if (ctx.readOnly && !READ_ONLY.has(name)) return { text: `"${name}" is not available here: this run may only look at the page, not change it.`, error: true };
   if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab') return tabTool(name, args, ctx);
   const b = ctx.browser;
   try {
@@ -380,19 +394,20 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     // only once a click or keystroke happens to attach it. Best effort: navigate
     // must still work from a page that can't be attached (new tab page).
     await debuggerManager.attach(b.tabId).catch(() => {});
+    if (ctx.readOnly && name === 'navigate') {
+      const here = safeOrigin((await b.tab()).url);
+      if (!here || safeOrigin(String(args.url ?? '')) !== here) return { text: 'This run may only open pages of the current site.', error: true };
+    }
+    if (ctx.confirm) {
+      const what = await riskyAction(name, args, b);
+      if (what && !(await ctx.confirm(what))) {
+        return { text: `The user declined "${what}". The run was stopped; nothing was done.`, error: true, declined: true };
+      }
+    }
     const label = describeCall(name, args);
     const actionId = networkLog.beginAction(label);
     const startedAt = Date.now();
     consoleLog.setAction(label);
-    if (ctx.confirm && name === 'click') {
-      const el = await b.describe(parseRef(args.ref));
-      if (el && isRiskyLabel(el.name, el.hint)) {
-        const what = el.name || el.hint || `[${args.ref}]`;
-        if (!(await ctx.confirm(what))) {
-          return { text: `The user declined the click on "${what}". Do not retry it; tell the user what you were about to do and stop.`, error: true };
-        }
-      }
-    }
     const dialog = parseBool(args.accept_dialog, false);
     dialogs.setAccept(b.tabId, dialog);
     let msg: string;
@@ -474,6 +489,32 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   } catch (e) {
     return { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
   }
+}
+
+function safeOrigin(url?: string) {
+  try {
+    const u = new URL(url ?? '');
+    return /^https?:$/.test(u.protocol) ? u.origin : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The control a pay/buy/delete/send action would trigger, when the user should say yes first:
+ * a click on such a button, or submitting a form whose button or action is one (Enter, type with submit).
+ */
+async function riskyAction(name: string, args: Record<string, unknown>, b: BrowserController): Promise<string | undefined> {
+  if (name === 'click') {
+    const el = await b.describe(parseRef(args.ref));
+    return el && isRiskyLabel(el.name, el.hint) ? el.name || el.hint || `[${args.ref}]` : undefined;
+  }
+  const enter = name === 'press_key' && /^(?:enter|numpadenter|return)$/i.test(String(args.key ?? '').trim());
+  if (enter || (name === 'type' && parseBool(args.submit, false))) {
+    const label = await b.submitLabel(enter ? 0 : parseRef(args.ref));
+    return label && isRiskyLabel(label) ? `${label.split(' · ')[0]} (Enter)` : undefined;
+  }
+  return undefined;
 }
 
 /** list_tabs / switch_tab / open_tab. Only tabs of the chat's scope can be reached: the check is here, not in the prompt. */

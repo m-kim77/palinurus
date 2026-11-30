@@ -586,6 +586,42 @@ export function selectOption(ref: number, option: string): { ok: boolean; error?
   return { ok: true, selected: opt.text.trim(), target: W.__bp?.meta?.[ref - 1] };
 }
 
+/**
+ * What submitting the form of [ref] (or of the focused element, for ref 0) would press: the default
+ * submit button's name plus the form's own label, id and action. Empty outside a form.
+ */
+export function formSubmitLabel(ref: number): string {
+  const W = window as any;
+  let el: Element | null | undefined = ref > 0 ? W.__bp?.refs?.[ref - 1]?.deref() : null;
+  if (!el) {
+    // The focused element, through shadow roots and same-origin frames.
+    let a: Element | null = document.activeElement;
+    for (let i = 0; a && i < 12; i++) {
+      let inner: Element | null | undefined = (a as HTMLElement).shadowRoot?.activeElement;
+      if (!inner && (a.tagName === 'IFRAME' || a.tagName === 'FRAME')) {
+        try {
+          inner = (a as HTMLIFrameElement).contentDocument?.activeElement;
+        } catch {
+          inner = null;
+        }
+      }
+      if (!inner || inner === a) break;
+      a = inner;
+    }
+    el = a;
+  }
+  if (!el) return '';
+  const form: HTMLFormElement | null = (el as HTMLInputElement).form ?? el.closest('form');
+  if (!form) return '';
+  const btn = form.querySelector('button[type=submit], input[type=submit], input[type=image], button:not([type])') as HTMLElement | null;
+  const name = btn ? btn.getAttribute('aria-label') || (btn as HTMLInputElement).value || btn.textContent || btn.getAttribute('alt') || '' : '';
+  return [name, form.getAttribute('aria-label'), form.id, form.getAttribute('name'), form.getAttribute('action')]
+    .map((x) => (x ?? '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join(' · ')
+    .slice(0, 200);
+}
+
 export function scrollInfo(): { x: number; y: number; w: number; h: number } {
   return { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2), w: window.innerWidth, h: window.innerHeight };
 }

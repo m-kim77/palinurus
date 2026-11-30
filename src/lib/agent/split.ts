@@ -223,6 +223,11 @@ async function runSteps(opts: TaskOptions, plan: string[]) {
       end = done;
       break;
     }
+    if (done.reason === 'declined') {
+      set(i, 'failed', hasKorean(text) ? '사용자가 거부함' : 'declined by the user');
+      end = done;
+      break;
+    }
     if (done.reason === 'max-steps') {
       set(i, 'failed', `reached the maximum of ${opts.maxSteps} actions`);
       stopped = `step ${i + 1} reached the maximum number of actions`;
@@ -235,7 +240,7 @@ async function runSteps(opts: TaskOptions, plan: string[]) {
   }
   history.push(compactTurn(text, steps));
   // A stop or an error (often the model server itself) ends here; the plan shows how far it got.
-  if (end.reason === 'aborted' || end.reason === 'error') return onEvent(end);
+  if (end.reason === 'aborted' || end.reason === 'error' || end.reason === 'declined') return onEvent(end);
   if (signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
   onEvent({ type: 'thinking' });
   const t0 = Date.now();

@@ -278,6 +278,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           if (e.reason === 'error') push({ kind: 'error', text: e.error ?? t('알 수 없는 오류', 'Unknown error') });
           if (e.reason === 'max-steps') push({ kind: 'info', text: t(`최대 단계(${settings.maxSteps})에 도달해 멈췄습니다. 계속하려면 "계속"이라고 보내세요.`, `Stopped after the maximum of ${settings.maxSteps} steps. Send "continue" to go on.`) });
           if (e.reason === 'aborted') push({ kind: 'info', text: t('중단했습니다.', 'Stopped.') });
+          if (e.reason === 'declined') push({ kind: 'info', text: t('거부하셔서 그 동작을 하지 않고 멈췄습니다.', 'You declined, so that action was not done and the run stopped.') });
           break;
       }
     };

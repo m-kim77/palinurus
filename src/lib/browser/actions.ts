@@ -3,6 +3,7 @@ import { formatSnapshot } from './format';
 import {
   type ElementMeta,
   domSnapshot,
+  formSubmitLabel,
   hasText,
   keepInTab,
   locateRef,
@@ -182,6 +183,11 @@ export class BrowserController {
   async describe(ref: number): Promise<ElementMeta | undefined> {
     const p = await exec(this.tabId, locateRef, [ref, false]).catch(() => null);
     return p?.ok ? p.target : undefined;
+  }
+
+  /** What submitting the form of [ref] (0: the focused element) would press, for the risky-action check. */
+  async submitLabel(ref: number): Promise<string> {
+    return (await exec(this.tabId, formSubmitLabel, [ref]).catch(() => '')) ?? '';
   }
 
   private async mouseClick(x: number, y: number, clickCount = 1) {

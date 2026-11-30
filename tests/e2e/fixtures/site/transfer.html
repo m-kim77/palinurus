@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Transfer</title></head>
+<body>
+  <h1>Transfer</h1>
+  <form id="transfer" onsubmit="event.preventDefault(); document.getElementById('result').textContent = 'Sent ' + document.getElementById('amount').value">
+    <input id="amount" aria-label="Amount">
+    <button type="submit">Send money</button>
+  </form>
+  <p id="result"></p>
+</body>
+</html>

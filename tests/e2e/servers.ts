@@ -270,6 +270,11 @@ export async function startMockLLM() {
         const url = /URL: (\S+)/.exec(last)?.[1] ?? /URL: (\S+)/.exec(snap)?.[1] ?? '?';
         return reply(url.includes('inventory') ? `url: ${url}\n결과: PASS` : `url: ${url}\n결과: FAIL - login did not navigate; last: ${last.slice(0, 200).replace(/\n/g, ' ')}`);
       }
+      if (firstUser.includes('scenario:transfer')) {
+        // Submits the form by Enter: the form's button is a risky one.
+        if (step === 0) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Amount'), text: '100', submit: true })]);
+        return reply(snap.includes('Sent 100') ? '송금했습니다.' : `송금 안 됨: ${textOf(messages[messages.length - 1]).slice(0, 200)}`);
+      }
       if (firstUser.includes('scenario:pay')) {
         if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'button', 'Pay now') })]);
         const last = textOf(messages[messages.length - 1]);

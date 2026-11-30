@@ -278,7 +278,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           minor: [...r.netErrors.filter((x) => !seriousNet.includes(x)), ...r.jsErrors.filter((x) => !exceptions.includes(x))],
         });
         r.verdict = v.line;
-        if (reason === 'aborted') r.status = 'stopped';
+        if (reason === 'aborted' || reason === 'declined') r.status = 'stopped';
         else if (runError) {
           r.status = 'error';
           r.error = runError;

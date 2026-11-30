@@ -528,8 +528,12 @@ test('a click on a pay/delete/send control waits for the user; deny stops the mo
   await page.getByTestId('chat-input').fill('결제해줘 scenario:pay');
   await page.getByTestId('send').click();
   await expect(page.getByTestId('confirm-bar')).toContainText('Pay now');
+  const asked = llm.requests.length;
   await page.getByTestId('confirm-deny').click();
-  await expect(page.getByTestId('msg-assistant').last()).toHaveText('결제를 취소했습니다.');
+  // The run ends on the "no" itself: the model is not asked again.
+  await expect(page.getByText('거부하셔서 그 동작을 하지 않고 멈췄습니다.')).toBeVisible();
+  await expect(page.getByTestId('send')).toBeVisible();
+  expect(llm.requests.length).toBe(asked);
   await expect(page.getByTestId('confirm-bar')).toHaveCount(0);
   await expect(target.locator('#result')).toHaveText('');
   await expect(page.locator('[data-testid=msg-tool][data-status=error]')).toHaveCount(1);
@@ -540,6 +544,21 @@ test('a click on a pay/delete/send control waits for the user; deny stops the mo
   await page.getByTestId('confirm-allow').click();
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('결제 결과: 완료');
   await expect(target.locator('#result')).toHaveText('Paid');
+
+  // Submitting a form whose button pays or sends asks too, also when it is done with Enter.
+  await page.getByTestId('new-chat').click();
+  await target.goto(site.url + '/transfer.html');
+  await page.getByTestId('chat-input').fill('100 보내줘 scenario:transfer');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('confirm-bar')).toContainText('Send money');
+  await page.getByTestId('confirm-deny').click();
+  await expect(page.getByTestId('send')).toBeVisible();
+  await expect(target.locator('#result')).toHaveText('');
+  await page.getByTestId('chat-input').fill('다시 100 보내줘 scenario:transfer');
+  await page.getByTestId('send').click();
+  await page.getByTestId('confirm-allow').click();
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('송금했습니다.');
+  await target.goto(site.url + '/');
 
   // Switched off in Settings: no question asked.
   await page.getByTestId('tab-settings').click();

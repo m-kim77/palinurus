@@ -57,3 +57,14 @@ describe('the "you told me to click" nudge', () => {
     expect(await answer('폼을 채웠습니다. 이제 [12]번 버튼을 클릭하세요.', 'type')).toBe(2);
   });
 });
+
+describe('look-only runs', () => {
+  it('refuse page-changing tools even when the model calls them anyway', async () => {
+    const { executeTool, getToolDefs } = await import('../../src/lib/agent/tools');
+    const ctx = { browser: {} as never, folders: [], vision: false, readOnly: true };
+    expect(getToolDefs(ctx).map((d) => d.name)).not.toContain('click');
+    const out = await executeTool('click', { ref: 1 }, ctx);
+    expect(out.error).toBe(true);
+    expect(out.text).toContain('not available');
+  });
+});

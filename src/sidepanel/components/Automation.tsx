@@ -119,12 +119,12 @@ const templates = (): { label: string; text: string }[] => [
 const suggestPrompt = () =>
   t(
     [
-      '이 페이지를 살펴보고(필요하면 링크를 2~3개까지만 눌러 본 뒤 돌아와서), 이 사이트에서 검증할 만한 테스트 케이스를 5~8개 제안해줘.',
+      '이 페이지를 살펴보고(필요하면 같은 사이트의 링크 주소 2~3개까지만 navigate로 열어 본 뒤 돌아와서), 이 사이트에서 검증할 만한 테스트 케이스를 5~8개 제안해줘. 페이지를 클릭하거나 입력하지는 마.',
       '형식: 각 케이스는 "수행 절차 한두 문장" 다음 줄에 "기대 결과: …"를 쓰고, 케이스 사이는 빈 줄 하나로 구분해.',
       '제목, 번호, 머리말, 설명 없이 케이스만 출력해. 결제·삭제·전송처럼 되돌릴 수 없는 동작은 케이스에 넣지 마.',
     ].join('\n'),
     [
-      'Look around this page (open at most 2-3 links and come back if needed) and suggest 5-8 test cases worth verifying on this site.',
+      'Look around this page (if needed, open at most 2-3 same-site link URLs with navigate and come back) and suggest 5-8 test cases worth verifying on this site. Do not click or type on the page.',
       'Format: each case is one or two sentences of steps, then a line "Expected: …"; separate cases with one blank line.',
       'Output only the cases, with no title, numbering, preamble or explanation. Leave out anything irreversible such as payment, deletion or sending.',
     ].join('\n'),
@@ -303,7 +303,8 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
       let err = '';
       await runAgent({
         client: createClient(provider),
-        ctx: { browser, folders, vision: !!provider.vision, signal: ctrl.signal, memo },
+        // Suggesting cases only looks at the site: nothing is clicked, typed or submitted on the real page.
+        ctx: { browser, folders: [], vision: !!provider.vision, signal: ctrl.signal, memo, readOnly: true },
         history,
         maxSteps: 10,
         signal: ctrl.signal,

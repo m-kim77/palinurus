@@ -18,7 +18,10 @@ const WEB_RULES = `
 const TAB_RULES = `
 - You work only in the tabs the user gave you (T1, T2…; list_tabs shows them). Actions apply to the current one; use switch_tab to work in another of them, and open_tab only when the current page must stay open. Never try to reach other tabs: the tab the user is looking at may be a different one, and that is fine.`;
 
-export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs'>, now = new Date()) {
+const READ_ONLY_RULES = `
+- This run only looks around: you can read the page, scroll and open other pages of this site with navigate (use a link's URL) and go_back, but you cannot click, type or change anything.`;
+
+export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly'>, now = new Date()) {
   const folderLine = ctx.folders.length
     ? `\nThe user connected these local folders, readable with list_files/read_file: ${ctx.folders.map((f) => f.name).join(', ')}.`
     : '';
@@ -36,7 +39,7 @@ Rules:
 - When the user asks to extract, list, collect or compare items (products, prices, links, results…), gather them with get_page/get_page_text/scroll and call present_table instead of writing them out.
 - Never invent information that is not on the page, in a file${ctx.web ? ' or in web results' : ''}.
 - Tool results list the network requests and JavaScript errors an action caused. Treat an error response (4xx/5xx) or a page error as a failure of that step, mention it in your final answer, and use inspect_request when the details matter.
-- Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.tabs ? TAB_RULES : ''}${ctx.web ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough.' : ''}${folderLine}`;
+- Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.readOnly ? READ_ONLY_RULES : ''}${ctx.tabs ? TAB_RULES : ''}${ctx.web ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough.' : ''}${folderLine}`;
 }
 
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed';
@@ -51,7 +54,8 @@ export type AgentEvent =
   | { type: 'context-full'; used: number; limit: number }
   | { type: 'tool-start'; call: ToolCall }
   | { type: 'tool-end'; call: ToolCall; output: ToolOutput }
-  | { type: 'done'; reason: 'answer' | 'max-steps' | 'aborted' | 'error'; error?: string };
+  /** declined: the user said no to an action; the run ends without asking the model again. */
+  | { type: 'done'; reason: 'answer' | 'max-steps' | 'aborted' | 'error' | 'declined'; error?: string };
 
 export interface RunOptions {
   client: LLMClient;
@@ -122,8 +126,9 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         }
         return onEvent({ type: 'done', reason: 'answer' });
       }
+      let declined = false;
       for (const call of calls) {
-        if (signal.aborted) {
+        if (signal.aborted || declined) {
           history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: 'Cancelled by user.' });
           continue;
         }
@@ -132,7 +137,10 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: output.text, images: output.images });
         onEvent({ type: 'tool-end', call, output });
         if (output.fatal) return onEvent({ type: 'done', reason: 'error', error: output.text.replace(/^Error: /, '') });
+        if (output.declined) declined = true;
       }
+      // A "no" from the user ends the run here; it is not left to the model to stop.
+      if (declined) return onEvent({ type: 'done', reason: 'declined' });
     }
     onEvent({ type: 'done', reason: 'max-steps' });
   } catch (e) {

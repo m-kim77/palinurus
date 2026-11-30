@@ -135,6 +135,10 @@ test('AI-suggested test cases land in the case list', async ({ openPanel }) => {
   await expect(page.getByTestId('auto-suggest')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('auto-cases')).toHaveValue(/기존 케이스\n\n로그인 폼에[\s\S]*기대 결과: 검색창이 있는 페이지가 열린다\./);
   await expect(page.getByTestId('auto-run')).toContainText('3개 케이스');
+  // Suggesting only looks at the site: the model is given no tool that changes the page.
+  const tools = llm.requests.at(-1)!.body.tools.map((x: { function: { name: string } }) => x.function.name);
+  expect(tools).toContain('get_page_text');
+  for (const name of ['click', 'type', 'select_option', 'press_key', 'upload_file', 'hover']) expect(tools).not.toContain(name);
 });
 
 test('automation and chat do not run at the same time', async ({ openPanel }) => {
