@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { searchTabs } from '../lib/web/tab';
 import { debuggerManager } from '../lib/browser/debugger';
 import { loadFolders, type FolderSource } from '../lib/files/store';
+import { ScopeGroup } from '../lib/browser/tabgroup';
 
 export interface TargetTab {
   /** The tab the other panels (translate, network, automation) act on: the first tab the user picked, else the one they are viewing. */
@@ -110,6 +111,54 @@ export function useTargetTab(): TargetTab {
   return { tab, viewing, scope, scopeIds: ids, scopeBy: by, setScope, lockLost };
 }
 
+/** This panel's tab group; one per panel, so the close handler can report it. */
+let panelGroup: ScopeGroup | null = null;
+const groupListeners = new Set<() => void>();
+
+/**
+ * Shows the chat's tabs as a "🤖 Pilot" tab group and takes tabs the user drags in or out of
+ * it into the chat's tabs (Settings → agent, on by default).
+ */
+export function useScopeGroup(target: TargetTab, enabled: boolean) {
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const group = useRef<ScopeGroup | null>(null);
+  if (!group.current) {
+    group.current = new ScopeGroup({
+      onJoin: (id) => {
+        const t = targetRef.current;
+        if (!t.scopeIds.includes(id)) t.setScope([...t.scopeIds, id], 'user');
+      },
+      onLeave: (id) => {
+        const t = targetRef.current;
+        if (t.scopeIds.includes(id)) t.setScope(t.scopeIds.filter((x) => x !== id), 'user');
+      },
+    });
+    panelGroup = group.current;
+  }
+
+  useEffect(() => {
+    const g = group.current!;
+    const off = g.onChange(() => groupListeners.forEach((f) => f()));
+    const onUpdated = (id: number, info: { groupId?: number }) => g.handleUpdated(id, info);
+    const onRemoved = (group: { id: number }) => g.handleGroupRemoved(group.id);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabGroups?.onRemoved.addListener(onRemoved);
+    return () => {
+      off();
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabGroups?.onRemoved.removeListener(onRemoved);
+    };
+  }, []);
+
+  const key = target.scopeIds.join(',');
+  useEffect(() => {
+    if (!chrome.tabGroups) return;
+    if (enabled) void group.current!.sync(target.scopeIds);
+    else void group.current!.stop();
+  }, [key, enabled]);
+}
+
 /** All open tabs, the panel's own window first, kept up to date. */
 export function useTabList() {
   const [tabs, setTabs] = useState<chrome.tabs.Tab[]>([]);
@@ -171,7 +220,7 @@ export function useDetachOnClose() {
   useEffect(() => {
     let port: chrome.runtime.Port | null = null;
     let closed = false;
-    const report = () => port?.postMessage({ attached: debuggerManager.attachedTabs(), searchTabs: searchTabs.list() });
+    const report = () => port?.postMessage({ attached: debuggerManager.attachedTabs(), searchTabs: searchTabs.list(), groups: panelGroup?.list() ?? [] });
     const connect = () => {
       port = chrome.runtime.connect({ name: 'sidepanel' });
       // The worker is stopped when idle, which drops the port; reconnect so it
@@ -185,6 +234,7 @@ export function useDetachOnClose() {
     connect();
     const off = debuggerManager.onChange(report);
     const offSearch = searchTabs.onChange(report);
+    groupListeners.add(report);
     const onHide = () => {
       debuggerManager.detachAll(); // best effort; the worker covers the rest
     };
@@ -193,6 +243,7 @@ export function useDetachOnClose() {
       closed = true;
       off();
       offSearch();
+      groupListeners.delete(report);
       port?.disconnect();
       window.removeEventListener('pagehide', onHide);
     };

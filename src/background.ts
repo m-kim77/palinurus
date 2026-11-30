@@ -92,13 +92,25 @@ chrome.runtime.onConnect.addListener((port) => {
   let tabs: number[] = [];
   // Background tabs web_search opened for Google; closed here if the panel goes away mid-search.
   let searchTabs: number[] = [];
-  port.onMessage.addListener((msg: { attached?: number[]; searchTabs?: number[] }) => {
+  // The panel's "🤖 Pilot" tab groups: the chat's tabs go back to normal tabs when it closes.
+  let groups: number[] = [];
+  port.onMessage.addListener((msg: { attached?: number[]; searchTabs?: number[]; groups?: number[] }) => {
     if (Array.isArray(msg?.attached)) tabs = msg.attached;
     if (Array.isArray(msg?.searchTabs)) searchTabs = msg.searchTabs;
+    if (Array.isArray(msg?.groups)) groups = msg.groups;
   });
   port.onDisconnect.addListener(() => {
     for (const tabId of tabs) chrome.debugger.detach({ tabId }).catch(() => {});
     for (const tabId of searchTabs) chrome.tabs.remove(tabId).catch(() => {});
+    for (const groupId of groups) {
+      chrome.tabs
+        .query({ groupId })
+        .then((inGroup) => {
+          const ids = inGroup.map((t) => t.id).filter((id): id is number => id != null);
+          if (ids.length) return chrome.tabs.ungroup(ids as [number, ...number[]]);
+        })
+        .catch(() => {});
+    }
   });
 });
 

@@ -382,6 +382,10 @@ export function SettingsView({ settings, save }: { settings: Settings; save: (s:
           <input type="checkbox" data-testid="split-tasks" checked={settings.splitTasks !== false} onChange={(e) => save({ ...settings, splitTasks: e.target.checked })} />
           {t('긴 요청은 단계로 나눠서 실행 (단계마다 새 대화로 시작하고 앞 단계 결과만 넘겨, AI가 처음 지시를 잊지 않게)', 'Do long requests step by step (each step starts a fresh conversation with only the earlier steps\' results, so the AI keeps the request in view)')}
         </label>
+        <label className="check">
+          <input type="checkbox" data-testid="group-tabs" checked={settings.groupTabs !== false} onChange={(e) => save({ ...settings, groupTabs: e.target.checked })} />
+          {t('AI가 쓰는 탭을 "🤖 Pilot" 탭 그룹으로 묶기 (그룹에 탭을 끌어 넣거나 빼면 AI 탭에 더하거나 뺌)', 'Show the AI\'s tabs as a "🤖 Pilot" tab group (drag a tab in or out to add or remove it)')}
+        </label>
       </section>
 
       <WebSearchSection settings={settings} save={save} />

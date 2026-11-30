@@ -7,7 +7,7 @@ import { Files } from './components/Files';
 import { Network } from './components/Network';
 import { SettingsView } from './components/Settings';
 import { Translate } from './components/Translate';
-import { useDetachOnClose, useFolders, useTargetTab } from './hooks';
+import { useDetachOnClose, useFolders, useScopeGroup, useTargetTab } from './hooks';
 
 type Tab = 'chat' | 'auto' | 'translate' | 'network' | 'files' | 'settings';
 
@@ -27,6 +27,7 @@ export function App() {
   const [folders, reloadFolders] = useFolders();
   const chat = useChat(settings, target, folders);
   useDetachOnClose();
+  useScopeGroup(target, !!settings && settings.groupTabs !== false);
 
   if (!settings) return null;
   // Strings are read through t() at render time; remount everything when the language changes.

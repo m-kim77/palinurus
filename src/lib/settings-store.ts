@@ -77,6 +77,8 @@ export interface Settings {
   confirmRisky?: boolean;
   /** Chat: plan long requests and do them step by step, each step in a fresh conversation (default on). */
   splitTasks?: boolean;
+  /** Chat: show the AI's tabs as a "🤖 Pilot" tab group; dragging a tab in or out adds or removes it (default on). */
+  groupTabs?: boolean;
   translate?: TranslateSettings;
   web?: WebSettings;
 }
@@ -236,6 +238,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     language: oneOf(v.language, ['auto', 'ko', 'en'] as const),
     confirmRisky: bool(v.confirmRisky),
     splitTasks: bool(v.splitTasks),
+    groupTabs: bool(v.groupTabs),
     translate: normalizeTranslate(v.translate),
     web: normalizeWeb(v.web),
   });
