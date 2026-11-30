@@ -1,5 +1,6 @@
 import type { ChatMessage, ChatResult, LLMClient, ProviderConfig, ToolDef } from './types';
-import { fetchJson, parseDataUrl, trimSlash } from './util';
+import { LLMError } from './types';
+import { CHAT_TIMEOUT_MS, fetchJson, parseDataUrl, trimSlash } from './util';
 import { t } from '../i18n';
 
 function imageBlock(dataUrl: string) {
@@ -47,6 +48,33 @@ export function parseAnthropicResponse(body: any): ChatResult {
   };
 }
 
+/**
+ * Output cap per call. Current Claude models think before answering (Opus 5.5 cannot turn
+ * it off) and that thinking counts against max_tokens, so 4096 could cut a tool call off.
+ * 16k stays well inside a non-streamed request's time.
+ */
+export const ANTHROPIC_MAX_TOKENS = 16000;
+
+/**
+ * Request fields a model may refuse with a 400: newer models reject any sampling parameter
+ * (temperature), and a proxy may not know top-level cache_control. Each is dropped and the
+ * request sent again when the error names it.
+ */
+const OPTIONAL_FIELDS: [field: string, refusal: RegExp][] = [
+  ['temperature', /temperature|sampling/i],
+  ['cache_control', /cache_control/i],
+];
+
+/** "baseUrl|model|field" combinations refused once; later calls leave the field out. */
+const refusedFields = new Set<string>();
+
+/** The error to show for a Claude refusal (HTTP 200, stop_reason "refusal"), or null. */
+export function refusalError(body: any): LLMError | null {
+  if (body?.stop_reason !== 'refusal') return null;
+  const why = [body.stop_details?.category, body.stop_details?.explanation].filter(Boolean).join(': ');
+  return new LLMError(t(`Claude가 이 요청을 거절했습니다${why ? ` (${why})` : ''}.`, `Claude declined this request${why ? ` (${why})` : ''}.`));
+}
+
 export class AnthropicClient implements LLMClient {
   constructor(private cfg: ProviderConfig) {}
 
@@ -61,15 +89,38 @@ export class AnthropicClient implements LLMClient {
 
   async chat(messages: ChatMessage[], tools: ToolDef[], signal?: AbortSignal): Promise<ChatResult> {
     const { system, messages: msgs } = toAnthropicMessages(messages);
-    const body: any = { model: this.cfg.model, max_tokens: 4096, system, messages: msgs };
+    const body: any = {
+      model: this.cfg.model,
+      max_tokens: ANTHROPIC_MAX_TOKENS,
+      // Caches the conversation prefix: each agent step resends it, and a cache read costs a tenth.
+      cache_control: { type: 'ephemeral' },
+      system,
+      messages: msgs,
+    };
     if (tools.length) body.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
     if (this.cfg.temperature != null) body.temperature = this.cfg.temperature;
-    const res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/v1/messages`, {
-      method: 'POST',
-      headers: this.headers(),
-      body: JSON.stringify(body),
-      signal,
-    });
+    const key = `${trimSlash(this.cfg.baseUrl)}|${this.cfg.model}|`;
+    for (const [field] of OPTIONAL_FIELDS) if (refusedFields.has(key + field)) delete body[field];
+    let res;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/v1/messages`, {
+          method: 'POST',
+          headers: this.headers(),
+          body: JSON.stringify(body),
+          signal,
+          timeoutMs: CHAT_TIMEOUT_MS,
+        });
+        break;
+      } catch (e) {
+        const refused = e instanceof LLMError && e.status === 400 && attempt < OPTIONAL_FIELDS.length ? OPTIONAL_FIELDS.find(([f, re]) => f in body && re.test(e.message)) : undefined;
+        if (!refused) throw e;
+        delete body[refused[0]];
+        refusedFields.add(key + refused[0]);
+      }
+    }
+    const refusal = refusalError(res);
+    if (refusal) throw refusal;
     return parseAnthropicResponse(res);
   }
 
