@@ -11,7 +11,8 @@ export type ImageSource =
   /** Pixels the content script read itself (same-origin, blob: and data: images, canvases, screen captures). */
   | { type: 'data'; dataUrl: string }
   /** An image URL the service worker downloads (cross-origin images); region is cut out of it. */
-  | { type: 'url'; url: string; pageUrl: string };
+  /** size: the image's natural size on the page now, so an older download of the same address is not used. */
+  | { type: 'url'; url: string; pageUrl: string; size?: [number, number] };
 
 /** Content script → service worker, over the port. */
 export type PortRequest =

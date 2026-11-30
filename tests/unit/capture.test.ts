@@ -16,3 +16,28 @@ describe('screen capture of an image', () => {
     expect(captureVisibleTab).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('downloaded images', () => {
+  it('are fetched again when the page now shows a picture of another size under the same address', async () => {
+    const { fetchBitmap } = await import('../../src/lib/translate/pixels');
+    // The server's picture, and what the HTTP cache still holds.
+    let served: [number, number] = [450, 320];
+    let cached: [number, number] | null = null;
+    const calls: string[] = [];
+    vi.stubGlobal('createImageBitmap', async (b: Blob & { dims?: [number, number] }) => ({ width: b.dims![0], height: b.dims![1], close() {} }));
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      calls.push(String(init.cache));
+      const dims = init.cache === 'reload' || !cached ? served : cached;
+      cached = dims;
+      return { ok: true, blob: async () => Object.assign(new Blob(), { dims }) };
+    });
+    const url = 'https://cdn.test/comic.png';
+    expect((await fetchBitmap(url, undefined, [450, 320])).width).toBe(450);
+    expect((await fetchBitmap(url, undefined, [450, 320])).width).toBe(450);
+    expect(calls).toEqual(['no-cache']);
+    served = [500, 320];
+    expect((await fetchBitmap(url, undefined, [500, 320])).width).toBe(500);
+    // Kept download of the wrong size, then a cached copy of the wrong size: asked for again from the server.
+    expect(calls).toEqual(['no-cache', 'no-cache', 'reload']);
+  });
+});

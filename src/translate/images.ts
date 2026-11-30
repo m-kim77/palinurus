@@ -374,7 +374,7 @@ export class ImageTranslator {
       }
       if (!res && tr.method === 'url') {
         try {
-          res = await this.request({ kind: 'image', source: { type: 'url', url: tr.src, pageUrl: location.href }, region: tile, target, cacheKey });
+          res = await this.request({ kind: 'image', source: { type: 'url', url: tr.src, pageUrl: location.href, size: naturalSize(tr.el) }, region: tile, target, cacheKey });
         } catch (e) {
           if (!(e instanceof SwitchMethod)) throw e;
           tr.method = 'capture';

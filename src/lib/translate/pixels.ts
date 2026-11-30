@@ -10,7 +10,7 @@ export interface Piece {
   rgba: Uint8ClampedArray;
 }
 
-const bitmaps = new Map<string, { bmp: ImageBitmap; at: number }>();
+const bitmaps = new Map<string, { bmp: ImageBitmap; at: number; fetchedAt: number }>();
 
 let ruleSeq = 0;
 
@@ -53,20 +53,39 @@ async function withReferer<T>(url: string, pageUrl: string | undefined, fn: () =
   }
 }
 
-/** Downloads and decodes an image; the last few are kept for the pieces of the same webtoon. */
-export async function fetchBitmap(url: string, pageUrl?: string): Promise<ImageBitmap> {
+/** A kept download is used again only this long after it was made; later the server is asked again. */
+const BITMAP_TTL_MS = 60_000;
+
+/**
+ * Downloads and decodes an image; the last few are kept for the pieces of the same webtoon.
+ * `size` is the image's natural size as the page shows it now: a kept or HTTP-cached download of
+ * another size is an older picture under the same address, and is fetched again.
+ */
+export async function fetchBitmap(url: string, pageUrl?: string, size?: [number, number]): Promise<ImageBitmap> {
+  const fits = (bmp: ImageBitmap) => !size || !size[0] || !size[1] || (bmp.width === size[0] && bmp.height === size[1]);
   const hit = bitmaps.get(url);
-  if (hit) {
+  if (hit && Date.now() - hit.fetchedAt < BITMAP_TTL_MS && fits(hit.bmp)) {
     hit.at = Date.now();
     return hit.bmp;
   }
-  const blob = await withReferer(url, pageUrl, async () => {
-    const res = await fetch(url, { credentials: 'include' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.blob();
-  });
-  const bmp = await createImageBitmap(blob);
-  bitmaps.set(url, { bmp, at: Date.now() });
+  const download = (cache: RequestCache) =>
+    withReferer(url, pageUrl, async () => {
+      const res = await fetch(url, { credentials: 'include', cache });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return createImageBitmap(await res.blob());
+    });
+  // no-cache: the HTTP cache may answer, but only after the server says the picture is unchanged.
+  let bmp = await download('no-cache');
+  if (!fits(bmp)) {
+    bmp.close();
+    bmp = await download('reload');
+  }
+  if (hit) {
+    bitmaps.delete(url);
+    // Another piece of the same image may still be cutting from it.
+    setTimeout(() => hit.bmp.close(), 5000);
+  }
+  bitmaps.set(url, { bmp, at: Date.now(), fetchedAt: Date.now() });
   if (bitmaps.size > 4) {
     const oldest = [...bitmaps.entries()].sort((a, b) => a[1].at - b[1].at)[0];
     oldest[1].bmp.close();
