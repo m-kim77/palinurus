@@ -69,3 +69,16 @@ describe('toPlaywright', () => {
     expect(out.trim().endsWith('});')).toBe(true);
   });
 });
+
+describe('secret fields', () => {
+  it('are recognized and never written into the script', async () => {
+    const { isSecretField } = await import('../../src/lib/agent/steps');
+    expect(isSecretField({ inputType: 'password', name: 'x' })).toBe(true);
+    expect(isSecretField({ name: '비밀번호' })).toBe(true);
+    expect(isSecretField({ name: 'Card number' })).toBe(true);
+    expect(isSecretField({ name: 'Shipping address' })).toBe(false);
+    expect(isSecretField({ name: 'Email', inputType: 'email' })).toBe(false);
+    const code = stepToCode({ action: 'type', target: { role: 'textbox', name: 'Password', tag: 'input', inputType: 'password' }, secret: true });
+    expect(code).toContain("fill(process.env.BP_SECRET ?? '')");
+  });
+});

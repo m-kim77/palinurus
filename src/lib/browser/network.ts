@@ -262,17 +262,21 @@ export class NetworkLog {
     return out;
   }
 
-  /** One request with headers and body excerpts, as text for the model. */
+  /** One request with headers and body excerpts, as text for the model. Secrets are left out (the Network tab shows them in full). */
   describe(e: NetEntry, maxBody = 1500): string {
-    // Secrets are shortened: the model only needs to know they were sent (the Network tab shows them in full).
     const pick = (h: Record<string, string> | undefined, names: string[]) =>
       Object.entries(h ?? {})
         .filter(([k]) => names.includes(k.toLowerCase()))
-        .map(([k, v]) => `${k}: ${/^(authorization|cookie|set-cookie)$/i.test(k) && String(v).length > 24 ? String(v).slice(0, 16) + '…(redacted)' : String(v).slice(0, 200)}`)
+        .map(([k, v]) => `${k}: ${redactHeader(k, String(v)).slice(0, 200)}`)
         .join('\n');
-    const body = (b?: string, b64?: boolean) => (b == null ? '' : b64 ? `(binary, ${b.length} base64 chars)` : b.length > maxBody ? b.slice(0, maxBody) + `… (${b.length} chars)` : b);
+    const body = (raw?: string, b64?: boolean) => {
+      if (raw == null) return '';
+      if (b64) return `(binary, ${raw.length} base64 chars)`;
+      const b = redactBody(raw);
+      return b.length > maxBody ? b.slice(0, maxBody) + `… (${b.length} chars)` : b;
+    };
     const lines = [
-      `${e.method} ${e.url}`,
+      `${e.method} ${redactUrl(e.url)}`,
       `Status: ${e.failed ? `FAILED ${e.errorText ?? ''}` : `${e.status ?? 'pending'} ${e.statusText ?? ''}`.trim()}${e.actionLabel ? ` (during: ${e.actionLabel})` : ''}`,
     ];
     const reqH = pick(e.requestHeaders, ['content-type', 'authorization', 'cookie', 'referer']);
@@ -384,4 +388,72 @@ export function isNoiseRequest(url: string, opts: { errorText?: string; pageUrl?
     }
   }
   return false;
+}
+
+/** Names of fields that hold credentials: their values never go to the model. */
+const SECRET_KEY = /password|passwd|passcode|secret|token|api[_-]?key|apikey|authorization|credential|session[_-]?id|cvc|cvv|card[_-]?number|^ssn$|^pwd$|^pass$|^pin$|^otp$/i;
+
+/** Headers that carry credentials keep only their scheme and length: the model needs to know they were sent, not what they are. */
+export function redactHeader(name: string, value: string): string {
+  if (!/^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token)$/i.test(name)) return value;
+  const scheme = /^(bearer|basic|digest|token)\s+/i.exec(value)?.[1];
+  return `${scheme ? scheme + ' ' : ''}(redacted, ${value.length} chars)`;
+}
+
+function redactUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    let changed = false;
+    for (const k of [...u.searchParams.keys()]) {
+      if (SECRET_KEY.test(k)) {
+        u.searchParams.set(k, '(redacted)');
+        changed = true;
+      }
+    }
+    return changed ? u.toString() : url;
+  } catch {
+    return url;
+  }
+}
+
+/** A JSON or form body with the values of credential fields replaced. Other text is returned as it is. */
+export function redactBody(body: string): string {
+  const text = body.trim();
+  if (/^[[{]/.test(text)) {
+    try {
+      let changed = false;
+      const walk = (v: unknown): unknown => {
+        if (Array.isArray(v)) return v.map(walk);
+        if (v && typeof v === 'object')
+          return Object.fromEntries(
+            Object.entries(v).map(([k, x]) => {
+              if (!SECRET_KEY.test(k) || x == null || typeof x === 'object') return [k, walk(x)];
+              changed = true;
+              return [k, '(redacted)'];
+            }),
+          );
+        return v;
+      };
+      const out = JSON.stringify(walk(JSON.parse(text)));
+      return changed ? out : body;
+    } catch {
+      // not JSON after all
+    }
+  }
+  if (/^[\w.%[\]-]+=[^&\s]*(&[\w.%[\]-]+=[^&\s]*)*$/.test(text)) {
+    return text
+      .split('&')
+      .map((pair) => {
+        const i = pair.indexOf('=');
+        let key = pair.slice(0, i);
+        try {
+          key = decodeURIComponent(key);
+        } catch {
+          // keep it encoded
+        }
+        return SECRET_KEY.test(key) ? `${pair.slice(0, i)}=(redacted)` : pair;
+      })
+      .join('&');
+  }
+  return body;
 }

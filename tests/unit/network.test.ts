@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.stubGlobal('chrome', {
   debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } },
 });
-const { NetworkLog } = await import('../../src/lib/browser/network');
+const { NetworkLog, redactBody, redactHeader } = await import('../../src/lib/browser/network');
 
 const entry = (over: object) => ({
   key: 'k',
@@ -59,5 +59,32 @@ describe('noise requests', async () => {
     // A third-party beacon cancelled by the navigation is noise; the site's own cancelled request may be a bug.
     expect(isNoiseRequest('https://submit.backtrace.io/u/t/json', { errorText: 'canceled', pageUrl: 'https://shop.example/' })).toBe(true);
     expect(isNoiseRequest('https://shop.example/api/save', { errorText: 'net::ERR_ABORTED', pageUrl: 'https://shop.example/' })).toBe(false);
+  });
+});
+
+describe('secrets in request descriptions', () => {
+  it('never passes credentials to the model, however short', () => {
+    const log = new NetworkLog();
+    const text = log.describe(
+      entry({
+        url: 'http://shop.test/api/login?next=/home&access_token=abc123',
+        requestHeaders: { 'Content-Type': 'application/json', Authorization: 'Bearer abc', Cookie: 'sid=1' },
+        postData: '{"email":"a@b.c","password":"hunter2","nested":{"apiKey":"k-1"}}',
+        responseHeaders: { 'set-cookie': 'sid=2' },
+        responseBody: '{"ok":true,"token":"t-9"}',
+      }) as any,
+    );
+    for (const secret of ['abc123', 'Bearer abc\n', 'sid=1', 'hunter2', 'k-1', 'sid=2', 't-9']) expect(text).not.toContain(secret);
+    expect(text).toContain('Authorization: Bearer (redacted, 10 chars)');
+    expect(text).toContain('"email":"a@b.c"');
+    expect(text).toContain('next=%2Fhome');
+  });
+
+  it('redacts form bodies and leaves other text alone', () => {
+    expect(redactBody('user=me&pass=1234&csrf_token=x')).toBe('user=me&pass=(redacted)&csrf_token=(redacted)');
+    expect(redactBody('{"code":"WELCOME10"}')).toBe('{"code":"WELCOME10"}');
+    expect(redactBody('{\n  "shipping": "fast"\n}')).toBe('{\n  "shipping": "fast"\n}');
+    expect(redactBody('<html>password</html>')).toBe('<html>password</html>');
+    expect(redactHeader('Content-Type', 'text/html')).toBe('text/html');
   });
 });

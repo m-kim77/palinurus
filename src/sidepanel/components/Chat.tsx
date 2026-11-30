@@ -259,7 +259,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         case 'tool-end': {
           const id = toolItems.get(e.call.id);
           toolTotal += e.output.ms ?? 0;
-          if (id) patch(id, { status: e.output.error ? 'error' : 'ok', detail: e.output.text, ms: e.output.ms, step: e.output.error ? undefined : e.output.step, sources: e.output.sources });
+          if (id) patch(id, { status: e.output.error ? 'error' : 'ok', detail: e.output.text, ms: e.output.ms, step: e.output.error ? undefined : e.output.step, sources: e.output.sources, ...(e.output.label ? { label: e.output.label } : {}) });
           if (e.output.table) push({ kind: 'table', ...e.output.table });
           break;
         }

@@ -20,7 +20,19 @@ export interface Step {
   /** tab: the AI opened this URL in a new tab (opened) or switched to the tab named in value (T2). */
   url?: string;
   opened?: boolean;
+  /** type: the field takes a password, code or card number; the value is not recorded. */
+  secret?: boolean;
 }
+
+/** A field whose typed value must not be written to logs, reports or exported scripts. */
+export function isSecretField(el?: Pick<ElementMeta, 'inputType' | 'name' | 'hint'>): boolean {
+  if (!el) return false;
+  if (el.inputType === 'password') return true;
+  return /password|passwd|passcode|비밀번호|암호|\bpin\b|\botp\b|one.?time|인증\s*번호|보안\s*코드|cvc|cvv|card.?number|카드\s*번호|secret|token|api.?key|주민(등록)?\s*번호|\bssn\b/i.test(`${el.name ?? ''} ${el.hint ?? ''}`);
+}
+
+/** What stands in for a secret value in labels and messages. */
+export const MASK = '••••';
 
 export interface ScriptCase {
   title: string;
@@ -105,7 +117,8 @@ export function stepToCode(s: Step): string {
       lines.push(`await ${el?.code ?? 'page.locator("*")'}.hover();${note}`);
       break;
     case 'type':
-      lines.push(`await ${el?.code ?? 'page.locator("input")'}.fill(${q(s.value ?? '')});${note}`);
+      if (s.secret) lines.push(`await ${el?.code ?? 'page.locator("input")'}.fill(process.env.BP_SECRET ?? '');${note} // ${t('입력값은 기록하지 않았습니다: BP_SECRET 환경 변수로 넣으세요', 'the value was not recorded: pass it in the BP_SECRET environment variable')}`);
+      else lines.push(`await ${el?.code ?? 'page.locator("input")'}.fill(${q(s.value ?? '')});${note}`);
       if (s.submit) lines.push(`await ${el?.code ?? 'page.locator("input")'}.press('Enter');`);
       break;
     case 'select':

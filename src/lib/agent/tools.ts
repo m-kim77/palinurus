@@ -11,7 +11,7 @@ import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFi
 import type { ToolDef } from '../providers/types';
 import { parseBool, parseRef } from './history';
 import { normalizeTable, type TableData } from './table';
-import type { Step } from './steps';
+import { isSecretField, MASK, type Step } from './steps';
 import { isRiskyLabel } from './risky';
 import type { WebOptions } from '../web/search';
 import { describeWebCall, runWebTool, WEB_TOOL } from '../web/tool';
@@ -50,6 +50,8 @@ export interface ToolOutput {
   sources?: { title: string; url: string; date?: string }[];
   /** The user said no to this action: the run ends here, whatever the model would do next. */
   declined?: boolean;
+  /** Replaces describeCall's label once the action ran (a typed secret is masked). */
+  label?: string;
 }
 
 const REF = { type: 'integer', description: 'Element number shown in [brackets] in the latest page snapshot' };
@@ -412,6 +414,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     dialogs.setAccept(b.tabId, dialog);
     let msg: string;
     let step: Step | undefined;
+    let secret = false;
     b.lastTarget = undefined;
     try {
       switch (name) {
@@ -425,7 +428,12 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           const text = String(args.text ?? '');
           const submit = parseBool(args.submit, false);
           msg = await b.type(parseRef(args.ref), text, { clear: parseBool(args.clear, true), submit });
-          step = { action: 'type', target: b.lastTarget, value: text, submit, dialog };
+          // A password, code or card number stays out of the action log, reports and exported scripts.
+          if (isSecretField(b.lastTarget) && text) {
+            secret = true;
+            msg = msg.replace(JSON.stringify(text.length > 60 ? text.slice(0, 60) + '…' : text), `"${MASK}"`);
+            step = { action: 'type', target: b.lastTarget, submit, dialog, secret: true };
+          } else step = { action: 'type', target: b.lastTarget, value: text, submit, dialog };
           break;
         }
         case 'select_option':
@@ -485,7 +493,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     const net = networkLog.summarizeAction(actionId);
     const js = consoleLog.summarize(b.tabId, startedAt);
     const out = await withPage(ctx, msg + (notes.length ? `\n${notes.join('\n')}` : '') + (net ? `\n${net}` : '') + (js ? `\n${js}` : ''), true);
-    return { ...out, step };
+    return { ...out, step, label: secret ? describeCall(name, { ...args, text: MASK }) : undefined };
   } catch (e) {
     return { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
   }

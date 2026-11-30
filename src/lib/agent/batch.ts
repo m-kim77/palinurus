@@ -216,6 +216,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         const turn = await buildUserTurn({ browser, tabUrl: r.startUrl, attachPage: opts.attachPage, vision, attachments: [], text: casePrompt(c), memo });
         const history: ChatMessage[] = [{ role: 'user', content: turn.content, images: turn.images.length ? turn.images : undefined }];
         let finalText = '';
+        const toolIndex = new Map<string, number>();
         let runError: string | undefined;
         let reason = '';
         await runAgent({
@@ -228,11 +229,14 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           onEvent: (e) => {
             if (e.type === 'assistant' && e.content) finalText = e.content;
             if (e.type === 'tool-start') {
+              toolIndex.set(e.call.id, r.tools.length);
               r.tools.push(describeCall(e.call.name, e.call.arguments));
               r.steps = r.tools.length;
               emit();
             }
-            if (e.type === 'tool-end' && e.output.error) r.toolErrors.push(`${describeCall(e.call.name, e.call.arguments)}: ${e.output.text.split('\n')[0].slice(0, 160)}`);
+            // A typed secret is masked in the label once the action knows its field.
+            if (e.type === 'tool-end' && e.output.label && toolIndex.has(e.call.id)) r.tools[toolIndex.get(e.call.id)!] = e.output.label;
+            if (e.type === 'tool-end' && e.output.error) r.toolErrors.push(`${e.output.label ?? describeCall(e.call.name, e.call.arguments)}: ${e.output.text.split('\n')[0].slice(0, 160)}`);
             if (e.type === 'tool-end' && !e.output.error && e.output.step) (r.script ??= []).push(e.output.step);
             if (e.type === 'done') {
               reason = e.reason;

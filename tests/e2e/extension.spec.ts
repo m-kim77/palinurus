@@ -47,6 +47,10 @@ test('agent fills a form (type, select, checkbox, click) on the real page', asyn
   expect(spec).toContain('await page.getByRole("combobox", { name: "Country", exact: true }).selectOption("Korea");');
   expect(spec).toContain('await page.getByRole("checkbox", { name: "Remember me", exact: true }).click();');
   expect(spec).toContain('await page.getByRole("button", { name: "Log in", exact: true }).click();');
+  // The password typed into the password field is not recorded anywhere the user can export.
+  expect(spec).not.toContain('hunter2');
+  expect(spec).toContain('fill(process.env.BP_SECRET ?? \'\')');
+  await expect(page.getByTestId('messages')).not.toContainText('hunter2');
 
   // The model got tools and a page snapshot with labeled elements.
   const first = llm.requests[0].body;
