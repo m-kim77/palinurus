@@ -149,4 +149,18 @@ describe('reading pages with the connected address in view', () => {
     expect((await readPage('http://localhost:3000/', { allowHosts: ['localhost:3000'] })).url).toBe('http://localhost:3000/');
     await expect(readPage('http://localhost:11434/api/tags', { allowHosts: ['localhost:3000'] })).rejects.toThrow(/local or private/);
   });
+
+  it('does not serve a cached page once the internal host it came from is no longer allowed', async () => {
+    // A public name whose page redirected into the network, read while that host was allowed.
+    routes['https://go.example.com/doc'] = { redirect: 'http://wiki.corp.internal/doc' };
+    routes['http://wiki.corp.internal/doc'] = { ip: '10.1.2.3' };
+    expect((await readPage('https://go.example.com/doc', { allowHosts: ['corp.internal'] })).url).toBe('http://wiki.corp.internal/doc');
+    await expect(readPage('https://go.example.com/doc')).rejects.toThrow(/local or private/);
+    // A public name pointing at a private address, allowed by name.
+    routes['https://intra.example.com/'] = { ip: '10.9.9.9' };
+    expect((await readPage('https://intra.example.com/', { allowHosts: ['intra.example.com'] })).url).toBe('https://intra.example.com/');
+    requested = [];
+    await expect(readPage('https://intra.example.com/')).rejects.toThrow();
+    expect(requested).toContain('https://intra.example.com/');
+  });
 });

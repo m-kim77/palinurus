@@ -305,12 +305,19 @@ export interface ReadPage {
 }
 
 const PAGE_TIMEOUT_MS = 15000;
-const cache = new Map<string, { page: ReadPage; at: number }>();
+/** hops: every address the page's text came through; allowedHops: those read only because Settings allowed the host. */
+interface Cached {
+  page: ReadPage;
+  at: number;
+  hops: string[];
+  allowedHops: string[];
+}
+const cache = new Map<string, Cached>();
 const CACHE_MS = 10 * 60 * 1000;
 
-function remember(key: string, page: ReadPage) {
+function remember(key: string, page: ReadPage, via: Pick<Cached, 'hops' | 'allowedHops'>) {
   cache.delete(key);
-  cache.set(key, { page, at: Date.now() });
+  cache.set(key, { page, at: Date.now(), ...via });
   while (cache.size > 12) cache.delete(cache.keys().next().value!);
 }
 
@@ -323,7 +330,26 @@ const MAX_REDIRECTS = 6;
  * (127.0.0.1.nip.io, DNS rebinding) reaches the user's network. A refusal after connecting
  * reads exactly like a failed connection, so the answers don't map which local ports are open.
  */
-async function fetchPublic(start: URL, opts: Pick<WebOptions, 'signal' | 'blocked' | 'allowHosts'>): Promise<FetchedPage & { finalUrl: URL }> {
+/** Whether a cached page may still be used with today's settings: it is not if any address it came through is now refused. */
+function stillAllowed(hit: Cached, opts: Pick<WebOptions, 'blocked' | 'allowHosts'>): boolean {
+  try {
+    for (const h of hit.hops) {
+      const u = new URL(h);
+      assertPublic(u, opts.allowHosts);
+      if (isBlockedHost(u.hostname, opts.blocked)) return false;
+    }
+  } catch {
+    return false;
+  }
+  // A host may have been read only because it was allowed then (a public name pointing into the network).
+  return hit.allowedHops.every((h) => isAllowedHost(new URL(h), opts.allowHosts));
+}
+
+async function fetchPublic(
+  start: URL,
+  opts: Pick<WebOptions, 'signal' | 'blocked' | 'allowHosts'>,
+  via: Pick<Cached, 'hops' | 'allowedHops'> = { hops: [], allowedHops: [] },
+): Promise<FetchedPage & { finalUrl: URL }> {
   const watch = netWatchAvailable();
   const refused = (u: URL) => new WebError(`Could not connect to ${u.host}.`, 'network');
   /**
@@ -343,12 +369,16 @@ async function fetchPublic(start: URL, opts: Pick<WebOptions, 'signal' | 'blocke
       throw new WebError(hop ? `The page redirected to ${url.hostname}, which is on the blocked sites list in Settings.` : `${url.hostname} is on the blocked sites list in Settings.`, 'unsupported');
     }
     const allowed = isAllowedHost(url, opts.allowHosts);
+    via.hops.push(url.href);
+    if (allowed) via.allowedHops.push(url.href);
     if (!watch) {
       // Without webRequest (tests): redirects are followed by fetch; check where they ended.
       const res = await fetchPage(url.href, { signal: opts.signal, timeoutMs: PAGE_TIMEOUT_MS });
       const final = normalizeUrl(res.url);
       assertPublic(final, opts.allowHosts);
       if (isBlockedHost(final.hostname, opts.blocked)) throw new WebError(`The page redirected to ${final.hostname}, which is on the blocked sites list in Settings.`, 'unsupported');
+      via.hops.push(final.href);
+      if (isAllowedHost(final, opts.allowHosts)) via.allowedHops.push(final.href);
       return { ...res, finalUrl: final };
     }
     if (!allowed && knownProxy()) await checkName(url);
@@ -426,8 +456,9 @@ export async function readPage(input: string, opts: Pick<WebOptions, 'signal' | 
   assertPublic(start, opts.allowHosts);
   if (isBlockedHost(start.hostname, opts.blocked)) throw new WebError(`${start.hostname} is on the blocked sites list in Settings.`, 'unsupported');
   const hit = cache.get(start.href);
-  if (hit && Date.now() - hit.at < CACHE_MS && !isBlockedHost(new URL(hit.page.url).hostname, opts.blocked)) return hit.page;
-  const first = toPage(await fetchPublic(start, opts));
+  if (hit && Date.now() - hit.at < CACHE_MS && stillAllowed(hit, opts)) return hit.page;
+  const via = { hops: [] as string[], allowedHops: [] as string[] };
+  const first = toPage(await fetchPublic(start, opts, via));
   // Follow the chain (meta refresh → frameset → frame) and keep the page with the most text:
   // the pages in between are near-empty by definition.
   let page = first.page;
@@ -435,7 +466,7 @@ export async function readPage(input: string, opts: Pick<WebOptions, 'signal' | 
   const seen = new Set([page.url]);
   for (let hop = 0; at.follow && hop < 2 && !seen.has(at.follow); hop++) {
     try {
-      at = toPage(await fetchPublic(normalizeUrl(at.follow), opts));
+      at = toPage(await fetchPublic(normalizeUrl(at.follow), opts, via));
     } catch (e) {
       if (e instanceof WebError && e.kind === 'aborted') throw e;
       break;
@@ -444,7 +475,7 @@ export async function readPage(input: string, opts: Pick<WebOptions, 'signal' | 
     if (at.page.text.length > page.text.length) page = at.page;
   }
   // Under both addresses: the model continues with the URL the result names (after redirects).
-  remember(start.href, page);
-  if (page.url !== start.href) remember(page.url, page);
+  remember(start.href, page, via);
+  if (page.url !== start.href) remember(page.url, page, via);
   return page;
 }
