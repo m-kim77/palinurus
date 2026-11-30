@@ -7,7 +7,7 @@ import type { ElementMeta } from '../browser/injected';
 import { t } from '../i18n';
 
 export interface Step {
-  action: 'click' | 'type' | 'select' | 'hover' | 'upload' | 'press' | 'scroll' | 'goto' | 'back' | 'wait';
+  action: 'click' | 'type' | 'select' | 'hover' | 'upload' | 'press' | 'scroll' | 'goto' | 'back' | 'wait' | 'tab';
   target?: ElementMeta;
   value?: string;
   /** type: press Enter afterwards; wait: seconds. */
@@ -17,6 +17,9 @@ export interface Step {
   dialog?: boolean;
   amount?: number;
   seconds?: number;
+  /** tab: the AI opened this URL in a new tab (opened) or switched to the tab named in value (T2). */
+  url?: string;
+  opened?: boolean;
 }
 
 export interface ScriptCase {
@@ -120,6 +123,14 @@ export function stepToCode(s: Step): string {
       lines.push(`await page.mouse.wheel(${dx}, ${dy});`);
       break;
     }
+    case 'tab':
+      if (s.opened) {
+        lines.push(`page = await page.context().newPage(); // ${s.value}`);
+        if (s.url && /^https?:/i.test(s.url)) lines.push(`await page.goto(${q(s.url)});`);
+      } else {
+        lines.push(`// TODO: ${t(`AI가 탭 ${s.value}(으)로 전환했습니다. 그 탭의 page를 여기서 지정하세요.`, `The AI switched to tab ${s.value}; point page at that tab here.`)}`);
+      }
+      break;
     case 'wait':
       if (s.value) lines.push(`await expect(page.getByText(${q(s.value)}).first()).toBeVisible({ timeout: ${Math.round((s.seconds ?? 10) * 1000)} });`);
       else lines.push(`await page.waitForTimeout(${Math.round((s.seconds ?? 2) * 1000)});`);

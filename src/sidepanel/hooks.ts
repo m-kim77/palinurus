@@ -4,73 +4,110 @@ import { debuggerManager } from '../lib/browser/debugger';
 import { loadFolders, type FolderSource } from '../lib/files/store';
 
 export interface TargetTab {
-  /** The tab the agent reads and acts on. */
+  /** The tab the other panels (translate, network, automation) act on: the first tab the user picked, else the one they are viewing. */
   tab: chrome.tabs.Tab | null;
-  /** The tab the user picked, or null to follow the tab they are viewing. */
-  lockedId: number | null;
-  setLocked: (tabId: number | null) => void;
-  /** The picked tab was closed, so we went back to following. */
+  /** The active tab of this panel's window. */
+  viewing: chrome.tabs.Tab | null;
+  /** The tabs the chat may use, in order. Empty until the user picks tabs or a chat starts. */
+  scope: chrome.tabs.Tab[];
+  scopeIds: number[];
+  /** Who chose the scope: the user, or a chat that started on the viewed tab and keeps it (New chat lets go). */
+  scopeBy: 'user' | 'chat';
+  /** Replace the scope; `by` defaults to who chose it so far. */
+  setScope: (ids: number[], by?: 'user' | 'chat') => void;
+  /** Every tab of the scope was closed, so the chat follows the viewed tab again. */
   lockLost: boolean;
 }
 
 /**
- * The tab the agent acts on. By default it follows the active tab of the
- * window this side panel belongs to; the user can instead pick one tab, and
- * then the agent only ever sees that tab while they use others.
+ * The tabs the agent works in. Nothing is picked at first: the chat then takes the tab the user
+ * is viewing when it starts and keeps it for the whole conversation, while the user goes on to
+ * other tabs. The user can instead pick one or more tabs; the AI then only ever sees those.
  * `?tabId=N` starts with that tab picked (tests, panel opened as a page).
  */
 export function useTargetTab(): TargetTab {
-  const [tab, setTab] = useState<chrome.tabs.Tab | null>(null);
-  const [lockedId, setLockedId] = useState<number | null>(() => {
+  const [ids, setIds] = useState<number[]>(() => {
     const pinned = new URLSearchParams(location.search).get('tabId');
-    return pinned ? Number(pinned) : null;
+    return pinned ? [Number(pinned)] : [];
   });
+  const [by, setBy] = useState<'user' | 'chat'>('user');
+  const [viewing, setViewing] = useState<chrome.tabs.Tab | null>(null);
+  const [tabs, setTabs] = useState<Map<number, chrome.tabs.Tab>>(new Map());
   const [lockLost, setLockLost] = useState(false);
+  const idsRef = useRef(ids);
+  idsRef.current = ids;
+  const key = ids.join(',');
 
+  // The viewed tab.
   useEffect(() => {
     let windowId: number | undefined;
     let live = true;
     let seq = 0;
     const refresh = async () => {
       const my = ++seq;
-      let t: chrome.tabs.Tab | undefined;
-      if (lockedId != null) {
-        t = await chrome.tabs.get(lockedId).catch(() => undefined);
-      } else {
-        if (windowId == null) windowId = (await chrome.windows.getCurrent()).id;
-        [t] = await chrome.tabs.query({ active: true, windowId });
-      }
+      if (windowId == null) windowId = (await chrome.windows.getCurrent()).id;
+      const [t] = await chrome.tabs.query({ active: true, windowId });
       // A slower, older lookup must not overwrite a newer one.
-      if (live && my === seq) setTab(t ?? null);
+      if (live && my === seq) setViewing(t ?? null);
     };
     refresh();
-    const onActivated = () => {
-      if (lockedId == null) refresh();
+    const onUpdated = (_id: number, info: { status?: string; title?: string; url?: string }) => {
+      if (info.status || info.title || info.url) refresh();
     };
-    const onUpdated = (id: number, info: { status?: string; title?: string; url?: string }) => {
-      if ((info.status || info.title || info.url) && (lockedId == null || id === lockedId)) refresh();
-    };
-    const onRemoved = (id: number) => {
-      if (id !== lockedId) return;
-      setLockedId(null);
-      setLockLost(true);
-    };
-    chrome.tabs.onActivated.addListener(onActivated);
+    chrome.tabs.onActivated.addListener(refresh);
     chrome.tabs.onUpdated.addListener(onUpdated);
-    chrome.tabs.onRemoved.addListener(onRemoved);
     return () => {
       live = false;
-      chrome.tabs.onActivated.removeListener(onActivated);
+      chrome.tabs.onActivated.removeListener(refresh);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+    };
+  }, []);
+
+  // The scope's tabs, kept up to date; closed tabs leave it, replaced tabs keep their place.
+  useEffect(() => {
+    let live = true;
+    let seq = 0;
+    const refresh = async () => {
+      const my = ++seq;
+      const found = await Promise.all(idsRef.current.map((id) => chrome.tabs.get(id).catch(() => undefined)));
+      if (!live || my !== seq) return;
+      setTabs(new Map(found.filter((t): t is chrome.tabs.Tab => !!t?.id).map((t) => [t.id!, t])));
+    };
+    refresh();
+    const onUpdated = (id: number, info: { status?: string; title?: string; url?: string }) => {
+      if ((info.status || info.title || info.url) && idsRef.current.includes(id)) refresh();
+    };
+    const onRemoved = (id: number) => {
+      if (!idsRef.current.includes(id)) return;
+      const rest = idsRef.current.filter((x) => x !== id);
+      setIds(rest);
+      if (!rest.length) setLockLost(true);
+    };
+    const onReplaced = (added: number, removed: number) => {
+      if (idsRef.current.includes(removed)) setIds(idsRef.current.map((x) => (x === removed ? added : x)));
+    };
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+    chrome.tabs.onReplaced.addListener(onReplaced);
+    return () => {
+      live = false;
       chrome.tabs.onUpdated.removeListener(onUpdated);
       chrome.tabs.onRemoved.removeListener(onRemoved);
+      chrome.tabs.onReplaced.removeListener(onReplaced);
     };
-  }, [lockedId]);
+  }, [key]);
 
-  const setLocked = useCallback((id: number | null) => {
+  const setScope = useCallback((next: number[], who?: 'user' | 'chat') => {
     setLockLost(false);
-    setLockedId(id);
+    const unique = [...new Set(next)];
+    idsRef.current = unique;
+    setIds(unique);
+    if (who) setBy(who);
   }, []);
-  return { tab, lockedId, setLocked, lockLost };
+
+  const scope = ids.map((id) => tabs.get(id)).filter((t): t is chrome.tabs.Tab => !!t);
+  const tab = by === 'user' && ids.length ? (tabs.get(ids[0]) ?? null) : viewing;
+  return { tab, viewing, scope, scopeIds: ids, scopeBy: by, setScope, lockLost };
 }
 
 /** All open tabs, the panel's own window first, kept up to date. */

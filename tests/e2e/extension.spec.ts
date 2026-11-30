@@ -355,49 +355,124 @@ test('page dialogs during a run are answered: alert OK, confirm Cancel unless ac
   expect(seen).toEqual(['alert: Draft saved!', 'confirm: Delete everything?', 'confirm: Delete everything?']);
 });
 
-test('picked tab: the AI only sees and acts on that tab while another tab is active', async ({ context, extensionId }) => {
-  const shop = await context.newPage();
-  await shop.goto(site.url + '/');
-  const other = await context.newPage();
-  await other.goto(site.url + '/page2.html');
+/** A panel page that follows the active tab, opened as a tab of the same window as the site tabs. */
+async function followingPanel(context: import('@playwright/test').BrowserContext, extensionId: string, urls: string[]) {
+  const pages = [];
+  for (const u of urls) {
+    const p = await context.newPage();
+    await p.goto(u);
+    pages.push(p);
+  }
+  const panel = await context.newPage();
+  await panel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+  await panel.evaluate((s) => chrome.storage.local.set({ settings: s }), mockSettings(llm.url));
+  await panel.reload();
+  await panel.setViewportSize({ width: 420, height: 800 });
+  const ids: number[] = await panel.evaluate(async (us) => {
+    const tabs = await chrome.tabs.query({ currentWindow: true });
+    return us.map((u) => tabs.find((t) => t.url === u)!.id!);
+  }, pages.map((p) => p.url()));
+  const activate = async (id: number) => {
+    await panel.evaluate((i) => chrome.tabs.update(i, { active: true }), id);
+    await panel.waitForTimeout(300);
+  };
+  return { panel, pages, ids, activate };
+}
 
-  // Panel in its own window, following the active tab (no ?tabId).
-  const opener = await context.newPage();
-  await opener.goto(`chrome-extension://${extensionId}/sidepanel.html?helper=1`);
-  await opener.evaluate((s) => chrome.storage.local.set({ settings: s }), mockSettings(llm.url));
-  const ids = await opener.evaluate(async ([a, b]) => {
-    const tabs = await chrome.tabs.query({});
-    return { shop: tabs.find((t) => t.url === a)!.id!, other: tabs.find((t) => t.url === b)!.id! };
-  }, [shop.url(), other.url()]);
-  const panelPromise = context.waitForEvent('page', (p) => p.url().endsWith('/sidepanel.html'));
-  await opener.evaluate((u) => chrome.windows.create({ url: u, width: 420, height: 800 }), `chrome-extension://${extensionId}/sidepanel.html`);
-  const panel = await panelPromise;
-  await opener.close();
+const lastUserTurn = () => {
+  const msgs = llm.requests.at(-1).body.messages.filter((m: any) => m.role === 'user');
+  const c = msgs.at(-1).content;
+  return typeof c === 'string' ? c : c.map((p: any) => p.text ?? '').join('');
+};
 
-  // The list offers the web pages, not the extension's own pages.
-  const select = panel.getByTestId('target-select');
-  await expect(select.locator('option', { hasText: 'Test Shop Login' })).toHaveCount(1);
-  await expect(select.locator('option', { hasText: 'Browser Pilot' })).toHaveCount(0);
-  await select.selectOption(String(ids.shop));
-  await expect(panel.getByTestId('target')).toContainText('📌');
+test('a chat stays in the tab it started in when the user goes to another tab, until New chat', async ({ context, extensionId }) => {
+  const { panel, pages, ids, activate } = await followingPanel(context, extensionId, [site.url + '/', site.url + '/page2.html']);
+  const [shop, other] = pages;
+  await activate(ids[0]);
   await expect(panel.getByTestId('target')).toContainText('Test Shop Login');
-  await expect(panel.getByTestId('target-note')).toContainText('이 탭만');
+  await expect(panel.getByTestId('target')).not.toContainText('📌');
 
-  // The user switches to another tab; the AI stays on the picked one.
-  await panel.evaluate((id) => chrome.tabs.update(id, { active: true }), ids.other);
-  await panel.waitForTimeout(300);
-  await expect(panel.getByTestId('target')).toContainText('Test Shop Login');
   await ask(panel, '로그인 해줘 scenario:login');
   await expect(panel.getByTestId('msg-assistant').last()).toHaveText('로그인 완료: 성공');
   await expect(shop.locator('#result')).toHaveText('Welcome test@example.com');
-  expect(other.url()).toBe(site.url + '/page2.html');
-  const sent = llm.requests[0].body.messages.find((m: any) => m.role === 'user').content as string;
-  expect(sent).toContain('Title: Test Shop Login');
+  // The chat took the tab it started in.
+  await expect(panel.getByTestId('target')).toContainText('📌');
+  await expect(panel.getByTestId('target-note')).toContainText('이 대화는 이 탭에서');
 
-  // Closing the picked tab falls back to following, with a notice.
-  await shop.close();
+  // The user goes to another tab and asks again: the chat is still in the shop tab.
+  await activate(ids[1]);
+  await expect(panel.getByTestId('target')).toContainText('Test Shop Login');
+  await ask(panel, 'hello');
+  expect(lastUserTurn()).toContain('Title: Test Shop Login');
+  expect(lastUserTurn()).not.toContain('Title: Search');
+  expect(other.url()).toBe(site.url + '/page2.html');
+
+  // New chat lets go: the next chat starts in the tab being viewed.
+  await panel.getByTestId('new-chat').click();
+  await expect(panel.getByTestId('target')).not.toContainText('📌');
+  await expect(panel.getByTestId('target')).toContainText('Search');
+  await ask(panel, 'hello');
+  expect(lastUserTurn()).toContain('Title: Search');
+});
+
+test('picked tabs: the AI only uses those, switches between them, and cannot reach others', async ({ context, openPanel }) => {
+  const { page: panel, tabId } = await openPanel(site.url + '/', mockSettings(llm.url));
+  const second = await context.newPage();
+  await second.goto(site.url + '/page2.html');
+  const third = await context.newPage();
+  await third.goto(site.url + '/tall.html');
+  const ids = await panel.evaluate(async ([b, c]) => {
+    const tabs = await chrome.tabs.query({});
+    return { second: tabs.find((t) => t.url === b)!.id!, third: tabs.find((t) => t.url === c)!.id! };
+  }, [second.url(), third.url()]);
+
+  const select = panel.getByTestId('target-select');
+  // The list offers the web pages not picked yet, not the extension's own pages.
+  await expect(select.locator('option', { hasText: 'Search' })).toHaveCount(1);
+  await expect(select.locator('option', { hasText: 'Browser Pilot' })).toHaveCount(0);
+  await expect(select.locator('option', { hasText: 'Test Shop Login' })).toHaveCount(0);
+  await select.selectOption(String(ids.second));
+  await expect(panel.getByTestId('scope-tab')).toHaveCount(2);
+  await expect(panel.getByTestId('target-note')).toContainText('2개 탭만');
+
+  await ask(panel, 'scenario:echo-tool tool=switch_tab args={"tab":"T2"}');
+  await expect(panel.getByTestId('msg-assistant').last()).toContainText('Now working in T2');
+  await expect(panel.getByTestId('msg-assistant').last()).toContainText('Title: Search');
+  const turn = lastUserTurn();
+  expect(turn).toContain('Your tabs');
+  expect(turn).toContain('T1 "Test Shop Login"');
+  expect(turn).not.toContain('Webtoon Test');
+
+  // A tab the user did not give is refused, and the next request continues in T2.
+  await ask(panel, 'tool=switch_tab args={"tab":"T3"}');
+  await expect(panel.getByTestId('msg-assistant').last()).toContainText('not one of your tabs');
+  expect(lastUserTurn()).toMatch(/T2 "Search" — \S+ \(current\)/);
+
+  // open_tab opens a background tab that joins the chat's tabs; the user's view does not change.
+  const activeBefore = await panel.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id);
+  await ask(panel, `tool=open_tab args={"url":"${site.url}/tall.html#opened"}`);
+  await expect(panel.getByTestId('msg-assistant').last()).toContainText('Opened T3');
+  await expect(panel.getByTestId('scope-tab')).toHaveCount(3);
+  const activeAfter = await panel.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id);
+  expect(activeAfter).toBe(activeBefore);
+  expect(third.url()).toBe(site.url + '/tall.html');
+
+  // Removing a tab takes it out of the chat's tabs.
+  await panel.getByTestId('scope-remove').first().click();
+  await expect(panel.getByTestId('scope-tab')).toHaveCount(2);
+  expect(tabId).toBeGreaterThan(0);
+});
+
+test('closing every picked tab goes back to the viewed tab, with a notice', async ({ context, extensionId }) => {
+  const { panel, pages, ids, activate } = await followingPanel(context, extensionId, [site.url + '/', site.url + '/page2.html']);
+  await activate(ids[1]);
+  await panel.getByTestId('target-select').selectOption(String(ids[0]));
+  await expect(panel.getByTestId('target')).toContainText('📌');
+  await expect(panel.getByTestId('target-note')).toContainText('이 탭만');
+  await pages[0].close();
   await expect(panel.getByTestId('target-note')).toContainText('닫혀서');
-  await expect(select).toHaveValue('follow');
+  await expect(panel.getByTestId('target')).not.toContainText('📌');
+  await expect(panel.getByTestId('target')).toContainText('Search');
 });
 
 test('uncontrollable tab shows a warning instead of crashing', async ({ context, extensionId }) => {

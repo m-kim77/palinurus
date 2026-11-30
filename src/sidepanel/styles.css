@@ -97,6 +97,10 @@ pre { font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; word-b
 .target select { flex: none; width: 128px; font-size: 11px; padding: 2px 4px; }
 .target .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 .target.warn .dot { background: var(--bad); }
+.scope-tab { display: inline-flex; align-items: center; gap: 3px; margin-right: 4px; padding: 0 2px 0 5px; border: 1px solid var(--border, #ccc); border-radius: 9px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.scope-tab.current { border-color: var(--ok); }
+.scope-tab b { font-weight: 600; }
+.scope-remove { padding: 0 3px; border: 0; background: none; color: var(--muted); font-size: 10px; cursor: pointer; line-height: 1.4; }
 .target-note { padding: 0 12px 6px; color: var(--muted); font-size: 11px; }
 .target-note.warn { color: var(--bad); }
 .messages { flex: 1; overflow-y: auto; padding: 4px 10px 10px; display: flex; flex-direction: column; gap: 6px; }

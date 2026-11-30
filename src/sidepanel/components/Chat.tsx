@@ -7,11 +7,10 @@ import { toCSV, toMarkdownTable, type TableData } from '../../lib/agent/table';
 import { toPlaywright, type ScriptCase, type Step } from '../../lib/agent/steps';
 import { describeCall } from '../../lib/agent/tools';
 import { hasLink, linkParts } from '../../lib/web/links';
-import { BrowserController, isControllableUrl } from '../../lib/browser/actions';
+import { isControllableUrl } from '../../lib/browser/actions';
 import type { SnapshotMemo } from '../../lib/browser/delta';
-import { debuggerManager } from '../../lib/browser/debugger';
-import { dialogs } from '../../lib/browser/dialogs';
-import { newTabs } from '../../lib/browser/newtabs';
+import { aliasFor, TabScope } from '../../lib/browser/tabscope';
+import type { ToolContext } from '../../lib/agent/tools';
 import { fileToDataUrl, formatSize, isImageFile, isProbablyText, readTextFile, type FolderSource } from '../../lib/files/store';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import { t, t as i18n } from '../../lib/i18n';
@@ -87,7 +86,7 @@ export function chatToMarkdown(items: UIItem[], model?: string): string {
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
-export function useChat(settings: Settings | null, target: chrome.tabs.Tab | null, folders: FolderSource[]) {
+export function useChat(settings: Settings | null, target: TargetTab, folders: FolderSource[]) {
   const [items, setItems] = useState<UIItem[]>([]);
   const [pending, setPending] = useState<{ what: string; answer: (ok: boolean) => void } | null>(null);
   const [running, setRunning] = useState(false);
@@ -97,7 +96,12 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
   const history = useRef<ChatMessage[]>([]);
   const memo = useRef<SnapshotMemo>({});
   const abort = useRef<AbortController | null>(null);
+  /** The tab the agent last worked in, so the next request continues there. */
   const lastTabId = useRef<number | null>(null);
+  /** T1, T2… for this chat's tabs. */
+  const aliases = useRef(new Map<number, number>());
+  /** lastTabId as state, for the header (it changes when the AI switches tabs mid-run). */
+  const [currentTab, setCurrentTab] = useState<number | null>(null);
 
   const push = (item: DistributiveOmit<UIItem, 'id'>) => {
     const id = uid++;
@@ -111,8 +115,14 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
     history.current = [];
     memo.current = {};
     lastTabId.current = null;
+    setCurrentTab(null);
+    aliases.current = new Map();
+    // A tab the chat took by itself is let go; tabs the user picked stay picked.
+    if (target.scopeBy === 'chat') target.setScope([], 'chat');
     setItems([]);
   };
+
+  const alias = (id: number) => aliasFor(aliases.current, id);
 
   const stop = () => abort.current?.abort();
 
@@ -127,33 +137,70 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
       push({ kind: 'error', text: t('설정 탭에서 먼저 모델을 연결하세요.', 'Connect a model in the Settings tab first.') });
       return;
     }
-    if (!target?.id) {
-      push({ kind: 'error', text: t('대상 탭을 찾을 수 없습니다.', 'The target tab could not be found.') });
-      return;
+    // The chat keeps working in its own tabs whichever tab the user looks at. With none picked,
+    // it takes the tab being viewed now and keeps it until New chat.
+    let ids = target.scopeIds;
+    if (!ids.length) {
+      if (!target.viewing?.id) {
+        push({ kind: 'error', text: t('대상 탭을 찾을 수 없습니다.', 'The target tab could not be found.') });
+        return;
+      }
+      ids = [target.viewing.id];
+      target.setScope(ids, 'chat');
     }
-    if (lastTabId.current != null && lastTabId.current !== target.id) {
-      push({ kind: 'info', text: `${t('대상 탭이 바뀌었습니다', 'Target tab changed')}: ${target.title || target.url}` });
+    const startId = lastTabId.current != null && ids.includes(lastTabId.current) ? lastTabId.current : ids[0];
+    const start = target.scope.find((x) => x.id === startId) ?? (target.viewing?.id === startId ? target.viewing : undefined);
+    if (lastTabId.current != null && lastTabId.current !== startId) {
+      push({ kind: 'info', text: `${t('대상 탭이 바뀌었습니다', 'Target tab changed')}: ${start?.title || start?.url || alias(startId)}` });
     }
-    lastTabId.current = target.id;
-    push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: target.url });
+    lastTabId.current = startId;
+    setCurrentTab(startId);
+    push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: start?.url });
     setRunning(true);
     runLock.set(true);
     const ctrl = new AbortController();
     abort.current = ctrl;
-    const browser = new BrowserController(target.id, ctrl.signal);
+    const scope = new TabScope(ids, startId, aliases.current, {
+      signal: ctrl.signal,
+      // A tab the AI opened joins the chat's tabs (and shows up in the panel).
+      onChange: (next, cur) => {
+        target.setScope(next);
+        lastTabId.current = cur;
+        setCurrentTab(cur);
+      },
+    });
     const vision = !!provider.vision;
-    // Answer page dialogs automatically and keep new tabs in this tab while the AI works on it.
-    dialogs.begin(target.id);
-    newTabs.begin(target.id);
-    debuggerManager.setFocusEmulation(target.id, true);
+    const ctx: ToolContext = {
+      browser: scope.browser(),
+      tabs: scope,
+      folders,
+      vision,
+      signal: ctrl.signal,
+      memo: memo.current,
+      web: webToolOptions(settings),
+      confirm:
+        settings.confirmRisky === false
+          ? undefined
+          : (what) =>
+              new Promise<boolean>((resolve) => {
+                const done = (ok: boolean) => {
+                  setPending(null);
+                  ctrl.signal.removeEventListener('abort', onAbort);
+                  resolve(ok);
+                };
+                const onAbort = () => done(false);
+                ctrl.signal.addEventListener('abort', onAbort);
+                setPending({ what, answer: done });
+              }),
+    };
 
-    const tabId = target.id;
     // The user's own images are reference material and must survive screenshot pruning.
     const keepImages = attachments.some((a) => !!a.image) || undefined;
     const turn = async (request: string): Promise<ChatMessage> => {
-      // A step of a long request starts wherever the previous step left the tab.
-      const tabUrl = (await chrome.tabs.get(tabId).catch(() => null))?.url ?? target.url;
-      const { content, images } = await buildUserTurn({ browser, tabUrl, attachPage: settings.autoAttachPage, vision, attachments, text: request, memo: memo.current });
+      // A step of a long request starts wherever the previous step left off (tab and page).
+      const browser = ctx.browser;
+      const tabUrl = (await chrome.tabs.get(browser.tabId).catch(() => null))?.url ?? start?.url;
+      const { content, images } = await buildUserTurn({ browser, tabs: scope, tabUrl, attachPage: settings.autoAttachPage, vision, attachments, text: request, memo: memo.current });
       return { role: 'user', content, images: images.length ? images : undefined, keepImages };
     };
 
@@ -237,44 +284,24 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
     // Exposed for debugging from DevTools / tests: the raw conversation sent to the model.
     (window as unknown as { __bpHistory: ChatMessage[] }).__bpHistory = history.current;
     try {
+      await scope.begin();
       await runTask({
         text,
         turn,
         split: settings.splitTasks !== false,
-        page: { url: target.url, title: target.title },
+        page: { url: start?.url, title: start?.title },
         client: createClient(provider),
         contextLimit: provider.numCtx || (provider.kind === 'ollama' ? 16384 : undefined),
-        ctx: {
-          browser,
-          folders,
-          vision,
-          signal: ctrl.signal,
-          memo: memo.current,
-          web: webToolOptions(settings),
-          confirm:
-            settings.confirmRisky === false
-              ? undefined
-              : (what) =>
-                  new Promise<boolean>((resolve) => {
-                    const done = (ok: boolean) => {
-                      setPending(null);
-                      ctrl.signal.removeEventListener('abort', onAbort);
-                      resolve(ok);
-                    };
-                    const onAbort = () => done(false);
-                    ctrl.signal.addEventListener('abort', onAbort);
-                    setPending({ what, answer: done });
-                  }),
-        },
+        ctx,
         history: history.current,
         maxSteps: settings.maxSteps,
         signal: ctrl.signal,
         onEvent,
       });
     } finally {
-      dialogs.end(target.id);
-      newTabs.end(target.id);
-      debuggerManager.setFocusEmulation(target.id, false);
+      scope.end();
+      lastTabId.current = scope.current;
+      setCurrentTab(scope.current);
       runLock.set(false);
       setRunning(false);
       setThinking(false);
@@ -282,7 +309,7 @@ export function useChat(settings: Settings | null, target: chrome.tabs.Tab | nul
     }
   };
 
-  return { items, running, thinking, locked, send, stop, reset, pending };
+  return { items, running, thinking, locked, send, stop, reset, pending, alias, currentTab };
 }
 
 export type ChatState = ReturnType<typeof useChat>;
@@ -310,7 +337,6 @@ export function Chat({
   openSettings: () => void;
 }) {
   const tabs = useTabList();
-  const tab = target.tab;
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
@@ -362,14 +388,21 @@ export function Chat({
     setAttachments([]);
   };
 
+  // The tab the next request starts in: where the AI last worked, else the first picked, else the viewed one.
+  const scope = target.scope;
+  const tab = scope.find((x) => x.id === chat.currentTab) ?? scope[0] ?? (target.scopeIds.length ? null : target.viewing);
   const controllable = isControllableUrl(tab?.url);
-  const locked = target.lockedId != null;
   const tabLabel = (t: chrome.tabs.Tab) => {
     const name = t.title || t.url || i18n('새 탭', 'New tab');
     return name.length > 48 ? `${name.slice(0, 47)}…` : name;
   };
-  // The picked tab is always selectable, even before the list has loaded.
-  const tabOptions = locked && tab && !tabs.some((t) => t.id === tab.id) ? [tab, ...tabs] : tabs;
+  const addable = tabs.filter((x) => x.id != null && !target.scopeIds.includes(x.id));
+  const pick = (value: string) => {
+    if (!value) return;
+    if (value === 'follow') return target.setScope([], 'user');
+    // Picking a tab is the user's choice from then on, also for a tab the chat took by itself.
+    target.setScope([...target.scopeIds, Number(value)], 'user');
+  };
 
   return (
     <div
@@ -423,27 +456,41 @@ export function Chat({
       </div>
       <div className={`target ${controllable ? '' : 'warn'}`}>
         <span className="target-label" data-testid="target">
-          {tab ? (
+          {scope.length ? (
             <>
-              <span className="dot" /> {locked ? '📌 ' : ''}
-              {controllable ? t('대상 탭', 'Target tab') : t('제어 불가 탭', 'Uncontrollable tab')}: {tab.title || tab.url}
+              <span className="dot" /> 📌 {controllable ? t('AI가 보는 탭', 'AI tabs') : t('제어 불가 탭', 'Uncontrollable tab')}:{' '}
+              {scope.map((x) => (
+                <span key={x.id} className={`scope-tab ${x.id === tab?.id ? 'current' : ''}`} data-testid="scope-tab" title={x.url}>
+                  {scope.length > 1 && <b>{chat.alias(x.id!)}</b>} {tabLabel(x)}
+                  {!chat.running && (
+                    <button
+                      className="scope-remove"
+                      data-testid="scope-remove"
+                      title={t('이 탭 빼기', 'Remove this tab')}
+                      onClick={() => target.setScope(target.scopeIds.filter((id) => id !== x.id), 'user')}
+                    >
+                      ✕
+                    </button>
+                  )}
+                </span>
+              ))}
+            </>
+          ) : tab ? (
+            <>
+              <span className="dot" /> {controllable ? t('대상 탭', 'Target tab') : t('제어 불가 탭', 'Uncontrollable tab')}: {tab.title || tab.url}
             </>
           ) : (
             t('대상 탭 없음', 'No target tab')
           )}
         </span>
-        <select
-          data-testid="target-select"
-          title={t('AI가 보고 조작할 탭', 'The tab the AI sees and operates')}
-          value={target.lockedId ?? 'follow'}
-          disabled={chat.running}
-          onChange={(e) => target.setLocked(e.target.value === 'follow' ? null : Number(e.target.value))}
-        >
-          <option value="follow">{t('보고 있는 탭 따라가기', 'Follow the tab I am viewing')}</option>
-          <optgroup label={t('이 탭만 보기 (고정)', 'Pin to this tab')}>
-            {tabOptions.map((t) => (
-              <option key={t.id} value={t.id}>
-                📌 {tabLabel(t)}
+        <select data-testid="target-select" title={t('AI가 보고 조작할 탭', 'The tabs the AI sees and operates')} value="" disabled={chat.running} onChange={(e) => pick(e.target.value)}>
+          <option value="">{scope.length ? t('+ 탭 추가', '+ Add tab') : t('탭 고르기', 'Pick tabs')}</option>
+          {scope.length > 0 && <option value="follow">{t('고정 해제 (보고 있는 탭 쓰기)', 'Unpin (use the tab I am viewing)')}</option>}
+          <optgroup label={t('이 탭도 보기 (고정)', 'Also use this tab (pin)')}>
+            {addable.map((x) => (
+              <option key={x.id} value={x.id}>
+                📌 {tabLabel(x)}
+                {x.id === target.viewing?.id ? ` ${t('(보는 중)', '(viewing)')}` : ''}
               </option>
             ))}
           </optgroup>
@@ -451,12 +498,16 @@ export function Chat({
       </div>
       {target.lockLost && (
         <div className="target-note warn" data-testid="target-note">
-          {t('고정했던 탭이 닫혀서, 지금 보고 있는 탭을 따라가도록 바뀌었습니다.', 'The pinned tab was closed, so the AI now follows the tab you are viewing.')}
+          {t('AI가 쓰던 탭이 닫혀서, 다음 요청은 지금 보고 있는 탭에서 합니다.', 'The tab the AI used was closed, so the next request uses the tab you are viewing.')}
         </div>
       )}
-      {locked && !target.lockLost && (
+      {scope.length > 0 && !target.lockLost && (
         <div className="target-note" data-testid="target-note">
-          {t('AI는 이 탭만 보고 조작합니다. 다른 탭이나 프로그램을 사용해도 됩니다.', 'The AI works only on this tab. You can use other tabs and apps meanwhile.')}
+          {target.scopeBy === 'chat'
+            ? t('이 대화는 이 탭에서 이어집니다. 다른 탭으로 가도 AI는 따라가지 않아요. 새 대화를 누르면 풀립니다.', 'This chat stays in this tab: the AI does not follow you to other tabs. New chat lets it go.')
+            : scope.length === 1
+              ? t('AI는 이 탭만 보고 조작합니다. 다른 탭이나 프로그램을 사용해도 됩니다.', 'The AI works only on this tab. You can use other tabs and apps meanwhile.')
+              : t(`AI는 이 ${scope.length}개 탭만 보고 조작합니다. 다른 탭이나 프로그램을 사용해도 됩니다.`, `The AI works only on these ${scope.length} tabs. You can use other tabs and apps meanwhile.`)}
         </div>
       )}
 

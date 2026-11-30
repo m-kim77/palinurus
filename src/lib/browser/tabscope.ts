@@ -1,0 +1,200 @@
+/**
+ * The tabs one chat may use. The agent works in `current`; it can switch to another tab of the
+ * scope or open a new one (which joins the scope), and never sees any other tab, whichever tab
+ * the user happens to be looking at. Tabs are named T1, T2… for the model; the numbers stay the
+ * same for the whole chat (the alias map belongs to the chat), so "T2" in an earlier message
+ * still means the same tab later.
+ */
+import { BrowserController, isControllableUrl } from './actions';
+import { debuggerManager } from './debugger';
+import { dialogs } from './dialogs';
+import { newTabs } from './newtabs';
+
+export interface ScopeTab {
+  id: number;
+  alias: string;
+  title: string;
+  url: string;
+  current: boolean;
+}
+
+/** T1, T2…: assigned in the order tabs first appear in a chat and never reused. */
+export function aliasFor(aliases: Map<number, number>, id: number): string {
+  let n = aliases.get(id);
+  if (n == null) {
+    n = Math.max(0, ...aliases.values()) + 1;
+    aliases.set(id, n);
+  }
+  return `T${n}`;
+}
+
+export class TabScope {
+  private ids: number[];
+  current: number;
+  private controllers = new Map<number, BrowserController>();
+  /** Tabs set up for a run (dialogs answered, new tabs kept in place, not discarded), with their earlier autoDiscardable. */
+  private guarded = new Map<number, boolean | undefined>();
+  private running = false;
+  private onReplaced = (added: number, removed: number) => this.replace(removed, added);
+
+  constructor(
+    ids: number[],
+    current: number,
+    private aliases: Map<number, number>,
+    private opts: { signal?: AbortSignal; onChange?: (ids: number[], current: number) => void } = {},
+  ) {
+    this.ids = [...new Set(ids)];
+    this.current = this.ids.includes(current) ? current : this.ids[0];
+    for (const id of this.ids) aliasFor(aliases, id);
+  }
+
+  get size() {
+    return this.ids.length;
+  }
+
+  all() {
+    return [...this.ids];
+  }
+
+  has(id: number) {
+    return this.ids.includes(id);
+  }
+
+  alias(id: number) {
+    return aliasFor(this.aliases, id);
+  }
+
+  /** The tab id for what the model wrote: "T2", "t2", "2" or 2. Undefined when it is not a tab of this scope. */
+  resolve(ref: unknown): number | undefined {
+    const m = /^\s*t?\s*(\d+)\s*$/i.exec(String(ref ?? ''));
+    if (!m) return undefined;
+    const n = Number(m[1]);
+    for (const id of this.ids) if (this.aliases.get(id) === n) return id;
+    return undefined;
+  }
+
+  browser(id = this.current): BrowserController {
+    let b = this.controllers.get(id);
+    if (!b) {
+      b = new BrowserController(id, this.opts.signal);
+      this.controllers.set(id, b);
+    }
+    return b;
+  }
+
+  switchTo(id: number) {
+    if (!this.has(id)) throw new Error(`Tab ${id} is not one of this chat's tabs.`);
+    this.current = id;
+    this.changed();
+  }
+
+  add(id: number) {
+    if (this.has(id)) return;
+    this.ids.push(id);
+    aliasFor(this.aliases, id);
+    if (this.running) void this.guard(id);
+    this.changed();
+  }
+
+  remove(id: number) {
+    if (!this.has(id)) return;
+    this.ids = this.ids.filter((x) => x !== id);
+    this.controllers.delete(id);
+    if (this.current === id && this.ids.length) this.current = this.ids[0];
+    this.changed();
+  }
+
+  /** Chrome swapped the tab for another (prerendered page, discarded tab reloaded): same tab, new id. */
+  replace(oldId: number, newId: number) {
+    if (!this.has(oldId)) return;
+    this.ids = this.ids.map((x) => (x === oldId ? newId : x));
+    const n = this.aliases.get(oldId);
+    if (n != null) {
+      this.aliases.delete(oldId);
+      this.aliases.set(newId, n);
+    }
+    const b = this.controllers.get(oldId);
+    if (b) {
+      b.tabId = newId;
+      this.controllers.delete(oldId);
+      this.controllers.set(newId, b);
+    }
+    if (this.current === oldId) this.current = newId;
+    if (this.running && this.guarded.has(oldId)) {
+      this.unguard(oldId);
+      void this.guard(newId);
+    }
+    this.changed();
+  }
+
+  /** The tabs that are still open, in order; closed ones leave the scope. */
+  async list(): Promise<ScopeTab[]> {
+    const out: ScopeTab[] = [];
+    for (const id of this.all()) {
+      const tab = await chrome.tabs.get(id).catch(() => null);
+      if (!tab) {
+        this.remove(id);
+        continue;
+      }
+      out.push({ id, alias: this.alias(id), title: tab.title ?? '', url: tab.url ?? tab.pendingUrl ?? '', current: id === this.current });
+    }
+    return out;
+  }
+
+  /** One line per tab for the model. */
+  static describe(tabs: ScopeTab[]): string {
+    return tabs.map((t) => `${t.alias} "${t.title || '(no title)'}" — ${t.url || '(empty)'}${t.current ? ' (current)' : ''}${isControllableUrl(t.url) ? '' : ' (cannot be controlled; navigate it to a web page first)'}`).join('\n');
+  }
+
+  /** Opens url in a new background tab next to the current one; the tab joins the scope and becomes current. */
+  async open(url: string): Promise<number> {
+    const near = await chrome.tabs.get(this.current).catch(() => null);
+    // No openerTabId: newTabs would otherwise fold the new tab back into the current one.
+    const tab = await chrome.tabs.create({ url: 'about:blank', active: false, ...(near ? { windowId: near.windowId, index: near.index + 1 } : {}) });
+    if (tab.id == null) throw new Error('Chrome did not open the tab.');
+    this.add(tab.id);
+    this.switchTo(tab.id);
+    await this.browser(tab.id).navigate(url);
+    return tab.id;
+  }
+
+  /** Sets every tab up for a run; tabs that join later are set up when they join. */
+  async begin() {
+    this.running = true;
+    chrome.tabs.onReplaced.addListener(this.onReplaced);
+    await Promise.all(this.ids.map((id) => this.guard(id)));
+  }
+
+  end() {
+    this.running = false;
+    chrome.tabs.onReplaced.removeListener(this.onReplaced);
+    for (const id of [...this.guarded.keys()]) this.unguard(id);
+  }
+
+  private async guard(id: number) {
+    if (this.guarded.has(id)) return;
+    this.guarded.set(id, undefined);
+    // Answer page dialogs and keep pages the tab opens in the tab while the AI works on it.
+    dialogs.begin(id);
+    newTabs.begin(id);
+    void debuggerManager.setFocusEmulation(id, true);
+    // A background tab must not be discarded to save memory halfway through a run.
+    const tab = await chrome.tabs.get(id).catch(() => null);
+    if (!tab || !this.guarded.has(id)) return;
+    this.guarded.set(id, tab.autoDiscardable);
+    if (tab.autoDiscardable !== false) await chrome.tabs.update(id, { autoDiscardable: false }).catch(() => {});
+  }
+
+  private unguard(id: number) {
+    const was = this.guarded.get(id);
+    this.guarded.delete(id);
+    dialogs.end(id);
+    newTabs.end(id);
+    void debuggerManager.setFocusEmulation(id, false);
+    if (was !== false) void chrome.tabs.update(id, { autoDiscardable: true }).catch(() => {});
+  }
+
+  private changed() {
+    this.opts.onChange?.(this.all(), this.current);
+  }
+}

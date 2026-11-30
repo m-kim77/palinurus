@@ -1,4 +1,5 @@
-import { FatalPageError, type BrowserController } from '../browser/actions';
+import { FatalPageError, isControllableUrl, type BrowserController } from '../browser/actions';
+import { TabScope } from '../browser/tabscope';
 import { t } from '../i18n';
 import { debuggerManager } from '../browser/debugger';
 import { diffSnapshot, type SnapshotMemo } from '../browser/delta';
@@ -16,7 +17,10 @@ import type { WebOptions } from '../web/search';
 import { describeWebCall, runWebTool, WEB_TOOL } from '../web/tool';
 
 export interface ToolContext {
+  /** The tab actions apply to; with `tabs`, the scope's current tab (switch_tab and open_tab change it). */
   browser: BrowserController;
+  /** The tabs a chat may use; absent = only `browser`'s tab (automation runs). */
+  tabs?: TabScope;
   folders: FolderSource[];
   vision: boolean;
   signal?: AbortSignal;
@@ -207,9 +211,29 @@ const UPLOAD_TOOL: ToolDef = {
   },
 };
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web'>): ToolDef[] {
+const TAB_TOOLS: ToolDef[] = [
+  {
+    name: 'list_tabs',
+    description: 'List the tabs the user gave you to work in (T1, T2…) with title and URL. These are the only tabs you can use.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'switch_tab',
+    description: 'Work in another of your tabs (T1, T2… from list_tabs). Later actions apply to that tab; what the user sees is not changed. Returns its page snapshot.',
+    parameters: { type: 'object', properties: { tab: { type: 'string', description: 'e.g. "T2"' } }, required: ['tab'] },
+  },
+  {
+    name: 'open_tab',
+    description:
+      'Open a URL in a new background tab, which becomes one of your tabs and the one you work in. Only when the current page must stay open (comparing pages, the user asks for a new tab); otherwise use navigate.',
+    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+  },
+];
+
+export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs'>): ToolDef[] {
   return [
     ...BROWSER_TOOLS,
+    ...(ctx.tabs ? TAB_TOOLS : []),
     ...(ctx.web ? [WEB_TOOL] : []),
     ...(ctx.vision ? [SCREENSHOT_TOOL] : []),
     ...(ctx.folders.length ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
@@ -265,6 +289,12 @@ function describeAction(name: string, args: Record<string, unknown>): string {
       return `${t('파일 올리기', 'Upload file')} [${args.ref}] ${args.path}`;
     case 'web_search':
       return describeWebCall(args, t);
+    case 'list_tabs':
+      return t('탭 목록', 'List tabs');
+    case 'switch_tab':
+      return `${t('탭 전환', 'Switch tab')} ${args.tab ?? ''}`;
+    case 'open_tab':
+      return `${t('새 탭 열기', 'Open tab')} ${args.url ?? ''}`;
     default:
       return name;
   }
@@ -280,6 +310,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
 }
 
 async function executeToolInner(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab') return tabTool(name, args, ctx);
   const b = ctx.browser;
   try {
     if (name === 'get_page') return withPage(ctx, '', false);
@@ -442,6 +473,45 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     return { ...out, step };
   } catch (e) {
     return { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
+  }
+}
+
+/** list_tabs / switch_tab / open_tab. Only tabs of the chat's scope can be reached: the check is here, not in the prompt. */
+async function tabTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  const scope = ctx.tabs;
+  if (!scope) return { text: 'Only the current tab is available here.', error: true };
+  try {
+    if (name === 'list_tabs') {
+      const tabs = await scope.list();
+      return { text: `Your tabs (the only ones you can use):\n${TabScope.describe(tabs)}` };
+    }
+    let step: Step;
+    let prefix: string;
+    if (name === 'switch_tab') {
+      const id = scope.resolve(args.tab);
+      const tabs = await scope.list();
+      if (id == null || !tabs.some((x) => x.id === id)) {
+        return {
+          text: `"${String(args.tab ?? '')}" is not one of your tabs. You can only use: ${tabs.map((x) => x.alias).join(', ')}. Other tabs, including the one the user is looking at, are off limits.`,
+          error: true,
+        };
+      }
+      scope.switchTo(id);
+      step = { action: 'tab', value: scope.alias(id) };
+      prefix = `Now working in ${scope.alias(id)}.`;
+    } else {
+      const url = String(args.url ?? '').trim();
+      if (!url) return { text: 'open_tab needs a url.', error: true };
+      const id = await scope.open(url);
+      step = { action: 'tab', value: scope.alias(id), url: (await chrome.tabs.get(id).catch(() => null))?.url ?? url, opened: true };
+      prefix = `Opened ${scope.alias(id)} and working in it now.`;
+    }
+    ctx.browser = scope.browser();
+    const tab = await ctx.browser.tab();
+    if (!isControllableUrl(tab.url)) return { text: `${prefix} It shows ${tab.url || 'an empty page'}, which cannot be controlled; use navigate to open a web page.`, step };
+    return { ...(await withPage(ctx, prefix, false)), step };
+  } catch (e) {
+    return { text: `Error: ${(e as Error).message}`, error: true };
   }
 }
 

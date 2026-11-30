@@ -25,7 +25,7 @@ export function App() {
   const [settings, saveSettings] = useSettings();
   const target = useTargetTab();
   const [folders, reloadFolders] = useFolders();
-  const chat = useChat(settings, target.tab, folders);
+  const chat = useChat(settings, target, folders);
   useDetachOnClose();
 
   if (!settings) return null;

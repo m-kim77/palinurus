@@ -1,0 +1,146 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLang } from '../../src/lib/i18n';
+
+// A few fake tabs; the scope and the tab tools only reach for chrome.tabs.
+const open = new Map<number, { id: number; title: string; url: string; windowId: number; index: number; autoDiscardable?: boolean; status?: string }>();
+const updates: [number, object][] = [];
+let nextId = 50;
+vi.stubGlobal('chrome', {
+  debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} }, sendCommand: async () => ({}) },
+  tabs: {
+    onCreated: { addListener: () => {} },
+    onUpdated: { addListener: () => {}, removeListener: () => {} },
+    onRemoved: { addListener: () => {}, removeListener: () => {} },
+    onReplaced: { addListener: () => {}, removeListener: () => {} },
+    get: async (id: number) => {
+      const t = open.get(id);
+      if (!t) throw new Error(`No tab with id: ${id}`);
+      return { status: 'complete', ...t };
+    },
+    create: async (p: { url: string; windowId?: number; index?: number }) => {
+      const id = nextId++;
+      open.set(id, { id, title: '', url: p.url, windowId: p.windowId ?? 1, index: p.index ?? 0 });
+      return open.get(id);
+    },
+    update: async (id: number, p: { url?: string; autoDiscardable?: boolean }) => {
+      updates.push([id, p]);
+      const t = open.get(id)!;
+      if (p.url) Object.assign(t, { url: p.url, title: 'Opened', status: 'complete' });
+      return t;
+    },
+  },
+  scripting: { executeScript: async () => [{ result: undefined }] },
+});
+const { TabScope, aliasFor } = await import('../../src/lib/browser/tabscope');
+const { executeTool, getToolDefs } = await import('../../src/lib/agent/tools');
+const { buildSystemPrompt } = await import('../../src/lib/agent/agent');
+const { stepToCode } = await import('../../src/lib/agent/steps');
+
+setLang('en');
+
+beforeEach(() => {
+  open.clear();
+  updates.length = 0;
+  open.set(1, { id: 1, title: 'Mail', url: 'chrome://newtab/', windowId: 1, index: 0 });
+  open.set(2, { id: 2, title: 'Docs', url: 'chrome://version/', windowId: 1, index: 1 });
+  open.set(3, { id: 3, title: 'Bank', url: 'chrome://settings/', windowId: 1, index: 2 });
+});
+
+describe('TabScope', () => {
+  it('names tabs T1, T2… once per chat and resolves what the model writes', () => {
+    const aliases = new Map<number, number>();
+    const scope = new TabScope([1, 2], 1, aliases);
+    expect(scope.alias(1)).toBe('T1');
+    expect(scope.alias(2)).toBe('T2');
+    expect(scope.resolve('T2')).toBe(2);
+    expect(scope.resolve('t1')).toBe(1);
+    expect(scope.resolve(2)).toBe(2);
+    expect(scope.resolve('T3')).toBeUndefined();
+    // A tab that left and a new one: numbers are not reused.
+    scope.remove(1);
+    scope.add(3);
+    expect(scope.alias(3)).toBe('T3');
+    expect(scope.resolve('T1')).toBeUndefined();
+    // The next request of the chat keeps the names.
+    expect(new TabScope([2, 3], 2, aliases).alias(2)).toBe('T2');
+    expect(aliasFor(aliases, 1)).toBe('T1');
+  });
+
+  it('keeps a replaced tab in its place with its name, and drops closed tabs from the list', async () => {
+    const changes: number[][] = [];
+    const scope = new TabScope([1, 2], 2, new Map(), { onChange: (ids) => changes.push(ids) });
+    open.set(9, { ...open.get(2)!, id: 9 });
+    open.delete(2);
+    scope.replace(2, 9);
+    expect(scope.all()).toEqual([1, 9]);
+    expect(scope.current).toBe(9);
+    expect(scope.alias(9)).toBe('T2');
+    expect(scope.browser().tabId).toBe(9);
+    open.delete(1);
+    expect((await scope.list()).map((t) => t.alias)).toEqual(['T2']);
+    expect(changes.at(-1)).toEqual([9]);
+  });
+
+  it('keeps tabs from being discarded during a run and gives that back afterwards', async () => {
+    const scope = new TabScope([1], 1, new Map());
+    await scope.begin();
+    expect(updates).toContainEqual([1, { autoDiscardable: false }]);
+    scope.end();
+    expect(updates).toContainEqual([1, { autoDiscardable: true }]);
+  });
+});
+
+describe('tab tools', () => {
+  const ctxFor = (scope: InstanceType<typeof TabScope>) => ({ browser: scope.browser(), tabs: scope, folders: [], vision: false });
+
+  it('are offered and explained only when the chat has a tab scope', () => {
+    const scope = new TabScope([1], 1, new Map());
+    const names = (c: object) => getToolDefs({ folders: [], vision: false, ...c }).map((t) => t.name);
+    expect(names({})).not.toContain('switch_tab');
+    expect(names({ tabs: scope })).toEqual(expect.arrayContaining(['list_tabs', 'switch_tab', 'open_tab']));
+    expect(buildSystemPrompt({ folders: [], vision: false })).not.toContain('switch_tab');
+    expect(buildSystemPrompt({ folders: [], vision: false, tabs: scope })).toContain('You work only in the tabs the user gave you');
+  });
+
+  it('list_tabs shows only the scope; switch_tab refuses any other tab', async () => {
+    const scope = new TabScope([1, 2], 1, new Map());
+    const ctx = ctxFor(scope);
+    const list = await executeTool('list_tabs', {}, ctx);
+    expect(list.text).toContain('T1 "Mail"');
+    expect(list.text).toContain('T2 "Docs"');
+    expect(list.text).not.toContain('Bank');
+
+    const denied = await executeTool('switch_tab', { tab: 'T3' }, ctx);
+    expect(denied.error).toBe(true);
+    expect(denied.text).toContain('not one of your tabs');
+    expect(denied.text).toContain('T1, T2');
+    expect(ctx.browser.tabId).toBe(1);
+
+    const ok = await executeTool('switch_tab', { tab: 'T2' }, ctx);
+    expect(ok.error).toBeUndefined();
+    expect(ok.text).toContain('Now working in T2');
+    expect(ok.step).toEqual({ action: 'tab', value: 'T2' });
+    expect(ctx.browser.tabId).toBe(2);
+    expect(scope.current).toBe(2);
+  });
+
+  it('open_tab opens a background tab next to the current one that joins the scope', async () => {
+    const scope = new TabScope([1], 1, new Map());
+    const ctx = ctxFor(scope);
+    const out = await executeTool('open_tab', { url: 'chrome://about' }, ctx);
+    const id = scope.current;
+    expect(id).not.toBe(1);
+    expect(scope.all()).toEqual([1, id]);
+    expect(open.get(id)).toMatchObject({ windowId: 1, index: 1, url: 'chrome://about' });
+    expect(ctx.browser.tabId).toBe(id);
+    expect(out.text).toContain('Opened T2');
+    expect(out.step).toMatchObject({ action: 'tab', value: 'T2', opened: true });
+  });
+});
+
+describe('tab steps in the Playwright export', () => {
+  it('opens a new page for open_tab and leaves a TODO for switch_tab', () => {
+    expect(stepToCode({ action: 'tab', value: 'T2', url: 'https://example.com/', opened: true })).toBe('page = await page.context().newPage(); // T2\nawait page.goto("https://example.com/");');
+    expect(stepToCode({ action: 'tab', value: 'T1' })).toContain('TODO');
+  });
+});

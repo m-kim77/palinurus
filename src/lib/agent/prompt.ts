@@ -1,5 +1,6 @@
 import { isControllableUrl, type BrowserController } from '../browser/actions';
 import type { SnapshotMemo } from '../browser/delta';
+import { TabScope } from '../browser/tabscope';
 
 export interface Attachment {
   name: string;
@@ -24,9 +25,14 @@ export async function buildUserTurn(opts: {
   text: string;
   /** Records the attached snapshot as the one later tool results diff against. */
   memo?: SnapshotMemo;
+  /** The chat's tabs; listed when there are several, so the model knows which one the page is. */
+  tabs?: TabScope;
 }): Promise<{ content: string; images: string[] }> {
   const parts: string[] = [];
   const images: string[] = [];
+  if (opts.tabs && opts.tabs.size > 1) {
+    parts.push(`Your tabs (the only ones you can use; the page below is the current one):\n${TabScope.describe(await opts.tabs.list())}`);
+  }
   if (opts.attachPage) {
     if (isControllableUrl(opts.tabUrl)) {
       try {
