@@ -407,7 +407,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       }
     }
     const label = describeCall(name, args);
-    const actionId = networkLog.beginAction(label);
+    const actionId = networkLog.beginAction(label, b.tabId);
     const startedAt = Date.now();
     consoleLog.setAction(label);
     const dialog = parseBool(args.accept_dialog, false);
@@ -490,7 +490,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       dialogs.setAccept(b.tabId, false);
     }
     const notes = dialogs.takeNotes(b.tabId);
-    const net = networkLog.summarizeAction(actionId);
+    const net = networkLog.summarizeAction(actionId, b.tabId);
     const js = consoleLog.summarize(b.tabId, startedAt);
     const out = await withPage(ctx, msg + (notes.length ? `\n${notes.join('\n')}` : '') + (net ? `\n${net}` : '') + (js ? `\n${js}` : ''), true);
     return { ...out, step, label: secret ? describeCall(name, { ...args, text: MASK }) : undefined };

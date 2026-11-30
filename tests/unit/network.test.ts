@@ -88,3 +88,19 @@ describe('secrets in request descriptions', () => {
     expect(redactHeader('Content-Type', 'text/html')).toBe('text/html');
   });
 });
+
+describe('requests during an action', () => {
+  it('belong to the action only when they come from its tab', () => {
+    const log = new NetworkLog();
+    const send = (tabId: number, requestId: string, url: string) =>
+      (log as any).handle(tabId, 'Network.requestWillBeSent', { requestId, type: 'Fetch', request: { method: 'GET', url, headers: {} } });
+    const id = log.beginAction('Click [3]', 1);
+    send(1, 'a', 'http://shop.test/api/cart');
+    send(2, 'b', 'http://other.test/api/poll');
+    log.endAction(id);
+    expect(log.entries.map((e) => e.actionId)).toEqual([id, undefined]);
+    const text = log.summarizeAction(id, 1);
+    expect(text).toContain('/api/cart');
+    expect(text).not.toContain('other.test');
+  });
+});

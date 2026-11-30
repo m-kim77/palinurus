@@ -33,6 +33,8 @@ export interface ActionMark {
   id: number;
   label: string;
   startedAt: number;
+  /** The tab the action ran in; requests of other tabs are not attributed to it. */
+  tabId?: number;
 }
 
 const BODY_TYPES = new Set(['XHR', 'Fetch', 'Document', 'EventSource', 'WebSocket', 'Other']);
@@ -82,8 +84,8 @@ export class NetworkLog {
     }, 100);
   }
 
-  beginAction(label: string): number {
-    const mark = { id: this.nextActionId++, label, startedAt: Date.now() };
+  beginAction(label: string, tabId?: number): number {
+    const mark: ActionMark = { id: this.nextActionId++, label, startedAt: Date.now(), tabId };
     this.actions.push(mark);
     this.current = { mark, until: Infinity };
     this.notify();
@@ -152,7 +154,7 @@ export class NetworkLog {
         if (!this.recording) return;
         if (p.request.url.startsWith('data:')) return;
         const now = Date.now();
-        const act = this.current && now <= this.current.until ? this.current.mark : undefined;
+        const act = this.current && now <= this.current.until && (this.current.mark.tabId == null || this.current.mark.tabId === tabId) ? this.current.mark : undefined;
         const entry: NetEntry = {
           key: this.keyFor(p.requestId),
           requestId: p.requestId,
@@ -290,9 +292,9 @@ export class NetworkLog {
   }
 
   /** Short text summary of requests made during an action, given to the model. */
-  summarizeAction(actionId: number, limit = 8): string {
+  summarizeAction(actionId: number, tabId?: number, limit = 8): string {
     const list = this.entries.filter(
-      (e) => e.actionId === actionId && !['Image', 'Font', 'Stylesheet', 'Media', 'Script'].includes(e.resourceType) && !isNoiseRequest(e.url),
+      (e) => e.actionId === actionId && (tabId == null || e.tabId === tabId) && !['Image', 'Font', 'Stylesheet', 'Media', 'Script'].includes(e.resourceType) && !isNoiseRequest(e.url),
     );
     if (!list.length) return '';
     const lines = list.slice(0, limit).map((e) => `${e.method} ${shortUrl(e.url)} → ${e.failed ? 'FAILED ' + e.errorText : e.status ?? 'pending'}`);
