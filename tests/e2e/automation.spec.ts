@@ -120,6 +120,11 @@ test('run history keeps earlier runs and flags cases whose result changed', asyn
   await expect(history.locator('option')).toHaveCount(3);
   await history.selectOption({ index: 2 });
   expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS', 'FAIL']);
+  // Every export is of the run on screen, the JSON one too.
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '.json' }).click();
+  const json = JSON.parse(await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8'));
+  expect(json.results.map((r: { status: string }) => r.status)).toEqual(['pass', 'fail']);
 });
 
 test('AI-suggested test cases land in the case list', async ({ openPanel }) => {
