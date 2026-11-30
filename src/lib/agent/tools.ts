@@ -383,7 +383,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       if (!(await isProbablyText(file))) return { text: `${path} is a binary file (${formatSize(file.size)}); cannot read it as text.`, error: true };
       const r = await readTextFile(file, Number(args.offset) || 0);
       return {
-        text: `File ${path} (${r.total} chars${r.more ? `, showing from ${Number(args.offset) || 0}; call again with offset=${r.nextOffset} for more` : ''}):\n${r.text}`,
+        text: `File ${path} (${r.total != null ? `${r.total} chars` : formatSize(file.size)}${r.more ? `, showing from ${Number(args.offset) || 0}; call again with offset=${r.nextOffset} for more` : ''}):\n${r.text}`,
       };
     }
     if (name === 'web_search') {

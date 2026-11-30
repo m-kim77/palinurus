@@ -75,7 +75,21 @@ export async function loadFolders(): Promise<FolderSource[]> {
       permission: ((await f.handle.queryPermission?.({ mode: 'read' })) ?? 'granted') as FolderSource['permission'],
     })),
   );
-  return [...handles, ...memoryFolders].sort((a, b) => a.addedAt - b.addedAt);
+  return uniqueNames([...handles, ...memoryFolders].sort((a, b) => a.addedAt - b.addedAt));
+}
+
+/**
+ * Paths start with the folder's name, so two folders called "docs" would both answer to "docs/…"
+ * and the second could never be read. Later ones are shown and addressed as "docs (2)", "docs (3)".
+ */
+export function uniqueNames(folders: FolderSource[]): FolderSource[] {
+  const taken = new Set<string>();
+  return folders.map((f) => {
+    let name = f.name;
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${f.name} (${n})`;
+    taken.add(name.toLowerCase());
+    return name === f.name ? f : { ...f, name };
+  });
 }
 
 export async function addFolderViaPicker(): Promise<void> {
@@ -217,11 +231,30 @@ export async function isProbablyText(file: File) {
   return !head.includes(0);
 }
 
-export async function readTextFile(file: File, offset = 0, maxChars = 20000) {
-  const text = await file.text();
-  const chunk = text.slice(offset, offset + maxChars);
-  const more = offset + maxChars < text.length;
-  return { text: chunk, total: text.length, more, nextOffset: more ? offset + maxChars : undefined };
+const READ_CHUNK = 1 << 20;
+
+/**
+ * maxChars characters of a text file from `offset`, decoded piece by piece: only what is needed
+ * to reach the end of that range is read, and nothing before `offset` is kept, so a large log
+ * does not have to fit in memory. `total` (characters) is known only once the end was reached.
+ */
+export async function readTextFile(file: File, offset = 0, maxChars = 20000): Promise<{ text: string; total?: number; more: boolean; nextOffset?: number }> {
+  const decoder = new TextDecoder();
+  let seen = 0;
+  let bytes = 0;
+  let out = '';
+  // One character past the range tells whether there is more.
+  while (bytes < file.size && out.length <= maxChars) {
+    const buf = await file.slice(bytes, bytes + READ_CHUNK).arrayBuffer();
+    bytes += buf.byteLength;
+    const piece = decoder.decode(buf, { stream: bytes < file.size });
+    const from = Math.max(0, offset - seen);
+    if (from < piece.length) out += piece.slice(from, from + maxChars + 1 - out.length);
+    seen += piece.length;
+  }
+  const atEnd = bytes >= file.size;
+  const more = out.length > maxChars || !atEnd;
+  return { text: out.slice(0, maxChars), total: atEnd && out.length <= maxChars ? seen : undefined, more, nextOffset: more ? offset + maxChars : undefined };
 }
 
 export function fileToDataUrl(file: File): Promise<string> {

@@ -319,7 +319,7 @@ async function toAttachment(file: File): Promise<Attachment> {
   if (isImageFile(file.name) || file.type.startsWith('image/')) return { name: file.name || 'image.png', size: file.size, image: await fileToDataUrl(file) };
   if (await isProbablyText(file)) {
     const r = await readTextFile(file, 0, 40000);
-    return { name: file.name, size: file.size, text: r.more ? r.text + `\n…(truncated, ${r.total} chars total)` : r.text };
+    return { name: file.name, size: file.size, text: r.more ? r.text + `\n…(truncated, ${formatSize(file.size)} in total)` : r.text };
   }
   throw new Error(`${file.name}: ${t('텍스트/이미지 파일만 첨부할 수 있습니다.', 'only text and image files can be attached.')}`);
 }
