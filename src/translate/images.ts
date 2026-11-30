@@ -330,7 +330,10 @@ export class ImageTranslator {
     if (tile >= 0) tr.state[tile] = 'working';
     this.render(tr);
     const job = tile >= 0 ? this.runTile(tr, tile) : this.runCapture(tr);
+    // teardown() resets the count; a job of an earlier run that ends later must not lower the new run's.
+    const run = this.ctrl;
     job.finally(() => {
+      if (run !== this.ctrl) return;
       this.inflight--;
       tr.working--;
       this.render(tr);

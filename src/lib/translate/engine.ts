@@ -139,12 +139,6 @@ async function handleImage(req: Extract<PortRequest, { kind: 'image' }>, signal:
   const maxSide = tr.imageMaxSide ?? 1280;
   const format = tr.boxFormat ?? 'auto';
   const glossary = tr.glossary ?? '';
-  let key: string | undefined;
-  if (req.cacheKey) {
-    key = await hashKey(['i1', cfg.baseUrl, cfg.model, req.target, glossary, format, maxSide, req.cacheKey]);
-    const [hit] = await cacheGetMany<ImageItem[]>('image', [key]);
-    if (hit) return { id: req.id, ok: true, items: hit, cached: true };
-  }
   let piece: Piece;
   if (req.source.type === 'url') {
     let bmp: ImageBitmap;
@@ -156,6 +150,13 @@ async function handleImage(req: Extract<PortRequest, { kind: 'image' }>, signal:
     piece = await cropRegion(bmp, req.region, maxSide);
   } else {
     piece = await pieceFromDataUrl(req.source.dataUrl, maxSide);
+  }
+  // Keyed by the pixels sent, not only the address: an image replaced under the same URL is read again.
+  let key: string | undefined;
+  if (req.cacheKey) {
+    key = await hashKey(['i2', cfg.baseUrl, cfg.model, req.target, glossary, format, maxSide, req.cacheKey, piece.dataUrl]);
+    const [hit] = await cacheGetMany<ImageItem[]>('image', [key]);
+    if (hit) return { id: req.id, ok: true, items: hit, cached: true };
   }
   let raw;
   try {

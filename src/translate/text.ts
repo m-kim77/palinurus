@@ -307,7 +307,10 @@ export class TextTranslator {
     }
     for (const u of batch) u.state = 'sending';
     this.inflight++;
+    // stop() resets the count; a request of an earlier run that ends later must not lower the new run's.
+    const run = this.ctrl;
     this.send(batch).finally(() => {
+      if (run !== this.ctrl) return;
       this.inflight--;
       this.changed();
       this.pump();
