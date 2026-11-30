@@ -571,7 +571,7 @@ export function Chat({
       {attachError && <div className="attach-error">{attachError}</div>}
 
       {quickPrompts.length > 0 && !chat.running && (
-        <div className="quick" data-testid="quick-prompts">
+        <div className="quick" data-testid="chat-quick-prompts">
           {quickPrompts.map((p) => (
             <button
               key={p}

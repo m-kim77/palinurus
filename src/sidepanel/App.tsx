@@ -51,8 +51,13 @@ export function App() {
         ))}
       </nav>
       <main className="content">
-        {tab === 'chat' && <Chat chat={chat} settings={settings} saveSettings={saveSettings} target={target} openSettings={() => setTab('settings')} />}
-        {tab === 'auto' && <Automation settings={settings} target={target} folders={folders} />}
+        {/* Chat and Automation stay mounted while hidden: a run in progress, its results and an unsent draft must survive a look at another tab. */}
+        <div className="panel" style={{ display: tab === 'chat' ? 'contents' : 'none' }}>
+          <Chat chat={chat} settings={settings} saveSettings={saveSettings} target={target} openSettings={() => setTab('settings')} />
+        </div>
+        <div className="panel" style={{ display: tab === 'auto' ? 'contents' : 'none' }}>
+          <Automation settings={settings} target={target} folders={folders} />
+        </div>
         {tab === 'translate' && <Translate settings={settings} save={saveSettings} target={target} />}
         {tab === 'network' && <Network target={target.tab} />}
         {tab === 'files' && <Files folders={folders} reload={reloadFolders} />}

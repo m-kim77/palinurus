@@ -173,3 +173,30 @@ test('a missing verdict line is asked for once more, without tools', async ({ op
   expect(last.messages.at(-1).content).toContain('한 줄로만');
   expect(last.tools ?? []).toHaveLength(0);
 });
+
+test('a run, its results and unsent drafts survive a look at another tab', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-chat').click();
+  await page.getByTestId('chat-input').fill('보내지 않은 초안');
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill('느린 케이스 scenario:qa-slow');
+  await page.getByTestId('auto-run').click();
+  await expect(page.getByTestId('auto-stop')).toBeVisible();
+  await page.getByTestId('tab-chat').click();
+  await expect(page.getByTestId('chat-input')).toHaveValue('보내지 않은 초안');
+  await page.getByTestId('tab-auto').click();
+  // Still running, and still stoppable.
+  await expect(page.getByTestId('auto-stop')).toBeVisible();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS']);
+  await expect(page.getByTestId('auto-history')).toBeVisible();
+  // A case typed right before leaving is kept too.
+  await page.getByTestId('auto-cases').fill('새로 쓴 케이스');
+  await page.getByTestId('tab-network').click();
+  await page.getByTestId('tab-auto').click();
+  await expect(page.getByTestId('auto-cases')).toHaveValue('새로 쓴 케이스');
+  await page.reload();
+  await page.getByTestId('tab-auto').click();
+  await expect(page.getByTestId('auto-cases')).toHaveValue('새로 쓴 케이스');
+  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS']);
+});

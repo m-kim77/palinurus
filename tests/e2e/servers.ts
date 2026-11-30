@@ -353,6 +353,11 @@ export async function startMockLLM() {
         const last = textOf(messages[messages.length - 1]);
         return reply(/JavaScript errors/.test(last) ? '버튼을 눌렀지만 화면 변화가 없고 TypeError가 발생했습니다.\n**결과: FAIL** - 스크립트 오류' : '문제 없음\n결과: PASS');
       }
+      if (firstUser.includes('scenario:qa-slow')) {
+        // Takes a while so a test can leave the tab mid-run.
+        await new Promise((r) => setTimeout(r, 1500));
+        return reply('천천히 확인했습니다.\n결과: PASS');
+      }
       if (firstUser.includes('scenario:qa-noverdict')) {
         return reply('여기는 판정 없이 끝납니다.');
       }

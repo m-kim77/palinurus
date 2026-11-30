@@ -187,8 +187,8 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
     chrome.storage.local.get(STORE_KEY).then((r) => {
       const s = r[STORE_KEY] as Stored | undefined;
       if (s) {
-        setText(s.text ?? '');
-        setStartUrl(s.startUrl ?? '');
+        setText(typeof s.text === 'string' ? s.text : '');
+        setStartUrl(typeof s.startUrl === 'string' ? s.startUrl : '');
         setUseStartUrl(!!s.useStartUrl);
         setStopOnFail(!!s.stopOnFail);
         if (s.results) setResults(s.results);
@@ -212,11 +212,28 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
       unsubscribe();
     };
   }, []);
+  /** What is not saved yet; written at once when the panel closes so the last keystrokes are kept. */
+  const unsaved = useRef<Stored | null>(null);
   useEffect(() => {
     if (!loaded) return;
-    const t = setTimeout(() => chrome.storage.local.set({ [STORE_KEY]: { text, startUrl, useStartUrl, stopOnFail, results, meta, history } satisfies Stored }), 300);
+    unsaved.current = { text, startUrl, useStartUrl, stopOnFail, results, meta, history };
+    const t = setTimeout(() => {
+      if (unsaved.current) chrome.storage.local.set({ [STORE_KEY]: unsaved.current });
+      unsaved.current = null;
+    }, 300);
     return () => clearTimeout(t);
   }, [text, startUrl, useStartUrl, stopOnFail, results, meta, history, loaded]);
+  useEffect(() => {
+    const flush = () => {
+      if (unsaved.current) chrome.storage.local.set({ [STORE_KEY]: unsaved.current });
+      unsaved.current = null;
+    };
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, []);
 
   const cases = parseCases(text);
 
