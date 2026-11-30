@@ -38,7 +38,18 @@ describe('stepToCode', () => {
     expect(stepToCode({ action: 'type', target: { role: 'textbox', name: 'Search', tag: 'input' }, value: 'shoes', submit: true })).toBe(
       'await page.getByRole("textbox", { name: "Search", exact: true }).fill("shoes");\nawait page.getByRole("textbox", { name: "Search", exact: true }).press(\'Enter\');',
     );
-    expect(stepToCode({ action: 'select', target: { role: 'combobox', name: 'Sort', tag: 'select' }, value: 'Price (low to high)' })).toBe('await page.getByRole("combobox", { name: "Sort", exact: true }).selectOption("Price (low to high)");');
+    // The option that was chosen, by value, not the words the model used to find it.
+    expect(stepToCode({ action: 'select', target: { role: 'combobox', name: 'Country', tag: 'select' }, value: 'kr', label: 'South Korea' })).toBe('await page.getByRole("combobox", { name: "Country", exact: true }).selectOption({ value: "kr" }); // South Korea');
+    expect(stepToCode({ action: 'select', target: { role: 'combobox', name: 'Sort', tag: 'select' }, label: 'Price (low to high)' })).toBe('await page.getByRole("combobox", { name: "Sort", exact: true }).selectOption({ label: "Price (low to high)" });');
+    // Typing with clear: false adds to the field instead of replacing it.
+    expect(stepToCode({ action: 'type', target: { role: 'textbox', name: 'Notes', tag: 'textarea' }, value: ' more', append: true })).toBe('await page.getByRole("textbox", { name: "Notes", exact: true }).click();\nawait page.keyboard.insertText(" more");');
+    // Elements inside iframes are found through their frames.
+    expect(stepToCode({ action: 'click', target: { role: 'button', name: 'Go', tag: 'button', frames: ['iframe[src="frame.html"]', 'iframe >> nth=1'] } })).toBe(
+      'await page.frameLocator("iframe[src=\\"frame.html\\"]").frameLocator("iframe >> nth=1").getByRole("button", { name: "Go", exact: true }).click();',
+    );
+    // An upload goes into the file input it actually went into.
+    expect(stepToCode({ action: 'upload', target: { role: 'file-input', name: '', tag: 'input', inputType: 'file', hint: 'avatar', hintAttr: 'name' }, value: 'a.png' })).toContain('page.locator("input[name=\\"avatar\\"]").setInputFiles("a.png");');
+    expect(stepToCode({ action: 'upload', target: { role: 'file-input', name: '', tag: 'input', inputType: 'file', nth: 1 }, value: 'b.png' })).toContain('page.locator("input[type=\\"file\\"]").nth(1).setInputFiles("b.png");');
     expect(stepToCode({ action: 'goto', value: 'https://example.com/' })).toBe('await page.goto("https://example.com/");');
     expect(stepToCode({ action: 'back' })).toBe('await page.goBack();');
     expect(stepToCode({ action: 'press', value: 'Control+a' })).toBe('await page.keyboard.press("Control+a");');
@@ -67,6 +78,32 @@ describe('toPlaywright', () => {
     // Non-web start pages (new tab, chrome://) are not turned into goto() calls.
     expect(toPlaywright([{ title: 'x', text: 'x', status: '', verdict: '', startUrl: 'chrome://newtab/', steps: [] }], { model: 'm', startedAt: 0 })).not.toContain('goto(');
     expect(out.trim().endsWith('});')).toBe(true);
+  });
+
+  it('keeps a page per tab, so switching back to a tab replays in that tab', () => {
+    const out = toPlaywright(
+      [
+        {
+          title: 'Compare',
+          text: 'compare',
+          status: '',
+          verdict: '',
+          startUrl: 'https://a.test/',
+          startTab: 'T1',
+          steps: [
+            { action: 'tab', value: 'T2', url: 'https://b.test/', opened: true },
+            { action: 'click', target: { role: 'button', name: 'B', tag: 'button' } },
+            { action: 'tab', value: 'T1', url: 'https://a.test/' },
+            { action: 'click', target: { role: 'button', name: 'A', tag: 'button' } },
+          ],
+        },
+      ],
+      { model: 'm', startedAt: 0 },
+    );
+    expect(out).toContain('test("1. Compare", async ({ page: first }) => {\n    let page = first;\n    const tabs: Record<string, typeof page> = { "T1": page };');
+    expect(out).toContain('    page = await page.context().newPage();\n    tabs["T2"] = page;\n    await page.goto("https://b.test/");');
+    expect(out).toContain('    if (!tabs["T1"]) {\n      tabs["T1"] = await page.context().newPage();\n      await tabs["T1"].goto("https://a.test/");\n    }\n    page = tabs["T1"];\n    await page.getByRole("button", { name: "A", exact: true }).click();');
+    expect(out).not.toContain('TODO: The AI switched');
   });
 });
 

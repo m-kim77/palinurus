@@ -22,6 +22,8 @@ export interface ElementMeta {
   nth?: number;
   /** Position among the elements sharing the same hint attribute and value, when there are several. */
   hintNth?: number;
+  /** The same-origin iframes the element is inside, outermost first, as selectors in their parent document. */
+  frames?: string[];
 }
 
 export interface SnapshotElement {
@@ -101,6 +103,24 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     } catch {
       return null;
     }
+  };
+
+  /** Selectors of the iframes around el, outermost first: id, name, title or src, else its position. */
+  const framePath = (el: Element): string[] => {
+    const path: string[] = [];
+    for (let doc = el.ownerDocument; doc !== document; ) {
+      const fe = doc.defaultView?.frameElement;
+      if (!fe) break;
+      const tag = fe.tagName.toLowerCase();
+      const attr = (['id', 'name', 'title', 'src'] as const).find((a) => fe.getAttribute(a));
+      const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      let sel = attr ? `${tag}[${attr}="${esc(fe.getAttribute(attr)!)}"]` : tag;
+      const same = Array.from(fe.ownerDocument.querySelectorAll(sel));
+      if (same.length > 1) sel += ` >> nth=${same.indexOf(fe)}`;
+      path.unshift(sel);
+      doc = fe.ownerDocument;
+    }
+    return path;
   };
 
   const isVisible = (el: Element) => {
@@ -294,7 +314,8 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     const entry: SnapshotElement = { ref, role, name: nameOf(el), inView };
     const tag = el.tagName.toLowerCase();
     const hp = hintPair(el);
-    meta.push({ role, name: entry.name, tag, hint: hp?.value, hintAttr: hp?.attr, inputType: tag === 'input' ? (el as HTMLInputElement).type.toLowerCase() : undefined });
+    const path = framePath(el);
+    meta.push({ role, name: entry.name, tag, hint: hp?.value, hintAttr: hp?.attr, inputType: tag === 'input' ? (el as HTMLInputElement).type.toLowerCase() : undefined, ...(path.length ? { frames: path } : {}) });
     if (tag === 'input' || tag === 'textarea') {
       const input = el as HTMLInputElement;
       const t = (input.type || 'text').toLowerCase();
@@ -330,10 +351,12 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
   const byName = new Map<string, number[]>();
   const byHint = new Map<string, number[]>();
   meta.forEach((m, i) => {
-    const k = `${m.role}|${m.name}`;
+    // Positions count within the element's own frame, where its replay locator looks.
+    const f = (m.frames ?? []).join(' > ');
+    const k = `${f}|${m.role}|${m.name}`;
     (byName.get(k) ?? byName.set(k, []).get(k)!).push(i);
     if (m.hintAttr && m.hint) {
-      const h = `${m.hintAttr}|${m.hint}`;
+      const h = `${f}|${m.hintAttr}|${m.hint}`;
       (byHint.get(h) ?? byHint.set(h, []).get(h)!).push(i);
     }
   });
@@ -571,7 +594,7 @@ export function selectContents(ref: number): boolean {
   return false;
 }
 
-export function selectOption(ref: number, option: string): { ok: boolean; error?: string; selected?: string; target?: ElementMeta } {
+export function selectOption(ref: number, option: string): { ok: boolean; error?: string; selected?: string; value?: string; target?: ElementMeta } {
   const W = window as any;
   const el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLSelectElement | undefined;
   if (!el || el.tagName !== 'SELECT') return { ok: false, error: `ref ${ref} is not a <select>. Click it instead.` };
@@ -583,7 +606,7 @@ export function selectOption(ref: number, option: string): { ok: boolean; error?
   el.value = opt.value;
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
-  return { ok: true, selected: opt.text.trim(), target: W.__bp?.meta?.[ref - 1] };
+  return { ok: true, selected: opt.text.trim(), value: opt.value, target: W.__bp?.meta?.[ref - 1] };
 }
 
 /**
@@ -743,7 +766,7 @@ export function pageText(offset: number, maxChars: number): { text: string; tota
 }
 
 /** Puts a file (base64 bytes) into a file input, like choosing it in the file dialog. */
-export function setFileInput(ref: number, name: string, type: string, base64: string): { ok: boolean; error?: string; count?: number } {
+export function setFileInput(ref: number, name: string, type: string, base64: string): { ok: boolean; error?: string; count?: number; target?: ElementMeta } {
   const W = window as any;
   const el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLElement | undefined;
   if (!el || !el.isConnected) return { ok: false, error: `ref ${ref} not found on the current page. Call get_page to get fresh refs.` };
@@ -768,5 +791,22 @@ export function setFileInput(ref: number, name: string, type: string, base64: st
   input.files = dt.files;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
-  return { ok: true, count: input.files.length };
+  // What the file went into, for replay: the input itself, not the styled button the model picked.
+  const own: ElementMeta | undefined = W.__bp?.meta?.[ref - 1];
+  let target: ElementMeta | undefined = own;
+  if (input !== el) {
+    const all = Array.from(input.ownerDocument.querySelectorAll('input[type=file]'));
+    const testAttr = ['data-testid', 'data-test', 'data-cy', 'data-qa'].find((a) => input!.getAttribute(a));
+    const hintAttr = testAttr ?? (input.id ? 'id' : input.name ? 'name' : undefined);
+    target = {
+      role: 'file-input',
+      name: '',
+      tag: 'input',
+      inputType: 'file',
+      ...(hintAttr ? { hint: input.getAttribute(hintAttr)!, hintAttr } : {}),
+      nth: all.length > 1 ? all.indexOf(input) : undefined,
+      ...(own?.frames ? { frames: own.frames } : {}),
+    };
+  }
+  return { ok: true, count: input.files.length, target };
 }

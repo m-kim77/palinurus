@@ -44,13 +44,33 @@ test('agent fills a form (type, select, checkbox, click) on the real page', asyn
   expect(spec).toContain(`test("1. 로그인 해줘 scenario:login", async ({ page }) => {`);
   expect(spec).toContain(`await page.goto("${site.url}/");`);
   expect(spec).toContain('await page.getByRole("textbox", { name: "Email", exact: true }).fill("test@example.com");');
-  expect(spec).toContain('await page.getByRole("combobox", { name: "Country", exact: true }).selectOption("Korea");');
+  // The option that was chosen, not the words the model used to find it ("Kor").
+  expect(spec).toContain('await page.getByRole("combobox", { name: "Country", exact: true }).selectOption({ value: "kr" }); // Korea');
   expect(spec).toContain('await page.getByRole("checkbox", { name: "Remember me", exact: true }).click();');
   expect(spec).toContain('await page.getByRole("button", { name: "Log in", exact: true }).click();');
   // The password typed into the password field is not recorded anywhere the user can export.
   expect(spec).not.toContain('hunter2');
   expect(spec).toContain('fill(process.env.BP_SECRET ?? \'\')');
   await expect(page.getByTestId('messages')).not.toContainText('hunter2');
+
+  // And it really replays: same page, no extension, no model (the password comes from BP_SECRET).
+  const fs = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { execFile } = await import('node:child_process');
+  // Inside the project, so the spec finds @playwright/test.
+  await fs.mkdir(join(import.meta.dirname, '../../test-results'), { recursive: true });
+  const dir = await fs.mkdtemp(join(import.meta.dirname, '../../test-results/replay-'));
+  await fs.writeFile(join(dir, 'login.spec.ts'), spec.replace('// TODO: expect(…)', `await expect(page.locator('#result')).toHaveText('Welcome test@example.com');`));
+  const run = await new Promise<{ code: number; out: string }>((resolve) =>
+    execFile(
+      'npx',
+      ['playwright', 'test', '--config', join(import.meta.dirname, 'replay.config.ts'), '--output', join(dir, 'out')],
+      { env: { ...process.env, REPLAY_DIR: dir, BP_SECRET: 'hunter2' }, cwd: join(import.meta.dirname, '../..') },
+      (err, stdout, stderr) => resolve({ code: err ? 1 : 0, out: stdout + stderr }),
+    ),
+  );
+  expect(run.out).toContain('1 passed');
+  expect(run.code).toBe(0);
 
   // The model got tools and a page snapshot with labeled elements.
   const first = llm.requests[0].body;
@@ -240,6 +260,11 @@ test('elements inside a same-origin iframe are listed, typed into and read back'
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('iframe ok');
   await expect(target.frameLocator('#inner').locator('#out')).toHaveText('macbook A, macbook B');
   expect(target.url()).toBe(site.url + '/frame.html');
+  // The exported script reaches the box through its frame.
+  const download = page.waitForEvent('download');
+  await page.getByTestId('export-playwright').click();
+  const spec = await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8');
+  expect(spec).toContain('await page.frameLocator("iframe[id=\\"inner\\"]").getByRole("textbox", { name: "Search products", exact: true }).fill("macbook");');
 });
 
 test('invalid ref returns an error the model can recover from', async ({ openPanel }) => {
@@ -274,6 +299,10 @@ test('upload_file puts a file from a connected folder into a file input', async 
   await ask(page, 'scenario:upload');
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('upload ok');
   await expect(target.locator('#upname')).toHaveText(/^hello\.txt:\d+$/);
+  const download = page.waitForEvent('download');
+  await page.getByTestId('export-playwright').click();
+  const spec = await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8');
+  expect(spec).toMatch(/await page\.(?!locator\("input\[type=file\]"\)\.setInputFiles).*\.setInputFiles\("hello\.txt"\)/);
 });
 
 test('file attachment is sent with the message', async ({ openPanel }) => {
@@ -472,6 +501,16 @@ test('picked tabs: the AI only uses those, switches between them, and cannot rea
   const activeAfter = await panel.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id);
   expect(activeAfter).toBe(activeBefore);
   expect(third.url()).toBe(site.url + '/tall.html');
+
+  // The exported script keeps a page per tab instead of leaving the switch as a TODO.
+  const download = panel.waitForEvent('download');
+  await panel.getByTestId('export-playwright').click();
+  const spec = await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8');
+  expect(spec).toContain('const tabs: Record<string, typeof page> = { "T1": page };');
+  expect(spec).toContain(`if (!tabs["T2"]) {\n      tabs["T2"] = await page.context().newPage();\n      await tabs["T2"].goto("${site.url}/page2.html");\n    }\n    page = tabs["T2"];`);
+  expect(spec).toContain('const tabs: Record<string, typeof page> = { "T2": page };');
+  expect(spec).toContain(`tabs["T3"] = page;\n    await page.goto("${site.url}/tall.html#opened");`);
+  expect(spec).not.toContain('TODO: AI가 탭');
 
   // Removing a tab takes it out of the chat's tabs.
   await panel.getByTestId('scope-remove').first().click();

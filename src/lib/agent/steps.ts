@@ -17,11 +17,15 @@ export interface Step {
   dialog?: boolean;
   amount?: number;
   seconds?: number;
-  /** tab: the AI opened this URL in a new tab (opened) or switched to the tab named in value (T2). */
+  /** tab: the AI opened this URL in a new tab (opened) or switched to the tab named in value (T2), which showed this URL. */
   url?: string;
   opened?: boolean;
   /** type: the field takes a password, code or card number; the value is not recorded. */
   secret?: boolean;
+  /** type: added to what the field held (clear: false) instead of replacing it. */
+  append?: boolean;
+  /** select: the chosen option's visible text (value holds its value attribute, when it has one). */
+  label?: string;
 }
 
 /** A field whose typed value must not be written to logs, reports or exported scripts. */
@@ -40,6 +44,8 @@ export interface ScriptCase {
   status: string;
   verdict: string;
   startUrl?: string;
+  /** The tab the case started in (T1, T2…), when it may switch tabs. */
+  startTab?: string;
   steps: Step[];
 }
 
@@ -72,8 +78,16 @@ function ariaRole(el: ElementMeta): string | undefined {
   return ARIA[el.role];
 }
 
-/** A locator for the element, preferring what survives UI changes: test ids, then role + name, then id/name, then text. */
+/** A locator for the element, inside the iframes it lives in. */
 export function locatorFor(el: ElementMeta): { code: string; note?: string } {
+  const loc = pageLocator(el);
+  if (!el.frames?.length) return loc;
+  const frames = el.frames.map((f) => `.frameLocator(${q(f)})`).join('');
+  return { ...loc, code: loc.code.replace(/^page\./, `page${frames}.`) };
+}
+
+/** A locator for the element, preferring what survives UI changes: test ids, then role + name, then id/name, then text. */
+function pageLocator(el: ElementMeta): { code: string; note?: string } {
   const attr = el.hintAttr;
   const hint = el.hint ?? '';
   // Several elements can share a name ("Add to cart" ×6) or even a test id; replay the one that was used.
@@ -117,13 +131,21 @@ export function stepToCode(s: Step): string {
       lines.push(`await ${el?.code ?? 'page.locator("*")'}.hover();${note}`);
       break;
     case 'type':
-      if (s.secret) lines.push(`await ${el?.code ?? 'page.locator("input")'}.fill(process.env.BP_SECRET ?? '');${note} // ${t('입력값은 기록하지 않았습니다: BP_SECRET 환경 변수로 넣으세요', 'the value was not recorded: pass it in the BP_SECRET environment variable')}`);
+      if (s.append) {
+        // Added to what was there: click into the field and type, as the run did, rather than fill() replacing it.
+        lines.push(`await ${el?.code ?? 'page.locator("input")'}.click();${note}`);
+        lines.push(s.secret ? `await page.keyboard.insertText(process.env.BP_SECRET ?? ''); // ${t('입력값은 기록하지 않았습니다: BP_SECRET 환경 변수로 넣으세요', 'the value was not recorded: pass it in the BP_SECRET environment variable')}` : `await page.keyboard.insertText(${q(s.value ?? '')});`);
+      } else if (s.secret) lines.push(`await ${el?.code ?? 'page.locator("input")'}.fill(process.env.BP_SECRET ?? '');${note} // ${t('입력값은 기록하지 않았습니다: BP_SECRET 환경 변수로 넣으세요', 'the value was not recorded: pass it in the BP_SECRET environment variable')}`);
       else lines.push(`await ${el?.code ?? 'page.locator("input")'}.fill(${q(s.value ?? '')});${note}`);
       if (s.submit) lines.push(`await ${el?.code ?? 'page.locator("input")'}.press('Enter');`);
       break;
-    case 'select':
-      lines.push(`await ${el?.code ?? 'page.locator("select")'}.selectOption(${q(s.value ?? '')});${note}`);
+    case 'select': {
+      // The option that was chosen, by its value when it has one; the model may have typed only part of its text.
+      const option = s.value ? `{ value: ${q(s.value)} }` : `{ label: ${q(s.label ?? '')} }`;
+      const comment = s.value && s.label ? ` // ${s.label.replace(/\n/g, ' ')}` : '';
+      lines.push(`await ${el?.code ?? 'page.locator("select")'}.selectOption(${option});${note || comment}`);
       break;
+    }
     case 'upload':
       lines.push(`await ${el?.code ?? 'page.locator("input[type=file]")'}.setInputFiles(${q(s.value ?? '')});${note} // ${t('파일 경로를 맞춰주세요', 'adjust the file path')}`);
       break;
@@ -136,14 +158,20 @@ export function stepToCode(s: Step): string {
       lines.push(`await page.mouse.wheel(${dx}, ${dy});`);
       break;
     }
-    case 'tab':
+    case 'tab': {
+      // `tabs` holds the page of every tab the test has used, so switching back finds the same page.
+      const alias = q(s.value ?? '');
+      const web = s.url && /^https?:/i.test(s.url) ? s.url : undefined;
       if (s.opened) {
-        lines.push(`page = await page.context().newPage(); // ${s.value}`);
-        if (s.url && /^https?:/i.test(s.url)) lines.push(`await page.goto(${q(s.url)});`);
+        lines.push(`page = await page.context().newPage();`, `tabs[${alias}] = page;`);
+        if (web) lines.push(`await page.goto(${q(web)});`);
       } else {
-        lines.push(`// TODO: ${t(`AI가 탭 ${s.value}(으)로 전환했습니다. 그 탭의 page를 여기서 지정하세요.`, `The AI switched to tab ${s.value}; point page at that tab here.`)}`);
+        lines.push(`if (!tabs[${alias}]) {`, `  tabs[${alias}] = await page.context().newPage();`);
+        if (web) lines.push(`  await tabs[${alias}].goto(${q(web)});`);
+        lines.push('}', `page = tabs[${alias}];`);
       }
       break;
+    }
     case 'wait':
       if (s.value) lines.push(`await expect(page.getByText(${q(s.value)}).first()).toBeVisible({ timeout: ${Math.round((s.seconds ?? 10) * 1000)} });`);
       else lines.push(`await page.waitForTimeout(${Math.round((s.seconds ?? 2) * 1000)});`);
@@ -167,7 +195,12 @@ export function toPlaywright(cases: ScriptCase[], meta: { model: string; url?: s
   out.push(`test.describe(${q(t('Browser Pilot 자동화', 'Browser Pilot automation'))}, () => {`);
   cases.forEach((c, i) => {
     const title = `${i + 1}. ${c.title}`.replace(/\s+/g, ' ').trim();
-    out.push(`  test(${q(title)}, async ({ page }) => {`);
+    const multiTab = c.steps.some((st) => st.action === 'tab');
+    if (multiTab) {
+      out.push(`  test(${q(title)}, async ({ page: first }) => {`);
+      out.push(`    let page = first;`);
+      out.push(`    const tabs: Record<string, typeof page> = { ${q(c.startTab ?? 'T1')}: page };`);
+    } else out.push(`  test(${q(title)}, async ({ page }) => {`);
     for (const line of c.text.split('\n')) out.push(`    // ${line}`);
     out.push(`    // ${t('기록 당시 결과', 'Result when recorded')}: ${c.status}${c.verdict ? ` · ${c.verdict}` : ''}`);
     // A chat may have started on a new-tab or extension page; only web pages can be opened by the script.

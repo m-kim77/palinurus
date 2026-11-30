@@ -18,7 +18,7 @@ import { activeProvider, effectiveQuickPrompts, webEnabled, webToolOptions, type
 import { useTabList, type TargetTab } from '../hooks';
 
 type UIItem =
-  | { id: number; kind: 'user'; text: string; attachments: string[]; url?: string }
+  | { id: number; kind: 'user'; text: string; attachments: string[]; url?: string; tab?: string }
   | { id: number; kind: 'assistant'; text: string; reasoning?: string }
   | { id: number; kind: 'tool'; label: string; status: 'running' | 'ok' | 'error'; detail?: string; ms?: number; llmMs?: number; step?: Step; sources?: Source[] }
   | { id: number; kind: 'error'; text: string }
@@ -34,7 +34,7 @@ let uid = 1;
 export function chatToPlaywright(items: UIItem[], model?: string): string {
   const cases: ScriptCase[] = [];
   for (const it of items) {
-    if (it.kind === 'user') cases.push({ title: it.text.split('\n')[0].slice(0, 80), text: it.text, status: '', verdict: '', startUrl: it.url, steps: [] });
+    if (it.kind === 'user') cases.push({ title: it.text.split('\n')[0].slice(0, 80), text: it.text, status: '', verdict: '', startUrl: it.url, startTab: it.tab, steps: [] });
     else if (it.kind === 'tool' && it.step && cases.length) cases[cases.length - 1].steps.push(it.step);
   }
   return toPlaywright(cases, { model: model ?? '', startedAt: Date.now() });
@@ -155,7 +155,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     }
     lastTabId.current = startId;
     setCurrentTab(startId);
-    push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: start?.url });
+    push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: start?.url, tab: alias(startId) });
     setRunning(true);
     runLock.set(true);
     const ctrl = new AbortController();

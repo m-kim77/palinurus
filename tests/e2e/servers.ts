@@ -256,7 +256,7 @@ export async function startMockLLM() {
       if (firstUser.includes('scenario:login')) {
         if (step === 0) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Email'), text: 'test@example.com' })]);
         if (step === 1) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Password'), text: 'hunter2' })]);
-        if (step === 2) return reply('', [call('select_option', { ref: refFor(snap, 'combobox', 'Country'), option: 'Korea' })]);
+        if (step === 2) return reply('', [call('select_option', { ref: refFor(snap, 'combobox', 'Country'), option: 'Kor' })]);
         if (step === 3) return reply('', [call('click', { ref: refFor(snap, 'checkbox', 'Remember me') })]);
         if (step === 4) return reply('', [call('click', { ref: refFor(snap, 'button', 'Log in') })]);
         return reply(`로그인 완료: ${snap.includes('Welcome test@example.com') ? '성공' : '실패'}`);

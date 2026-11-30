@@ -427,19 +427,23 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
         case 'type': {
           const text = String(args.text ?? '');
           const submit = parseBool(args.submit, false);
-          msg = await b.type(parseRef(args.ref), text, { clear: parseBool(args.clear, true), submit });
+          const clear = parseBool(args.clear, true);
+          msg = await b.type(parseRef(args.ref), text, { clear, submit });
           // A password, code or card number stays out of the action log, reports and exported scripts.
           if (isSecretField(b.lastTarget) && text) {
             secret = true;
             msg = msg.replace(JSON.stringify(text.length > 60 ? text.slice(0, 60) + '…' : text), `"${MASK}"`);
-            step = { action: 'type', target: b.lastTarget, submit, dialog, secret: true };
-          } else step = { action: 'type', target: b.lastTarget, value: text, submit, dialog };
+            step = { action: 'type', target: b.lastTarget, submit, dialog, secret: true, append: !clear || undefined };
+          } else step = { action: 'type', target: b.lastTarget, value: text, submit, dialog, append: !clear || undefined };
           break;
         }
-        case 'select_option':
+        case 'select_option': {
+          b.lastSelected = undefined;
           msg = await b.select(parseRef(args.ref), String(args.option ?? ''));
-          step = { action: 'select', target: b.lastTarget, value: String(args.option ?? '') };
+          const chosen = b.lastSelected as { value: string; label: string } | undefined;
+          step = { action: 'select', target: b.lastTarget, value: chosen?.value || undefined, label: chosen?.label ?? String(args.option ?? '') };
           break;
+        }
         case 'hover':
           msg = await b.hover(parseRef(args.ref));
           step = { action: 'hover', target: b.lastTarget };
@@ -546,7 +550,7 @@ async function tabTool(name: string, args: Record<string, unknown>, ctx: ToolCon
         };
       }
       scope.switchTo(id);
-      step = { action: 'tab', value: scope.alias(id) };
+      step = { action: 'tab', value: scope.alias(id), url: tabs.find((x) => x.id === id)?.url };
       prefix = `Now working in ${scope.alias(id)}.`;
     } else {
       const url = String(args.url ?? '').trim();

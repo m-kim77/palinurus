@@ -292,13 +292,18 @@ export class BrowserController {
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     const r = await exec(this.tabId, setFileInput, [ref, file.name, file.type || 'application/octet-stream', btoa(bin)]);
     if (!r.ok) throw new Error(r.error);
+    this.lastTarget = r.target;
     return `Chose file "${file.name}" (${file.size} bytes) in [${ref}]${r.count && r.count > 1 ? ` (${r.count} files selected)` : ''}`;
   }
+
+  /** The option actually chosen, for replay: the model may have named only part of it ("Korea" for "South Korea"). */
+  lastSelected?: { value: string; label: string };
 
   async select(ref: number, option: string): Promise<string> {
     const r = await exec(this.tabId, selectOption, [ref, option]);
     if (!r.ok) throw new Error(r.error);
     this.lastTarget = r.target;
+    this.lastSelected = { value: r.value ?? '', label: r.selected ?? '' };
     return `Selected "${r.selected}" in [${ref}]`;
   }
 
