@@ -186,6 +186,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
   useEffect(() => {
     chrome.storage.local.get(STORE_KEY).then((r) => {
       const s = r[STORE_KEY] as Stored | undefined;
+      written.current = caseFields(s);
       if (s) {
         setText(typeof s.text === 'string' ? s.text : '');
         setStartUrl(typeof s.startUrl === 'string' ? s.startUrl : '');
@@ -214,18 +215,40 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
   }, []);
   /** What is not saved yet; written at once when the panel closes so the last keystrokes are kept. */
   const unsaved = useRef<Stored | null>(null);
+  /** The case fields this view last wrote, to tell its own writes from someone else's (a settings import). */
+  const written = useRef('');
+  const caseFields = (v: Partial<Stored> | undefined) => JSON.stringify([v?.text ?? '', v?.startUrl ?? '', !!v?.useStartUrl, !!v?.stopOnFail]);
+  const save = (v: Stored) => {
+    written.current = caseFields(v);
+    chrome.storage.local.set({ [STORE_KEY]: v });
+  };
   useEffect(() => {
     if (!loaded) return;
     unsaved.current = { text, startUrl, useStartUrl, stopOnFail, results, meta, history };
     const t = setTimeout(() => {
-      if (unsaved.current) chrome.storage.local.set({ [STORE_KEY]: unsaved.current });
+      if (unsaved.current) save(unsaved.current);
       unsaved.current = null;
     }, 300);
     return () => clearTimeout(t);
   }, [text, startUrl, useStartUrl, stopOnFail, results, meta, history, loaded]);
+  // The view stays open while other tabs are used: cases imported from a backup show up here at once.
+  useEffect(() => {
+    const onChange = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      const next = changes[STORE_KEY]?.newValue as Stored | undefined;
+      if (area !== 'local' || !next || caseFields(next) === written.current) return;
+      written.current = caseFields(next);
+      unsaved.current = null;
+      setText(typeof next.text === 'string' ? next.text : '');
+      setStartUrl(typeof next.startUrl === 'string' ? next.startUrl : '');
+      setUseStartUrl(!!next.useStartUrl);
+      setStopOnFail(!!next.stopOnFail);
+    };
+    chrome.storage.onChanged.addListener(onChange);
+    return () => chrome.storage.onChanged.removeListener(onChange);
+  }, []);
   useEffect(() => {
     const flush = () => {
-      if (unsaved.current) chrome.storage.local.set({ [STORE_KEY]: unsaved.current });
+      if (unsaved.current) save(unsaved.current);
       unsaved.current = null;
     };
     window.addEventListener('pagehide', flush);

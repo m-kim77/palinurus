@@ -232,3 +232,26 @@ test('a start page that answers 503 fails the case, in a fresh session too', asy
   expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['FAIL']);
   await expect(page.getByTestId('auto-evidence')).toContainText('503');
 });
+
+test('cases imported from a settings backup show up in the open automation tab at once', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill('기존 케이스');
+  await page.getByTestId('tab-settings').click();
+  const fs = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const file = join(await fs.mkdtemp(join(tmpdir(), 'bp-backup-')), 'backup.json');
+  await fs.writeFile(file, JSON.stringify({ app: 'browser-pilot', version: 1, settings: mockSettings(llm.url), automation: { text: '가져온 케이스 하나\n\n가져온 케이스 둘', startUrl: site.url + '/page2.html', useStartUrl: true } }));
+  await page.getByTestId('backup-import').setInputFiles(file);
+  await expect(page.getByText(/불러왔습니다: .*자동화 케이스/)).toBeVisible();
+  await page.getByTestId('tab-auto').click();
+  await expect(page.getByTestId('auto-cases')).toHaveValue('가져온 케이스 하나\n\n가져온 케이스 둘');
+  await expect(page.getByTestId('auto-url')).toHaveValue(site.url + '/page2.html');
+  await expect(page.getByTestId('auto-run')).toContainText('2개 케이스');
+  // Its own edits keep working afterwards.
+  await page.getByTestId('auto-cases').fill('다시 고친 케이스');
+  await page.reload();
+  await page.getByTestId('tab-auto').click();
+  await expect(page.getByTestId('auto-cases')).toHaveValue('다시 고친 케이스');
+});
