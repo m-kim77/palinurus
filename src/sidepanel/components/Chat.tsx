@@ -15,7 +15,7 @@ import { fileToDataUrl, formatSize, isImageFile, isProbablyText, readTextFile, t
 import { createClient, type ChatMessage } from '../../lib/providers';
 import { servedNote, syncServedModel } from '../../lib/providers/served';
 import { t, t as i18n } from '../../lib/i18n';
-import { activeProvider, effectiveQuickPrompts, webEnabled, webToolOptions, type Settings } from '../../lib/settings';
+import { activeProvider, effectiveQuickPrompts, sitePolicy, webEnabled, webToolOptions, type Settings } from '../../lib/settings';
 import { useTabList, type TargetTab } from '../hooks';
 
 type UIItem =
@@ -188,6 +188,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       signal: ctrl.signal,
       memo: memo.current,
       web: webToolOptions(settings),
+      sites: sitePolicy(settings),
+      linkCheck: settings.linkCheck,
       confirm:
         settings.confirmRisky === false
           ? undefined
@@ -357,7 +359,9 @@ export function Chat({
   const fileRef = useRef<HTMLInputElement>(null);
   const provider = activeProvider(settings);
   const quickPrompts = effectiveQuickPrompts(settings);
-  const webOn = webEnabled(settings);
+  // The site limit turns web search off (it would read other sites); the button shows that.
+  const siteLimited = !!sitePolicy(settings);
+  const webOn = webEnabled(settings) && !siteLimited;
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
@@ -630,10 +634,12 @@ export function Chat({
             className={`ghost web-toggle ${webOn ? 'on' : ''}`}
             data-testid="web-toggle"
             aria-pressed={webOn}
-            disabled={chat.running}
+            disabled={chat.running || siteLimited}
             onClick={() => saveSettings({ ...settings, web: { ...settings.web, enabled: !webOn } })}
             title={
-              webOn
+              siteLimited
+                ? t('사이트 제한이 켜져 있어 웹 검색은 쓰지 않습니다 (설정 → 사이트 제한).', 'Web search is off while the site limit is on (Settings → Site limit).')
+                : webOn
                 ? t('웹 검색 켜짐: AI가 필요하면 인터넷을 검색하고 페이지를 읽습니다. 누르면 끕니다.', 'Web search on: the AI may search the internet and read pages when it needs to. Click to turn off.')
                 : t('웹 검색 꺼짐: AI는 현재 탭과 파일만 봅니다. 누르면 켭니다.', 'Web search off: the AI only sees the current tab and your files. Click to turn on.')
             }

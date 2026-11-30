@@ -15,6 +15,7 @@ import { isSecretField, MASK, type Step } from './steps';
 import { isRiskyLabel } from './risky';
 import type { WebOptions } from '../web/search';
 import { describeWebCall, runWebTool, WEB_TOOL } from '../web/tool';
+import { siteRefusal, type SitePolicy } from './sites';
 
 export interface ToolContext {
   /** The tab actions apply to; with `tabs`, the scope's current tab (switch_tab and open_tab change it). */
@@ -32,6 +33,10 @@ export interface ToolContext {
   web?: WebOptions;
   /** Look only: no clicking, typing or other changes to the page, and navigation stays on the site (AI test suggestions). */
   readOnly?: boolean;
+  /** Site limit: pages outside it cannot be opened or acted on, and a run whose page leaves it stops. */
+  sites?: SitePolicy;
+  /** false: no check_links tool (it requests every link of the page in the background). */
+  linkCheck?: boolean;
 }
 
 export interface ToolOutput {
@@ -241,16 +246,16 @@ const TAB_TOOLS: ToolDef[] = [
 /** The tools of a look-only run: reading and moving around, nothing that changes the page or reaches beyond it. */
 const READ_ONLY = new Set(['get_page', 'get_page_text', 'scroll', 'navigate', 'go_back', 'wait', 'screenshot', 'check_accessibility', 'inspect_request', 'list_tabs']);
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly'>): ToolDef[] {
+export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck'>): ToolDef[] {
   const all = allToolDefs(ctx);
   return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
 }
 
-function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs'>): ToolDef[] {
+function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck'>): ToolDef[] {
   return [
-    ...BROWSER_TOOLS,
+    ...BROWSER_TOOLS.filter((d) => d.name !== 'check_links' || ctx.linkCheck !== false),
     ...(ctx.tabs ? TAB_TOOLS : []),
-    ...(ctx.web ? [WEB_TOOL] : []),
+    ...(ctx.web && !ctx.sites ? [WEB_TOOL] : []),
     ...(ctx.vision ? [SCREENSHOT_TOOL] : []),
     ...(ctx.folders.length ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
   ];
@@ -328,6 +333,8 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
 async function executeToolInner(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
   // Enforced here, not only by leaving the tools out: a model may call a tool it was not given.
   if (ctx.readOnly && !READ_ONLY.has(name)) return { text: `"${name}" is not available here: this run may only look at the page, not change it.`, error: true };
+  if (name === 'check_links' && ctx.linkCheck === false) return { text: 'check_links is turned off (Settings). Look at the links in the page snapshot instead.', error: true };
+  if (name === 'web_search' && ctx.sites) return { text: 'Web search is off while the site limit is on: it would read pages of other sites.', error: true };
   if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab') return tabTool(name, args, ctx);
   const b = ctx.browser;
   try {
@@ -401,6 +408,10 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (ctx.readOnly && name === 'navigate') {
       const here = safeOrigin((await b.tab()).url);
       if (!here || safeOrigin(String(args.url ?? '')) !== here) return { text: 'This run may only open pages of the current site.', error: true };
+    }
+    if (ctx.sites) {
+      const refused = await siteLimitRefusal(name, args, b, ctx.sites);
+      if (refused) return { text: refused, error: true };
     }
     if (ctx.confirm) {
       const what = await riskyAction(name, args, b);
@@ -495,6 +506,10 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       consoleLog.setAction(undefined);
       dialogs.setAccept(b.tabId, false);
     }
+    if (ctx.sites) {
+      const left = await leftSites(b, ctx.sites, name === 'go_back');
+      if (left) return { text: left, error: true, fatal: true, step };
+    }
     const notes = dialogs.takeNotes(b.tabId);
     const net = networkLog.summarizeAction(actionId, b.tabId);
     const js = consoleLog.summarize(b.tabId, startedAt);
@@ -503,6 +518,43 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   } catch (e) {
     return { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
   }
+}
+
+/** Why the site limit refuses this action before it runs, or undefined. */
+async function siteLimitRefusal(name: string, args: Record<string, unknown>, b: BrowserController, sites: SitePolicy): Promise<string | undefined> {
+  if (name === 'navigate') {
+    const why = siteRefusal(String(args.url ?? ''), sites);
+    return why && `Not opened: ${why} Only the allowed sites can be opened; tell the user if the task needs another one.`;
+  }
+  // On a page outside the limit (where the chat started, say) the AI may only look, or navigate away.
+  const tab = await b.tab();
+  const here = tab.url || tab.pendingUrl || '';
+  const hereWhy = here ? siteRefusal(here, sites) : undefined;
+  if (hereWhy) return `"${name}" is not allowed on this page: ${hereWhy} You can read it, or use navigate to open an allowed site.`;
+  if (name === 'click') {
+    const to = await b.navTarget(parseRef(args.ref));
+    const why = /^https?:/i.test(to) ? siteRefusal(to, sites) : undefined;
+    if (why) return `Not clicked: [${args.ref}] leads to ${to}, and ${why} Only the allowed sites can be opened.`;
+  }
+  return undefined;
+}
+
+/**
+ * After an action: a redirect, a script or a form can still take the page off the allowed sites.
+ * The page is sent back once and the run stops, so the AI does not keep working there.
+ */
+async function leftSites(b: BrowserController, sites: SitePolicy, wentBack: boolean): Promise<string | undefined> {
+  const tab = await b.tab().catch(() => null);
+  const url = tab?.pendingUrl || tab?.url || '';
+  const why = url && siteRefusal(url, sites);
+  if (!why) return undefined;
+  // go_back that left the sites is undone by going forward, anything else by going back.
+  const undo = wentBack ? chrome.tabs.goForward(b.tabId).then(() => b.settle()) : b.back();
+  const back = await undo.then(
+    () => (wentBack ? ' and went forward again' : ' and went back'),
+    () => '',
+  );
+  return `Stopped: the page went to ${url}, outside the allowed sites (${why.replace(/\.$/, '')})${back}. The run ends here; tell the user what happened.`;
 }
 
 function safeOrigin(url?: string) {
@@ -557,6 +609,8 @@ async function tabTool(name: string, args: Record<string, unknown>, ctx: ToolCon
     } else {
       const url = String(args.url ?? '').trim();
       if (!url) return { text: 'open_tab needs a url.', error: true };
+      const why = ctx.sites && siteRefusal(url, ctx.sites);
+      if (why) return { text: `Not opened: ${why} Only the allowed sites can be opened.`, error: true };
       const id = await scope.open(url);
       step = { action: 'tab', value: scope.alias(id), url: (await chrome.tabs.get(id).catch(() => null))?.url ?? url, opened: true };
       prefix = `Opened ${scope.alias(id)} and working in it now.`;
@@ -579,7 +633,8 @@ interface LinkResult {
   ok: boolean;
 }
 
-async function probeLink(url: string, signal?: AbortSignal): Promise<Omit<LinkResult, 'href' | 'text'>> {
+/** follow false (site limit): a redirect is reported, not followed, since its target may be another site. */
+async function probeLink(url: string, signal?: AbortSignal, follow = true): Promise<Omit<LinkResult, 'href' | 'text'>> {
   const t0 = Date.now();
   const attempt = async (method: 'HEAD' | 'GET') => {
     const ctrl = new AbortController();
@@ -587,7 +642,7 @@ async function probeLink(url: string, signal?: AbortSignal): Promise<Omit<LinkRe
     const onAbort = () => ctrl.abort();
     signal?.addEventListener('abort', onAbort);
     try {
-      const res = await fetch(url, { method, redirect: 'follow', credentials: 'include', signal: ctrl.signal, cache: 'no-store' });
+      const res = await fetch(url, { method, redirect: follow ? 'follow' : 'manual', credentials: 'include', signal: ctrl.signal, cache: 'no-store' });
       if (method === 'GET') await res.body?.cancel().catch(() => {});
       return res;
     } finally {
@@ -597,7 +652,9 @@ async function probeLink(url: string, signal?: AbortSignal): Promise<Omit<LinkRe
   };
   try {
     let res = await attempt('HEAD');
+    if (res.type === 'opaqueredirect') return { status: 'redirect (not followed)', ms: Date.now() - t0, ok: true };
     if (res.status === 405 || res.status === 501 || res.status === 403 || res.status === 400) res = await attempt('GET');
+    if (res.type === 'opaqueredirect') return { status: 'redirect (not followed)', ms: Date.now() - t0, ok: true };
     return { status: res.status, finalUrl: res.url !== url ? res.url : undefined, ms: Date.now() - t0, ok: res.ok };
   } catch (e) {
     const msg = (e as Error).name === 'AbortError' ? 'timeout' : (e as Error).message;
@@ -607,18 +664,20 @@ async function probeLink(url: string, signal?: AbortSignal): Promise<Omit<LinkRe
 
 async function checkLinks(ctx: ToolContext, sameOrigin: boolean, max: number): Promise<ToolOutput> {
   const { origin, links } = await ctx.browser.links();
-  const candidates = sameOrigin ? links.filter((l) => l.href.startsWith(origin + '/') || l.href === origin) : links;
+  const inLimit = ctx.sites ? links.filter((l) => !siteRefusal(l.href, ctx.sites!)) : links;
+  const candidates = sameOrigin ? inLimit.filter((l) => l.href.startsWith(origin + '/') || l.href === origin) : inLimit;
   const chosen = candidates.slice(0, max);
   if (!chosen.length) return { text: `No ${sameOrigin ? 'same-site ' : ''}links found on this page (${links.length} links in total).` };
   const notes: string[] = [];
-  if (links.length > candidates.length) notes.push(`${links.length - candidates.length} external links skipped; same_origin=false checks them too`);
+  if (inLimit.length < links.length) notes.push(`${links.length - inLimit.length} links outside the allowed sites skipped`);
+  if (inLimit.length > candidates.length) notes.push(`${inLimit.length - candidates.length} external links skipped; same_origin=false checks them too`);
   if (candidates.length > chosen.length) notes.push(`${candidates.length - chosen.length} more not checked (raise max)`);
   const results: LinkResult[] = new Array(chosen.length);
   let next = 0;
   const worker = async () => {
     while (next < chosen.length && !ctx.signal?.aborted) {
       const i = next++;
-      results[i] = { ...chosen[i], ...(await probeLink(chosen[i].href, ctx.signal)) };
+      results[i] = { ...chosen[i], ...(await probeLink(chosen[i].href, ctx.signal, !ctx.sites)) };
     }
   };
   await Promise.all(Array.from({ length: Math.min(6, chosen.length) }, worker));

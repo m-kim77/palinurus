@@ -19,6 +19,7 @@ import { pruneHistory } from './history';
 import { t } from '../i18n';
 import { hasKorean, buildUserTurn } from './prompt';
 import { describeCall } from './tools';
+import { siteRefusal, type SitePolicy } from './sites';
 
 export interface BatchCase {
   id: string;
@@ -174,6 +175,10 @@ export interface BatchOptions {
   startUrl?: string;
   /** Leave the remaining cases unrun after the first one that does not pass. */
   stopOnFail?: boolean;
+  /** Site limit for every case (also checked for startUrl). */
+  sites?: SitePolicy;
+  /** false: no check_links tool. */
+  linkCheck?: boolean;
   signal: AbortSignal;
   onUpdate: (results: CaseResult[]) => void;
 }
@@ -232,8 +237,14 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       try {
         // Before the start page loads, so its own response (a 503, say) is recorded too.
         await debuggerManager.attach(opts.tabId).catch(() => {});
+        if (opts.startUrl) {
+          const why = opts.sites && siteRefusal(opts.startUrl, opts.sites);
+          if (why) throw new Error(`${t('시작 주소가 사이트 제한 밖입니다', 'The start URL is outside the site limit')}: ${why}`);
+        }
         const startResponse = opts.startUrl ? await loadStartPage(browser, opts.startUrl) : undefined;
         r.startUrl = (await browser.tab()).url;
+        const landedWhy = opts.startUrl && opts.sites && r.startUrl ? siteRefusal(r.startUrl, opts.sites) : undefined;
+        if (landedWhy) throw new Error(`${t('시작 주소가 사이트 제한 밖으로 이동했습니다', 'The start URL went outside the site limit')}: ${landedWhy}`);
         // A page that could not be attached to before (new tab page) can be now.
         await debuggerManager.attach(opts.tabId).catch(() => {});
         await debuggerManager.setFocusEmulation(opts.tabId, true);
@@ -247,7 +258,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         await runAgent({
           client,
           contextLimit: opts.provider.numCtx || (opts.provider.kind === 'ollama' ? 16384 : undefined),
-          ctx: { browser, folders: opts.folders, vision, signal: opts.signal, memo },
+          ctx: { browser, folders: opts.folders, vision, signal: opts.signal, memo, sites: opts.sites, linkCheck: opts.linkCheck },
           history,
           maxSteps: opts.maxSteps,
           signal: opts.signal,

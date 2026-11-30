@@ -2,6 +2,7 @@ import { LLMError, type ChatMessage, type LLMClient, type ToolCall, type ToolDef
 import { sleep } from '../timers';
 import { announcesAction, delegatesAction, pruneHistory } from './history';
 import { executeTool, getToolDefs, type ToolContext, type ToolOutput } from './tools';
+import { sitePolicyLines } from './sites';
 
 /** Today's date in the user's time zone, so the model can tell "latest" from stale. */
 export function todayLine(now = new Date()) {
@@ -21,7 +22,10 @@ const TAB_RULES = `
 const READ_ONLY_RULES = `
 - This run only looks around: you can read the page, scroll and open other pages of this site with navigate (use a link's URL) and go_back, but you cannot click, type or change anything.`;
 
-export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly'>, now = new Date()) {
+export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites'>, now = new Date()) {
+  const siteRules = ctx.sites
+    ? `\n- Site limit (${sitePolicyLines(ctx.sites)}): open, click and navigate only within these sites. Opening another site is refused, and the run stops if a page takes you elsewhere. If the task needs another site, say so instead of trying.`
+    : '';
   const folderLine = ctx.folders.length
     ? `\nThe user connected these local folders, readable with list_files/read_file: ${ctx.folders.map((f) => f.name).join(', ')}.`
     : '';
@@ -39,7 +43,7 @@ Rules:
 - When the user asks to extract, list, collect or compare items (products, prices, links, results…), gather them with get_page/get_page_text/scroll and call present_table instead of writing them out.
 - Never invent information that is not on the page, in a file${ctx.web ? ' or in web results' : ''}.
 - Tool results list the network requests and JavaScript errors an action caused. Treat an error response (4xx/5xx) or a page error as a failure of that step, mention it in your final answer, and use inspect_request when the details matter.
-- Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.readOnly ? READ_ONLY_RULES : ''}${ctx.tabs ? TAB_RULES : ''}${ctx.web ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough.' : ''}${folderLine}`;
+- Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.readOnly ? READ_ONLY_RULES : ''}${siteRules}${ctx.tabs ? TAB_RULES : ''}${ctx.web && !ctx.sites ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough.' : ''}${folderLine}`;
 }
 
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed';

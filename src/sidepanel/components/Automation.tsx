@@ -8,7 +8,7 @@ import { BrowserController, isControllableUrl } from '../../lib/browser/actions'
 import { createClient, type ChatMessage } from '../../lib/providers';
 import type { FolderSource } from '../../lib/files/store';
 import { t } from '../../lib/i18n';
-import { activeProvider, type Settings } from '../../lib/settings';
+import { activeProvider, sitePolicy, type Settings } from '../../lib/settings';
 import { syncServedModel } from '../../lib/providers/served';
 import type { TargetTab } from '../hooks';
 
@@ -294,6 +294,8 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
         attachPage: settings.autoAttachPage,
         startUrl: url || undefined,
         stopOnFail,
+        sites: sitePolicy(settings),
+        linkCheck: settings.linkCheck,
         signal: ctrl.signal,
         onUpdate: (rs) => (only ? setResults((prev) => prev.map((p) => rs.find((r) => r.id === p.id) ?? p)) : setResults(rs)),
       });
@@ -331,7 +333,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
       await runAgent({
         client: createClient(model),
         // Suggesting cases only looks at the site: nothing is clicked, typed or submitted on the real page.
-        ctx: { browser, folders: [], vision: !!model.vision, signal: ctrl.signal, memo, readOnly: true },
+        ctx: { browser, folders: [], vision: !!model.vision, signal: ctrl.signal, memo, readOnly: true, sites: sitePolicy(settings), linkCheck: settings.linkCheck },
         history,
         maxSteps: 10,
         signal: ctrl.signal,

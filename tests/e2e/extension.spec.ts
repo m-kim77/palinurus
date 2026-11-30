@@ -628,3 +628,20 @@ test('a click on a pay/delete/send control waits for the user; deny stops the mo
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('결제 결과: 완료');
   expect(await page.getByTestId('confirm-bar').count()).toBe(0);
 });
+
+test('site limit: another site is refused before any request; a redirect out goes back and stops the run', async ({ openPanel }) => {
+  const port = new URL(site.url).port;
+  const allowed = `http://allowed.test:${port}`;
+  const blocked = `http://blocked.test:${port}`;
+  const { page, target } = await openPanel(`${allowed}/`, { ...mockSettings(llm.url), siteLimit: { enabled: true, allow: `allowed.test:${port}` } });
+  site.log.length = 0;
+  await ask(page, `scenario:sitelimit allowed=${allowed} blocked=${blocked}`);
+  await expect(page.getByTestId('msg-error')).toContainText(`Stopped: the page went to ${blocked}/page2.html`);
+  await expect(page.getByTestId('msg-assistant').filter({ hasText: 'sitelimit fail' })).toHaveCount(0);
+  // The refused navigate sent nothing; only the redirect reached the other host, once.
+  const toBlocked = site.log.filter((r) => String(r.headers.host).startsWith('blocked.test') && r.path !== '/favicon.ico');
+  expect(toBlocked.map((r) => r.path)).toEqual(['/page2.html']);
+  expect(target.url()).toBe(`${allowed}/page2.html`);
+  // Web search is off under the limit, in the chat's button too.
+  await expect(page.getByTestId('web-toggle')).toBeDisabled();
+});

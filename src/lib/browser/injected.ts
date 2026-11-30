@@ -455,6 +455,21 @@ export interface ElementPoint {
 }
 
 /** Scrolls the referenced element into view and returns its center point (top-viewport coordinates). */
+/**
+ * Where clicking [ref] would send the page: the address of the link it is in, or the form
+ * action of a submit button. Empty when it is neither (the click may still navigate by script).
+ */
+export function navTargetOf(ref: number): string {
+  const W = window as any;
+  const el: Element | undefined = W.__bp?.refs?.[ref - 1]?.deref();
+  if (!el || !el.isConnected) return '';
+  const link = el.closest('a[href], area[href]') as HTMLAnchorElement | null;
+  if (link) return link.href;
+  const btn = el.closest('button, input') as HTMLButtonElement | HTMLInputElement | null;
+  if (btn?.form && (btn.type === 'submit' || btn.type === 'image')) return btn.formAction || btn.form.action;
+  return '';
+}
+
 export function locateRef(ref: number, highlight: boolean): ElementPoint {
   const W = window as any;
   const el: Element | undefined = W.__bp?.refs?.[ref - 1]?.deref();

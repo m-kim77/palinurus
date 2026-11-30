@@ -3,6 +3,7 @@
 import { getLang, type Lang, type LangSetting } from './i18n';
 import type { ProviderConfig } from './providers/types';
 import type { EngineSetting, RegionSetting, WebOptions } from './web/search';
+import { makeSitePolicy, type SitePolicy } from './agent/sites';
 
 export interface WebSettings {
   /** Give the chat's AI the web_search tool (default on). */
@@ -25,6 +26,15 @@ export interface WebSettings {
   googleUrl?: string;
   /** Local or intranet hosts web_search may read anyway, one per line (an internal wiki). */
   allowHosts?: string;
+}
+
+export interface SiteLimitSettings {
+  /** Apply the lists below (default off; the lists are kept while it is off). */
+  enabled?: boolean;
+  /** Sites the AI may open, one per line ("example.com", "*.example.com", "host:8443"); empty = all but the excluded ones. */
+  allow?: string;
+  /** Sites the AI may never open, even when they match `allow`. */
+  block?: string;
 }
 
 export type TranslateMode = 'dual' | 'replace';
@@ -81,6 +91,10 @@ export interface Settings {
   groupTabs?: boolean;
   translate?: TranslateSettings;
   web?: WebSettings;
+  /** Keep the AI on listed sites: navigate, open_tab and link clicks elsewhere are refused, and a run stops if a page leaves them. */
+  siteLimit?: SiteLimitSettings;
+  /** Give the AI the check_links tool, which requests every link of the page in the background (default on). */
+  linkCheck?: boolean;
 }
 
 const lines = (v: string | undefined) =>
@@ -93,9 +107,17 @@ export function webEnabled(s: Settings): boolean {
   return s.web?.enabled !== false;
 }
 
-/** What the web_search tool runs with, or undefined when it is turned off. */
+/** The site limit in force, or undefined when it is off or lists nothing. */
+export function sitePolicy(s: Settings): SitePolicy | undefined {
+  return s.siteLimit?.enabled ? makeSitePolicy(s.siteLimit.allow, s.siteLimit.block) : undefined;
+}
+
+/**
+ * What the web_search tool runs with, or undefined when it is turned off.
+ * A site limit turns it off too: web search reads pages of any site.
+ */
 export function webToolOptions(s: Settings): WebOptions | undefined {
-  if (!webEnabled(s)) return undefined;
+  if (!webEnabled(s) || sitePolicy(s)) return undefined;
   const w = s.web ?? {};
   return {
     engine: w.engine ?? 'auto',
@@ -199,6 +221,11 @@ function normalizeTranslate(v: unknown): TranslateSettings | undefined {
   });
 }
 
+function normalizeSiteLimit(v: unknown): SiteLimitSettings | undefined {
+  if (!isObj(v)) return undefined;
+  return compact({ enabled: bool(v.enabled), allow: str(v.allow), block: str(v.block) });
+}
+
 function normalizeWeb(v: unknown): WebSettings | undefined {
   if (!isObj(v)) return undefined;
   return compact({
@@ -242,6 +269,8 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     groupTabs: bool(v.groupTabs),
     translate: normalizeTranslate(v.translate),
     web: normalizeWeb(v.web),
+    siteLimit: normalizeSiteLimit(v.siteLimit),
+    linkCheck: bool(v.linkCheck),
   });
 }
 

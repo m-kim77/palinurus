@@ -7,6 +7,7 @@ import {
   hasText,
   keepInTab,
   locateRef,
+  navTargetOf,
   pageText,
   readValue,
   scrollInfo,
@@ -183,6 +184,11 @@ export class BrowserController {
   async describe(ref: number): Promise<ElementMeta | undefined> {
     const p = await exec(this.tabId, locateRef, [ref, false]).catch(() => null);
     return p?.ok ? p.target : undefined;
+  }
+
+  /** The address a click on [ref] would open (link or submit button), for the site limit; '' when unknown. */
+  async navTarget(ref: number): Promise<string> {
+    return (await exec(this.tabId, navTargetOf, [ref]).catch(() => '')) ?? '';
   }
 
   /** What submitting the form of [ref] (0: the focused element) would press, for the risky-action check. */

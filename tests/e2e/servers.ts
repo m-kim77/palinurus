@@ -75,6 +75,10 @@ export async function startSite() {
       res.end(`<!doctype html><title>Status ${status[1]}</title><h1>Service Unavailable</h1>`);
       return;
     }
+    if (url.pathname === '/redirect') {
+      res.writeHead(302, { Location: url.searchParams.get('to') ?? '/' }).end();
+      return;
+    }
     if (url.pathname === '/api/search') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ results: [`${url.searchParams.get('q')} A`, `${url.searchParams.get('q')} B`] }));
@@ -455,6 +459,19 @@ export async function startMockLLM() {
         }
         const url = /URL: (http:\/\/news\.test:\d+)\/euckr/.exec(last)?.[1];
         return reply(last.includes('안녕하세요 한국') ? `web ok — 출처: ${url}/article에서 확인했습니다.` : `euc-kr fail: ${last.slice(0, 300)}`);
+      }
+      if (firstUser.includes('scenario:sitelimit')) {
+        const allowed = firstUser.match(/allowed=(\S+)/)![1];
+        const blocked = firstUser.match(/blocked=(\S+)/)![1];
+        const last = textOf(messages[messages.length - 1]);
+        if (step === 0) return reply('', [call('navigate', { url: `${blocked}/page2.html` })]);
+        if (step === 1) {
+          if (!last.startsWith('Not opened: blocked.test')) return reply(`sitelimit fail: ${last.slice(0, 200)}`);
+          return reply('', [call('navigate', { url: `${allowed}/page2.html` })]);
+        }
+        // Allowed at first, then the server sends the page to the other site: the run must stop here.
+        if (step === 2) return reply('', [call('navigate', { url: `${allowed}/redirect?to=${encodeURIComponent(`${blocked}/page2.html`)}` })]);
+        return reply('sitelimit fail: the run went on after leaving the sites');
       }
       if (firstUser.includes('scenario:bad-ref')) {
         if (step === 0) return reply('', [call('click', { ref: 9999 })]);
