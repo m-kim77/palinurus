@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { getLang, setLang, t } from '../lib/i18n';
+import { syncAllServed } from '../lib/providers/served';
 import { useSettings } from '../lib/settings';
 import { Automation } from './components/Automation';
 import { Chat, useChat } from './components/Chat';
@@ -28,6 +29,21 @@ export function App() {
   const chat = useChat(settings, target, folders);
   useDetachOnClose();
   useScopeGroup(target, !!settings && settings.groupTabs !== false);
+  // Local servers serve what is loaded in their own app (Unsloth Studio, LM Studio, Ollama):
+  // the connections follow it when the panel opens and whenever the user comes back to it.
+  useEffect(() => {
+    const sync = () => {
+      if (document.visibilityState === 'visible') syncAllServed().catch(() => {});
+    };
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    // The panel stays visible while the user loads a model in the other app; clicking back counts too.
+    window.addEventListener('focus', sync);
+    return () => {
+      document.removeEventListener('visibilitychange', sync);
+      window.removeEventListener('focus', sync);
+    };
+  }, []);
 
   if (!settings) return null;
   // Strings are read through t() at render time; remount everything when the language changes.

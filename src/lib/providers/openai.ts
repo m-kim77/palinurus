@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatResult, LLMClient, ProviderConfig, ToolDef } from './types';
+import type { ChatMessage, ChatResult, LLMClient, ModelStatus, ProviderConfig, ToolDef } from './types';
 import { LLMError } from './types';
 import { CHAT_TIMEOUT_MS, extractTextToolCalls, fetchJson, genId, isLocalUrl, MAX_OUTPUT_TOKENS, parseArgs, stripThink, trimSlash } from './util';
 import { t } from '../i18n';
@@ -93,17 +93,38 @@ export function parseOpenAIResponse(body: any): ChatResult {
  */
 const CHAT_TASK = /text-generation|chat|conversational|image-text-to-text/i;
 
+const chatEntries = (body: any): any[] =>
+  (Array.isArray(body?.data) ? body.data : []).filter((m: any) => m?.id && !(typeof m.task === 'string' && m.task && !CHAT_TASK.test(m.task)));
+
+/** Unsloth Studio marks each entry `loaded` (and `status.value`, for Open WebUI). */
+const isLoadedEntry = (m: any) => m?.loaded === true || m?.status?.value === 'loaded';
+
 /**
  * Model ids from a /v1/models reply: chat models only, the ones the server has
  * loaded first (Unsloth Studio marks them `loaded`; it also lists every
  * downloaded model), then by name. The first entry is what a new connection picks.
  */
 export function parseModelList(body: any): string[] {
-  const entries: any[] = Array.isArray(body?.data) ? body.data : [];
-  return entries
-    .filter((m) => m?.id && !(typeof m.task === 'string' && m.task && !CHAT_TASK.test(m.task)))
-    .sort((a, b) => Number(!!b.loaded) - Number(!!a.loaded) || (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0))
+  return chatEntries(body)
+    .sort((a, b) => Number(isLoadedEntry(b)) - Number(isLoadedEntry(a)) || (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0))
     .map((m) => String(m.id));
+}
+
+/** The loaded chat models of a /v1/models reply, or null when its entries carry no residency. */
+export function parseLoadedModels(body: any): string[] | null {
+  const entries = chatEntries(body);
+  if (!entries.some((m) => typeof m.loaded === 'boolean' || typeof m.status?.value === 'string')) return null;
+  return parseModelList({ data: entries.filter(isLoadedEntry) });
+}
+
+/**
+ * LM Studio's own /api/v0/models: every downloaded model with `state` "loaded" / "not-loaded"
+ * and `type` llm / vlm / embeddings. Its /v1/models lists them all without saying which is loaded.
+ */
+export function parseLMStudioLoaded(body: any): string[] | null {
+  const entries: any[] = Array.isArray(body?.data) ? body.data : [];
+  if (!entries.some((m) => typeof m?.state === 'string')) return null;
+  return entries.filter((m) => m?.id && m.state === 'loaded' && m.type !== 'embeddings').map((m) => String(m.id));
 }
 
 /** "baseUrl|model" pairs the server refused to switch to; later calls go straight to its loaded model. */
@@ -196,5 +217,19 @@ export class OpenAIClient implements LLMClient {
     const res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/models`, { headers: this.headers(), signal, timeoutMs: 8000 });
     if (!Array.isArray(res?.data)) throw new LLMError(t(`${this.cfg.baseUrl} 는 OpenAI 호환 API 응답이 아닙니다. 주소(보통 …/v1로 끝남)를 확인하세요.`, `${this.cfg.baseUrl} did not return an OpenAI-compatible response. Check the address (it usually ends in /v1).`));
     return parseModelList(res);
+  }
+
+  async modelStatus(signal?: AbortSignal): Promise<ModelStatus> {
+    const base = trimSlash(this.cfg.baseUrl);
+    const res = await fetchJson(`${base}/models`, { headers: this.headers(), signal, timeoutMs: 5000 });
+    const models = parseModelList(res);
+    let loaded = parseLoadedModels(res);
+    if (loaded == null && isLocalUrl(base) && /\/v1$/.test(base)) {
+      // LM Studio says what is loaded only in its own API.
+      loaded = await fetchJson(`${base.replace(/\/v1$/, '')}/api/v0/models`, { headers: this.headers(), signal, timeoutMs: 3000 })
+        .then(parseLMStudioLoaded)
+        .catch(() => null);
+    }
+    return { models, loaded };
   }
 }

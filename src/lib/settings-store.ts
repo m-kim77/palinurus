@@ -176,6 +176,7 @@ function normalizeProvider(v: unknown): ProviderConfig | undefined {
     numCtx: num(v.numCtx),
     think: bool(v.think),
     temperature: num(v.temperature),
+    followLoaded: bool(v.followLoaded),
   });
 }
 

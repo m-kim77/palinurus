@@ -13,6 +13,7 @@ import { aliasFor, TabScope } from '../../lib/browser/tabscope';
 import type { ToolContext } from '../../lib/agent/tools';
 import { fileToDataUrl, formatSize, isImageFile, isProbablyText, readTextFile, type FolderSource } from '../../lib/files/store';
 import { createClient, type ChatMessage } from '../../lib/providers';
+import { servedNote, syncServedModel } from '../../lib/providers/served';
 import { t, t as i18n } from '../../lib/i18n';
 import { activeProvider, effectiveQuickPrompts, webEnabled, webToolOptions, type Settings } from '../../lib/settings';
 import { useTabList, type TargetTab } from '../hooks';
@@ -137,8 +138,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       push({ kind: 'error', text: t('자동화 탭에서 테스트가 실행 중입니다. 끝난 뒤 보내세요.', 'A test run is in progress in the Automation tab. Send again when it has finished.') });
       return;
     }
-    const provider = activeProvider(settings);
-    if (!provider) {
+    const saved = activeProvider(settings);
+    if (!saved) {
       push({ kind: 'error', text: t('설정 탭에서 먼저 모델을 연결하세요.', 'Connect a model in the Settings tab first.') });
       return;
     }
@@ -165,6 +166,10 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     runLock.set(true);
     const ctrl = new AbortController();
     abort.current = ctrl;
+    // A local server answers with the model loaded in its own app; use that one, and say so.
+    const change = await syncServedModel(saved);
+    const provider = change?.provider ?? saved;
+    if (change) push({ kind: 'info', text: servedNote(provider.name, change.from, change.to) });
     const scope = new TabScope(ids, startId, aliases.current, {
       signal: ctrl.signal,
       // A tab the AI opened joins the chat's tabs (and shows up in the panel).

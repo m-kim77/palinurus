@@ -98,21 +98,24 @@ export const PRESETS: Preset[] = [
 export interface DetectedServer {
   preset: Preset;
   baseUrl: string;
+  /** Loaded ones first. */
   models: string[];
+  /** The ones in memory now (null: the server does not say). */
+  loaded?: string[] | null;
 }
 
 /** Probes the default ports of local LLM servers. */
 export async function detectLocalServers(): Promise<DetectedServer[]> {
   const candidates = PRESETS.filter((p) => p.local && p.key !== 'custom');
   const results = await Promise.all(
-    candidates.map(async (preset) => {
+    candidates.map(async (preset): Promise<DetectedServer | null> => {
       try {
         const client = createClient({ id: 'probe', name: preset.label, kind: preset.kind, baseUrl: preset.baseUrl, model: '' });
-        const models = await Promise.race([
-          client.listModels(),
-          new Promise<string[]>((_, rej) => setTimeout(() => rej(new Error('timeout')), 2500)),
+        const status = await Promise.race([
+          client.modelStatus ? client.modelStatus() : client.listModels().then((models) => ({ models, loaded: null })),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 2500)),
         ]);
-        return { preset, baseUrl: trimSlash(preset.baseUrl), models };
+        return { preset, baseUrl: trimSlash(preset.baseUrl), models: status.models, loaded: status.loaded };
       } catch (e) {
         // A 401 means a server is there but wants a key: Unsloth Studio (port 8888, or 8000 which the vLLM preset probes).
         if ((e as { status?: number }).status === 401) {

@@ -18,6 +18,11 @@ export interface ProviderConfig {
    */
   think?: boolean;
   temperature?: number;
+  /**
+   * Local servers: before each run, switch to the model the server has loaded when it is not
+   * this one (Unsloth Studio, LM Studio, Ollama report what is loaded). Unset = on.
+   */
+  followLoaded?: boolean;
 }
 
 export interface ToolCall {
@@ -59,9 +64,17 @@ export interface ChatResult {
   servedModel?: string;
 }
 
+export interface ModelStatus {
+  /** Chat models the server offers, loaded ones first. */
+  models: string[];
+  /** The ones in memory now; null when the server does not say (llama.cpp, vLLM, cloud APIs). */
+  loaded: string[] | null;
+}
+
 export interface LLMClient {
   chat(messages: ChatMessage[], tools: ToolDef[], signal?: AbortSignal): Promise<ChatResult>;
   listModels(signal?: AbortSignal): Promise<string[]>;
+  modelStatus?(signal?: AbortSignal): Promise<ModelStatus>;
 }
 
 export class LLMError extends Error {

@@ -41,6 +41,9 @@ export function isLocalUrl(url: string): boolean {
   }
 }
 
+// Qwen 3.5 and later are natively multimodal (Unsloth's Qwen3.8 GGUFs ship an mmproj).
+export const VISION_HINT = /(vl|vision|llava|gemma3|gemma-3|gemma4|gemma-4|pixtral|minicpm-v|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|qwen2\.5vl|qwen3-vl|qwen3\.[5-9]|moondream)/i;
+
 let counter = 0;
 export function genId(prefix = 'call') {
   counter += 1;

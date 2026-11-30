@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { createClient, detectLocalServers, PRESETS, type DetectedServer, type Preset, type ProviderConfig } from '../../lib/providers';
-import { isLocalUrl } from '../../lib/providers/util';
+import { followsLoaded, pickServed, sameModel } from '../../lib/providers/served';
+import { isLocalUrl, VISION_HINT } from '../../lib/providers/util';
 import { getLang, t, type LangSetting } from '../../lib/i18n';
 import { effectiveQuickPrompts, QUICK_PROMPTS, validSettingsFields, webEnabled, type Settings, type WebSettings } from '../../lib/settings';
 
-// Qwen 3.5 and later are natively multimodal (Unsloth's Qwen3.8 GGUFs ship an mmproj).
-const VISION_HINT = /(vl|vision|llava|gemma3|gemma-3|gemma4|gemma-4|pixtral|minicpm-v|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|qwen2\.5vl|qwen3-vl|qwen3\.[5-9]|moondream)/i;
 
 function newProvider(preset: Preset, model = ''): ProviderConfig {
   return {
@@ -352,8 +351,15 @@ export function SettingsView({ settings, save }: { settings: Settings; save: (s:
                 ) : (
                   <div className="model-list">
                     {d.models.map((m) => (
-                      <button key={m} className="chip-btn" data-testid="detected-model" onClick={() => upsert({ ...newProvider(d.preset, m), baseUrl: d.baseUrl, name: `${d.preset.label}` })}>
-                        + {m}
+                      <button
+                        key={m}
+                        className={`chip-btn ${d.loaded?.includes(m) ? 'accent' : ''}`}
+                        data-testid="detected-model"
+                        title={d.loaded?.includes(m) ? t('서버에 올라가 있음', 'Loaded on the server') : undefined}
+                        onClick={() => upsert({ ...newProvider(d.preset, m), baseUrl: d.baseUrl, name: `${d.preset.label}` })}
+                      >
+                        + {d.loaded?.includes(m) ? '● ' : ''}
+                        {m}
                       </button>
                     ))}
                   </div>
@@ -421,6 +427,8 @@ export function SettingsView({ settings, save }: { settings: Settings; save: (s:
 function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; onSave: (p: ProviderConfig) => void; onCancel: () => void }) {
   const [p, setP] = useState(initial);
   const [models, setModels] = useState<string[]>([]);
+  /** What the server has in memory now (null: it does not say). */
+  const [loaded, setLoaded] = useState<string[] | null>(null);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [showKey, setShowKey] = useState(false);
@@ -432,10 +440,15 @@ function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; 
     setBusy(true);
     setStatus(null);
     try {
-      const list = await createClient(p).listModels();
-      setModels(list);
-      if (!p.model && list[0]) set({ model: list[0], vision: VISION_HINT.test(list[0]) });
-      setStatus({ ok: true, text: t(`모델 ${list.length}개를 찾았습니다.`, `Found ${list.length} model${list.length === 1 ? '' : 's'}.`) });
+      const client = createClient(p);
+      const st = client.modelStatus ? await client.modelStatus() : { models: await client.listModels(), loaded: null };
+      setModels(st.models);
+      setLoaded(st.loaded);
+      // A local server answers with its loaded model: pick that one rather than keep a stale name.
+      const pick = !p.model || followsLoaded(p) ? pickServed(p, st) : null;
+      if (pick) set({ model: pick, vision: VISION_HINT.test(pick) });
+      const inMemory = st.loaded?.length ? t(` · 올라간 모델: ${st.loaded.join(', ')}`, ` · loaded: ${st.loaded.join(', ')}`) : '';
+      setStatus({ ok: true, text: t(`모델 ${st.models.length}개를 찾았습니다.`, `Found ${st.models.length} model${st.models.length === 1 ? '' : 's'}.`) + inMemory });
     } catch (e) {
       setStatus({ ok: false, text: (e as Error).message });
     } finally {
@@ -526,6 +539,35 @@ function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; 
           </button>
         </div>
       </label>
+      {models.length > 0 && (
+        // The datalist only shows names matching what is typed; these show them all.
+        <div className="model-list" data-testid="model-choices">
+          {models.map((m) => {
+            const inMemory = !!loaded?.some((x) => sameModel(m, x));
+            return (
+              <button
+                key={m}
+                className={`chip-btn ${sameModel(p.model, m) ? 'active' : ''}`}
+                data-testid="model-choice"
+                title={inMemory ? t('서버에 올라가 있음', 'Loaded on the server') : undefined}
+                onClick={() => set({ model: m, vision: VISION_HINT.test(m) })}
+              >
+                {inMemory ? '● ' : ''}
+                {m}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {p.kind !== 'anthropic' && isLocalUrl(p.baseUrl) && (
+        <label className="check">
+          <input type="checkbox" checked={p.followLoaded !== false} onChange={(e) => set({ followLoaded: e.target.checked })} data-testid="follow-loaded" />
+          {t(
+            '서버에 올라간 모델 따라가기 (Unsloth Studio·LM Studio·Ollama에서 올린 모델로 실행 전에 자동으로 바꿈)',
+            'Follow the loaded model (switch to the model loaded in Unsloth Studio, LM Studio or Ollama before each run)',
+          )}
+        </label>
+      )}
       <label className="check">
         <input type="checkbox" checked={!!p.vision} onChange={(e) => set({ vision: e.target.checked })} />
         {t('비전 모델 (스크린샷도 함께 보냄)', 'Vision model (screenshots are sent too)')}

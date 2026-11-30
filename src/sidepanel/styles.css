@@ -250,6 +250,7 @@ button.rec.on { background: var(--bad); color: #fff; }
 .chip-btn { background: var(--bg3); color: var(--fg); border-radius: 12px; padding: 2px 10px; font-size: 12px; }
 .chip-btn:hover { background: var(--accent); color: #fff; }
 .chip-btn.accent { border: 1px solid var(--accent); color: var(--accent); background: transparent; }
+.chip-btn.active { background: var(--accent); color: #fff; }
 
 /* Failure screenshot in an automation result card */
 .case-shot { display: block; max-width: 100%; max-height: 120px; margin-top: 4px; border: 1px solid var(--border, #ddd); border-radius: 4px; cursor: zoom-in; object-fit: cover; object-position: top; }

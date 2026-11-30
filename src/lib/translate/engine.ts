@@ -3,6 +3,7 @@
 import { t } from '../i18n';
 import { createClient, type ChatMessage, type LLMClient, type ProviderConfig } from '../providers';
 import { activeProvider, loadSettings, type Settings } from '../settings-store';
+import { syncServedModel } from '../providers/served';
 import { cacheGetMany, cacheSetMany, hashKey } from './cache';
 import { captureRect, cropRegion, fetchBitmap, pieceFromDataUrl, TabNotShownError, type Piece } from './pixels';
 import { imageSystemPrompt, imageUserPrompt, normalizeBoxes, parseImageItems, parseTextBatch, textSystemPrompt, textUserPrompt, type ImageItem } from './prompt';
@@ -79,8 +80,9 @@ async function translateBatch(client: LLMClient, system: string, texts: string[]
 
 async function handleText(req: Extract<PortRequest, { kind: 'text' }>, signal: AbortSignal): Promise<PortResponse> {
   const s = await loadSettings();
-  const cfg = pickProvider(s, 'text');
-  if (!cfg) throw noModel();
+  const picked = pickProvider(s, 'text');
+  if (!picked) throw noModel();
+  const cfg = (await syncServedModel(picked))?.provider ?? picked;
   const glossary = s.translate?.glossary ?? '';
   const keys = await Promise.all(req.texts.map((text) => hashKey(['t1', cfg.baseUrl, cfg.model, req.target, req.markers, glossary, text])));
   const hits = await cacheGetMany<string>('text', keys);
@@ -133,8 +135,9 @@ async function readImage(client: LLMClient, piece: Piece, target: string, glossa
 
 async function handleImage(req: Extract<PortRequest, { kind: 'image' }>, signal: AbortSignal): Promise<PortResponse> {
   const s = await loadSettings();
-  const cfg = pickProvider(s, 'image');
-  if (!cfg) throw noModel();
+  const picked = pickProvider(s, 'image');
+  if (!picked) throw noModel();
+  const cfg = (await syncServedModel(picked))?.provider ?? picked;
   const tr = s.translate ?? {};
   const maxSide = tr.imageMaxSide ?? 1280;
   const format = tr.boxFormat ?? 'auto';

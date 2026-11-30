@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatResult, LLMClient, ProviderConfig, ToolDef } from './types';
+import type { ChatMessage, ChatResult, LLMClient, ModelStatus, ProviderConfig, ToolDef } from './types';
 import { LLMError } from './types';
 import { CHAT_TIMEOUT_MS, extractTextToolCalls, fetchJson, genId, MAX_OUTPUT_TOKENS, parseArgs, parseDataUrl, stripThink, trimSlash } from './util';
 import { t } from '../i18n';
@@ -86,5 +86,15 @@ export class OllamaClient implements LLMClient {
     const res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/api/tags`, { signal, timeoutMs: 5000 });
     if (!Array.isArray(res?.models)) throw new LLMError(t(`${this.cfg.baseUrl} 는 Ollama 서버가 아닙니다.`, `${this.cfg.baseUrl} is not an Ollama server.`));
     return res.models.map((m: any) => m.name).sort();
+  }
+
+  /** Installed models (/api/tags) and the ones in memory now (/api/ps). */
+  async modelStatus(signal?: AbortSignal): Promise<ModelStatus> {
+    const [models, ps] = await Promise.all([
+      this.listModels(signal),
+      fetchJson(`${trimSlash(this.cfg.baseUrl)}/api/ps`, { signal, timeoutMs: 3000 }).catch(() => null),
+    ]);
+    const loaded = Array.isArray(ps?.models) ? ps.models.map((m: any) => String(m.name ?? m.model)).filter(Boolean) : null;
+    return { models: loaded ? [...loaded.filter((m: string) => models.includes(m)), ...models.filter((m) => !loaded.includes(m))] : models, loaded };
   }
 }

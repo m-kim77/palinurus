@@ -9,6 +9,7 @@ import { createClient, type ChatMessage } from '../../lib/providers';
 import type { FolderSource } from '../../lib/files/store';
 import { t } from '../../lib/i18n';
 import { activeProvider, type Settings } from '../../lib/settings';
+import { syncServedModel } from '../../lib/providers/served';
 import type { TargetTab } from '../hooks';
 
 const STORE_KEY = 'automation';
@@ -275,7 +276,9 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
     runLock.set(true);
     setRunning(true);
     setOpen(null);
-    const m = only && meta ? meta : { model: `${provider.name} · ${provider.model}`, url: url || tab.url, startedAt: Date.now() };
+    // A local server answers with the model loaded in its own app; run (and label the report) with that one.
+    const model = (await syncServedModel(provider))?.provider ?? provider;
+    const m = only && meta ? meta : { model: `${model.name} · ${model.model}`, url: url || tab.url, startedAt: Date.now() };
     setMeta(m);
     setViewing(null);
     // The last finished full run is what a new run is compared against.
@@ -284,7 +287,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
     try {
       finalResults = await runBatch({
         cases: toRun,
-        provider,
+        provider: model,
         tabId: tab.id,
         folders,
         maxSteps: settings.maxSteps,
@@ -318,16 +321,17 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
     runLock.set(true);
     setSuggesting(true);
     try {
+      const model = (await syncServedModel(provider))?.provider ?? provider;
       const browser = new BrowserController(tab.id, ctrl.signal);
       const memo = {};
-      const turn = await buildUserTurn({ browser, tabUrl: tab.url, attachPage: true, vision: !!provider.vision, attachments: [], text: suggestPrompt(), memo });
+      const turn = await buildUserTurn({ browser, tabUrl: tab.url, attachPage: true, vision: !!model.vision, attachments: [], text: suggestPrompt(), memo });
       const history: ChatMessage[] = [{ role: 'user', content: turn.content, images: turn.images.length ? turn.images : undefined }];
       let answer = '';
       let err = '';
       await runAgent({
-        client: createClient(provider),
+        client: createClient(model),
         // Suggesting cases only looks at the site: nothing is clicked, typed or submitted on the real page.
-        ctx: { browser, folders: [], vision: !!provider.vision, signal: ctrl.signal, memo, readOnly: true },
+        ctx: { browser, folders: [], vision: !!model.vision, signal: ctrl.signal, memo, readOnly: true },
         history,
         maxSteps: 10,
         signal: ctrl.signal,
