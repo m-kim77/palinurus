@@ -208,6 +208,8 @@ button.rec.on { background: var(--bad); color: #fff; }
 
 /* automation */
 .automation { padding: 8px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+/* The panel scrolls as a whole; without this, flexbox squeezes the textarea (a scroll container, so min-height 0) to make room for long results. */
+.automation > * { flex-shrink: 0; }
 .automation textarea { width: 100%; resize: vertical; font-size: 12.5px; }
 .auto-summary { font-size: 12.5px; margin: 2px 0; }
 .auto-summary .pass, .small.pass { color: var(--ok); font-weight: 600; }
