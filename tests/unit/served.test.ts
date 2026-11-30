@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OllamaClient } from '../../src/lib/providers/ollama';
-import { OpenAIClient, parseLMStudioLoaded, parseLoadedModels } from '../../src/lib/providers/openai';
+import { OpenAIClient, parseLMStudioLoaded, parseLoadedModels, parseUnslothLoaded } from '../../src/lib/providers/openai';
 import { clearServedCache, pickServed, sameModel, syncAllServed, syncServedModel } from '../../src/lib/providers/served';
 import type { ProviderConfig } from '../../src/lib/providers/types';
 import { DEFAULT_SETTINGS, SETTINGS_KEY } from '../../src/lib/settings-store';
@@ -74,6 +74,34 @@ describe('what the servers say is loaded', () => {
     expect(st.loaded).toEqual(['unsloth/Qwen3.8-Flash-Next-GGUF', 'unsloth/Qwen3.8-Flash-Next-GGUF:Q4_K_M']);
     expect(st.models[0]).toBe('unsloth/Qwen3.8-Flash-Next-GGUF');
     expect(parseLoadedModels({ data: [{ id: 'x' }] })).toBeNull();
+  });
+
+  it('Unsloth Studio: asks /api/inference/loaded-models, which answers without scanning the disk', async () => {
+    const seen: string[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      seen.push(`${url} ${(init.headers as Record<string, string>).Authorization}`);
+      if (url === 'http://localhost:8888/api/inference/loaded-models') return json({ object: 'list', data: [{ id: 'unsloth/Qwen3.8-Flash-Next-GGUF', quant: 'Q4_K_M', loaded: true }] });
+      // The catalog scan of every model folder did not finish in time.
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    });
+    const st = await new OpenAIClient(unsloth).modelStatus();
+    expect(st).toEqual({ models: ['unsloth/Qwen3.8-Flash-Next-GGUF'], loaded: ['unsloth/Qwen3.8-Flash-Next-GGUF'] });
+    expect(seen).toContain('http://localhost:8888/api/inference/loaded-models Bearer sk-unsloth-test');
+    expect(parseUnslothLoaded({ data: [{ id: 'a' }, { id: 'tts', task: 'text-to-speech' }] })).toEqual(['a']);
+  });
+
+  it('Unsloth Studio: the in-memory answer wins over the catalog flags', async () => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/api/inference/loaded-models')) return json({ data: [{ id: 'unsloth/Qwen3.8-Flash-Next-GGUF', loaded: true }] });
+      return json({ data: [{ id: 'DavidAU/Qwen3.8-27B-Ultimate-GGUF', loaded: false }, { id: 'unsloth/Qwen3.8-Flash-Next-GGUF', loaded: false }] });
+    });
+    store[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, providers: [unsloth] };
+    expect((await syncServedModel(unsloth))?.to).toBe('unsloth/Qwen3.8-Flash-Next-GGUF');
+  });
+
+  it('says why when neither answers', async () => {
+    vi.stubGlobal('fetch', async () => json({ error: { message: 'Not authenticated' } }, 401));
+    await expect(new OpenAIClient(unsloth).modelStatus()).rejects.toThrow(/401/);
   });
 
   it("LM Studio: its own API's `state`", async () => {

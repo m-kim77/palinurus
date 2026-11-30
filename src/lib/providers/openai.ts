@@ -117,6 +117,12 @@ export function parseLoadedModels(body: any): string[] | null {
   return parseModelList({ data: entries.filter(isLoadedEntry) });
 }
 
+/** Unsloth Studio's /api/inference/loaded-models: only what is in memory, every entry loaded. */
+export function parseUnslothLoaded(body: any): string[] | null {
+  if (!Array.isArray(body?.data)) return null;
+  return body.data.filter((m: any) => typeof m?.id === 'string' && m.id && !m.task).map((m: any) => String(m.id));
+}
+
 /**
  * LM Studio's own /api/v0/models: every downloaded model with `state` "loaded" / "not-loaded"
  * and `type` llm / vlm / embeddings. Its /v1/models lists them all without saying which is loaded.
@@ -221,15 +227,30 @@ export class OpenAIClient implements LLMClient {
 
   async modelStatus(signal?: AbortSignal): Promise<ModelStatus> {
     const base = trimSlash(this.cfg.baseUrl);
-    const res = await fetchJson(`${base}/models`, { headers: this.headers(), signal, timeoutMs: 5000 });
-    const models = parseModelList(res);
-    let loaded = parseLoadedModels(res);
-    if (loaded == null && isLocalUrl(base) && /\/v1$/.test(base)) {
+    const local = isLocalUrl(base) && /\/v1$/.test(base);
+    const root = base.replace(/\/v1$/, '');
+    const get = (url: string, timeoutMs: number) => fetchJson(url, { headers: this.headers(), signal, timeoutMs });
+    // Unsloth Studio's /v1/models scans every model folder on disk and can take many seconds;
+    // its /api/inference/loaded-models answers from memory (an inference-only key may call it).
+    const [listed, resident] = await Promise.allSettled([
+      get(`${base}/models`, 10_000),
+      local ? get(`${root}/api/inference/loaded-models`, 4000).then(parseUnslothLoaded) : Promise.resolve(null),
+    ]);
+    const fromStudio = resident.status === 'fulfilled' ? resident.value : null;
+    if (listed.status === 'rejected') {
+      // The loaded model is all a run needs; without it, report why the server could not be read.
+      if (fromStudio) return { models: fromStudio, loaded: fromStudio };
+      throw listed.reason;
+    }
+    let models = parseModelList(listed.value);
+    let loaded = fromStudio ?? parseLoadedModels(listed.value);
+    if (loaded == null && local) {
       // LM Studio says what is loaded only in its own API.
-      loaded = await fetchJson(`${base.replace(/\/v1$/, '')}/api/v0/models`, { headers: this.headers(), signal, timeoutMs: 3000 })
+      loaded = await get(`${root}/api/v0/models`, 3000)
         .then(parseLMStudioLoaded)
         .catch(() => null);
     }
+    if (loaded?.length) models = [...loaded, ...models.filter((m) => !loaded!.includes(m))];
     return { models, loaded };
   }
 }
