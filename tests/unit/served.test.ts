@@ -96,7 +96,7 @@ describe('what the servers say is loaded', () => {
       return json({ data: [{ id: 'DavidAU/Qwen3.8-27B-Ultimate-GGUF', loaded: false }, { id: 'unsloth/Qwen3.8-Flash-Next-GGUF', loaded: false }] });
     });
     store[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, providers: [unsloth] };
-    expect((await syncServedModel(unsloth))?.to).toBe('unsloth/Qwen3.8-Flash-Next-GGUF');
+    expect((await syncServedModel(unsloth)).switched?.to).toBe('unsloth/Qwen3.8-Flash-Next-GGUF');
   });
 
   it('says why when neither answers', async () => {
@@ -122,6 +122,16 @@ describe('what the servers say is loaded', () => {
     expect(parseLMStudioLoaded({ data: [{ id: 'x' }] })).toBeNull();
   });
 
+  it('LM Studio: embedding models are not offered for chat', async () => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/v1/models')) return json({ data: [{ id: 'google/gemma-4-12b-qat' }, { id: 'text-embedding-nomic-embed-text-v1.5' }] });
+      if (url.endsWith('/api/v0/models')) return json({ data: [{ id: 'google/gemma-4-12b-qat', type: 'vlm', state: 'not-loaded' }, { id: 'text-embedding-nomic-embed-text-v1.5', type: 'embeddings', state: 'not-loaded' }] });
+      return json({}, 404);
+    });
+    const st = await new OpenAIClient({ ...unsloth, baseUrl: 'http://localhost:1234/v1', apiKey: undefined }).modelStatus();
+    expect(st).toEqual({ models: ['google/gemma-4-12b-qat'], loaded: [] });
+  });
+
   it('Ollama: /api/ps', async () => {
     vi.stubGlobal('fetch', async (url: string) => {
       if (url.endsWith('/api/tags')) return json({ models: [{ name: 'llama3.1:8b' }, { name: 'qwen3:8b' }] });
@@ -137,9 +147,9 @@ describe('following the loaded model', () => {
   it('points the saved connection at the loaded model and saves it', async () => {
     store[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, providers: [{ ...unsloth, vision: true }], activeProviderId: 'u' };
     unslothModels('unsloth/Qwen3.8-Flash-Next-GGUF');
-    const change = await syncServedModel({ ...unsloth, vision: true });
-    expect(change?.to).toBe('unsloth/Qwen3.8-Flash-Next-GGUF');
-    expect(change?.provider.model).toBe('unsloth/Qwen3.8-Flash-Next-GGUF');
+    const served = await syncServedModel({ ...unsloth, vision: true });
+    expect(served.switched).toEqual({ from: 'DavidAU/Qwen3.8-27B-Ultimate-GGUF', to: 'unsloth/Qwen3.8-Flash-Next-GGUF' });
+    expect(served.provider.model).toBe('unsloth/Qwen3.8-Flash-Next-GGUF');
     const saved = (store[SETTINGS_KEY] as typeof DEFAULT_SETTINGS).providers[0];
     expect(saved.model).toBe('unsloth/Qwen3.8-Flash-Next-GGUF');
     expect(saved.vision).toBe(true); // Qwen3.8 is multimodal
@@ -147,29 +157,46 @@ describe('following the loaded model', () => {
 
   it('leaves it alone when the saved model is the loaded one, the option is off, or the server is down', async () => {
     unslothModels('DavidAU/Qwen3.8-27B-Ultimate-GGUF');
-    expect(await syncServedModel(unsloth)).toBeNull();
+    expect((await syncServedModel(unsloth)).switched).toBeUndefined();
     clearServedCache();
     unslothModels('unsloth/Qwen3.8-Flash-Next-GGUF');
-    expect(await syncServedModel({ ...unsloth, followLoaded: false })).toBeNull();
+    expect((await syncServedModel({ ...unsloth, followLoaded: false })).switched).toBeUndefined();
     clearServedCache();
     vi.stubGlobal('fetch', async () => {
       throw new TypeError('Failed to fetch');
     });
-    expect(await syncServedModel(unsloth)).toBeNull();
+    expect((await syncServedModel(unsloth)).switched).toBeUndefined();
   });
 
   it('never touches cloud connections', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    expect(await syncServedModel({ ...unsloth, baseUrl: 'https://api.openai.com/v1', model: 'gpt-5' })).toBeNull();
+    expect((await syncServedModel({ ...unsloth, baseUrl: 'https://api.openai.com/v1', model: 'gpt-5' })).switched).toBeUndefined();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('a connection saved without the key borrows the one its sibling uses for the same server', async () => {
+    const keyless = { ...unsloth, id: 'k', apiKey: undefined };
+    store[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, providers: [keyless, { ...unsloth, model: 'unsloth/Qwen3.8-Flash-Next-GGUF' }] };
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if ((init.headers as Record<string, string>).Authorization !== 'Bearer sk-unsloth-test') return json({ detail: 'Not authenticated' }, 401);
+      if (url.endsWith('/api/inference/loaded-models')) return json({ data: [{ id: 'unsloth/Qwen3.8-Flash-Next-GGUF', loaded: true }] });
+      return json({ data: [] });
+    });
+    const changes = await syncAllServed();
+    expect(changes.map((c) => c.provider.id)).toEqual(['k']);
+    const saved = (store[SETTINGS_KEY] as typeof DEFAULT_SETTINGS).providers[0];
+    expect(saved).toMatchObject({ id: 'k', model: 'unsloth/Qwen3.8-Flash-Next-GGUF', apiKey: 'sk-unsloth-test' });
+    // A run with it gets the key too.
+    clearServedCache();
+    expect((await syncServedModel(keyless)).provider.apiKey).toBe('sk-unsloth-test');
   });
 
   it('updates every local connection when the panel opens', async () => {
     store[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, providers: [unsloth, { ...unsloth, id: 'c', baseUrl: 'https://openrouter.ai/api/v1', model: 'x' }] };
     unslothModels('unsloth/Qwen3.8-Flash-Next-GGUF');
     const changes = await syncAllServed();
-    expect(changes.map((c) => [c.provider.id, c.to])).toEqual([['u', 'unsloth/Qwen3.8-Flash-Next-GGUF']]);
+    expect(changes.map((c) => [c.provider.id, c.provider.model])).toEqual([['u', 'unsloth/Qwen3.8-Flash-Next-GGUF']]);
     const providers = (store[SETTINGS_KEY] as typeof DEFAULT_SETTINGS).providers;
     expect(providers.map((p) => p.model)).toEqual(['unsloth/Qwen3.8-Flash-Next-GGUF', 'x']);
   });

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createClient, detectLocalServers, PRESETS, type DetectedServer, type Preset, type ProviderConfig } from '../../lib/providers';
 import { followsLoaded, pickServed, sameModel } from '../../lib/providers/served';
-import { isLocalUrl, VISION_HINT } from '../../lib/providers/util';
+import { isLocalUrl, trimSlash, VISION_HINT } from '../../lib/providers/util';
 import { getLang, t, type LangSetting } from '../../lib/i18n';
 import { effectiveQuickPrompts, QUICK_PROMPTS, validSettingsFields, webEnabled, type Settings, type WebSettings } from '../../lib/settings';
 
@@ -264,7 +264,7 @@ export function SettingsView({ settings, save }: { settings: Settings; save: (s:
     setDetecting(true);
     setDetected(null);
     try {
-      setDetected(await detectLocalServers());
+      setDetected(await detectLocalServers(settings.providers));
     } finally {
       setDetecting(false);
     }
@@ -356,7 +356,12 @@ export function SettingsView({ settings, save }: { settings: Settings; save: (s:
                         className={`chip-btn ${d.loaded?.includes(m) ? 'accent' : ''}`}
                         data-testid="detected-model"
                         title={d.loaded?.includes(m) ? t('서버에 올라가 있음', 'Loaded on the server') : undefined}
-                        onClick={() => upsert({ ...newProvider(d.preset, m), baseUrl: d.baseUrl, name: `${d.preset.label}` })}
+                        onClick={() => {
+                          // The same server and model already saved: select that connection instead of adding a copy.
+                          const same = settings.providers.find((x) => trimSlash(x.baseUrl).toLowerCase() === d.baseUrl.toLowerCase() && sameModel(x.model, m));
+                          if (same) return save({ ...settings, activeProviderId: same.id });
+                          upsert({ ...newProvider(d.preset, m), baseUrl: d.baseUrl, name: `${d.preset.label}`, ...(d.apiKey ? { apiKey: d.apiKey } : {}) });
+                        }}
                       >
                         + {d.loaded?.includes(m) ? '● ' : ''}
                         {m}

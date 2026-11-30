@@ -102,20 +102,29 @@ export interface DetectedServer {
   models: string[];
   /** The ones in memory now (null: the server does not say). */
   loaded?: string[] | null;
+  /** The saved key that opened it. */
+  apiKey?: string;
 }
 
-/** Probes the default ports of local LLM servers. */
-export async function detectLocalServers(): Promise<DetectedServer[]> {
+/** The API key a saved connection already uses for this server (Unsloth Studio wants one even on localhost). */
+export function knownKey(saved: ProviderConfig[], baseUrl: string): string | undefined {
+  const base = trimSlash(baseUrl).toLowerCase();
+  return saved.find((p) => p.apiKey && trimSlash(p.baseUrl).toLowerCase() === base)?.apiKey;
+}
+
+/** Probes the default ports of local LLM servers, with the keys of the saved connections. */
+export async function detectLocalServers(saved: ProviderConfig[] = []): Promise<DetectedServer[]> {
   const candidates = PRESETS.filter((p) => p.local && p.key !== 'custom');
   const results = await Promise.all(
     candidates.map(async (preset): Promise<DetectedServer | null> => {
       try {
-        const client = createClient({ id: 'probe', name: preset.label, kind: preset.kind, baseUrl: preset.baseUrl, model: '' });
+        const apiKey = knownKey(saved, preset.baseUrl);
+        const client = createClient({ id: 'probe', name: preset.label, kind: preset.kind, baseUrl: preset.baseUrl, model: '', apiKey });
         const status = await Promise.race([
           client.modelStatus ? client.modelStatus() : client.listModels().then((models) => ({ models, loaded: null })),
           new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 2500)),
         ]);
-        return { preset, baseUrl: trimSlash(preset.baseUrl), models: status.models, loaded: status.loaded };
+        return { preset, baseUrl: trimSlash(preset.baseUrl), models: status.models, loaded: status.loaded, apiKey };
       } catch (e) {
         // A 401 means a server is there but wants a key: Unsloth Studio (port 8888, or 8000 which the vLLM preset probes).
         if ((e as { status?: number }).status === 401) {

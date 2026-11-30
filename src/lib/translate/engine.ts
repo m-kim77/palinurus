@@ -82,7 +82,7 @@ async function handleText(req: Extract<PortRequest, { kind: 'text' }>, signal: A
   const s = await loadSettings();
   const picked = pickProvider(s, 'text');
   if (!picked) throw noModel();
-  const cfg = (await syncServedModel(picked))?.provider ?? picked;
+  const cfg = (await syncServedModel(picked)).provider;
   const glossary = s.translate?.glossary ?? '';
   const keys = await Promise.all(req.texts.map((text) => hashKey(['t1', cfg.baseUrl, cfg.model, req.target, req.markers, glossary, text])));
   const hits = await cacheGetMany<string>('text', keys);
@@ -137,7 +137,7 @@ async function handleImage(req: Extract<PortRequest, { kind: 'image' }>, signal:
   const s = await loadSettings();
   const picked = pickProvider(s, 'image');
   if (!picked) throw noModel();
-  const cfg = (await syncServedModel(picked))?.provider ?? picked;
+  const cfg = (await syncServedModel(picked)).provider;
   const tr = s.translate ?? {};
   const maxSide = tr.imageMaxSide ?? 1280;
   const format = tr.boxFormat ?? 'auto';

@@ -2,7 +2,7 @@
 // app, which is often not the model saved in the connection. Before a run the connection is
 // pointed at the loaded model, and the change is saved so the panel shows what really answers.
 import { loadSettings, saveSettings } from '../settings-store';
-import { createClient } from './index';
+import { createClient, knownKey } from './index';
 import type { ModelStatus, ProviderConfig } from './types';
 import { isLocalUrl, trimSlash, VISION_HINT } from './util';
 import { t } from '../i18n';
@@ -79,27 +79,47 @@ function switched(p: ProviderConfig, to: string): ProviderConfig {
   return { ...p, model: to, vision };
 }
 
-/** Saves the switches into the stored settings (only where the model is still the one checked). */
-async function persist(changes: ModelSwitch[]) {
-  if (!changes.length) return;
+/**
+ * A local connection saved without a key borrows the one another connection uses for the same
+ * server (Unsloth Studio wants a key even on localhost; a second connection often lacks it).
+ */
+function withKnownKey(p: ProviderConfig, all: ProviderConfig[]): ProviderConfig {
+  if (p.apiKey || !followsLoaded(p)) return p;
+  const apiKey = knownKey(all, p.baseUrl);
+  return apiKey ? { ...p, apiKey } : p;
+}
+
+/** Saves the switches (and borrowed keys) into the stored settings, where the model is still the one checked. */
+async function persist(updates: { id: string; from: string; to?: string; apiKey?: string }[]) {
+  if (!updates.length) return;
   const s = await loadSettings();
   let dirty = false;
   const providers = s.providers.map((p) => {
-    const c = changes.find((x) => x.provider.id === p.id && p.model === x.from);
-    if (!c) return p;
-    dirty = true;
-    return switched(p, c.to);
+    const u = updates.find((x) => x.id === p.id && p.model === x.from);
+    if (!u) return p;
+    let next = p;
+    if (u.apiKey && !p.apiKey) next = { ...next, apiKey: u.apiKey };
+    if (u.to) next = switched(next, u.to);
+    if (next !== p) dirty = true;
+    return next;
   });
   if (dirty) await saveSettings({ ...s, providers });
 }
 
-/** Points cfg at the server's loaded model when it differs. Returns the switch, or null when nothing changed. */
-export async function syncServedModel(cfg: ProviderConfig): Promise<ModelSwitch | null> {
-  const to = await servedModel(cfg);
-  if (!to) return null;
-  const change = { provider: switched(cfg, to), from: cfg.model, to };
-  await persist([change]).catch(() => {});
-  return change;
+export interface Served {
+  /** The connection to run with: the loaded model, and a key borrowed from a sibling connection. */
+  provider: ProviderConfig;
+  /** Set when the model changed (worth telling the user). */
+  switched?: { from: string; to: string };
+}
+
+/** Points cfg at the server's loaded model when it differs, and saves that. */
+export async function syncServedModel(cfg: ProviderConfig): Promise<Served> {
+  const keyed = cfg.apiKey || !followsLoaded(cfg) ? cfg : withKnownKey(cfg, (await loadSettings().catch(() => null))?.providers ?? []);
+  const to = await servedModel(keyed);
+  const borrowed = keyed.apiKey !== cfg.apiKey ? keyed.apiKey : undefined;
+  if (to || borrowed) await persist([{ id: cfg.id, from: cfg.model, to: to ?? undefined, apiKey: borrowed }]).catch(() => {});
+  return to ? { provider: switched(keyed, to), switched: { from: cfg.model, to } } : { provider: keyed };
 }
 
 /** Checks every local connection at once (the panel opening, coming back to it). */
@@ -107,11 +127,15 @@ export async function syncAllServed(): Promise<ModelSwitch[]> {
   const s = await loadSettings();
   const found = await Promise.all(
     s.providers.map(async (p) => {
-      const to = await servedModel(p);
-      return to ? { provider: switched(p, to), from: p.model, to } : null;
+      const keyed = withKnownKey(p, s.providers);
+      const to = await servedModel(keyed);
+      return { p, keyed, to };
     }),
   );
-  const changes = found.filter((c): c is ModelSwitch => !!c);
-  await persist(changes).catch(() => {});
-  return changes;
+  await persist(
+    found
+      .filter((f) => f.to || f.keyed.apiKey !== f.p.apiKey)
+      .map((f) => ({ id: f.p.id, from: f.p.model, to: f.to ?? undefined, apiKey: f.keyed.apiKey !== f.p.apiKey ? f.keyed.apiKey : undefined })),
+  ).catch(() => {});
+  return found.flatMap((f) => (f.to ? [{ provider: switched(f.keyed, f.to), from: f.p.model, to: f.to }] : []));
 }

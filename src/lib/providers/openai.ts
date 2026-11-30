@@ -117,6 +117,11 @@ export function parseLoadedModels(body: any): string[] | null {
   return parseModelList({ data: entries.filter(isLoadedEntry) });
 }
 
+/** LM Studio's embedding-only models: they cannot chat. */
+export function parseLMStudioEmbeddings(body: any): string[] {
+  return (Array.isArray(body?.data) ? body.data : []).filter((m: any) => m?.id && m.type === 'embeddings').map((m: any) => String(m.id));
+}
+
 /** Unsloth Studio's /api/inference/loaded-models: only what is in memory, every entry loaded. */
 export function parseUnslothLoaded(body: any): string[] | null {
   if (!Array.isArray(body?.data)) return null;
@@ -245,10 +250,13 @@ export class OpenAIClient implements LLMClient {
     let models = parseModelList(listed.value);
     let loaded = fromStudio ?? parseLoadedModels(listed.value);
     if (loaded == null && local) {
-      // LM Studio says what is loaded only in its own API.
-      loaded = await get(`${root}/api/v0/models`, 3000)
-        .then(parseLMStudioLoaded)
-        .catch(() => null);
+      // LM Studio says what is loaded (and which models only make embeddings) only in its own API.
+      const v0 = await get(`${root}/api/v0/models`, 3000).catch(() => null);
+      loaded = parseLMStudioLoaded(v0);
+      if (loaded) {
+        const embeddings = new Set(parseLMStudioEmbeddings(v0));
+        models = models.filter((m) => !embeddings.has(m));
+      }
     }
     if (loaded?.length) models = [...loaded, ...models.filter((m) => !loaded!.includes(m))];
     return { models, loaded };

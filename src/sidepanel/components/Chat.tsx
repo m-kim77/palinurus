@@ -167,9 +167,9 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     const ctrl = new AbortController();
     abort.current = ctrl;
     // A local server answers with the model loaded in its own app; use that one, and say so.
-    const change = await syncServedModel(saved);
-    const provider = change?.provider ?? saved;
-    if (change) push({ kind: 'info', text: servedNote(provider.name, change.from, change.to) });
+    const served = await syncServedModel(saved);
+    const provider = served.provider;
+    if (served.switched) push({ kind: 'info', text: servedNote(provider.name, served.switched.from, served.switched.to) });
     const scope = new TabScope(ids, startId, aliases.current, {
       signal: ctrl.signal,
       // A tab the AI opened joins the chat's tabs (and shows up in the panel).
