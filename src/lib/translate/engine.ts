@@ -146,7 +146,7 @@ async function handleImage(req: Extract<PortRequest, { kind: 'image' }>, signal:
   if (req.source.type === 'url') {
     let bmp: ImageBitmap;
     try {
-      bmp = await fetchBitmap(req.source.url, req.source.pageUrl, req.source.size);
+      bmp = await fetchBitmap(req.source.url, req.source.pageUrl, req.source.size, req.source.imageId);
     } catch (e) {
       return { id: req.id, ok: false, fetchFailed: true, error: t(`이미지를 내려받지 못했습니다 (${(e as Error).message})`, `Could not download the image (${(e as Error).message})`) };
     }

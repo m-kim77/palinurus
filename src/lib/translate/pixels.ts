@@ -58,12 +58,13 @@ const BITMAP_TTL_MS = 60_000;
 
 /**
  * Downloads and decodes an image; the last few are kept for the pieces of the same webtoon.
- * `size` is the image's natural size as the page shows it now: a kept or HTTP-cached download of
- * another size is an older picture under the same address, and is fetched again.
+ * Only pieces of the same image load can reuse a decoded bitmap. `size` is the natural size
+ * on the page, used to detect a stale HTTP-cached response.
  */
-export async function fetchBitmap(url: string, pageUrl?: string, size?: [number, number]): Promise<ImageBitmap> {
+export async function fetchBitmap(url: string, pageUrl?: string, size?: [number, number], imageId?: string): Promise<ImageBitmap> {
   const fits = (bmp: ImageBitmap) => !size || !size[0] || !size[1] || (bmp.width === size[0] && bmp.height === size[1]);
-  const hit = bitmaps.get(url);
+  const key = JSON.stringify([url, imageId]);
+  const hit = imageId && bitmaps.get(key);
   if (hit && Date.now() - hit.fetchedAt < BITMAP_TTL_MS && fits(hit.bmp)) {
     hit.at = Date.now();
     return hit.bmp;
@@ -80,12 +81,12 @@ export async function fetchBitmap(url: string, pageUrl?: string, size?: [number,
     bmp.close();
     bmp = await download('reload');
   }
-  if (hit) {
-    bitmaps.delete(url);
+  const previous = bitmaps.get(key);
+  if (previous) {
     // Another piece of the same image may still be cutting from it.
-    setTimeout(() => hit.bmp.close(), 5000);
+    setTimeout(() => previous.bmp.close(), 5000);
   }
-  bitmaps.set(url, { bmp, at: Date.now(), fetchedAt: Date.now() });
+  bitmaps.set(key, { bmp, at: Date.now(), fetchedAt: Date.now() });
   if (bitmaps.size > 4) {
     const oldest = [...bitmaps.entries()].sort((a, b) => a[1].at - b[1].at)[0];
     oldest[1].bmp.close();

@@ -178,6 +178,23 @@ export interface BatchOptions {
   onUpdate: (results: CaseResult[]) => void;
 }
 
+/** Chrome can observe the document response even when the previous tab could not be debugged. */
+async function loadStartPage(browser: BrowserController, url: string) {
+  const event = chrome.webRequest.onResponseStarted;
+  let response: { url: string; status: number } | undefined;
+  const record = (details: chrome.webRequest.OnResponseStartedDetails) => {
+    response = { url: details.url, status: details.statusCode };
+  };
+  event.addListener(record, { tabId: browser.tabId, urls: ['<all_urls>'], types: ['main_frame'] });
+  try {
+    await browser.navigate(url);
+    await browser.settle();
+    return response;
+  } finally {
+    event.removeListener(record);
+  }
+}
+
 export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
   const results: CaseResult[] = opts.cases.map((c) => ({
     id: c.id,
@@ -211,13 +228,11 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       r.status = 'running';
       emit();
       const t0 = Date.now();
+      const secrets = new Set<string>();
       try {
         // Before the start page loads, so its own response (a 503, say) is recorded too.
         await debuggerManager.attach(opts.tabId).catch(() => {});
-        if (opts.startUrl) {
-          await browser.navigate(opts.startUrl);
-          await browser.settle();
-        }
+        const startResponse = opts.startUrl ? await loadStartPage(browser, opts.startUrl) : undefined;
         r.startUrl = (await browser.tab()).url;
         // A page that could not be attached to before (new tab page) can be now.
         await debuggerManager.attach(opts.tabId).catch(() => {});
@@ -227,8 +242,6 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         const history: ChatMessage[] = [{ role: 'user', content: turn.content, images: turn.images.length ? turn.images : undefined }];
         let finalText = '';
         const toolIndex = new Map<string, number>();
-        /** Values typed into password-like fields in this case; in memory only. */
-        const secrets = new Set<string>();
         let runError: string | undefined;
         let reason = '';
         await runAgent({
@@ -289,22 +302,17 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         r.jsErrors = [...new Set(errors.map((e) => e.text))];
         const aborted = (e: (typeof bad)[number]) => !!e.failed && /^(net::ERR_ABORTED|canceled)$/i.test((e.errorText ?? '').trim());
         const seriousNet = bad.filter((e) => (e.failed && !aborted(e)) || (e.status ?? 0) >= 500).map(describeNet);
+        if (startResponse && startResponse.status >= 400 && !bad.some((e) => e.resourceType === 'Document' && e.url === startResponse.url && e.status === startResponse.status)) {
+          const evidence = `GET ${shortUrl(redactUrl(startResponse.url), 80)} → ${startResponse.status}`;
+          r.netErrors.unshift(evidence);
+          if (startResponse.status >= 500) seriousNet.unshift(evidence);
+        }
         const exceptions = [...new Set(errors.filter((e) => e.source === 'exception').map((e) => e.text))];
         v = applyEvidence(v, {
           serious: [...exceptions, ...seriousNet],
           minor: [...r.netErrors.filter((x) => !seriousNet.includes(x)), ...r.jsErrors.filter((x) => !exceptions.includes(x))],
         });
         r.verdict = v.line;
-        // A password written in the case, or repeated by the model, stays out of reports and exports.
-        if (secrets.size) {
-          r.textMask = secretRanges(r.text, secrets);
-          r.title = maskSecrets(r.title, secrets);
-          r.answer = maskSecrets(r.answer, secrets);
-          r.verdict = maskSecrets(r.verdict, secrets);
-          r.toolErrors = r.toolErrors.map((x) => maskSecrets(x, secrets));
-        }
-        r.startUrl = r.startUrl && redactUrl(r.startUrl);
-        r.endUrl = r.endUrl && redactUrl(r.endUrl);
         if (reason === 'aborted' || reason === 'declined') r.status = 'stopped';
         else if (runError) {
           r.status = 'error';
@@ -317,6 +325,21 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         r.status = opts.signal.aborted ? 'stopped' : 'error';
         r.error = (e as Error).message;
       }
+      // Keep the original case for reruns and mask the report even when the run ends with an error.
+      if (secrets.size) {
+        const mask = (s: string) => maskSecrets(s, secrets);
+        r.textMask = secretRanges(r.text, secrets);
+        r.title = mask(r.title);
+        r.answer = mask(r.answer);
+        r.verdict = mask(r.verdict);
+        r.tools = r.tools.map(mask);
+        r.toolErrors = r.toolErrors.map(mask);
+        r.netErrors = r.netErrors.map(mask);
+        r.jsErrors = r.jsErrors.map(mask);
+        if (r.error) r.error = mask(r.error);
+      }
+      r.startUrl = r.startUrl && redactUrl(r.startUrl);
+      r.endUrl = r.endUrl && redactUrl(r.endUrl);
       r.secs = Math.round((Date.now() - t0) / 100) / 10;
       emit();
       if (!opts.signal.aborted && ['fail', 'error', 'unknown'].includes(r.status)) {
@@ -352,6 +375,22 @@ export function statusLabel(s: CaseStatus) {
     stopped: t('중단', 'stopped'),
   };
   return labels[s];
+}
+
+export function toJSON(results: CaseResult[], meta?: { model: string; url?: string; startedAt: number }): string {
+  return JSON.stringify(
+    {
+      meta: meta?.url ? { ...meta, url: redactUrl(meta.url) } : meta,
+      results: results.map(({ textMask, text, startUrl, endUrl, ...rest }) => ({
+        ...rest,
+        text: applyMask(text, textMask),
+        startUrl: startUrl && redactUrl(startUrl),
+        endUrl: endUrl && redactUrl(endUrl),
+      })),
+    },
+    null,
+    2,
+  );
 }
 
 export function toMarkdown(results: CaseResult[], meta: { model: string; url?: string; startedAt: number }, opts: { images?: boolean } = {}): string {

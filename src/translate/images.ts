@@ -19,6 +19,7 @@ type TileState = 'new' | 'working' | 'done' | 'failed';
 interface Tracked {
   el: HTMLImageElement | HTMLCanvasElement;
   src: string;
+  imageId: string;
   tiles: Tile[];
   state: TileState[];
   items: ImageItem[];
@@ -89,6 +90,17 @@ export class ImageTranslator {
   private scanTimer?: ReturnType<typeof setTimeout>;
   private inflight = 0;
   private ctrl = new AbortController();
+  private onImageLoad = (event: Event) => {
+    const el = event.target;
+    if (!(el instanceof HTMLImageElement)) return;
+    const tr = this.tracked.get(el);
+    if (tr) {
+      this.untrack(el);
+      if (tr.all) this.track(el, true).all = true;
+    }
+    if (this.on) this.queueScan();
+    this.pump();
+  };
 
   constructor(
     private bridge: Bridge,
@@ -125,6 +137,7 @@ export class ImageTranslator {
       }
     });
     this.mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset'] });
+    document.addEventListener('load', this.onImageLoad, true);
     // Lazy images finish loading, layouts shift: look again now and then.
     this.timer = setInterval(() => {
       if (this.on) this.scan();
@@ -137,6 +150,7 @@ export class ImageTranslator {
     this.ctrl.abort();
     this.io?.disconnect();
     this.mo?.disconnect();
+    document.removeEventListener('load', this.onImageLoad, true);
     clearInterval(this.timer);
     clearTimeout(this.scanTimer);
     this.overlay?.destroy();
@@ -248,7 +262,20 @@ export class ImageTranslator {
     if (existing) this.untrack(el);
     const [nw, nh] = naturalSize(el);
     const tiles = planTiles(nw, nh);
-    const tr: Tracked = { el, src: srcOf(el), tiles, state: tiles.map(() => 'new'), items: [], captured: [], capturing: false, visible: force, all: false, shown: true, working: 0 };
+    const tr: Tracked = {
+      el,
+      src: srcOf(el),
+      imageId: crypto.getRandomValues(new Uint32Array(4)).join('-'),
+      tiles,
+      state: tiles.map(() => 'new'),
+      items: [],
+      captured: [],
+      capturing: false,
+      visible: force,
+      all: false,
+      shown: true,
+      working: 0,
+    };
     this.tracked.set(el, tr);
     this.io?.observe(el);
     return tr;
@@ -374,7 +401,13 @@ export class ImageTranslator {
       }
       if (!res && tr.method === 'url') {
         try {
-          res = await this.request({ kind: 'image', source: { type: 'url', url: tr.src, pageUrl: location.href, size: naturalSize(tr.el) }, region: tile, target, cacheKey });
+          res = await this.request({
+            kind: 'image',
+            source: { type: 'url', url: tr.src, pageUrl: location.href, size: naturalSize(tr.el), imageId: tr.imageId },
+            region: tile,
+            target,
+            cacheKey,
+          });
         } catch (e) {
           if (!(e instanceof SwitchMethod)) throw e;
           tr.method = 'capture';
@@ -385,14 +418,14 @@ export class ImageTranslator {
         tr.state[i] = 'new';
         return;
       }
-      if (this.ctrl.signal.aborted) return;
+      if (this.tracked.get(tr.el) !== tr) return;
       const items = inCore(toImageSpace(res.items ?? [], tile), tile.core);
       tr.items = mergeItems(tr.items, items);
       tr.state[i] = 'done';
       tr.error = undefined;
       this.error = undefined;
     } catch (e) {
-      if (this.ctrl.signal.aborted) return;
+      if (this.tracked.get(tr.el) !== tr) return;
       if (e instanceof ContextGone) return this.gone();
       tr.state[i] = 'failed';
       tr.error = (e as Error).message;
@@ -440,7 +473,7 @@ export class ImageTranslator {
   }
 
   private render(tr: Tracked) {
-    if (!this.overlay) return;
+    if (!this.overlay || this.tracked.get(tr.el) !== tr) return;
     const total = tr.method === 'capture' ? Math.max(1, tr.captured.length + (tr.capturing ? 1 : 0)) : tr.tiles.length;
     const done = tr.method === 'capture' ? tr.captured.length : tr.state.filter((s) => s === 'done').length;
     // Nothing to draw yet for an image we haven't started on.

@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { expect, mockSettings, test } from './fixtures';
-import { startMockLLM, startSite } from './servers';
+import { makePng, startMockLLM, startSite } from './servers';
 
 let site: Awaited<ReturnType<typeof startSite>>;
 let other: Awaited<ReturnType<typeof startSite>>;
@@ -187,6 +187,32 @@ test('images: same- and cross-origin pictures get translated boxes drawn over th
   await page.getByTestId('tr-images').click();
   await expect(items).toHaveCount(2);
   expect(llm.requests.filter(isImage).length).toBe(asked);
+});
+
+test('images: a replacement at the same URL and size is read after a reload', async ({ openPanel }) => {
+  const { page, target, tabId } = await openPanel(site.url + '/images.html', mockSettings(llm.url, { vision: true }));
+  const path = '/img/450x320.png';
+  const src = other.url + path;
+  const loadImage = async () => {
+    await target.evaluate(async (url) => {
+      const img = document.createElement('img');
+      img.src = url;
+      document.getElementById('slot')!.append(img);
+      await img.decode();
+    }, src);
+    await command(page, tabId, { cmd: 'image', srcUrl: src });
+    await expect(target.locator('bp-root .it')).toHaveText('[KO] 안녕 450x320');
+  };
+  try {
+    await loadImage();
+    expect(llm.requests.filter(isImage)).toHaveLength(1);
+    other.images.set(path, makePng(450, 320, 125));
+    await target.reload();
+    await loadImage();
+    expect(llm.requests.filter(isImage)).toHaveLength(2);
+  } finally {
+    other.images.delete(path);
+  }
 });
 
 test('images: a long webtoon is read piece by piece as it scrolls into view', async ({ openPanel }) => {

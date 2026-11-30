@@ -23,7 +23,7 @@ function listen(server: Server): Promise<string> {
  * a line of text (the strokes cover about a quarter of it, like real letters).
  * Translation tests serve these as comic pages.
  */
-export function makePng(w: number, h: number): Buffer {
+export function makePng(w: number, h: number, backgroundBlue = 255): Buffer {
   const row = w * 4 + 1;
   const raw = Buffer.alloc(row * h);
   for (let y = 0; y < h; y++) {
@@ -31,7 +31,7 @@ export function makePng(w: number, h: number): Buffer {
     for (let x = 0; x < w; x++) {
       const dark = y > h * 0.45 && y < h * 0.55 && x > w * 0.2 && x < w * 0.8 && y % 4 === 0;
       const v = dark ? 30 : 255;
-      raw.set([v, v, v, 255], y * row + 1 + x * 4);
+      raw.set([v, v, dark ? v : backgroundBlue, 255], y * row + 1 + x * 4);
     }
   }
   const chunk = (type: string, data: Buffer) => {
@@ -52,13 +52,14 @@ export function makePng(w: number, h: number): Buffer {
 /** Static test site with a JSON login API. Requests are logged with their headers. */
 export async function startSite() {
   const log: { path: string; headers: IncomingMessage['headers'] }[] = [];
+  const images = new Map<string, Buffer>();
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
     log.push({ path: url.pathname, headers: req.headers });
     const img = /^\/img\/(\d+)x(\d+)\.png$/.exec(url.pathname);
     if (img) {
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
-      res.end(makePng(Number(img[1]), Number(img[2])));
+      res.end(images.get(url.pathname) ?? makePng(Number(img[1]), Number(img[2])));
       return;
     }
     if (url.pathname === '/api/login' && req.method === 'POST') {
@@ -89,7 +90,7 @@ export async function startSite() {
     }
   });
   const url = await listen(server);
-  return { url, log, close: () => server.close() };
+  return { url, log, images, close: () => server.close() };
 }
 
 /**

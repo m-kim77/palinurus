@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { runAgent } from '../../lib/agent/agent';
-import { parseCases, runBatch, shownText, statusLabel, summarize, toHTML, toMarkdown, type CaseResult } from '../../lib/agent/batch';
+import { parseCases, runBatch, shownText, statusLabel, summarize, toHTML, toJSON, toMarkdown, type CaseResult } from '../../lib/agent/batch';
 import { toPlaywright } from '../../lib/agent/steps';
 import { buildUserTurn } from '../../lib/agent/prompt';
 import { runLock } from '../../lib/agent/runlock';
@@ -490,7 +490,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
             <button className="ghost" data-testid="auto-html" title={t('스크린샷이 포함된 보고서 한 파일', 'One-file report with screenshots')} onClick={() => download(`browser-pilot-tests-${Date.now()}.html`, toHTML(shownResults, shown.meta ?? { model: provider?.model ?? '', startedAt: Date.now() }), 'text/html')}>
               .html
             </button>
-            <button className="ghost" onClick={() => download(`browser-pilot-tests-${Date.now()}.json`, JSON.stringify({ meta: shown.meta, results: shownResults }, null, 2), 'application/json')}>
+            <button className="ghost" onClick={() => download(`browser-pilot-tests-${Date.now()}.json`, toJSON(shownResults, shown.meta), 'application/json')}>
               .json
             </button>
             <button

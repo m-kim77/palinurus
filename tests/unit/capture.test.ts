@@ -32,11 +32,11 @@ describe('downloaded images', () => {
       return { ok: true, blob: async () => Object.assign(new Blob(), { dims }) };
     });
     const url = 'https://cdn.test/comic.png';
-    expect((await fetchBitmap(url, undefined, [450, 320])).width).toBe(450);
-    expect((await fetchBitmap(url, undefined, [450, 320])).width).toBe(450);
+    expect((await fetchBitmap(url, undefined, [450, 320], 'first-load')).width).toBe(450);
+    expect((await fetchBitmap(url, undefined, [450, 320], 'first-load')).width).toBe(450);
     expect(calls).toEqual(['no-cache']);
     served = [500, 320];
-    expect((await fetchBitmap(url, undefined, [500, 320])).width).toBe(500);
+    expect((await fetchBitmap(url, undefined, [500, 320], 'second-load')).width).toBe(500);
     // Kept download of the wrong size, then a cached copy of the wrong size: asked for again from the server.
     expect(calls).toEqual(['no-cache', 'no-cache', 'reload']);
   });

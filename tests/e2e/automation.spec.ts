@@ -221,17 +221,19 @@ test('a PASS is overruled when the page threw during the case', async ({ openPan
   await expect(page.getByTestId('auto-case')).toContainText('TypeError');
 });
 
-test('a start page that answers 503 fails the case, in a fresh session too', async ({ openPanel }) => {
-  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
-  await page.getByTestId('tab-auto').click();
-  await page.getByTestId('auto-cases').fill('첫 화면 확인 scenario:qa-glance');
-  await page.getByTestId('auto-use-url').check();
-  await page.getByTestId('auto-url').fill(site.url + '/status/503');
-  await page.getByTestId('auto-run').click();
-  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
-  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['FAIL']);
-  await expect(page.getByTestId('auto-evidence')).toContainText('503');
-});
+for (const fromChromePage of [false, true]) {
+  test(`a start page that answers 503 fails the case from a ${fromChromePage ? 'Chrome' : 'web'} page`, async ({ openPanel }) => {
+    const { page } = await openPanel(fromChromePage ? 'chrome://version/' : site.url + '/', mockSettings(llm.url));
+    await page.getByTestId('tab-auto').click();
+    await page.getByTestId('auto-cases').fill('첫 화면 확인 scenario:qa-glance');
+    await page.getByTestId('auto-use-url').check();
+    await page.getByTestId('auto-url').fill(site.url + '/status/503');
+    await page.getByTestId('auto-run').click();
+    await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+    expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['FAIL']);
+    await expect(page.getByTestId('auto-evidence')).toContainText('503');
+  });
+}
 
 test('cases imported from a settings backup show up in the open automation tab at once', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
@@ -281,7 +283,7 @@ test('a password named in the request or the case is masked in what is exported'
   await page.getByTestId('auto-run').click();
   await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
   await expect(page.getByTestId('auto-case')).toContainText('Password 칸에 •••• 입력');
-  for (const button of [page.getByRole('button', { name: '.md' }), page.getByTestId('auto-html'), page.getByTestId('auto-playwright')]) {
+  for (const button of [page.getByRole('button', { name: '.md' }), page.getByTestId('auto-html'), page.getByRole('button', { name: '.json' }), page.getByTestId('auto-playwright')]) {
     download = page.waitForEvent('download');
     await button.click();
     expect(await read(download)).not.toContain('hunter2');
