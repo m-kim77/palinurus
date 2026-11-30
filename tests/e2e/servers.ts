@@ -384,6 +384,9 @@ export async function startMockLLM() {
         const last = textOf(messages[messages.length - 1]);
         return reply(last.includes('2 rows') ? 'table ok' : `table fail: ${last.slice(0, 100)}`);
       }
+      if (firstUser.includes('scenario:markdown')) {
+        return reply('## 결과 요약\n\n**로그인**은 *성공*했습니다. `#result` 확인.\n\n- 이메일 입력\n- **비밀번호** 입력\n\n| 항목 | 값 |\n|---|---|\n| 상태 | **OK** |');
+      }
       if (firstUser.includes('scenario:links')) {
         if (step === 0) return reply('', [call('check_links', { same_origin: true })]);
         const last = textOf(messages[messages.length - 1]);

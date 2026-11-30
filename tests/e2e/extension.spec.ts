@@ -254,6 +254,21 @@ test('check_links finds the broken link without leaving the page; check_accessib
   await expect(page.getByTestId('msg-table').last()).toContainText('img-no-alt');
 });
 
+test('the answer renders its Markdown instead of showing the marks', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await ask(page, 'scenario:markdown');
+  const msg = page.getByTestId('msg-assistant').last();
+  await expect(msg.locator('h4')).toHaveText('결과 요약');
+  await expect(msg.locator('strong').first()).toHaveText('로그인');
+  await expect(msg.locator('em')).toHaveText('성공');
+  await expect(msg.locator('code')).toHaveText('#result');
+  await expect(msg.locator('li')).toHaveText(['이메일 입력', '비밀번호 입력']);
+  await expect(msg.locator('td').last()).toHaveText('OK');
+  await expect(msg).not.toContainText('**');
+  await expect(msg).not.toContainText('##');
+  await msg.screenshot({ path: test.info().outputPath('markdown.png') });
+});
+
 test('elements inside a same-origin iframe are listed, typed into and read back', async ({ openPanel }) => {
   const { page, target } = await openPanel(site.url + '/frame.html', mockSettings(llm.url));
   await ask(page, 'scenario:iframe');
