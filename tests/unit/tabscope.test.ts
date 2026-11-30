@@ -119,7 +119,8 @@ describe('tab tools', () => {
     const ok = await executeTool('switch_tab', { tab: 'T2' }, ctx);
     expect(ok.error).toBeUndefined();
     expect(ok.text).toContain('Now working in T2');
-    expect(ok.step).toEqual({ action: 'tab', value: 'T2' });
+    // The tab's address goes with the step, so a replay can open that tab if it has no page for it yet.
+    expect(ok.step).toEqual({ action: 'tab', value: 'T2', url: 'chrome://version/' });
     expect(ctx.browser.tabId).toBe(2);
     expect(scope.current).toBe(2);
   });
@@ -139,8 +140,9 @@ describe('tab tools', () => {
 });
 
 describe('tab steps in the Playwright export', () => {
-  it('opens a new page for open_tab and leaves a TODO for switch_tab', () => {
-    expect(stepToCode({ action: 'tab', value: 'T2', url: 'https://example.com/', opened: true })).toBe('page = await page.context().newPage(); // T2\nawait page.goto("https://example.com/");');
-    expect(stepToCode({ action: 'tab', value: 'T1' })).toContain('TODO');
+  it('opens a new page for open_tab and goes back to the page of the tab for switch_tab', () => {
+    expect(stepToCode({ action: 'tab', value: 'T2', url: 'https://example.com/', opened: true })).toBe('page = await page.context().newPage();\ntabs["T2"] = page;\nawait page.goto("https://example.com/");');
+    expect(stepToCode({ action: 'tab', value: 'T1' })).toBe('if (!tabs["T1"]) {\n  tabs["T1"] = await page.context().newPage();\n}\npage = tabs["T1"];');
+    expect(stepToCode({ action: 'tab', value: 'T1' })).not.toContain('TODO');
   });
 });
