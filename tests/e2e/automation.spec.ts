@@ -220,3 +220,15 @@ test('a PASS is overruled when the page threw during the case', async ({ openPan
   await expect(page.getByTestId('auto-case')).toContainText('모델은 PASS로 판정했지만');
   await expect(page.getByTestId('auto-case')).toContainText('TypeError');
 });
+
+test('a start page that answers 503 fails the case, in a fresh session too', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill('첫 화면 확인 scenario:qa-glance');
+  await page.getByTestId('auto-use-url').check();
+  await page.getByTestId('auto-url').fill(site.url + '/status/503');
+  await page.getByTestId('auto-run').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['FAIL']);
+  await expect(page.getByTestId('auto-evidence')).toContainText('503');
+});

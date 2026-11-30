@@ -205,11 +205,14 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       emit();
       const t0 = Date.now();
       try {
+        // Before the start page loads, so its own response (a 503, say) is recorded too.
+        await debuggerManager.attach(opts.tabId).catch(() => {});
         if (opts.startUrl) {
           await browser.navigate(opts.startUrl);
           await browser.settle();
         }
         r.startUrl = (await browser.tab()).url;
+        // A page that could not be attached to before (new tab page) can be now.
         await debuggerManager.attach(opts.tabId).catch(() => {});
         await debuggerManager.setFocusEmulation(opts.tabId, true);
         const memo: SnapshotMemo = {}; // each case is a fresh conversation

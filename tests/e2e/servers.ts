@@ -68,6 +68,12 @@ export async function startSite() {
       res.end(JSON.stringify({ ok: !!body.email && !!body.password, email: body.email, message: `welcome ${body.email}` }));
       return;
     }
+    const status = /^\/status\/(\d{3})$/.exec(url.pathname);
+    if (status) {
+      res.writeHead(Number(status[1]), { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><title>Status ${status[1]}</title><h1>Service Unavailable</h1>`);
+      return;
+    }
     if (url.pathname === '/api/search') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ results: [`${url.searchParams.get('q')} A`, `${url.searchParams.get('q')} B`] }));
@@ -362,6 +368,10 @@ export async function startMockLLM() {
         // Ignores the TypeError the click raises and says PASS anyway.
         if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'button', 'Break it') })]);
         return reply('눌렀습니다.\n결과: PASS');
+      }
+      if (firstUser.includes('scenario:qa-glance')) {
+        // Looks at the page and passes it without any action.
+        return reply('페이지가 열렸습니다.\n결과: PASS');
       }
       if (firstUser.includes('scenario:qa-slow')) {
         // Takes a while so a test can leave the tab mid-run.
