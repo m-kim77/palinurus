@@ -4,7 +4,7 @@ import { t } from '../i18n';
 import { createClient, type ChatMessage, type LLMClient, type ProviderConfig } from '../providers';
 import { activeProvider, loadSettings, type Settings } from '../settings-store';
 import { cacheGetMany, cacheSetMany, hashKey } from './cache';
-import { captureRect, cropRegion, fetchBitmap, pieceFromDataUrl, type Piece } from './pixels';
+import { captureRect, cropRegion, fetchBitmap, pieceFromDataUrl, TabNotShownError, type Piece } from './pixels';
 import { imageSystemPrompt, imageUserPrompt, normalizeBoxes, parseImageItems, parseTextBatch, textSystemPrompt, textUserPrompt, type ImageItem } from './prompt';
 import { PORT_NAME, type PortRequest, type PortResponse } from './protocol';
 import { boxStyle } from './tiles';
@@ -179,11 +179,21 @@ async function handleCapture(req: Extract<PortRequest, { kind: 'capture' }>, por
   const tabId = port.sender?.tab?.id;
   if (tabId == null) throw new Error('no tab');
   if (port.sender?.frameId) throw new Error(t('프레임 안의 이미지는 화면 캡처로 번역할 수 없습니다.', 'Images inside frames cannot be translated from a screen capture.'));
+  const notShown = t('이 이미지는 탭이 화면에 보일 때만 번역할 수 있습니다.', 'This image can only be translated while its tab is on screen.');
   const tab = await chrome.tabs.get(tabId);
-  if (!tab.active) throw new Error(t('이 이미지는 탭이 화면에 보일 때만 번역할 수 있습니다.', 'This image can only be translated while its tab is on screen.'));
+  if (!tab.active) throw new Error(notShown);
   const s = await loadSettings();
-  const piece = await captureRect(tab.windowId, req.rect, req.viewportWidth, s.translate?.imageMaxSide ?? 1280);
-  return { id: req.id, ok: true, dataUrl: piece.dataUrl };
+  const stillShown = async () => {
+    const now = await chrome.tabs.get(tabId).catch(() => null);
+    return !!now?.active && now.windowId === tab.windowId;
+  };
+  try {
+    const piece = await captureRect(tab.windowId, req.rect, req.viewportWidth, s.translate?.imageMaxSide ?? 1280, stillShown);
+    return { id: req.id, ok: true, dataUrl: piece.dataUrl };
+  } catch (e) {
+    if (e instanceof TabNotShownError) throw new Error(notShown);
+    throw e;
+  }
 }
 
 // Model calls can take a minute; keep the service worker alive while any job runs.

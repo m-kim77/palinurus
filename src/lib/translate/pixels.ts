@@ -120,15 +120,29 @@ export async function pieceFromDataUrl(dataUrl: string, maxSide: number): Promis
 
 let lastCapture = 0;
 
+/** The tab whose image was to be captured is no longer the one on screen. */
+export class TabNotShownError extends Error {}
+
 /**
  * Captures the visible tab and cuts out rect (CSS px of the viewport). Chrome
  * allows about two captures a second, so calls are spaced out.
  */
-export async function captureRect(windowId: number, rect: { x: number; y: number; width: number; height: number }, viewportWidth: number, maxSide: number): Promise<Piece> {
+export async function captureRect(
+  windowId: number,
+  rect: { x: number; y: number; width: number; height: number },
+  viewportWidth: number,
+  maxSide: number,
+  /** Whether the tab to capture is still the one on screen; checked right before and after the capture. */
+  stillShown?: () => Promise<boolean>,
+): Promise<Piece> {
   const wait = lastCapture + 600 - Date.now();
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   lastCapture = Date.now();
+  // captureVisibleTab takes whatever tab is active in the window: if the user switched tabs
+  // while we waited, it would be another page.
+  if (stillShown && !(await stillShown())) throw new TabNotShownError();
   const shot = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+  if (stillShown && !(await stillShown())) throw new TabNotShownError();
   const bmp = await createImageBitmap(await (await fetch(shot)).blob());
   try {
     const scale = bmp.width / Math.max(1, viewportWidth);
