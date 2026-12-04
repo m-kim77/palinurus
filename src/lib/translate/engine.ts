@@ -146,6 +146,8 @@ async function handleImage(req: Extract<PortRequest, { kind: 'image' }>, signal:
   if (req.source.type === 'url') {
     let bmp: ImageBitmap;
     try {
+      // The address is whatever the page put in its <img>: web addresses only.
+      if (!/^https?:\/\//i.test(req.source.url)) throw new Error('not a web address');
       bmp = await fetchBitmap(req.source.url, req.source.pageUrl, req.source.size, req.source.imageId);
     } catch (e) {
       return { id: req.id, ok: false, fetchFailed: true, error: t(`이미지를 내려받지 못했습니다 (${(e as Error).message})`, `Could not download the image (${(e as Error).message})`) };

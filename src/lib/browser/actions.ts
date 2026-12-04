@@ -52,6 +52,18 @@ export interface ActionResult {
   images?: string[];
 }
 
+/**
+ * The address the AI asked to open, with https:// added when it has no scheme. The address comes
+ * from the model, which a page's text can steer, so only web pages are opened: never local files
+ * (file:), scripts (javascript:, data:) or the browser's own pages (chrome:).
+ */
+export function webUrl(url: string): string {
+  let target = url.trim();
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(target) && !/^(javascript|data|blob|about|file|view-source|chrome|chrome-extension):/i.test(target)) target = `https://${target}`;
+  if (!/^https?:\/\//i.test(target)) throw new Error(`Only http and https pages can be opened, not "${url.trim().slice(0, 80)}".`);
+  return target;
+}
+
 const FORMATS: Record<string, string> = {
   date: 'YYYY-MM-DD',
   time: 'HH:MM (24h)',
@@ -341,8 +353,7 @@ export class BrowserController {
   }
 
   async navigate(url: string): Promise<string> {
-    let target = url.trim();
-    if (!/^[a-z]+:/i.test(target)) target = `https://${target}`;
+    const target = webUrl(url);
     await chrome.tabs.update(this.tabId, { url: target });
     await this.waitForLoad();
     return `Navigated to ${target}`;

@@ -5,7 +5,7 @@
  * same for the whole chat (the alias map belongs to the chat), so "T2" in an earlier message
  * still means the same tab later.
  */
-import { BrowserController, isControllableUrl } from './actions';
+import { BrowserController, isControllableUrl, webUrl } from './actions';
 import { debuggerManager } from './debugger';
 import { dialogs } from './dialogs';
 import { newTabs } from './newtabs';
@@ -148,6 +148,8 @@ export class TabScope {
 
   /** Opens url in a new background tab next to the current one; the tab joins the scope and becomes current. */
   async open(url: string): Promise<number> {
+    // Checked before the tab exists, so a refused address leaves no empty tab behind.
+    url = webUrl(url);
     const near = await chrome.tabs.get(this.current).catch(() => null);
     // No openerTabId: newTabs would otherwise fold the new tab back into the current one.
     const tab = await chrome.tabs.create({ url: 'about:blank', active: false, ...(near ? { windowId: near.windowId, index: near.index + 1 } : {}) });

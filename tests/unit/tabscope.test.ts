@@ -128,14 +128,21 @@ describe('tab tools', () => {
   it('open_tab opens a background tab next to the current one that joins the scope', async () => {
     const scope = new TabScope([1], 1, new Map());
     const ctx = ctxFor(scope);
-    const out = await executeTool('open_tab', { url: 'chrome://about' }, ctx);
+    const out = await executeTool('open_tab', { url: 'https://chromewebstore.google.com/' }, ctx);
     const id = scope.current;
     expect(id).not.toBe(1);
     expect(scope.all()).toEqual([1, id]);
-    expect(open.get(id)).toMatchObject({ windowId: 1, index: 1, url: 'chrome://about' });
+    expect(open.get(id)).toMatchObject({ windowId: 1, index: 1, url: 'https://chromewebstore.google.com/' });
     expect(ctx.browser.tabId).toBe(id);
     expect(out.text).toContain('Opened T2');
     expect(out.step).toMatchObject({ action: 'tab', value: 'T2', opened: true });
+    // Only web pages: a local file or a browser page is refused before any tab is made.
+    for (const url of ['file:///etc/passwd', 'chrome://settings', 'javascript:alert(1)']) {
+      const refused = await executeTool('open_tab', { url }, ctx);
+      expect(refused.error).toBe(true);
+      expect(refused.text).toContain('Only http and https');
+    }
+    expect(scope.all()).toEqual([1, id]);
   });
 });
 
