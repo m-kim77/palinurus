@@ -1,0 +1,72 @@
+import { describe, expect, it, vi } from 'vitest';
+import { clientLabel, makeProof, randomHex, sameProof } from '../../mcp-bridge/src/protocol';
+import { makeSitePolicy } from '../../src/lib/agent/sites';
+import { normalizeSettings } from '../../src/lib/settings-store';
+import type { FolderSource } from '../../src/lib/files/store';
+
+// The tool definitions only touch chrome.* when their modules load.
+vi.stubGlobal('chrome', {
+  debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} }, sendCommand: async () => ({}) },
+  tabs: {
+    onCreated: { addListener: () => {} },
+    onUpdated: { addListener: () => {}, removeListener: () => {} },
+    onRemoved: { addListener: () => {}, removeListener: () => {} },
+    onReplaced: { addListener: () => {}, removeListener: () => {} },
+  },
+});
+const { bridgeToolDefs } = await import('../../src/lib/bridge/tools');
+
+const FOLDER = { name: 'Docs' } as FolderSource;
+const names = (defs: { name: string }[]) => defs.map((d) => d.name);
+
+describe('bridge handshake proofs', () => {
+  it('match only for the same token, role and nonces', async () => {
+    const token = randomHex(32);
+    const hub = randomHex();
+    const peer = randomHex();
+    const p = await makeProof(token, 'panel', hub, peer);
+    expect(p).toMatch(/^[0-9a-f]{64}$/);
+    expect(sameProof(p, await makeProof(token, 'panel', hub, peer))).toBe(true);
+    // A panel's proof is worthless as the hub's or a relay's, under another token, or for other nonces.
+    expect(sameProof(p, await makeProof(token, 'hub', hub, peer))).toBe(false);
+    expect(sameProof(p, await makeProof(token, 'relay', hub, peer))).toBe(false);
+    expect(sameProof(p, await makeProof(randomHex(32), 'panel', hub, peer))).toBe(false);
+    expect(sameProof(p, await makeProof(token, 'panel', peer, hub))).toBe(false);
+    expect(sameProof(undefined, p)).toBe(false);
+    expect(sameProof(p.slice(1), p)).toBe(false);
+  });
+
+  it('names the clients', () => {
+    expect(clientLabel('claude-code')).toBe('Claude Code');
+    expect(clientLabel('codex-mcp-client')).toBe('Codex');
+    expect(clientLabel('cursor')).toBe('cursor');
+    expect(clientLabel()).toBe('MCP');
+  });
+});
+
+describe('bridge tools', () => {
+  it("are the chat's tools under the same settings, without web search and the table tool", () => {
+    const all = names(bridgeToolDefs({ folders: [FOLDER], linkCheck: true }));
+    expect(all).toEqual(expect.arrayContaining(['get_page', 'click', 'type', 'navigate', 'list_tabs', 'switch_tab', 'open_tab', 'screenshot', 'check_links', 'list_files', 'upload_file']));
+    expect(all).not.toContain('present_table');
+    expect(all).not.toContain('web_search');
+    const plain = names(bridgeToolDefs({ folders: [], linkCheck: false }));
+    expect(plain).not.toContain('check_links');
+    expect(plain).not.toContain('list_files');
+    expect(names(bridgeToolDefs({ folders: [], sites: makeSitePolicy('example.com', ''), linkCheck: true }))).toContain('navigate');
+  });
+
+  it("the bridge's list for before the panel connects is the full list (vitest run -u rewrites it)", async () => {
+    const full = JSON.stringify(bridgeToolDefs({ folders: [FOLDER], linkCheck: true }), null, 2) + '\n';
+    await expect(full).toMatchFileSnapshot('../../mcp-bridge/src/tools.json');
+  });
+});
+
+describe('bridge settings', () => {
+  it('keep a valid port and token and drop the rest', () => {
+    const token = randomHex(32);
+    expect(normalizeSettings({ bridge: { enabled: true, port: 20000, token } }).bridge).toEqual({ enabled: true, port: 20000, token });
+    expect(normalizeSettings({ bridge: { enabled: 'yes', port: 80, token: 'short' } }).bridge).toEqual({});
+    expect(normalizeSettings({}).bridge).toBeUndefined();
+  });
+});

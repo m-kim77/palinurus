@@ -1,0 +1,163 @@
+import { useEffect, useRef, useState } from 'react';
+import type { LinkStatus } from '../../lib/bridge/link';
+import { t } from '../../lib/i18n';
+import type { BridgeRecord, BridgeState } from '../bridge';
+
+/** Where the bridge script is; the panel cannot know the checkout's path. */
+const SCRIPT = '/path/to/browser-pilot/mcp-bridge/src/index.ts';
+
+export function statusText(s: LinkStatus, port: number): { ok: boolean; text: string } {
+  switch (s.state) {
+    case 'off':
+      return { ok: false, text: t('꺼짐', 'Off') };
+    case 'connected':
+      return { ok: true, text: t(`● 연결됨 (127.0.0.1:${port})`, `● Connected (127.0.0.1:${port})`) };
+    case 'waiting':
+      return {
+        ok: false,
+        text: t(
+          `브릿지를 기다리는 중 (127.0.0.1:${port}): Claude Code나 Codex를 실행하면 연결됩니다.`,
+          `Waiting for the bridge (127.0.0.1:${port}): it connects when Claude Code or Codex runs.`,
+        ),
+      };
+    case 'refused':
+      return {
+        ok: false,
+        text:
+          s.reason === 'auth'
+            ? t('브릿지의 토큰이 다릅니다. 아래 토큰을 MCP 설정에 넣고 클라이언트를 다시 시작하세요.', 'The bridge has a different token. Put the token below in the MCP config and restart the client.')
+            : s.reason === 'hub-auth'
+              ? t(`포트 ${port}의 프로그램이 토큰을 증명하지 못해 연결하지 않았습니다.`, `The program on port ${port} could not prove it has the token, so the panel did not connect.`)
+              : s.reason === 'busy'
+                ? t('다른 창의 사이드 패널이 이미 연결돼 있습니다. 그쪽을 닫으면 연결됩니다.', 'The side panel of another window is already connected. Close it to connect this one.')
+                : t('브릿지와 확장의 버전이 다릅니다. 둘 다 최신으로 맞추세요.', 'The bridge and the extension are different versions. Update both.'),
+      };
+  }
+}
+
+const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+/** What Claude Code, Codex and other MCP clients did in the browser, newest last. */
+export function BridgeView({ bridge, openSettings }: { bridge: BridgeState; openSettings: () => void }) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const st = statusText(bridge.status, bridge.port);
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
+  }, [bridge.records]);
+  return (
+    <div className="chat bridge">
+      <div className="chat-head">
+        <span className={`bridge-status ${st.ok ? 'ok' : ''}`} data-testid="bridge-view-status">
+          {st.text}
+        </span>
+        <button className="ghost" onClick={openSettings}>
+          {t('설정', 'Settings')}
+        </button>
+        <button className="ghost" data-testid="bridge-clear" disabled={!bridge.records.length} onClick={bridge.clear}>
+          {t('기록 지우기', 'Clear')}
+        </button>
+      </div>
+      <div className="messages" ref={listRef} data-testid="bridge-log">
+        {!bridge.records.length && (
+          <div className="empty">
+            <p>{t('Claude Code나 Codex가 이 브라우저에서 한 동작이 여기에 기록됩니다.', 'What Claude Code or Codex does in this browser is recorded here.')}</p>
+            <p className="small">
+              {t(
+                'AI 탭(채팅 탭 위)과 사이트 제한이 그대로 적용되고, 결제·삭제·전송 버튼은 누르기 전에 여기서 물어봅니다.',
+                'The AI tabs (above the chat) and the site limit apply as they are, and pay / delete / send buttons are asked about here first.',
+              )}
+            </p>
+          </div>
+        )}
+        {bridge.records.map((r) => (
+          <Record key={r.id} r={r} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Record({ r }: { r: BridgeRecord }) {
+  const [open, setOpen] = useState(false);
+  const failed = r.status === 'error' || r.status === 'declined';
+  return (
+    <div className={`msg tool ${failed ? 'error' : r.status}`} data-testid="bridge-record" data-status={r.status}>
+      <button className="tool-line" onClick={() => setOpen(!open)}>
+        <span className="tool-icon">{r.status === 'running' ? <span className="spinner" /> : r.status === 'ok' ? '✓' : '✕'}</span>
+        <span className="bridge-client" data-testid="bridge-client">
+          {r.client}
+        </span>
+        {r.label}
+        {r.status === 'declined' && <small className="muted"> · {t('거부함', 'declined')}</small>}
+        {r.images ? <small className="muted"> · 🖼</small> : null}
+        <small className="muted tool-time">
+          {r.tab ? `${r.tab} · ` : ''}
+          {r.ms != null ? `${(r.ms / 1000).toFixed(1)}s · ` : ''}
+          {clock(r.at)}
+        </small>
+      </button>
+      {open && r.detail && <pre className="tool-detail">{r.detail}</pre>}
+    </div>
+  );
+}
+
+/** Shown above every tab while an MCP client waits for the user's yes or no. */
+export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
+  const p = bridge.pending;
+  if (!p) return null;
+  return (
+    <div className="confirm-bar" data-testid="bridge-confirm-bar" role="alertdialog">
+      <span>
+        {t(`${p.client}가 누르려고 합니다`, `${p.client} is about to click`)}: <b>{p.what}</b>
+      </span>
+      <span className="confirm-actions">
+        <button data-testid="bridge-confirm-allow" onClick={() => p.answer(true)}>
+          {t('허용', 'Allow')}
+        </button>
+        <button className="ghost" data-testid="bridge-confirm-deny" onClick={() => p.answer(false)}>
+          {t('거부', 'Deny')}
+        </button>
+      </span>
+    </div>
+  );
+}
+
+export function CopyBlock({ text, testId }: { text: string; testId: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="copy-block">
+      <pre data-testid={testId}>{text}</pre>
+      <button
+        className="ghost"
+        onClick={async () => {
+          await navigator.clipboard.writeText(text);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        }}
+      >
+        {copied ? t('복사됨', 'Copied') : t('복사', 'Copy')}
+      </button>
+    </div>
+  );
+}
+
+export function mcpJson(port: number): string {
+  return JSON.stringify(
+    { mcpServers: { 'browser-pilot': { command: 'node', args: [SCRIPT], env: { BROWSER_PILOT_TOKEN: '${BROWSER_PILOT_TOKEN}', BROWSER_PILOT_PORT: String(port) } } } },
+    null,
+    2,
+  );
+}
+
+export function codexToml(port: number, token: string): string {
+  return [
+    '[mcp_servers.browser-pilot]',
+    'command = "node"',
+    `args = ["${SCRIPT}"]`,
+    'tool_timeout_sec = 600',
+    '',
+    '[mcp_servers.browser-pilot.env]',
+    `BROWSER_PILOT_TOKEN = "${token}"`,
+    `BROWSER_PILOT_PORT = "${port}"`,
+  ].join('\n');
+}

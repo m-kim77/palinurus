@@ -274,3 +274,13 @@ button.rec.on { background: var(--bad); color: #fff; }
 .small-btn { padding: 1px 8px; font-size: 11.5px; align-self: flex-start; }
 .field.grow { flex: 1; margin: 0; }
 .hint.warn { color: var(--bad); }
+
+/* MCP bridge (Claude Code · Codex) */
+.link-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); margin-left: 4px; vertical-align: middle; }
+.link-dot.on { background: var(--ok); }
+.bridge-status { flex: 1; align-self: center; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bridge-status.ok { color: var(--ok); }
+.bridge-client { font-size: 10.5px; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; margin-right: 2px; white-space: nowrap; }
+.copy-block { position: relative; margin: 4px 0 8px; }
+.copy-block pre { background: var(--bg2); border-radius: 6px; padding: 6px 8px; padding-right: 56px; }
+.copy-block button { position: absolute; top: 4px; right: 4px; padding: 2px 8px; font-size: 11px; }

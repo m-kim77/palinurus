@@ -1,0 +1,193 @@
+import { useEffect, useRef, useState } from 'react';
+import { clientLabel, DEFAULT_PORT, type CallResult } from '../../mcp-bridge/src/protocol';
+import { runLock } from '../lib/agent/runlock';
+import { describeCall, executeTool, type ToolContext } from '../lib/agent/tools';
+import { MASK } from '../lib/agent/steps';
+import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
+import { bridgeToolDefs, IMAGE_TOOLS } from '../lib/bridge/tools';
+import type { SnapshotMemo } from '../lib/browser/delta';
+import { TabScope } from '../lib/browser/tabscope';
+import type { FolderSource } from '../lib/files/store';
+import { t } from '../lib/i18n';
+import { sitePolicy, type Settings } from '../lib/settings';
+import type { TargetTab } from './hooks';
+
+export interface BridgeRecord {
+  id: number;
+  at: number;
+  /** "Claude Code", "Codex", … */
+  client: string;
+  name: string;
+  label: string;
+  status: 'running' | 'ok' | 'error' | 'declined';
+  ms?: number;
+  detail?: string;
+  /** T1, T2… of the tab it ran in. */
+  tab?: string;
+  images?: number;
+}
+
+export interface BridgePending {
+  what: string;
+  client: string;
+  answer: (ok: boolean) => void;
+}
+
+const MAX_RECORDS = 300;
+let uid = 1;
+
+const BUSY =
+  'Browser Pilot is busy: a chat or automation run is using the browser in the side panel. Wait until it has finished and call the tool again, or ask the user.';
+
+/**
+ * Connects the panel to the MCP bridge while Settings → MCP connection is on, and runs the calls
+ * of Claude Code, Codex and other MCP clients with the chat's tools, in the chat's tabs, under the
+ * same site limit and with the same question before risky clicks.
+ */
+export function useBridge(settings: Settings | null, target: TargetTab, folders: FolderSource[]) {
+  const [status, setStatus] = useState<LinkStatus>({ state: 'off' });
+  const [records, setRecords] = useState<BridgeRecord[]>([]);
+  const [pending, setPending] = useState<BridgePending | null>(null);
+  const latest = useRef({ settings, target, folders });
+  latest.current = { settings, target, folders };
+  const link = useRef<BridgeLink | null>(null);
+  /**
+   * Per client process: the last full snapshot it got (so action results can send only what
+   * changed) and the tab it last worked in (switch_tab and open_tab change it).
+   */
+  const sessions = useRef(new Map<string, { memo: SnapshotMemo; current: number | null }>());
+  /** T1, T2… for the clients' tabs, shared by all clients while the panel is open. */
+  const aliases = useRef(new Map<number, number>());
+
+  const cfg = settings?.bridge;
+  const enabled = !!cfg?.enabled && !!cfg.token;
+  const port = cfg?.port ?? DEFAULT_PORT;
+  const token = cfg?.token ?? '';
+  const sites = settings ? sitePolicy(settings) : undefined;
+  const tools = settings ? bridgeToolDefs({ folders, sites, linkCheck: settings.linkCheck }) : [];
+  const toolsKey = JSON.stringify(tools);
+
+  const push = (r: Omit<BridgeRecord, 'id' | 'at'>) => {
+    const id = uid++;
+    setRecords((xs) => [...xs.slice(-(MAX_RECORDS - 1)), { ...r, id, at: Date.now() }]);
+    return id;
+  };
+  const patch = (id: number, p: Partial<BridgeRecord>) => setRecords((xs) => xs.map((x) => (x.id === id ? { ...x, ...p } : x)));
+
+  const ask = (what: string, client: string, signal: AbortSignal) =>
+    new Promise<boolean>((resolve) => {
+      const note = `bridge-confirm-${uid++}`;
+      const done = (ok: boolean) => {
+        setPending(null);
+        signal.removeEventListener('abort', onAbort);
+        chrome.notifications?.clear(note).catch(() => {});
+        resolve(ok);
+      };
+      const onAbort = () => done(false);
+      signal.addEventListener('abort', onAbort);
+      setPending({ what, client, answer: done });
+      // The user is likely in the terminal, not looking at the panel.
+      chrome.notifications
+        ?.create(note, {
+          type: 'basic',
+          iconUrl: chrome.runtime.getURL('icons/icon128.png'),
+          title: 'Browser Pilot',
+          message: t(`${client}가 "${what}"을(를) 누르려고 합니다. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to click "${what}". Allow or deny it in the side panel.`),
+          requireInteraction: true,
+        })
+        .catch(() => {});
+    });
+
+  const run = async (call: BridgeCall, signal: AbortSignal): Promise<CallResult> => {
+    const { settings, target, folders } = latest.current;
+    if (!settings) return { text: 'Browser Pilot is still starting.', error: true };
+    const sites = sitePolicy(settings);
+    // Enforced here, not only by the list: a client may call a tool it was not offered.
+    if (!bridgeToolDefs({ folders, sites, linkCheck: settings.linkCheck }).some((d) => d.name === call.name)) {
+      return { text: `"${call.name}" is not available in Browser Pilot now${/file/.test(call.name) ? ' (no local folder is connected in its Files tab)' : ''}.`, error: true };
+    }
+    if (runLock.busy) return { text: BUSY, error: true };
+    // The chat's tabs; with none picked, the tab being viewed now, kept for the next calls.
+    let ids = target.scopeIds;
+    if (!ids.length) {
+      const viewing = target.viewing?.id;
+      if (viewing == null) return { text: 'Browser Pilot has no tab to work in: the user should open a web page in this Chrome window.', error: true };
+      ids = [viewing];
+      target.setScope(ids, 'chat');
+    }
+    const client = clientLabel(call.client);
+    // A typed value may go into a password field: shown once known not to be one.
+    const label = describeCall(call.name, call.name === 'type' ? { ...call.args, text: MASK } : call.args);
+    const id = push({ client, name: call.name, label, status: 'running' });
+    let session = sessions.current.get(call.session);
+    if (!session) sessions.current.set(call.session, (session = { memo: {}, current: null }));
+    const own = session;
+    runLock.set(true);
+    const scope = new TabScope(ids, own.current ?? ids[0], aliases.current, {
+      signal,
+      onChange: (next, cur) => {
+        latest.current.target.setScope(next);
+        own.current = cur;
+      },
+    });
+    try {
+      await scope.begin();
+      const ctx: ToolContext = {
+        browser: scope.browser(),
+        tabs: scope,
+        folders,
+        vision: IMAGE_TOOLS.has(call.name),
+        signal,
+        memo: own.memo,
+        sites,
+        linkCheck: settings.linkCheck,
+        confirm: settings.confirmRisky === false ? undefined : (what) => ask(what, client, signal),
+      };
+      const out = await executeTool(call.name, call.args, ctx);
+      patch(id, {
+        status: out.declined ? 'declined' : out.error ? 'error' : 'ok',
+        ms: out.ms,
+        detail: out.text,
+        label: out.label ?? describeCall(call.name, call.args),
+        tab: scope.alias(ctx.browser.tabId),
+        images: out.images?.length || undefined,
+      });
+      return { text: out.text, images: out.images, error: out.error, declined: out.declined };
+    } catch (e) {
+      patch(id, { status: 'error', detail: (e as Error).message });
+      return { text: `Error: ${(e as Error).message}`, error: true };
+    } finally {
+      scope.end();
+      own.current = scope.current;
+      runLock.set(false);
+    }
+  };
+  const runRef = useRef(run);
+  runRef.current = run;
+
+  useEffect(() => {
+    if (!enabled) {
+      setStatus({ state: 'off' });
+      return;
+    }
+    sessions.current = new Map();
+    const l = new BridgeLink({ port, token, onStatus: setStatus, run: (c, s) => runRef.current(c, s) });
+    link.current = l;
+    l.setTools(JSON.parse(toolsKey));
+    setStatus({ state: 'waiting' });
+    l.start();
+    return () => {
+      l.stop();
+      link.current = null;
+    };
+  }, [enabled, port, token]);
+
+  // Folders, the site limit or the link-check setting changed: the clients get the new list.
+  useEffect(() => {
+    link.current?.setTools(JSON.parse(toolsKey));
+  }, [toolsKey]);
+
+  return { enabled, status, records, pending, port, clear: () => setRecords([]) };
+}
+
+export type BridgeState = ReturnType<typeof useBridge>;

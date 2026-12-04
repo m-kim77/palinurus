@@ -4,6 +4,7 @@ import { getLang, type Lang, type LangSetting } from './i18n';
 import type { ProviderConfig } from './providers/types';
 import type { EngineSetting, RegionSetting, WebOptions } from './web/search';
 import { makeSitePolicy, type SitePolicy } from './agent/sites';
+import { DEFAULT_PORT, MIN_TOKEN_LENGTH, randomHex } from '../../mcp-bridge/src/protocol';
 
 export interface WebSettings {
   /** Give the chat's AI the web_search tool (default on). */
@@ -35,6 +36,25 @@ export interface SiteLimitSettings {
   allow?: string;
   /** Sites the AI may never open, even when they match `allow`. */
   block?: string;
+}
+
+/** The MCP bridge (mcp-bridge/): Claude Code, Codex and other MCP clients use the chat's tools through the side panel. */
+export interface BridgeSettings {
+  /** Connect to the bridge on 127.0.0.1 while the panel is open (default off). */
+  enabled?: boolean;
+  /** The bridge's port (BROWSER_PILOT_PORT); default DEFAULT_PORT. */
+  port?: number;
+  /** The pairing token (BROWSER_PILOT_TOKEN), made when the connection is first turned on. */
+  token?: string;
+}
+
+/** A new pairing token: 32 random bytes in hex. */
+export function newBridgeToken(): string {
+  return randomHex(32);
+}
+
+export function bridgePort(s: Settings): number {
+  return s.bridge?.port ?? DEFAULT_PORT;
 }
 
 export type TranslateMode = 'dual' | 'replace';
@@ -95,6 +115,7 @@ export interface Settings {
   siteLimit?: SiteLimitSettings;
   /** Give the AI the check_links tool, which requests every link of the page in the background (default on). */
   linkCheck?: boolean;
+  bridge?: BridgeSettings;
 }
 
 const lines = (v: string | undefined) =>
@@ -226,6 +247,17 @@ function normalizeSiteLimit(v: unknown): SiteLimitSettings | undefined {
   return compact({ enabled: bool(v.enabled), allow: str(v.allow), block: str(v.block) });
 }
 
+function normalizeBridge(v: unknown): BridgeSettings | undefined {
+  if (!isObj(v)) return undefined;
+  const port = num(v.port);
+  const token = str(v.token);
+  return compact({
+    enabled: bool(v.enabled),
+    port: port != null && Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : undefined,
+    token: token && token.length >= MIN_TOKEN_LENGTH ? token : undefined,
+  });
+}
+
 function normalizeWeb(v: unknown): WebSettings | undefined {
   if (!isObj(v)) return undefined;
   return compact({
@@ -271,6 +303,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     web: normalizeWeb(v.web),
     siteLimit: normalizeSiteLimit(v.siteLimit),
     linkCheck: bool(v.linkCheck),
+    bridge: normalizeBridge(v.bridge),
   });
 }
 

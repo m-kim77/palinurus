@@ -1,0 +1,174 @@
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { WebSocketServer } from 'ws';
+import { expect, test } from './fixtures';
+import { startSite } from './servers';
+
+// The MCP path end to end: real bridge processes on stdio (as Claude Code and Codex start them),
+// the real extension's side panel on the other side of the WebSocket.
+const BRIDGE = join(import.meta.dirname, '../../mcp-bridge/src/index.ts');
+
+let site: Awaited<ReturnType<typeof startSite>>;
+test.beforeAll(async () => {
+  site = await startSite();
+});
+test.afterAll(() => site.close());
+
+async function freePort(): Promise<number> {
+  const s = createServer();
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
+  const { port } = s.address() as AddressInfo;
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+async function mcpClient(name: string, port: number, token: string) {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [BRIDGE],
+    env: { ...getDefaultEnvironment(), BROWSER_PILOT_TOKEN: token, BROWSER_PILOT_PORT: String(port) },
+    stderr: 'pipe',
+  });
+  const client = new Client({ name, version: '1.0.0' });
+  await client.connect(transport);
+  return client;
+}
+
+type Content = { type: string; text?: string; data?: string; mimeType?: string }[];
+const textOf = (r: { content?: unknown }) => ((r.content as Content)[0]?.text ?? '') as string;
+
+test('Claude Code and Codex share one bridge port and drive the panel under its settings', async ({ openPanel }) => {
+  const port = await freePort();
+  const token = randomBytes(32).toString('hex');
+  const { page, target } = await openPanel(site.url + '/', { bridge: { enabled: true, port, token } });
+  const claude = await mcpClient('claude-code', port, token);
+  const codex = await mcpClient('codex-mcp-client', port, token);
+  try {
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    await expect.poll(async () => (await codex.listTools()).tools.map((t) => t.name), { timeout: 10_000 }).not.toContain('list_files');
+    const names = (await claude.listTools()).tools.map((t) => t.name);
+    expect(names).toEqual(expect.arrayContaining(['get_page', 'click', 'type', 'navigate', 'list_tabs', 'screenshot']));
+    // No folder connected, and the clients do tables and web search themselves.
+    expect(names).not.toContain('list_files');
+    expect(names).not.toContain('present_table');
+    expect(names).not.toContain('web_search');
+
+    // Each client gets the page (the second bridge relays through the first one's port).
+    const snap = textOf(await claude.callTool({ name: 'get_page', arguments: {} }));
+    const pay = Number(/\[(\d+)\] button "Pay now"/.exec(snap)?.[1]);
+    expect(pay).toBeGreaterThan(0);
+    expect(textOf(await codex.callTool({ name: 'list_tabs', arguments: {} }))).toContain('T1');
+    const shot = (await codex.callTool({ name: 'screenshot', arguments: {} })).content as Content;
+    expect(shot[1]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
+    expect(shot[1].data!.length).toBeGreaterThan(1000);
+
+    // A pay button waits for the user in the panel, whichever tab of the panel is open; deny wins.
+    const denied = claude.callTool({ name: 'click', arguments: { ref: pay } });
+    await expect(page.getByTestId('bridge-confirm-bar')).toContainText('Claude Code가 누르려고 합니다: Pay now');
+    await page.getByTestId('bridge-confirm-deny').click();
+    const no = await denied;
+    expect(no.isError).toBe(true);
+    expect(textOf(no)).toContain('Do not retry it');
+    await expect(target.locator('#result')).toHaveText('');
+
+    await codex.callTool({ name: 'get_page', arguments: {} });
+    const allowed = codex.callTool({ name: 'click', arguments: { ref: pay } });
+    await expect(page.getByTestId('bridge-confirm-bar')).toContainText('Codex가 누르려고 합니다: Pay now');
+    await page.getByTestId('bridge-confirm-allow').click();
+    expect((await allowed).isError).toBeUndefined();
+    await expect(target.locator('#result')).toHaveText('Paid');
+    await expect(page.getByTestId('bridge-confirm-bar')).toHaveCount(0);
+
+    // The site limit applies to the clients too: another site is refused before any request.
+    const sitePort = new URL(site.url).port;
+    await page.evaluate(async (allow) => {
+      const { settings } = await chrome.storage.local.get('settings');
+      await chrome.storage.local.set({ settings: { ...settings, siteLimit: { enabled: true, allow } } });
+    }, `127.0.0.1:${sitePort}`);
+    site.log.length = 0;
+    await expect
+      .poll(async () => textOf(await claude.callTool({ name: 'navigate', arguments: { url: `http://blocked.test:${sitePort}/page2.html` } })))
+      .toContain('Not opened');
+    expect(site.log.filter((r) => String(r.headers.host).startsWith('blocked.test'))).toHaveLength(0);
+
+    // The panel keeps a record of what each client did.
+    await page.getByTestId('tab-mcp').click();
+    const records = page.getByTestId('bridge-record');
+    await expect(records.filter({ hasText: 'Claude Code' }).first()).toBeVisible();
+    await expect(records.filter({ hasText: 'Codex' }).first()).toBeVisible();
+    await expect(page.locator('[data-testid=bridge-record][data-status=declined]')).toHaveCount(1);
+    await expect(records.filter({ hasText: '스크린샷' })).toHaveCount(1);
+  } finally {
+    await codex.close();
+    await claude.close();
+  }
+  // Both clients gone: the panel waits for the next one.
+  await page.getByTestId('tab-settings').click();
+  await expect(page.getByTestId('bridge-status')).toContainText('브릿지를 기다리는 중', { timeout: 15_000 });
+});
+
+test('the panel runs nothing for a program on the port that cannot prove the token', async ({ openPanel }) => {
+  const port = await freePort();
+  const token = randomBytes(32).toString('hex');
+  // Plays the bridge without knowing the token, and asks for a click anyway.
+  const wss = new WebSocketServer({ port, host: '127.0.0.1' });
+  const got: string[] = [];
+  wss.on('connection', (ws) => {
+    ws.send(JSON.stringify({ type: 'hello', v: 1, nonce: randomBytes(16).toString('hex') }));
+    ws.on('message', (d) => {
+      got.push(String(d));
+      ws.send(JSON.stringify({ type: 'ready', proof: randomBytes(32).toString('hex') }));
+      ws.send(JSON.stringify({ type: 'call', id: '1', name: 'click', args: { ref: 1 } }));
+    });
+  });
+  try {
+    const { page, target } = await openPanel(site.url + '/', { bridge: { enabled: true, port, token } });
+    await page.getByTestId('tab-settings').click();
+    await expect(page.getByTestId('bridge-status')).toContainText('토큰을 증명하지 못해', { timeout: 15_000 });
+    expect(got.length).toBeGreaterThan(0);
+    expect(got.every((m) => JSON.parse(m).type === 'auth' && !m.includes(token))).toBe(true);
+    await expect(target.locator('#result')).toHaveText('');
+    await page.getByTestId('tab-mcp').click();
+    await expect(page.getByTestId('bridge-record')).toHaveCount(0);
+  } finally {
+    await new Promise((r) => wss.close(r));
+  }
+
+  // A real bridge with another token: the panel says the tokens differ.
+  const other = await freePort();
+  const stranger = await mcpClient('claude-code', other, randomBytes(32).toString('hex'));
+  try {
+    const { page } = await openPanel(site.url + '/', { bridge: { enabled: true, port: other, token } });
+    await page.getByTestId('tab-settings').click();
+    await expect(page.getByTestId('bridge-status')).toContainText('브릿지의 토큰이 다릅니다', { timeout: 15_000 });
+  } finally {
+    await stranger.close();
+  }
+});
+
+test('settings: the connection is off by default; turning it on makes a token and shows both client configs', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/');
+  await expect(page.getByTestId('tab-mcp')).toHaveCount(0);
+  await page.getByTestId('tab-settings').click();
+  await expect(page.getByTestId('bridge-enabled')).not.toBeChecked();
+  await page.getByTestId('bridge-enabled').check();
+  await expect(page.getByTestId('tab-mcp')).toBeVisible();
+  const token = await page.getByTestId('bridge-token').inputValue();
+  expect(token).toMatch(/^[0-9a-f]{64}$/);
+  await expect(page.getByTestId('bridge-mcp-json')).toContainText('"BROWSER_PILOT_TOKEN": "${BROWSER_PILOT_TOKEN}"');
+  await expect(page.getByTestId('bridge-mcp-json')).toContainText('"BROWSER_PILOT_PORT": "18741"');
+  await expect(page.getByTestId('bridge-codex-toml')).toContainText(`BROWSER_PILOT_TOKEN = "${token}"`);
+  await expect(page.getByTestId('bridge-codex-toml')).toContainText('[mcp_servers.browser-pilot]');
+  await page.getByTestId('bridge-token-new').click();
+  await expect(page.getByTestId('bridge-token')).not.toHaveValue(token);
+  // Off again: the token stays for next time.
+  await page.getByTestId('bridge-enabled').uncheck();
+  await expect(page.getByTestId('tab-mcp')).toHaveCount(0);
+  const saved = await page.evaluate(async () => (await chrome.storage.local.get('settings')).settings.bridge);
+  expect(saved.enabled).toBe(false);
+  expect(saved.token).toMatch(/^[0-9a-f]{64}$/);
+});
