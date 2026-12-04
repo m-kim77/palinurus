@@ -1,0 +1,118 @@
+import { redactUrl } from '../browser/network';
+import { t } from '../i18n';
+import { applyMask } from './steps';
+import type { CaseResult, CaseStatus } from './batch';
+
+/** The case text as reports and exports show it: secrets typed during the run masked. */
+export function shownText(r: Pick<CaseResult, 'text' | 'textMask'>): string {
+  return applyMask(r.text, r.textMask);
+}
+
+export function summarize(results: CaseResult[]) {
+  const count = (s: CaseStatus) => results.filter((r) => r.status === s).length;
+  // Cases still waiting their turn count as stopped only once the run is over (stop-on-fail skipped them).
+  const live = results.some((r) => r.status === 'running');
+  return { pass: count('pass'), fail: count('fail'), error: count('error') + count('unknown'), stopped: count('stopped') + (live ? 0 : count('pending')), total: results.length };
+}
+
+export function statusLabel(s: CaseStatus) {
+  const labels: Record<CaseStatus, string> = {
+    pending: t('대기', 'pending'),
+    running: t('진행 중', 'running'),
+    pass: 'PASS',
+    fail: 'FAIL',
+    unknown: t('판정 없음', 'no verdict'),
+    error: t('오류', 'error'),
+    stopped: t('중단', 'stopped'),
+  };
+  return labels[s];
+}
+
+export function toJSON(results: CaseResult[], meta?: { model: string; url?: string; startedAt: number }): string {
+  return JSON.stringify(
+    {
+      meta: meta?.url ? { ...meta, url: redactUrl(meta.url) } : meta,
+      results: results.map(({ textMask, text, startUrl, endUrl, ...rest }) => ({
+        ...rest,
+        text: applyMask(text, textMask),
+        startUrl: startUrl && redactUrl(startUrl),
+        endUrl: endUrl && redactUrl(endUrl),
+      })),
+    },
+    null,
+    2,
+  );
+}
+
+export function toMarkdown(results: CaseResult[], meta: { model: string; url?: string; startedAt: number }, opts: { images?: boolean } = {}): string {
+  const s = summarize(results);
+  const lines = [
+    t('# 자동 테스트 결과', '# Automated test results'),
+    '',
+    `- ${t('일시', 'Date')}: ${new Date(meta.startedAt).toLocaleString()}`,
+    `- ${t('모델', 'Model')}: ${meta.model}`,
+    ...(meta.url ? [`- ${t('시작 URL', 'Start URL')}: ${meta.url}`] : []),
+    t(`- 결과: PASS ${s.pass} · FAIL ${s.fail} · 오류/판정없음 ${s.error} · 중단 ${s.stopped} (총 ${s.total})`, `- Result: PASS ${s.pass} · FAIL ${s.fail} · error/no verdict ${s.error} · stopped ${s.stopped} (${s.total} total)`),
+    '',
+    t('| # | 결과 | 테스트 | 단계 | 시간 | 판정 |', '| # | Result | Test | Steps | Time | Verdict |'),
+    '|---|---|---|---|---|---|',
+    ...results.map((r, i) => `| ${i + 1} | ${statusLabel(r.status)} | ${r.title.replace(/\|/g, '\\|')} | ${r.steps} | ${r.secs}s | ${(r.verdict || r.error || '').replace(/\|/g, '\\|')} |`),
+    '',
+  ];
+  results.forEach((r, i) => {
+    lines.push(`## ${i + 1}. ${r.title} — ${statusLabel(r.status)}`, '');
+    lines.push('```', shownText(r), '```', '');
+    if (r.startUrl) lines.push(`- URL: ${r.startUrl}${r.endUrl && r.endUrl !== r.startUrl ? ` → ${r.endUrl}` : ''}`);
+    if (r.tools.length) lines.push(`- ${t('수행한 동작', 'Actions')} (${r.tools.length}): ${r.tools.join(' → ')}`);
+    if (r.toolErrors.length) lines.push(`- ${t('동작 오류', 'Action errors')}: ${r.toolErrors.join(' / ')}`);
+    if (r.netErrors.length) lines.push(`- ${t('실패한 요청', 'Failed requests')}: ${r.netErrors.join(' / ')}`);
+    if (r.jsErrors.length) lines.push(`- ${t('페이지 JavaScript 오류', 'Page JavaScript errors')}: ${r.jsErrors.join(' / ')}`);
+    if (r.error) lines.push(`- ${t('실행 오류', 'Run error')}: ${r.error}`);
+    if (r.answer) lines.push('', t('**모델의 답변**', "**Model's answer**"), '', r.answer.trim());
+    if (opts.images && r.screenshot) lines.push('', `![${t('마지막 화면', 'final screen')}](${r.screenshot})`);
+    lines.push('');
+  });
+  return lines.join('\n');
+}
+
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+/** A self-contained HTML report (inline styles and screenshots) that opens anywhere and can be sent to a teammate. */
+export function toHTML(results: CaseResult[], meta: { model: string; url?: string; startedAt: number }): string {
+  const s = summarize(results);
+  const title = t('자동 테스트 결과', 'Automated test results');
+  const row = (r: CaseResult, i: number) =>
+    `<tr class="${r.status}"><td>${i + 1}</td><td><b>${escapeHtml(statusLabel(r.status))}</b></td><td><a href="#case-${i + 1}">${escapeHtml(r.title)}</a></td><td>${r.steps}</td><td>${r.secs}s</td><td>${escapeHtml(r.verdict || r.error || '')}</td></tr>`;
+  const list = (label: string, items: string[]) => (items.length ? `<p><b>${escapeHtml(label)}:</b> ${items.map(escapeHtml).join(' / ')}</p>` : '');
+  const section = (r: CaseResult, i: number) =>
+    [
+      `<section id="case-${i + 1}" class="${r.status}"><h2>${i + 1}. ${escapeHtml(r.title)} — ${escapeHtml(statusLabel(r.status))}</h2>`,
+      `<pre>${escapeHtml(shownText(r))}</pre>`,
+      r.startUrl ? `<p>URL: ${escapeHtml(r.startUrl)}${r.endUrl && r.endUrl !== r.startUrl ? ` → ${escapeHtml(r.endUrl)}` : ''}</p>` : '',
+      list(`${t('수행한 동작', 'Actions')} (${r.tools.length})`, r.tools),
+      list(t('동작 오류', 'Action errors'), r.toolErrors),
+      list(t('실패한 요청', 'Failed requests'), r.netErrors),
+      list(t('페이지 JavaScript 오류', 'Page JavaScript errors'), r.jsErrors),
+      r.error ? `<p><b>${escapeHtml(t('실행 오류', 'Run error'))}:</b> ${escapeHtml(r.error)}</p>` : '',
+      r.answer ? `<details open><summary>${escapeHtml(t('모델의 답변', "Model's answer"))}</summary><pre class="answer">${escapeHtml(r.answer.trim())}</pre></details>` : '',
+      r.screenshot ? `<img src="${r.screenshot}" alt="${escapeHtml(t('마지막 화면', 'final screen'))}">` : '',
+      '</section>',
+    ].join('\n');
+  return `<!doctype html>
+<html lang="${t('ko', 'en')}"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
+<style>
+body{font:14px/1.5 -apple-system,system-ui,sans-serif;max-width:900px;margin:24px auto;padding:0 16px;color:#222}
+table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:4px 8px;text-align:left;vertical-align:top}
+tr.pass td:nth-child(2){color:#1a7f37}tr.fail td:nth-child(2),tr.error td:nth-child(2){color:#c62828}
+section{border-left:4px solid #bbb;padding-left:12px;margin:24px 0}section.pass{border-color:#1a7f37}section.fail,section.error{border-color:#c62828}
+pre{white-space:pre-wrap;background:#f6f6f6;padding:8px;border-radius:4px}img{max-width:100%;border:1px solid #ddd;border-radius:4px}
+</style></head><body>
+<h1>${escapeHtml(title)}</h1>
+<p>${escapeHtml(t('일시', 'Date'))}: ${escapeHtml(new Date(meta.startedAt).toLocaleString())} · ${escapeHtml(t('모델', 'Model'))}: ${escapeHtml(meta.model)}${meta.url ? ` · ${escapeHtml(t('시작 URL', 'Start URL'))}: ${escapeHtml(meta.url)}` : ''}</p>
+<p><b>PASS ${s.pass} · FAIL ${s.fail} · ${escapeHtml(t('오류/판정없음', 'error/no verdict'))} ${s.error} · ${escapeHtml(t('중단', 'stopped'))} ${s.stopped} / ${escapeHtml(t('총', 'total'))} ${s.total}</b></p>
+<table><thead><tr><th>#</th><th>${escapeHtml(t('결과', 'Result'))}</th><th>${escapeHtml(t('테스트', 'Test'))}</th><th>${escapeHtml(t('단계', 'Steps'))}</th><th>${escapeHtml(t('시간', 'Time'))}</th><th>${escapeHtml(t('판정', 'Verdict'))}</th></tr></thead>
+<tbody>${results.map(row).join('')}</tbody></table>
+${results.map(section).join('\n')}
+<p><small>Palinurus</small></p>
+</body></html>`;
+}
