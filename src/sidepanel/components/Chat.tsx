@@ -10,7 +10,7 @@ import { parseMarkdown, type Block, type Inline } from '../../lib/web/markdown';
 import { isControllableUrl } from '../../lib/browser/actions';
 import type { SnapshotMemo } from '../../lib/browser/delta';
 import { aliasFor, TabScope } from '../../lib/browser/tabscope';
-import type { ToolContext } from '../../lib/agent/tools';
+import type { ConfirmKind, ToolContext } from '../../lib/agent/tools';
 import { fileToDataUrl, formatSize, isImageFile, isProbablyText, readTextFile, type FolderSource } from '../../lib/files/store';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import { servedNote, syncServedModel } from '../../lib/providers/served';
@@ -90,7 +90,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 
 export function useChat(settings: Settings | null, target: TargetTab, folders: FolderSource[]) {
   const [items, setItems] = useState<UIItem[]>([]);
-  const [pending, setPending] = useState<{ what: string; answer: (ok: boolean) => void } | null>(null);
+  const [pending, setPending] = useState<{ what: string; kind: ConfirmKind; answer: (ok: boolean) => void } | null>(null);
   const [running, setRunning] = useState(false);
   const [thinking, setThinking] = useState(false);
   const [locked, setLocked] = useState(runLock.busy);
@@ -193,7 +193,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       confirm:
         settings.confirmRisky === false
           ? undefined
-          : (what) =>
+          : (what, kind) =>
               new Promise<boolean>((resolve) => {
                 const done = (ok: boolean) => {
                   setPending(null);
@@ -202,7 +202,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
                 };
                 const onAbort = () => done(false);
                 ctrl.signal.addEventListener('abort', onAbort);
-                setPending({ what, answer: done });
+                setPending({ what, kind, answer: done });
               }),
     };
 
@@ -530,7 +530,10 @@ export function Chat({
       {chat.pending && (
         <div className="confirm-bar" data-testid="confirm-bar" role="alertdialog">
           <span>
-            {t('AI가 누르려고 합니다', 'The AI is about to click')}: <b>{chat.pending.what}</b>
+            {chat.pending.kind === 'upload'
+              ? t('AI가 내 파일을 이 사이트에 올리려고 합니다', 'The AI is about to upload your file to this site')
+              : t('AI가 누르려고 합니다', 'The AI is about to click')}
+            : <b>{chat.pending.what}</b>
           </span>
           <span className="confirm-actions">
             <button data-testid="confirm-allow" onClick={() => chat.pending?.answer(true)}>

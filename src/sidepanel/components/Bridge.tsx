@@ -108,7 +108,10 @@ export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
   return (
     <div className="confirm-bar" data-testid="bridge-confirm-bar" role="alertdialog">
       <span>
-        {t(`${p.client}가 누르려고 합니다`, `${p.client} is about to click`)}: <b>{p.what}</b>
+        {p.kind === 'upload'
+          ? t(`${p.client}가 내 파일을 이 사이트에 올리려고 합니다`, `${p.client} is about to upload your file to this site`)
+          : t(`${p.client}가 누르려고 합니다`, `${p.client} is about to click`)}
+        : <b>{p.what}</b>
       </span>
       <span className="confirm-actions">
         <button data-testid="bridge-confirm-allow" onClick={() => p.answer(true)}>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { clientLabel, DEFAULT_PORT, type CallResult } from '../../mcp-bridge/src/protocol';
 import { runLock } from '../lib/agent/runlock';
-import { describeCall, executeTool, type ToolContext } from '../lib/agent/tools';
+import { describeCall, executeTool, type ConfirmKind, type ToolContext } from '../lib/agent/tools';
 import { MASK } from '../lib/agent/steps';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
 import { bridgeToolDefs, IMAGE_TOOLS } from '../lib/bridge/tools';
@@ -29,6 +29,7 @@ export interface BridgeRecord {
 
 export interface BridgePending {
   what: string;
+  kind: ConfirmKind;
   client: string;
   answer: (ok: boolean) => void;
 }
@@ -74,7 +75,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   };
   const patch = (id: number, p: Partial<BridgeRecord>) => setRecords((xs) => xs.map((x) => (x.id === id ? { ...x, ...p } : x)));
 
-  const ask = (what: string, client: string, signal: AbortSignal) =>
+  const ask = (what: string, kind: ConfirmKind, client: string, signal: AbortSignal) =>
     new Promise<boolean>((resolve) => {
       const note = `bridge-confirm-${uid++}`;
       const done = (ok: boolean) => {
@@ -85,14 +86,17 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       };
       const onAbort = () => done(false);
       signal.addEventListener('abort', onAbort);
-      setPending({ what, client, answer: done });
+      setPending({ what, kind, client, answer: done });
       // The user is likely in the terminal, not looking at the panel.
       chrome.notifications
         ?.create(note, {
           type: 'basic',
           iconUrl: chrome.runtime.getURL('icons/icon128.png'),
           title: 'Browser Pilot',
-          message: t(`${client}가 "${what}"을(를) 누르려고 합니다. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to click "${what}". Allow or deny it in the side panel.`),
+          message:
+            kind === 'upload'
+              ? t(`${client}가 파일을 올리려고 합니다: ${what}. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to upload a file: ${what}. Allow or deny it in the side panel.`)
+              : t(`${client}가 "${what}"을(를) 누르려고 합니다. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to click "${what}". Allow or deny it in the side panel.`),
           requireInteraction: true,
         })
         .catch(() => {});
@@ -141,7 +145,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         memo: own.memo,
         sites,
         linkCheck: settings.linkCheck,
-        confirm: settings.confirmRisky === false ? undefined : (what) => ask(what, client, signal),
+        confirm: settings.confirmRisky === false ? undefined : (what, kind) => ask(what, kind, client, signal),
       };
       const out = await executeTool(call.name, call.args, ctx);
       patch(id, {

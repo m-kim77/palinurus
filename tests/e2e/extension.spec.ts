@@ -311,7 +311,20 @@ test('upload_file puts a file from a connected folder into a file input', async 
   await page.getByTestId('folder-input').setInputFiles(join(import.meta.dirname, 'fixtures/folder'));
   await expect(page.getByTestId('folder-card')).toHaveCount(1);
   await page.getByTestId('tab-chat').click();
-  await ask(page, 'scenario:upload');
+  // Every upload is asked about first, naming the file and the site that would get it; a "no" stops the run.
+  const host = new URL(site.url).host;
+  await page.getByTestId('chat-input').fill('scenario:upload');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('confirm-bar')).toContainText(`hello.txt → ${host}`);
+  await page.getByTestId('confirm-deny').click();
+  await expect(page.getByTestId('send')).toBeVisible();
+  await expect(target.locator('#upname')).not.toHaveText(/hello\.txt/);
+  await page.getByTestId('new-chat').click();
+  await page.getByTestId('chat-input').fill('scenario:upload');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('confirm-bar')).toContainText(`hello.txt → ${host}`);
+  await page.getByTestId('confirm-allow').click();
+  await expect(page.getByTestId('send')).toBeVisible({ timeout: 80_000 });
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('upload ok');
   await expect(target.locator('#upname')).toHaveText(/^hello\.txt:\d+$/);
   const download = page.waitForEvent('download');

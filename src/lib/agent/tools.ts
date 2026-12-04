@@ -12,10 +12,13 @@ import type { ToolDef } from '../providers/types';
 import { parseBool, parseRef } from './history';
 import { normalizeTable, type TableData } from './table';
 import { isSecretField, MASK, type Step } from './steps';
-import { isRiskyLabel } from './risky';
+import { isRiskyLabel, uploadWhat } from './risky';
 import type { WebOptions } from '../web/search';
 import { describeWebCall, runWebTool, WEB_TOOL } from '../web/tool';
 import { siteRefusal, type SitePolicy } from './sites';
+
+/** What a confirmation asks about: a risky click (or Enter), or a local file going to a page. */
+export type ConfirmKind = 'click' | 'upload';
 
 export interface ToolContext {
   /** The tab actions apply to; with `tabs`, the scope's current tab (switch_tab and open_tab change it). */
@@ -27,8 +30,11 @@ export interface ToolContext {
   signal?: AbortSignal;
   /** Last full snapshot of this conversation; lets action results send only what changed. */
   memo?: SnapshotMemo;
-  /** Asks the user before a click on a pay/buy/delete/send control; absent in unattended runs. */
-  confirm?: (what: string) => Promise<boolean>;
+  /**
+   * Asks the user before a click on a pay/buy/delete/send control, and before any file upload
+   * (kind 'upload'); absent in unattended runs.
+   */
+  confirm?: (what: string, kind: ConfirmKind) => Promise<boolean>;
   /** Settings for the web_search tool; absent = no web search (turned off, or an automation run). */
   web?: WebOptions;
   /** Look only: no clicking, typing or other changes to the page, and navigation stays on the site (AI test suggestions). */
@@ -414,9 +420,9 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       if (refused) return { text: refused, error: true };
     }
     if (ctx.confirm) {
-      const what = await riskyAction(name, args, b);
-      if (what && !(await ctx.confirm(what))) {
-        return { text: `The user declined "${what}". The run was stopped; nothing was done.`, error: true, declined: true };
+      const risky = await riskyAction(name, args, b);
+      if (risky && !(await ctx.confirm(risky.what, risky.kind))) {
+        return { text: `The user declined "${risky.what}". The run was stopped; nothing was done.`, error: true, declined: true };
       }
     }
     const label = describeCall(name, args);
@@ -570,16 +576,18 @@ function safeOrigin(url?: string) {
  * The control a pay/buy/delete/send action would trigger, when the user should say yes first:
  * a click on such a button, or submitting a form whose button or action is one (Enter, type with submit).
  */
-async function riskyAction(name: string, args: Record<string, unknown>, b: BrowserController): Promise<string | undefined> {
+async function riskyAction(name: string, args: Record<string, unknown>, b: BrowserController): Promise<{ what: string; kind: ConfirmKind } | undefined> {
   if (name === 'click') {
     const el = await b.describe(parseRef(args.ref));
-    return el && isRiskyLabel(el.name, el.hint) ? el.name || el.hint || `[${args.ref}]` : undefined;
+    return el && isRiskyLabel(el.name, el.hint) ? { what: el.name || el.hint || `[${args.ref}]`, kind: 'click' } : undefined;
   }
   const enter = name === 'press_key' && /^(?:enter|numpadenter|return)$/i.test(String(args.key ?? '').trim());
   if (enter || (name === 'type' && parseBool(args.submit, false))) {
     const label = await b.submitLabel(enter ? 0 : parseRef(args.ref));
-    return label && isRiskyLabel(label) ? `${label.split(' · ')[0]} (Enter)` : undefined;
+    return label && isRiskyLabel(label) ? { what: `${label.split(' · ')[0]} (Enter)`, kind: 'click' } : undefined;
   }
+  // A page's text can talk the model into handing it a local file: every upload is asked about.
+  if (name === 'upload_file') return { what: uploadWhat(String(args.path ?? ''), (await b.tab().catch(() => undefined))?.url), kind: 'upload' };
   return undefined;
 }
 

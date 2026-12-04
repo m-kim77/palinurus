@@ -14,3 +14,14 @@ export function isRiskyLabel(name: string, hint?: string): boolean {
   if (SAFE.test(text)) return false;
   return RISKY.test(text);
 }
+
+/** "Folder/report.pdf → example.com": the file and the site that would receive it. */
+export function uploadWhat(path: string, pageUrl?: string): string {
+  let host = '';
+  try {
+    host = pageUrl ? new URL(pageUrl).host : '';
+  } catch {
+    /* not a URL */
+  }
+  return `${path || '?'} → ${host || '?'}`;
+}
