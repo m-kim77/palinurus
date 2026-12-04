@@ -1,11 +1,34 @@
 // Messages between the translation content script (one per frame), the
 // service worker that calls the model, and the side panel.
+import type { LangSetting } from '../i18n';
+import type { TranslateEngine, TranslateMode, TranslateStyle } from '../settings-store';
 import type { ImageItem } from './prompt';
 import type { Region } from './tiles';
 
 export const PORT_NAME = 'bp-translate';
 export const CMD = 'bp-tr';
 export const STATUS = 'bp-tr-status';
+export const VIEW = 'bp-tr-view';
+
+/**
+ * The settings the content script works with. It runs inside web pages' processes, so it is
+ * handed only these: the model connections, API keys and the MCP token never leave the
+ * extension's own pages (chrome.storage.local is closed to content scripts).
+ */
+export interface TranslateView {
+  language?: LangSetting;
+  target?: string;
+  mode?: TranslateMode;
+  style?: TranslateStyle;
+  engine?: TranslateEngine;
+  imageMinSize?: number;
+  imageMaxSide?: number;
+}
+
+/** Content script → service worker: asks for the TranslateView. */
+export interface ViewRequest {
+  type: typeof VIEW;
+}
 
 export type ImageSource =
   /** Pixels the content script read itself (same-origin, blob: and data: images, canvases, screen captures). */
@@ -42,13 +65,16 @@ export type Command =
   /** Translate one image (right-click menu); srcUrl names it. */
   | 'image'
   /** Show a translation of the selected text next to it. */
-  | 'selection';
+  | 'selection'
+  /** The settings changed; view carries the new ones. */
+  | 'view';
 
 export interface CommandMessage {
   type: typeof CMD;
   cmd: Command;
   srcUrl?: string;
   text?: string;
+  view?: TranslateView;
 }
 
 export interface TranslateStatus {

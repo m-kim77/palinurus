@@ -1,12 +1,17 @@
 // Service worker: opens the side panel on toolbar click and installs the
 // header rule that lets local LLM servers (Ollama etc.) accept our requests.
 import { setLang, t, type LangSetting } from './lib/i18n';
-import { loadSettings } from './lib/settings-store';
-import { sendTranslate } from './lib/translate/control';
+import { loadSettings, normalizeSettings } from './lib/settings-store';
+import { broadcastView, sendTranslate, translateView } from './lib/translate/control';
 import { startTranslateService } from './lib/translate/engine';
-import { STATUS, type StatusMessage } from './lib/translate/protocol';
+import { STATUS, VIEW, type StatusMessage, type ViewRequest } from './lib/translate/protocol';
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+
+// The settings hold API keys and the MCP pairing token. Content scripts run inside web pages'
+// processes, so the extension's storage is closed to them; the translation script is sent the
+// few display options it needs instead (TranslateView).
+chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
 
 // Ollama (and some other local servers) reject requests whose Origin header is
 // a chrome-extension:// URL with 403. Strip Origin from requests made by this
@@ -61,6 +66,18 @@ chrome.storage.onChanged.addListener((changes, area) => {
   const before = (changes.settings.oldValue as { language?: string } | undefined)?.language;
   const after = (changes.settings.newValue as { language?: string } | undefined)?.language;
   if (before !== after) installMenus().catch(() => {});
+  // Running translation scripts follow a new target language or display mode.
+  const was = translateView(normalizeSettings(changes.settings.oldValue));
+  const now = translateView(normalizeSettings(changes.settings.newValue));
+  if (JSON.stringify(was) !== JSON.stringify(now)) broadcastView(now).catch(() => {});
+});
+
+chrome.runtime.onMessage.addListener((msg: ViewRequest, _sender, reply) => {
+  if (msg?.type !== VIEW) return;
+  loadSettings()
+    .then((s) => reply(translateView(s)))
+    .catch(() => reply(undefined));
+  return true; // answered asynchronously
 });
 
 // Right-click → the panel opens with the selected text already in the composer.

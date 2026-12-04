@@ -1,6 +1,7 @@
 // Starting the translation content script in a tab and sending it commands;
 // used by the side panel, the right-click menu and the keyboard shortcut.
-import { CMD, type Command, type CommandMessage, type TranslateStatus } from './protocol';
+import type { Settings } from '../settings-store';
+import { CMD, type Command, type CommandMessage, type TranslateStatus, type TranslateView } from './protocol';
 
 export const CONTENT_SCRIPT = 'translate.js';
 
@@ -26,4 +27,17 @@ export async function translateStatus(tabId: number): Promise<TranslateStatus | 
   return (await chrome.tabs.sendMessage(tabId, { type: CMD, cmd: 'status' } satisfies CommandMessage, { frameId: 0 }).catch(() => undefined)) as
     | TranslateStatus
     | undefined;
+}
+
+/** What the content script is told of the settings: language and display options, nothing secret. */
+export function translateView(s: Settings): TranslateView {
+  const tr = s.translate ?? {};
+  return { language: s.language, target: tr.target, mode: tr.mode, style: tr.style, engine: tr.engine, imageMinSize: tr.imageMinSize, imageMaxSide: tr.imageMaxSide };
+}
+
+/** Tells every tab's content script (where one is running) about changed settings. */
+export async function broadcastView(view: TranslateView): Promise<void> {
+  const tabs = await chrome.tabs.query({});
+  const msg: CommandMessage = { type: CMD, cmd: 'view', view };
+  await Promise.all(tabs.map((tab) => (tab.id == null ? undefined : chrome.tabs.sendMessage(tab.id, msg).catch(() => undefined))));
 }

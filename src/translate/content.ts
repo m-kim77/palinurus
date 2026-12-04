@@ -3,8 +3,7 @@
 // side panel, the right-click menu and the shortcut; reports progress back.
 import { getLang, setLang } from '../lib/i18n';
 import { defaultTarget } from '../lib/translate/languages';
-import { CMD, STATUS, type CommandMessage, type StatusMessage, type TranslateStatus } from '../lib/translate/protocol';
-import { loadSettings, normalizeSettings, SETTINGS_KEY, type Settings } from '../lib/settings-store';
+import { CMD, STATUS, VIEW, type CommandMessage, type StatusMessage, type TranslateStatus, type TranslateView, type ViewRequest } from '../lib/translate/protocol';
 import { Bridge } from './bridge';
 import { ImageTranslator } from './images';
 import { SelectionPopup } from './popup';
@@ -41,14 +40,15 @@ function installTextCss(): () => void {
 
 function init(): Instance {
   const bridge = new Bridge();
-  let settings: Settings | undefined;
+  // Only the translation options: this script never reads the extension's storage (API keys live there).
+  let view: TranslateView = {};
   let statusTimer: ReturnType<typeof setTimeout> | undefined;
   let removeCss: (() => void) | undefined;
   const isTop = window === window.top;
 
-  const target = () => settings?.translate?.target || defaultTarget(getLang(), navigator.language);
-  const textOpts = () => ({ target: target(), mode: settings?.translate?.mode ?? 'dual', engine: settings?.translate?.engine ?? 'llm' });
-  const imageOpts = () => ({ target: target(), minSize: settings?.translate?.imageMinSize ?? 150, maxSide: settings?.translate?.imageMaxSide ?? 1280 });
+  const target = () => view.target || defaultTarget(getLang(), navigator.language);
+  const textOpts = () => ({ target: target(), mode: view.mode ?? 'dual', engine: view.engine ?? 'llm' });
+  const imageOpts = () => ({ target: target(), minSize: view.imageMinSize ?? 150, maxSide: view.imageMaxSide ?? 1280 });
 
   const status = (): TranslateStatus => ({
     target: target(),
@@ -86,7 +86,7 @@ function init(): Instance {
   const popup = new SelectionPopup(bridge);
 
   const applyStyle = () => {
-    document.documentElement.setAttribute('data-bp-tr-style', settings?.translate?.style ?? 'plain');
+    document.documentElement.setAttribute('data-bp-tr-style', view.style ?? 'plain');
   };
 
   const textOn = () => {
@@ -95,15 +95,17 @@ function init(): Instance {
     text.start(textOpts());
   };
 
-  const ready = loadSettings().then((s) => {
-    settings = s;
-    setLang(s.language);
-  });
+  const ready = chrome.runtime
+    .sendMessage({ type: VIEW } satisfies ViewRequest)
+    .catch(() => undefined)
+    .then((v: TranslateView | undefined) => {
+      view = v ?? {};
+      setLang(view.language);
+    });
 
-  const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-    if (area !== 'local' || !changes[SETTINGS_KEY]) return;
-    settings = normalizeSettings(changes[SETTINGS_KEY].newValue);
-    setLang(settings?.language);
+  const onView = (next: TranslateView) => {
+    view = next;
+    setLang(view.language);
     applyStyle();
     // A new target language or display mode redoes what is on.
     if (text.on) text.start(textOpts());
@@ -111,7 +113,6 @@ function init(): Instance {
     if (images.on && (io.target !== images.options.target || io.minSize !== images.options.minSize)) images.start(io);
     changed();
   };
-  chrome.storage.onChanged.addListener(onStorage);
 
   // Tiny frames (ads, widgets) are not worth translating.
   const worthIt = () => isTop || (innerWidth >= 300 && innerHeight >= 200);
@@ -124,6 +125,10 @@ function init(): Instance {
     }
     if (msg.cmd === 'status') {
       if (isTop) reply(status());
+      return;
+    }
+    if (msg.cmd === 'view') {
+      if (msg.view) ready.then(() => onView(msg.view!));
       return;
     }
     ready.then(() => {
@@ -185,7 +190,6 @@ function init(): Instance {
     removeCss?.();
     document.documentElement.removeAttribute('data-bp-tr-style');
     try {
-      chrome.storage.onChanged.removeListener(onStorage);
       chrome.runtime.onMessage.removeListener(onMessage);
     } catch {
       /* orphaned */
