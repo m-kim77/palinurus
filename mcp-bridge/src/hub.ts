@@ -1,0 +1,264 @@
+import { createServer, type Server as HttpServer } from 'node:http';
+import { WebSocket, WebSocketServer, type RawData } from 'ws';
+import { CLOSE, makeProof, PROTOCOL_VERSION, randomHex, sameProof, validNonce, type CallResult, type HubMessage, type PeerMessage, type PeerRole, type WireTool } from './protocol.ts';
+
+/** Where a bridge sends its client's calls: straight to the panel (hub) or through the hub (relay). */
+export interface Route {
+  /** The side panel's tools; null while no panel is connected. */
+  readonly tools: WireTool[] | null;
+  call(name: string, args: Record<string, unknown>, client: string | undefined, signal?: AbortSignal): Promise<CallResult>;
+  /** Called when `tools` changes (a panel came or went, or its list changed). */
+  onTools(listener: () => void): () => void;
+  close(): void;
+}
+
+export const MAX_PAYLOAD = 64 * 1024 * 1024;
+const HANDSHAKE_MS = 5000;
+const PING_MS = 15000;
+
+export const NOT_CONNECTED =
+  'Browser Pilot is not connected: open the Browser Pilot side panel in Chrome and turn on Settings → MCP connection (Claude Code · Codex), with the same token and port as this MCP server. Then call the tool again.';
+const PANEL_LEFT = 'The Browser Pilot side panel disconnected during this call; the action may or may not have happened. Call get_page to see the current state.';
+
+export function send(ws: WebSocket, msg: HubMessage | PeerMessage) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+
+export function parse(data: RawData): Record<string, unknown> | null {
+  try {
+    const v = JSON.parse(String(data));
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function toResult(m: Record<string, unknown>): CallResult {
+  const images = Array.isArray(m.images) ? m.images.filter((x): x is string => typeof x === 'string') : undefined;
+  return { text: typeof m.text === 'string' ? m.text : '', images: images?.length ? images : undefined, error: m.error === true || undefined, declined: m.declined === true || undefined };
+}
+
+export function validTools(v: unknown): WireTool[] | null {
+  if (!Array.isArray(v)) return null;
+  const ok = v.every((t) => t && typeof t.name === 'string' && typeof t.description === 'string' && t.parameters && typeof t.parameters === 'object');
+  return ok ? (v as WireTool[]) : null;
+}
+
+interface Pending {
+  deliver: (r: CallResult) => void;
+  /** Set for a relay's call: where the answer goes and the id the relay knows it by. */
+  relay?: WebSocket;
+  relayId?: string;
+}
+
+/**
+ * Listens on 127.0.0.1:<port>. Takes one side panel and any number of relays (bridges of other
+ * MCP clients), and runs every call through the panel.
+ */
+export class Hub implements Route {
+  tools: WireTool[] | null = null;
+  private http: HttpServer;
+  private wss: WebSocketServer;
+  private panel: WebSocket | null = null;
+  private relays = new Set<WebSocket>();
+  private pending = new Map<string, Pending>();
+  private listeners = new Set<() => void>();
+  private alive = new WeakMap<WebSocket, boolean>();
+  private seq = 0;
+  /** The session of this process's own client, and of each relay's. */
+  private session = randomHex(6);
+  private sessions = new WeakMap<WebSocket, string>();
+  private pinger?: ReturnType<typeof setInterval>;
+  private opts: { port: number; token: string; log?: (msg: string) => void };
+
+  constructor(opts: { port: number; token: string; log?: (msg: string) => void }) {
+    this.opts = opts;
+    this.http = createServer((_req, res) => {
+      res.writeHead(426, { 'Content-Type': 'text/plain' }).end('Browser Pilot MCP bridge (WebSocket only)\n');
+    });
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
+    this.http.on('upgrade', (req, socket, head) => {
+      // A web page can open a WebSocket to localhost too; its Origin gives it away. The extension's
+      // pages send chrome-extension://…, other bridges (Node) send none. Both still need the token.
+      const origin = req.headers.origin;
+      if (origin && !origin.startsWith('chrome-extension://')) {
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        return;
+      }
+      this.wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws));
+    });
+  }
+
+  /** Rejects with code EADDRINUSE when another bridge (or program) has the port. */
+  listen(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const onError = (e: Error) => {
+        this.http.off('listening', onListening);
+        reject(e);
+      };
+      const onListening = () => {
+        this.http.off('error', onError);
+        this.pinger = setInterval(() => this.ping(), PING_MS);
+        resolve();
+      };
+      this.http.once('error', onError);
+      this.http.once('listening', onListening);
+      this.http.listen(this.opts.port, '127.0.0.1');
+    });
+  }
+
+  get port() {
+    const a = this.http.address();
+    return a && typeof a === 'object' ? a.port : this.opts.port;
+  }
+
+  onTools(listener: () => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  call(name: string, args: Record<string, unknown>, client: string | undefined, signal?: AbortSignal): Promise<CallResult> {
+    return new Promise((resolve) => {
+      const panel = this.panel;
+      if (!panel) return resolve({ text: NOT_CONNECTED, error: true });
+      if (signal?.aborted) return resolve({ text: 'Cancelled.', error: true });
+      const id = String(++this.seq);
+      const onAbort = () => {
+        if (!this.pending.delete(id)) return;
+        send(panel, { type: 'cancel', id });
+        resolve({ text: 'Cancelled.', error: true });
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.pending.set(id, {
+        deliver: (r) => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(r);
+        },
+      });
+      send(panel, { type: 'call', id, name, args, client, session: this.session });
+    });
+  }
+
+  close() {
+    clearInterval(this.pinger);
+    for (const ws of this.wss.clients) ws.terminate();
+    this.wss.close();
+    this.http.close();
+  }
+
+  private accept(ws: WebSocket) {
+    const nonce = randomHex();
+    let role: PeerRole | null = null;
+    let authing = false;
+    this.alive.set(ws, true);
+    ws.on('pong', () => this.alive.set(ws, true));
+    ws.on('error', () => {});
+    const timer = setTimeout(() => ws.close(CLOSE.protocol, 'handshake timeout'), HANDSHAKE_MS);
+    ws.on('close', () => clearTimeout(timer));
+    send(ws, { type: 'hello', v: PROTOCOL_VERSION, nonce });
+    ws.on('message', async (data) => {
+      const msg = parse(data);
+      if (!msg) return ws.close(CLOSE.protocol, 'not JSON');
+      if (role === 'panel') return this.fromPanel(ws, msg);
+      if (role === 'relay') return this.fromRelay(ws, msg);
+      // Nothing but one auth before the hub has answered it.
+      if (authing || msg.type !== 'auth' || (msg.role !== 'panel' && msg.role !== 'relay') || !validNonce(msg.nonce)) return ws.close(CLOSE.protocol, 'expected auth');
+      authing = true;
+      const who = msg.role;
+      const expected = await makeProof(this.opts.token, who, nonce, msg.nonce);
+      if (!sameProof(msg.proof, expected)) {
+        this.opts.log?.(`refused a ${who}: wrong token`);
+        return ws.close(CLOSE.auth, 'wrong token');
+      }
+      const proof = await makeProof(this.opts.token, 'hub', nonce, msg.nonce);
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (who === 'panel' && this.panel) return ws.close(CLOSE.busy, 'another side panel is connected');
+      clearTimeout(timer);
+      role = who;
+      send(ws, { type: 'ready', proof });
+      if (who === 'panel') this.attachPanel(ws);
+      else this.attachRelay(ws);
+    });
+  }
+
+  private attachPanel(ws: WebSocket) {
+    this.panel = ws;
+    this.opts.log?.('side panel connected');
+    ws.on('close', () => {
+      if (this.panel !== ws) return;
+      this.panel = null;
+      this.opts.log?.('side panel disconnected');
+      const left = [...this.pending.values()];
+      this.pending.clear();
+      for (const p of left) p.deliver({ text: PANEL_LEFT, error: true });
+      this.setTools(null);
+    });
+  }
+
+  private attachRelay(ws: WebSocket) {
+    this.relays.add(ws);
+    this.sessions.set(ws, randomHex(6));
+    send(ws, { type: 'tools', tools: this.tools });
+    ws.on('close', () => {
+      this.relays.delete(ws);
+      // Its client is gone: stop what it asked for.
+      for (const [id, p] of this.pending) {
+        if (p.relay !== ws) continue;
+        this.pending.delete(id);
+        if (this.panel) send(this.panel, { type: 'cancel', id });
+      }
+    });
+  }
+
+  private fromPanel(ws: WebSocket, msg: Record<string, unknown>) {
+    if (msg.type === 'tools') {
+      const tools = validTools(msg.tools);
+      if (!tools) return ws.close(CLOSE.protocol, 'bad tool list');
+      this.setTools(tools);
+    } else if (msg.type === 'result' && typeof msg.id === 'string') {
+      const p = this.pending.get(msg.id);
+      if (!p) return;
+      this.pending.delete(msg.id);
+      p.deliver(toResult(msg));
+    }
+  }
+
+  private fromRelay(ws: WebSocket, msg: Record<string, unknown>) {
+    if (typeof msg.id !== 'string') return;
+    const relayId = msg.id;
+    if (msg.type === 'call' && typeof msg.name === 'string') {
+      if (!this.panel) return send(ws, { type: 'result', id: relayId, text: NOT_CONNECTED, error: true });
+      const id = String(++this.seq);
+      this.pending.set(id, { relay: ws, relayId, deliver: (r) => send(ws, { type: 'result', id: relayId, ...r }) });
+      const args = msg.args && typeof msg.args === 'object' && !Array.isArray(msg.args) ? (msg.args as Record<string, unknown>) : {};
+      send(this.panel, { type: 'call', id, name: msg.name, args, client: typeof msg.client === 'string' ? msg.client : undefined, session: this.sessions.get(ws) });
+    } else if (msg.type === 'cancel') {
+      for (const [id, p] of this.pending) {
+        if (p.relay !== ws || p.relayId !== relayId) continue;
+        this.pending.delete(id);
+        if (this.panel) send(this.panel, { type: 'cancel', id });
+        send(ws, { type: 'result', id: relayId, text: 'Cancelled.', error: true });
+      }
+    }
+  }
+
+  private setTools(tools: WireTool[] | null) {
+    this.tools = tools;
+    for (const r of this.relays) send(r, { type: 'tools', tools });
+    for (const l of this.listeners) l();
+  }
+
+  /** Drops sockets that stopped answering (a panel whose window was killed, a frozen bridge). */
+  private ping() {
+    for (const ws of this.wss.clients) {
+      if (this.alive.get(ws) === false) {
+        ws.terminate();
+        continue;
+      }
+      this.alive.set(ws, false);
+      ws.ping();
+    }
+  }
+}

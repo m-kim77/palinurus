@@ -1,0 +1,27 @@
+{
+  "name": "browser-pilot-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MCP server that lets Claude Code, Codex and other MCP clients use Browser Pilot's browser tools through its side panel.",
+  "type": "module",
+  "bin": {
+    "browser-pilot-mcp": "src/index.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/index.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/ws": "^8.18.2"
+  }
+}
