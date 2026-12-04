@@ -26,6 +26,7 @@ The network requests each action triggers are recorded Burp Suite–style. It al
 - **The AI stays in its tabs**: with no tab picked, a chat keeps the tab it started in, so the AI does not follow you to other tabs (also for "continue"); **New chat** lets it go. You can also pick several tabs: the AI sees only those (T1, T2…), moves between them with `switch_tab`, and any other tab is refused in code, not just in the prompt. `open_tab` opens a background tab that joins the list when the current page must stay open; your view never changes. Tabs in use are kept from being discarded. The AI's tabs show as a purple **"🤖 Pilot" tab group**: drag a tab into the group to give it to the AI, out of it to take it away (a tab moved to another window is grouped there again). Tabs already in a group of your own and pinned tabs are left alone; closing the panel ungroups them. Off in Settings
 - **A human "yes" before risky clicks**: in the chat tab, a click on a control whose name or test id says pay, buy, place order, delete, send, unsubscribe… (Korean and English) pauses with an Allow / Deny bar; Deny tells the model to stop. Automation runs are unattended and never ask, so keep irreversible steps out of test cases on real data. Off in Settings if you prefer
 - **Site limit** (Settings → Site limit, off by default): list the sites the AI may use (`example.com`, `*.example.com`, `admin-*.example.com`; `*` matches anything, and without `:port` only the default port 80/443 counts) and the ones it must never touch, which win over the allowed list. `navigate`, `open_tab` and clicks on links or submit buttons that lead elsewhere are refused before anything is sent; on a page outside the list the AI can only read or navigate away. If a redirect, script or form still takes the page outside, it is sent back and the run stops, so that one request has already gone out. While it is on, web search is off, and the link check only requests links inside the list and reports their redirects without following them. Applies to chat, automation runs (also their start URL) and AI suggestions. The link check itself can be switched off there too
+- **Use it from Claude Code or Codex (MCP)**: `mcp-bridge/` is an MCP server that gives Claude Code, Codex or any MCP client the chat's browser tools in your own Chrome, through the side panel, with the same AI tabs, site limit and Allow / Deny before risky clicks. Several clients can run at once on one port. See [Use from Claude Code and Codex](#use-from-claude-code-and-codex-mcp)
 - **Understands pages without screenshots**: the page is turned into a list of numbered elements (`[3] button "Log in"`) for the model. Controls whose visible name is useless (a cart badge "1", a "×") carry their `data-testid`/`id`/class as a hint (`[7] link "1" {shopping-cart-link}`), and labelled or large images are listed too so avatars and product photos can be hovered or clicked. Small text-only models work too. Screenshots can be added as an option for vision models.
 - **Trusted mouse/keyboard input**: uses the Chrome DevTools Protocol, so it also works on sites that ignore synthetic events
 - **Network log (Burp style)**: request/response headers and bodies, grouped by AI action, HAR export, cURL copy
@@ -73,11 +74,71 @@ During development, `npm run dev` rebuilds on file changes; then press the reloa
 For Ollama, the extension handles the Origin header automatically, so you don't need to set `OLLAMA_ORIGINS`.
 For page snapshots, a context window of 16K or more (`num_ctx`) is recommended.
 
+## Use from Claude Code and Codex (MCP)
+
+`mcp-bridge/` is an MCP server that lets Claude Code, Codex or any other MCP client use Browser Pilot's browser tools (`get_page`, `click`, `type`, `navigate`, `screenshot`, `list_tabs`, `check_links`, `inspect_request`, …) in your own Chrome:
+
+```
+Claude Code / Codex ─(MCP over stdio)─> mcp-bridge ─(WebSocket on 127.0.0.1 + token)─> side panel ─> the chat's tools
+```
+
+1. Run `npm install` at the repository root; it installs the bridge's dependencies too. Node 22.18 or later runs the bridge's TypeScript directly, so it has no build step.
+2. In the side panel, open **Settings → MCP connection (Claude Code · Codex)** and turn it on (it is off by default). A pairing token is created; the port is 18741 unless you change it. The panel shows ready-to-copy configs for both clients.
+3. Register the bridge with your client as below and start the client. The side panel's **MCP** tab gets a green dot when connected and lists every call: which client, which tab, how long, and the result.
+
+**Claude Code**: `.mcp.json` in your project:
+
+```json
+{
+  "mcpServers": {
+    "browser-pilot": {
+      "command": "node",
+      "args": ["/path/to/browser-pilot/mcp-bridge/src/index.ts"],
+      "env": { "BROWSER_PILOT_TOKEN": "${BROWSER_PILOT_TOKEN}", "BROWSER_PILOT_PORT": "18741" }
+    }
+  }
+}
+```
+
+Claude Code fills in `${BROWSER_PILOT_TOKEN}` from your environment (`export BROWSER_PILOT_TOKEN=…` in `~/.zshrc`), so the file can be committed without the token. To keep it out of the project entirely, register it for your user instead:
+
+```bash
+claude mcp add browser-pilot --scope user -e BROWSER_PILOT_TOKEN=<token> -e BROWSER_PILOT_PORT=18741 -- node /path/to/browser-pilot/mcp-bridge/src/index.ts
+```
+
+**Codex**: `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.browser-pilot]
+command = "node"
+args = ["/path/to/browser-pilot/mcp-bridge/src/index.ts"]
+# A pay/delete/send click waits for your answer in the side panel; Codex's default is 60 s.
+tool_timeout_sec = 600
+
+[mcp_servers.browser-pilot.env]
+BROWSER_PILOT_TOKEN = "<token from Settings → MCP connection>"
+BROWSER_PILOT_PORT = "18741"
+```
+
+To keep the token in your shell instead, drop it from the `env` table and add `env_vars = ["BROWSER_PILOT_TOKEN"]` under `[mcp_servers.browser-pilot]`. `codex mcp add browser-pilot --env BROWSER_PILOT_TOKEN=<token> -- node /path/to/browser-pilot/mcp-bridge/src/index.ts` writes the same entry (add `tool_timeout_sec` by hand).
+
+**Both at once.** Every client starts its own bridge process. The first one opens the port and becomes the hub. Later ones find the port taken and join the hub as relays with the same token. Claude Code and Codex, or several sessions of either, therefore run at the same time on one port and one side panel. When the client that holds the port exits, another bridge takes it over within a second and the panel reconnects. Give every client the same token and port.
+
+**What applies to the clients** (the same as in the chat):
+- Tabs: the AI tabs above the chat, meaning the tabs you picked, or the tab you were viewing when the first call came. `list_tabs`, `switch_tab` and `open_tab` stay within them. Each client keeps its own current tab and its own last snapshot, so `<page_changes>` results never refer to a page that client has not seen.
+- The site limit and the link-check switch (Settings → Site limit).
+- A click on a pay / buy / delete / send control, or Enter on such a form, waits for **Allow / Deny**. The bar appears above every tab of the panel, and a system notification is shown too. A denial returns an error telling the client not to retry. The "Ask before clicking…" switch in Settings → Agent covers the chat and the clients alike.
+- Calls run one at a time. While a chat or automation run is using the browser, calls are refused with a "busy" message.
+- `web_search` and `present_table` are not offered, because the clients search the web and show tables themselves. Results are text, except `screenshot` and image files read with `read_file`, which return images.
+
+**Security.** The bridge listens on 127.0.0.1 only and refuses WebSocket connections from web page origins. Before anything else, the panel and each bridge prove that they know the token with an HMAC-SHA256 over both sides' nonces. The token itself never crosses the wire. A program squatting on the port therefore cannot make the panel act, and a web page cannot pose as the panel. The connection works only while the side panel is open, because Chrome stops the service worker when it is idle. After **New token** in Settings, update the token in every client config.
+
 ## Tests
 
 ```bash
 npm test                 # unit tests (provider conversion, snapshot, history pruning, automation parsing, …)
 npm run test:e2e         # loads the real extension in Chromium + mock LLM, end to end (extension + automation tab)
+npm run test:bridge      # MCP bridge (node:test): token handshake, refused tokens and origins, two clients on one port, hub takeover
 npm run test:real        # same, against a local Ollama model (OLLAMA_MODEL=qwen3:8b)
 REAL_SITES=1 THINK=1 npx playwright test real-sites   # real websites (Wikipedia, Naver, httpbin, HN, GitHub) with a real model
 REAL_SITES=1 npx playwright test navigation-input      # regression: three logins in a row on saucedemo.com with the built-in mock model (no model needed)
@@ -170,6 +231,8 @@ src/lib/web/                 web search: engines and result parsers, page reader
 src/lib/translate/           translation: prompts and tolerant parsers, image pieces and bubble finding, model queue + cache (service worker), pixel download/capture
 src/translate/               translation content script (built as dist/translate.js, injected on demand): paragraphs, image overlay, selection card
 src/sidepanel/               React UI (chat, automation, translate, network, files, settings)
+src/lib/bridge/              the side panel's end of the MCP bridge: WebSocket link with the token handshake, tools offered to MCP clients
+mcp-bridge/                  MCP server for Claude Code / Codex (stdio ↔ WebSocket hub or relay on 127.0.0.1); see "Use from Claude Code and Codex"
 ```
 
 ## Chrome Web Store release checklist
