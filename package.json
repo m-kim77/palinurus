@@ -2,7 +2,7 @@
   "name": "browser-pilot",
   "version": "0.1.0",
   "private": true,
-  "description": "Chrome extension that lets a local LLM see and operate the current tab, with a Burp-style network log.",
+  "description": "Chrome extension that lets a local LLM see and operate the current tab, with a network log.",
   "type": "module",
   "workspaces": [
     "mcp-bridge"

@@ -1,0 +1,81 @@
+# Privacy Policy
+
+_Last updated: 2026-12-04_ · [한국어는 아래에 있습니다](#개인정보처리방침)
+
+Browser Pilot is a Chrome extension that lets an AI model **you choose** read and operate your browser tabs, run test cases, and translate pages and images. The extension's developer runs **no server** for it: no account, no analytics, no advertising, and no data is sent to the developer.
+
+## What the extension handles, and where it goes
+
+Data leaves your computer only when you use a feature that needs it, and only to the services you set up:
+
+| Data | When | Sent to |
+|---|---|---|
+| Text and structure of the page, screenshots of the tab, the page's network requests (headers and bodies, with cookies, authorization headers and token-like values hidden) and its JavaScript errors | You ask the AI something in Chat, run an automation case, or an MCP client calls a tool | The model server you configured |
+| Text you select, files you attach, files the AI reads from a folder you connected | You use those features | The model server you configured; with your approval, a file the AI uploads goes to the site you are on |
+| Page text and images to translate | You turn on translation | The model server you configured |
+| Search queries | The AI's web search (when turned on) | The search engine selected in Settings (DuckDuckGo, Bing, Google, Wikipedia, a SearXNG server, or the Brave Search API). Google is opened in a background tab of your own Chrome, so your normal Google settings apply |
+| Results of tool calls | The MCP connection is turned on and a local MCP client (e.g. Claude Code, Codex) calls a tool | That client on your computer, which may pass them to its own AI provider |
+
+**The model server is your choice.** With a local model (Ollama, LM Studio, llama.cpp, …) the data stays on your computer or network. With an API provider (OpenAI, Anthropic, Google Gemini, OpenRouter, xAI, DeepSeek, Groq, Mistral, …) the data is sent to that company and handled under **its** privacy policy and terms; you supply your own API key.
+
+## What is stored on your computer
+
+Settings (including the API keys you enter), quick prompts, automation cases, recent run history with screenshots, a translation cache, and access handles to folders you connect are stored in Chrome's local extension storage on this device. They are not synced and are not sent to the developer. Removing the extension deletes them.
+
+## What the extension does not do
+
+- It does not sell or share data with third parties beyond the services you configure.
+- It does not use data for advertising, credit decisions, or any purpose unrelated to the features above.
+- It does not load or run code from remote servers.
+
+## Permissions
+
+Chrome permissions are used only for the features above: reading and controlling the tab you ask about (`debugger`, `scripting`, `tabs`, `tabGroups`, `<all_urls>`), the side panel, local storage, right-click menu entries, run-finished notifications, removing the `Origin` header on the extension's own requests to local model servers and setting `Referer` when downloading images for translation (`declarativeNetRequest`), and checking which address a web search page was fetched from so pages on your local network are never returned (`webRequest`).
+
+## Contact
+
+Questions about this policy: [contact email]
+
+Changes to this policy will be published at this address with a new date.
+
+---
+
+# 개인정보처리방침
+
+_최종 수정: 2026-12-04_
+
+Browser Pilot은 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조작하고, 테스트 케이스를 실행하고, 페이지와 이미지를 번역하게 해 주는 크롬 확장 프로그램입니다. 개발자는 이 확장을 위한 **서버를 운영하지 않습니다.** 계정, 분석 도구, 광고가 없으며 어떤 데이터도 개발자에게 전송되지 않습니다.
+
+## 다루는 데이터와 전송 대상
+
+데이터는 사용자가 그 데이터가 필요한 기능을 쓸 때만, 사용자가 설정한 서비스로만 나갑니다.
+
+| 데이터 | 언제 | 전송 대상 |
+|---|---|---|
+| 페이지의 글과 구조, 탭 스크린샷, 페이지의 네트워크 요청(헤더·본문, 쿠키·인증 헤더·토큰 같은 값은 가림), JavaScript 오류 | 채팅에서 AI에게 묻거나, 자동화 케이스를 실행하거나, MCP 클라이언트가 도구를 호출할 때 | 사용자가 설정한 모델 서버 |
+| 선택한 글, 첨부한 파일, 연결한 폴더에서 AI가 읽은 파일 | 해당 기능을 쓸 때 | 사용자가 설정한 모델 서버. AI가 올리는 파일은 사용자가 허용한 경우에만 현재 사이트로 전송 |
+| 번역할 페이지 글과 이미지 | 번역을 켰을 때 | 사용자가 설정한 모델 서버 |
+| 검색어 | AI의 웹 검색(켰을 때) | 설정에서 고른 검색 엔진(DuckDuckGo, Bing, Google, Wikipedia, SearXNG 서버, Brave Search API). Google은 사용자의 Chrome 백그라운드 탭에서 열리므로 평소 Google 설정이 적용됨 |
+| 도구 실행 결과 | MCP 연결을 켜고 로컬 MCP 클라이언트(예: Claude Code, Codex)가 도구를 호출할 때 | 사용자 컴퓨터의 해당 클라이언트(그 클라이언트가 자신의 AI 제공자에게 전달할 수 있음) |
+
+**모델 서버는 사용자가 고릅니다.** 로컬 모델(Ollama, LM Studio, llama.cpp 등)을 쓰면 데이터는 사용자 컴퓨터나 네트워크 밖으로 나가지 않습니다. API 제공자(OpenAI, Anthropic, Google Gemini, OpenRouter, xAI, DeepSeek, Groq, Mistral 등)를 쓰면 데이터가 그 회사로 전송되며 **그 회사의** 개인정보처리방침과 약관이 적용됩니다. API 키는 사용자가 직접 입력합니다.
+
+## 사용자 컴퓨터에 저장되는 것
+
+설정(입력한 API 키 포함), 빠른 프롬프트, 자동화 케이스, 스크린샷이 포함된 최근 실행 기록, 번역 캐시, 연결한 폴더의 접근 권한은 이 기기의 Chrome 확장 저장소에만 저장됩니다. 동기화되지 않으며 개발자에게 전송되지 않습니다. 확장을 삭제하면 함께 지워집니다.
+
+## 하지 않는 것
+
+- 사용자가 설정한 서비스 외의 제3자에게 데이터를 판매하거나 공유하지 않습니다.
+- 데이터를 광고, 신용 평가 등 위 기능과 관계없는 목적에 사용하지 않습니다.
+- 원격 서버의 코드를 불러오거나 실행하지 않습니다.
+
+## 권한
+
+Chrome 권한은 위 기능에만 사용합니다. 사용자가 요청한 탭을 읽고 조작(`debugger`, `scripting`, `tabs`, `tabGroups`, `<all_urls>`), 사이드 패널, 로컬 저장소, 오른쪽 클릭 메뉴, 실행 완료 알림, 로컬 모델 서버로 보내는 확장 자신의 요청에서 `Origin` 헤더 제거와 번역할 이미지를 받을 때 `Referer` 설정(`declarativeNetRequest`), 웹 검색으로 읽은 페이지의 접속 주소를 확인해 사용자의 내부 네트워크 페이지가 결과로 나오지 않게 하는 데(`webRequest`) 씁니다.
+
+## 문의
+
+이 방침에 관한 문의: [연락처 이메일]
+
+방침이 바뀌면 이 주소에 새 날짜와 함께 게시합니다.

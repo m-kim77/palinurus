@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Browser Pilot",
   "version": "0.1.0",
-  "description": "Let a local LLM (Ollama, LM Studio, Unsloth…) see and operate your current tab, with a Burp-style network log.",
+  "description": "An AI model you choose, local or cloud, reads and operates your current tab, runs test cases, and translates pages and images.",
   "minimum_chrome_version": "116",
   "permissions": ["sidePanel", "storage", "tabs", "scripting", "debugger", "declarativeNetRequest", "unlimitedStorage", "contextMenus", "notifications", "webRequest", "tabGroups"],
   "host_permissions": ["<all_urls>"],

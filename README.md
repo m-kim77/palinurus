@@ -1,7 +1,7 @@
 # Browser Pilot
 
-A Chrome extension that lets a **local LLM** (Ollama, LM Studio, Unsloth Studio, llama.cpp…) read the current tab and **click, type, and scroll** on it.
-The network requests each action triggers are recorded Burp Suite–style. It also **translates pages and the text inside images** (comics, webtoons, screenshots) in place, into 24 languages.
+A Chrome extension that lets an **AI model you choose** — a local LLM (Ollama, LM Studio, Unsloth Studio, llama.cpp…) or an API provider — read the current tab and **click, type, and scroll** on it.
+The network requests each action triggers are recorded in a network log. It also **translates pages and the text inside images** (comics, webtoons, screenshots) in place, into 24 languages.
 
 ## Features
 
@@ -29,7 +29,7 @@ The network requests each action triggers are recorded Burp Suite–style. It al
 - **Use it from Claude Code or Codex (MCP)**: `mcp-bridge/` is an MCP server that gives Claude Code, Codex or any MCP client the chat's browser tools in your own Chrome, through the side panel, with the same AI tabs, site limit and Allow / Deny before risky clicks. Several clients can run at once on one port. See [Use from Claude Code and Codex](#use-from-claude-code-and-codex-mcp)
 - **Understands pages without screenshots**: the page is turned into a list of numbered elements (`[3] button "Log in"`) for the model. Controls whose visible name is useless (a cart badge "1", a "×") carry their `data-testid`/`id`/class as a hint (`[7] link "1" {shopping-cart-link}`), and labelled or large images are listed too so avatars and product photos can be hovered or clicked. Small text-only models work too. Screenshots can be added as an option for vision models.
 - **Trusted mouse/keyboard input**: uses the Chrome DevTools Protocol, so it also works on sites that ignore synthetic events
-- **Network log (Burp style)**: request/response headers and bodies, grouped by AI action, HAR export, cURL copy
+- **Network log**: request/response headers and bodies, grouped by AI action, HAR export, cURL copy
 - **Easy model connection**: auto-detects local servers, presets for Ollama / LM Studio / Unsloth / llama.cpp / vLLM, plus API-key providers (OpenAI, Anthropic, Gemini, OpenRouter, xAI, DeepSeek, Groq, Mistral). Thinking can be switched on/off for Ollama (`think`) and for local OpenAI-compatible servers (`chat_template_kwargs.enable_thinking`); temperature is adjustable
 - **Local folders and files**: connect a folder so the AI can list and read its files, or drag and drop files into the chat. With a folder connected the AI can also **upload** one of its files into a file input on the page (`upload_file`)
 - **Same-origin iframes**: elements inside iframes of the same site are listed and operated like the rest of the page (editors, embedded forms, legacy frame layouts). Cross-origin frames (payment widgets, captchas) stay out of reach
@@ -43,10 +43,10 @@ While the AI controls a tab, Chrome shows a "Browser Pilot started debugging thi
 - **From exploration to CI**: let the AI find its way through a flow once, export the run as a Playwright spec, add your `expect()` lines and keep it in the repo. The model is only needed when the UI changes and the script needs re-recording
 - **Repetitive browser work**: filling forms from your own files, moving data between pages, going through lists of items, uploading files. Pay/buy/delete/send clicks wait for your Allow
 - **Reading and extracting**: summaries, questions about a page, tables of products/prices/links exported as CSV
-- **Debugging and API inspection**: the Burp-style network log shows every request an action caused, with headers, bodies, cURL and HAR export; the AI can inspect failed requests itself
+- **Debugging and API inspection**: the network log shows every request an action caused, with headers, bodies, cURL and HAR export; the AI can inspect failed requests itself
 - **Looking things up**: "check the figures on this page against the web", "what changed in the latest version of this library" — answers with source links, while the tab stays where it was
 - **Reading in other languages**: articles, docs and forums translated under each paragraph; manga, webtoons and screenshots translated on the picture, with the model on your own machine
-- **Privacy**: everything runs against a model you choose, typically a local one; the extension has no server of its own
+- **Privacy**: the extension has no server of its own. Page text, screenshots, network logs and files go only to the model server you choose: with a local model they stay on your computer, with an API provider (OpenAI, Anthropic, Gemini…) they are sent to that provider under its terms. See [PRIVACY.md](PRIVACY.md)
 
 ## Install (development)
 
@@ -238,6 +238,6 @@ mcp-bridge/                  MCP server for Claude Code / Codex (stdio ↔ WebSo
 ## Chrome Web Store release checklist
 
 - [ ] `npm run zip` → upload `browser-pilot.zip`
-- [ ] Privacy policy URL (required): page content, network logs, and files are sent only to the model server the user chooses; nothing goes to a developer server
-- [ ] Permission justifications: `debugger` (input events, network log, page errors), `<all_urls>` (read and control the page the user asks about, link checks), `scripting`, `sidePanel`, `storage`, `unlimitedStorage` (run history with screenshots), `contextMenus` (right-click entry), `notifications` (run-finished notice), `tabs`, `declarativeNetRequest` (local LLM Origin header), `contextMenus` (right-click → ask about the selection), `webRequest` (web search: see which address the extension's own page reads connected to, so pages on the user's local network are never returned)
+- [ ] Privacy policy URL (required): publish [PRIVACY.md](PRIVACY.md) at a public address (this repository is private) and paste that URL; in the Privacy tab, declare website content and the other data types it lists
+- [ ] Permission justifications: `debugger` (input events, network log, page errors), `<all_urls>` (read and control the page the user asks about, link checks), `scripting`, `sidePanel`, `storage`, `unlimitedStorage` (run history with screenshots), `contextMenus` (right-click → ask about the selection, translate), `notifications` (run-finished notice), `tabs`, `tabGroups` (keeps the tabs the AI works in together in one labelled tab group), `declarativeNetRequest` (local LLM Origin header; Referer for image downloads during image translation), `webRequest` (web search: see which address the extension's own page reads connected to, so pages on the user's local network are never returned)
 - [ ] Screenshots (1280×800 or 640×400) and a 128px icon (`public/icons/icon128.png`)
