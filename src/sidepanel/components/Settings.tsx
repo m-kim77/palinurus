@@ -75,17 +75,43 @@ function CommitText({
   );
 }
 
+/** A checkbox with a short label and, under it, the fine print. */
+function Check({ label, desc, testId, checked, onChange }: { label: string; desc?: string; testId?: string; checked: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <label className="check">
+      <input type="checkbox" data-testid={testId} checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span className="check-text">
+        {label}
+        {desc && <small>{desc}</small>}
+      </span>
+    </label>
+  );
+}
+
+/** Background a setting needs once, folded away until asked for. */
+function More({ children }: { children: React.ReactNode }) {
+  return (
+    <details className="more">
+      <summary>{t('자세히', 'Details')}</summary>
+      <p className="hint small">{children}</p>
+    </details>
+  );
+}
+
 function SiteLimitSection({ settings, save }: { settings: Settings; save: (s: Settings) => void }) {
   const l = settings.siteLimit ?? {};
   const set = (patch: Partial<SiteLimitSettings>) => save({ ...settings, siteLimit: { ...l, ...patch } });
   const empty = !!l.enabled && !sitePolicy(settings);
   return (
-    <section data-testid="site-limit-settings">
+    <section id="set-sites" data-testid="site-limit-settings">
       <h3>{t('사이트 제한', 'Site limit')}</h3>
-      <label className="check">
-        <input type="checkbox" data-testid="site-limit-enabled" checked={!!l.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
-        {t('AI가 아래 사이트에서만 이동·클릭하게 하기 (채팅·자동화 모두)', 'Keep the AI on the sites below when it navigates or clicks (chat and automation)')}
-      </label>
+      <Check
+        testId="site-limit-enabled"
+        checked={!!l.enabled}
+        onChange={(on) => set({ enabled: on })}
+        label={t('AI가 정해 둔 사이트에서만 이동·클릭하게 하기', 'Keep the AI on the sites you list')}
+        desc={t('채팅과 자동화 모두에 적용됩니다.', 'Applies to the chat and to automation runs.')}
+      />
       {l.enabled && (
         <>
           <label className="field">
@@ -97,18 +123,21 @@ function SiteLimitSection({ settings, save }: { settings: Settings; save: (s: Se
             <CommitText multiline testId="site-block" placeholder="admin-*.example.com" value={l.block ?? ''} onCommit={(v) => set({ block: v || undefined })} />
           </label>
           {empty && <p className="hint small warn">{t('목록이 비어 있어 지금은 아무것도 막지 않습니다.', 'Both lists are empty, so nothing is limited yet.')}</p>}
-          <p className="hint small">
+          <More>
             {t(
               '"example.com"은 그 주소만, "*.example.com"은 하위 도메인, "admin-*.example.com"처럼 *는 아무 글자나 뜻합니다. 포트를 적지 않으면 기본 포트(80/443)만 허용하고, 다른 포트는 "host:8443"처럼 적습니다. 목록 밖 주소로의 이동·새 탭·링크 클릭은 거절되고, 리다이렉트나 스크립트로 페이지가 목록 밖으로 나가면 되돌린 뒤 실행을 멈춥니다(그 한 번의 요청은 이미 나간 뒤입니다). 켜져 있는 동안 웹 검색은 쓰지 않고, 링크 점검은 목록 안의 링크만 확인합니다.',
               '"example.com" is that host only, "*.example.com" its subdomains, and * matches anything as in "admin-*.example.com". Without a port only the default one (80/443) is allowed; write "host:8443" for another. Navigating, opening a tab or clicking a link to an address outside the list is refused; if a redirect or script takes the page outside anyway, it is sent back and the run stops (that one request has already gone out). While this is on, web search is not used and the link check only checks links inside the list.',
             )}
-          </p>
+          </More>
         </>
       )}
-      <label className="check">
-        <input type="checkbox" data-testid="link-check" checked={settings.linkCheck !== false} onChange={(e) => save({ ...settings, linkCheck: e.target.checked })} />
-        {t('링크 점검 도구 사용 (페이지의 링크를 백그라운드에서 한꺼번에 요청)', 'Let the AI use the link check (requests every link of the page in the background)')}
-      </label>
+      <Check
+        testId="link-check"
+        checked={settings.linkCheck !== false}
+        onChange={(on) => save({ ...settings, linkCheck: on })}
+        label={t('링크 점검 도구 사용', 'Let the AI use the link check')}
+        desc={t('페이지의 링크를 백그라운드에서 한꺼번에 요청합니다.', 'Requests every link of the page in the background.')}
+      />
     </section>
   );
 }
@@ -121,18 +150,16 @@ function BridgeSection({ settings, save, bridge }: { settings: Settings; save: (
   const token = b.token ?? '';
   const st = statusText(bridge?.status ?? { state: 'off' }, port);
   return (
-    <section data-testid="bridge-settings">
+    <section id="set-mcp" data-testid="bridge-settings">
       <h3>{t('MCP 연결 (Claude Code · Codex)', 'MCP connection (Claude Code · Codex)')}</h3>
-      <label className="check">
-        <input
-          type="checkbox"
-          data-testid="bridge-enabled"
-          checked={!!b.enabled}
-          // The token is made the first time the connection is turned on.
-          onChange={(e) => set({ enabled: e.target.checked, token: b.token ?? newBridgeToken() })}
-        />
-        {t('Claude Code·Codex 같은 MCP 클라이언트가 이 확장의 브라우저 도구를 쓰게 하기', 'Let MCP clients such as Claude Code and Codex use this extension\'s browser tools')}
-      </label>
+      <Check
+        testId="bridge-enabled"
+        checked={!!b.enabled}
+        // The token is made the first time the connection is turned on.
+        onChange={(on) => set({ enabled: on, token: b.token ?? newBridgeToken() })}
+        label={t('MCP 클라이언트가 이 확장의 브라우저 도구를 쓰게 하기', "Let MCP clients use this extension's browser tools")}
+        desc={t('Claude Code, Codex 등. 사이드 패널이 열려 있는 동안만 동작합니다.', 'Claude Code, Codex and others. Works only while the side panel is open.')}
+      />
       {b.enabled && (
         <>
           <div className={st.ok ? 'status ok' : 'status'} data-testid="bridge-status">
@@ -166,12 +193,12 @@ function BridgeSection({ settings, save, bridge }: { settings: Settings; save: (
           <CopyBlock testId="bridge-mcp-json" text={mcpJson(port)} />
           <p className="hint small">{t('Codex: ~/.codex/config.toml에 추가하세요 (토큰 포함).', 'Codex: add this to ~/.codex/config.toml (the token is included).')}</p>
           <CopyBlock testId="bridge-codex-toml" text={codexToml(port, token)} />
-          <p className="hint small">
+          <More>
             {t(
               '브릿지는 127.0.0.1에서만 열리고, 패널과 브릿지는 토큰을 직접 보내지 않고 서로 토큰을 아는지 확인한 뒤에만 연결됩니다. 여러 클라이언트를 동시에 켜도 먼저 켠 쪽이 포트를 열고 나머지는 그쪽을 거쳐 같은 패널을 씁니다. AI 탭, 사이트 제한, 결제·삭제·전송 전 확인이 채팅과 똑같이 적용되며, 사이드 패널이 열려 있는 동안만 동작합니다. 웹 검색과 표 도구는 넘기지 않습니다(클라이언트가 직접 합니다).',
               'The bridge listens on 127.0.0.1 only, and the panel and the bridge connect only after each proves it knows the token (the token itself is never sent). Several clients can run at once: the first one opens the port and the others go through it to the same panel. The AI tabs, the site limit and the question before pay / delete / send apply exactly as in the chat, and it works only while the side panel is open. Web search and the table tool are not offered (the clients do those themselves).',
             )}
-          </p>
+          </More>
         </>
       )}
     </section>
@@ -184,13 +211,16 @@ function WebSearchSection({ settings, save }: { settings: Settings; save: (s: Se
   const on = webEnabled(settings);
   const engine = w.engine ?? 'auto';
   return (
-    <section data-testid="web-settings">
+    <section id="set-web" data-testid="web-settings">
       <h3>{t('웹 검색', 'Web search')}</h3>
       {sitePolicy(settings) && <p className="hint small warn">{t('사이트 제한이 켜져 있어 웹 검색은 쓰지 않습니다.', 'Web search is not used while the site limit is on.')}</p>}
-      <label className="check">
-        <input type="checkbox" data-testid="web-enabled" checked={on} onChange={(e) => set({ enabled: e.target.checked })} />
-        {t('채팅에서 AI가 필요하면 웹을 검색하고 페이지를 읽게 하기 (입력창의 🌐 버튼과 같음)', 'Let the chat AI search the web and read pages when it needs to (same as the 🌐 button by the chat box)')}
-      </label>
+      <Check
+        testId="web-enabled"
+        checked={on}
+        onChange={(v) => set({ enabled: v })}
+        label={t('채팅에서 AI가 필요하면 웹을 검색하고 페이지를 읽게 하기', 'Let the chat AI search the web and read pages when it needs to')}
+        desc={t('입력창의 🌐 버튼과 같습니다. 모델이 로컬이어도 검색어는 검색 엔진으로 전송됩니다.', 'Same as the 🌐 button by the chat box. Even with a local model, search queries go to a search engine.')}
+      />
       {on && (
         <>
           <label className="field">
@@ -238,13 +268,16 @@ function WebSearchSection({ settings, save }: { settings: Settings; save: (s: Se
               <NumberField min={1} max={10} value={w.results ?? 5} onCommit={(n) => set({ results: n })} data-testid="web-results" />
             </label>
           </div>
-          <label className="check">
-            <input type="checkbox" data-testid="web-tabs" checked={w.useTabs !== false} onChange={(e) => set({ useTabs: e.target.checked })} />
-            {t(
-              '다른 엔진이 막히거나 엉뚱한 결과를 주면 백그라운드 탭을 잠깐 열어 Google에서 검색 (Google에 로그인돼 있으면 검색 기록에 남을 수 있음)',
-              'When the other engines block or return unrelated results, search Google in a background tab for a moment (if you are signed in to Google, the search may appear in your history)',
+          <Check
+            testId="web-tabs"
+            checked={w.useTabs !== false}
+            onChange={(v) => set({ useTabs: v })}
+            label={t('다른 엔진이 막히면 백그라운드 탭으로 Google 검색', 'Fall back to Google in a background tab')}
+            desc={t(
+              '다른 엔진이 막히거나 엉뚱한 결과를 줄 때 탭을 잠깐 열었다 닫습니다. Google에 로그인돼 있으면 검색 기록에 남을 수 있습니다.',
+              'Used when the other engines block or return unrelated results; the tab opens for a moment and closes. If you are signed in to Google, the search may appear in your history.',
             )}
-          </label>
+          />
           <label className="field">
             <span>{t('제외할 사이트 (한 줄에 하나, 예: example.com)', 'Sites to leave out (one per line, e.g. example.com)')}</span>
             <CommitText multiline testId="web-blocked" placeholder="example.com" value={w.blocked ?? ''} onCommit={(v) => set({ blocked: v || undefined })} />
@@ -253,12 +286,12 @@ function WebSearchSection({ settings, save }: { settings: Settings; save: (s: Se
             <span>{t('읽어도 되는 사내망·로컬 주소 (한 줄에 하나, 예: wiki.mycompany.local)', 'Local or intranet hosts it may read anyway (one per line, e.g. wiki.mycompany.local)')}</span>
             <CommitText multiline testId="web-allow" placeholder="wiki.mycompany.local" value={w.allowHosts ?? ''} onCommit={(v) => set({ allowHosts: v || undefined })} />
           </label>
-          <p className="hint small">
+          <More>
             {t(
               '모델은 로컬이어도 검색어는 검색 엔진으로 전송됩니다. 고른 엔진이 막히거나, 결과가 없거나, 검색어와 상관없는 결과를 주면 다른 엔진(DuckDuckGo, Bing, 위 설정을 켰다면 Google, 마지막으로 Wikipedia)에도 보냅니다. "Wikipedia만"은 Wikipedia에만 보냅니다. 페이지는 로그인 정보(쿠키) 없이 읽고, 내 컴퓨터·사내망 주소(localhost, 192.168.x, 그런 주소로 이어지는 이름과 리다이렉트)는 위에 적은 곳이 아니면 읽지 않습니다. 프록시를 쓰면 이름을 DNS-over-HTTPS(Cloudflare)로 조회해 확인합니다. 자동화 탭의 테스트 실행에는 쓰지 않습니다.',
               'Even with a local model, search queries go to a search engine. When the chosen engine blocks, finds nothing or returns unrelated results, they also go to the others (DuckDuckGo, Bing, Google if allowed above, and finally Wikipedia); "Wikipedia only" sends them to Wikipedia alone. Pages are read without your login (no cookies), and local or private addresses (localhost, 192.168.x, names and redirects that lead there) are not read unless listed above; behind a proxy, names are checked with a DNS-over-HTTPS lookup (Cloudflare). Automation runs do not use web search.',
             )}
-          </p>
+          </More>
         </>
       )}
     </section>
@@ -358,6 +391,8 @@ export function SettingsView({ settings, save, bridge }: { settings: Settings; s
   const [editing, setEditing] = useState<ProviderConfig | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [detected, setDetected] = useState<DetectedServer[] | null>(null);
+  /** The connection whose × was pressed: the next press on "Delete" removes it. */
+  const [removing, setRemoving] = useState<string | null>(null);
 
   const upsert = async (p: ProviderConfig) => {
     const exists = settings.providers.some((x) => x.id === p.id);
@@ -378,10 +413,38 @@ export function SettingsView({ settings, save, bridge }: { settings: Settings; s
 
   if (editing) return <ProviderForm initial={editing} onSave={upsert} onCancel={() => setEditing(null)} />;
 
+  const sections: [string, string][] = [
+    ['models', t('모델', 'Models')],
+    ['agent', t('에이전트', 'Agent')],
+    ['sites', t('사이트', 'Sites')],
+    ['web', t('검색', 'Search')],
+    ['mcp', 'MCP'],
+    ['quick', t('빠른 작업', 'Quick')],
+    ['general', t('일반', 'General')],
+  ];
+
   return (
     <div className="settings">
-      <section>
+      <nav className="settings-nav" aria-label={t('설정 항목', 'Settings sections')}>
+        {sections.map(([id, label]) => (
+          <button key={id} className="chip-btn" data-testid={`settings-nav-${id}`} onClick={() => document.getElementById(`set-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+            {label}
+          </button>
+        ))}
+      </nav>
+      <section id="set-models">
         <h3>{t('모델 연결', 'Model connections')}</h3>
+        {!settings.providers.length && (
+          <div className="card first-run" data-testid="no-provider">
+            <b>{t('먼저 AI 모델을 연결하세요', 'Connect an AI model first')}</b>
+            <p className="hint small">
+              {t(
+                'Ollama·LM Studio 같은 로컬 서버가 켜져 있으면 "로컬 LLM 자동 찾기"를 누르세요. Anthropic·OpenAI 같은 API를 쓰려면 "직접 추가"에서 고르고 키를 넣으면 됩니다.',
+                'If a local server such as Ollama or LM Studio is running, press "Find local LLM servers". For an API such as Anthropic or OpenAI, pick it under "Add manually" and enter your key.',
+              )}
+            </p>
+          </div>
+        )}
         {settings.providers.map((p) => (
           <div key={p.id} className={`card provider ${settings.activeProviderId === p.id ? 'active' : ''}`} data-testid="provider-card">
             <label className="radio">
@@ -398,16 +461,26 @@ export function SettingsView({ settings, save, bridge }: { settings: Settings; s
             <button className="ghost" onClick={() => setEditing(p)}>
               {t('수정', 'Edit')}
             </button>
-            <button
-              className="ghost"
-              onClick={() => {
-                const providers = settings.providers.filter((x) => x.id !== p.id);
-                save({ ...settings, providers, activeProviderId: providers[0]?.id });
-              }}
-              aria-label={t('삭제', 'Delete')}
-            >
-              ×
-            </button>
+            {removing === p.id ? (
+              <button
+                className="danger"
+                data-testid="provider-remove-confirm"
+                onBlur={() => setRemoving(null)}
+                onClick={() => {
+                  const providers = settings.providers.filter((x) => x.id !== p.id);
+                  // Another connection stays selected; only removing the selected one moves the choice.
+                  save({ ...settings, providers, activeProviderId: settings.activeProviderId === p.id ? providers[0]?.id : settings.activeProviderId });
+                  setRemoving(null);
+                }}
+              >
+                {t('삭제', 'Delete')}
+              </button>
+            ) : (
+              // Removing a connection also drops its API key: ask once more.
+              <button className="ghost" data-testid="provider-remove" onClick={() => setRemoving(p.id)} aria-label={t('삭제', 'Delete')} title={t('이 연결 삭제', 'Remove this connection')}>
+                ×
+              </button>
+            )}
           </div>
         ))}
 
@@ -479,30 +552,37 @@ export function SettingsView({ settings, save, bridge }: { settings: Settings; s
             ))}
           </div>
         )}
+        <p className="hint small">{t('API 키는 이 컴퓨터의 크롬 확장 저장소에만 저장되며, 해당 API 서버 외에는 전송되지 않습니다.', "API keys are stored only in this browser's extension storage and are sent only to their own API server.")}</p>
       </section>
 
-      <section>
+      <section id="set-agent">
         <h3>{t('에이전트', 'Agent')}</h3>
         <label className="field">
           <span>{t('최대 단계 (한 번의 요청에서 AI가 할 수 있는 행동 수)', 'Max steps (actions the AI may take for one request)')}</span>
           <NumberField min={1} max={100} value={settings.maxSteps} onCommit={(n) => save({ ...settings, maxSteps: n })} data-testid="max-steps" />
         </label>
-        <label className="check">
-          <input type="checkbox" checked={settings.autoAttachPage} onChange={(e) => save({ ...settings, autoAttachPage: e.target.checked })} />
-          {t('메시지마다 현재 페이지 내용을 자동 첨부', 'Attach the current page to every message')}
-        </label>
-        <label className="check">
-          <input type="checkbox" data-testid="confirm-risky" checked={settings.confirmRisky !== false} onChange={(e) => save({ ...settings, confirmRisky: e.target.checked })} />
-          {t('결제·구매·삭제·전송 버튼은 누르기 전에 물어보기 (채팅 탭)', 'Ask before clicking pay / buy / delete / send buttons (chat tab)')}
-        </label>
-        <label className="check">
-          <input type="checkbox" data-testid="split-tasks" checked={settings.splitTasks !== false} onChange={(e) => save({ ...settings, splitTasks: e.target.checked })} />
-          {t('긴 요청은 단계로 나눠서 실행 (단계마다 새 대화로 시작하고 앞 단계 결과만 넘겨, AI가 처음 지시를 잊지 않게)', 'Do long requests step by step (each step starts a fresh conversation with only the earlier steps\' results, so the AI keeps the request in view)')}
-        </label>
-        <label className="check">
-          <input type="checkbox" data-testid="group-tabs" checked={settings.groupTabs !== false} onChange={(e) => save({ ...settings, groupTabs: e.target.checked })} />
-          {t('AI가 쓰는 탭을 "🤖 Pilot" 탭 그룹으로 묶기 (그룹에 탭을 끌어 넣거나 빼면 AI 탭에 더하거나 뺌)', 'Show the AI\'s tabs as a "🤖 Pilot" tab group (drag a tab in or out to add or remove it)')}
-        </label>
+        <Check checked={settings.autoAttachPage} onChange={(on) => save({ ...settings, autoAttachPage: on })} label={t('메시지마다 현재 페이지 내용을 자동 첨부', 'Attach the current page to every message')} />
+        <Check
+          testId="confirm-risky"
+          checked={settings.confirmRisky !== false}
+          onChange={(on) => save({ ...settings, confirmRisky: on })}
+          label={t('결제·구매·삭제·전송 버튼은 누르기 전에 물어보기', 'Ask before clicking pay / buy / delete / send buttons')}
+          desc={t('채팅 탭과 MCP 클라이언트에 적용됩니다. 자동화 실행은 묻지 않습니다.', 'Applies to the chat tab and MCP clients. Automation runs do not ask.')}
+        />
+        <Check
+          testId="split-tasks"
+          checked={settings.splitTasks !== false}
+          onChange={(on) => save({ ...settings, splitTasks: on })}
+          label={t('긴 요청은 단계로 나눠서 실행', 'Do long requests step by step')}
+          desc={t('단계마다 새 대화로 시작하고 앞 단계의 결과만 넘겨서, AI가 처음 지시를 잊지 않습니다.', "Each step starts a fresh conversation with only the earlier steps' results, so the AI keeps the request in view.")}
+        />
+        <Check
+          testId="group-tabs"
+          checked={settings.groupTabs !== false}
+          onChange={(on) => save({ ...settings, groupTabs: on })}
+          label={t('AI가 쓰는 탭을 "🤖 Pilot" 탭 그룹으로 묶기', 'Show the AI\'s tabs as a "🤖 Pilot" tab group')}
+          desc={t('그룹에 탭을 끌어 넣거나 빼면 AI 탭에 더하거나 뺍니다.', 'Drag a tab in or out of the group to add or remove it.')}
+        />
       </section>
 
       <SiteLimitSection settings={settings} save={save} />
@@ -511,12 +591,12 @@ export function SettingsView({ settings, save, bridge }: { settings: Settings; s
 
       <BridgeSection settings={settings} save={save} bridge={bridge} />
 
-      <section>
+      <section id="set-quick">
         <h3>{t('빠른 작업', 'Quick actions')}</h3>
         <p className="hint small">{t('채팅 입력창 위에 버튼으로 표시됩니다. 한 줄에 하나.', 'Shown as buttons above the chat box. One per line.')}</p>
         <QuickPromptsEditor value={effectiveQuickPrompts(settings)} onCommit={(quickPrompts) => save({ ...settings, quickPrompts })} />
       </section>
-      <section>
+      <section id="set-general">
         <h3>{t('언어', 'Language')}</h3>
         <select data-testid="language" value={settings.language ?? 'auto'} onChange={(e) => save({ ...settings, language: e.target.value as LangSetting })}>
           <option value="auto">{t('자동 (브라우저 언어)', 'Auto (browser language)')}</option>
@@ -534,7 +614,7 @@ export function SettingsView({ settings, save, bridge }: { settings: Settings; s
         </p>
         <BackupButtons settings={settings} save={save} />
       </section>
-      <p className="hint small">{t('API 키는 이 컴퓨터의 크롬 확장 저장소에만 저장되며, 해당 API 서버 외에는 전송되지 않습니다.', "API keys are stored only in this browser's extension storage and are sent only to their own API server.")}</p>
+      <p className="hint small">{t('설정은 바꾸는 즉시 저장됩니다.', 'Changes are saved as you make them.')}</p>
     </div>
   );
 }
@@ -675,18 +755,15 @@ function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; 
         </div>
       )}
       {p.kind !== 'anthropic' && isLocalUrl(p.baseUrl) && (
-        <label className="check">
-          <input type="checkbox" checked={p.followLoaded !== false} onChange={(e) => set({ followLoaded: e.target.checked })} data-testid="follow-loaded" />
-          {t(
-            '서버에 올라간 모델 따라가기 (Unsloth Studio·LM Studio·Ollama에서 올린 모델로 실행 전에 자동으로 바꿈)',
-            'Follow the loaded model (switch to the model loaded in Unsloth Studio, LM Studio or Ollama before each run)',
-          )}
-        </label>
+        <Check
+          testId="follow-loaded"
+          checked={p.followLoaded !== false}
+          onChange={(on) => set({ followLoaded: on })}
+          label={t('서버에 올라간 모델 따라가기', 'Follow the loaded model')}
+          desc={t('Unsloth Studio·LM Studio·Ollama에서 올린 모델로 실행 전에 자동으로 바꿉니다.', 'Switches to the model loaded in Unsloth Studio, LM Studio or Ollama before each run.')}
+        />
       )}
-      <label className="check">
-        <input type="checkbox" checked={!!p.vision} onChange={(e) => set({ vision: e.target.checked })} />
-        {t('비전 모델 (스크린샷도 함께 보냄)', 'Vision model (screenshots are sent too)')}
-      </label>
+      <Check checked={!!p.vision} onChange={(on) => set({ vision: on })} label={t('비전 모델', 'Vision model')} desc={t('스크린샷도 함께 보내고, 이미지 번역에 쓸 수 있습니다.', 'Screenshots are sent too, and it can translate images.')} />
       {p.kind === 'ollama' && (
         <label className="field">
           <span>{t('컨텍스트 길이 (num_ctx) — 클수록 긴 페이지 처리, 메모리 더 사용', 'Context length (num_ctx) — larger handles long pages but uses more memory')}</span>
@@ -707,11 +784,16 @@ function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; 
         </label>
       )}
       {(p.kind === 'ollama' || (p.kind === 'openai' && isLocalUrl(p.baseUrl))) && (
-        <label className="check">
-          <input type="checkbox" checked={!!p.think} onChange={(e) => set({ think: e.target.checked })} data-testid="think" />
-          {t('생각 모드 (qwen3 등 추론 모델: 단계당 느려지지만 판단이 정확해짐', 'Thinking mode (reasoning models such as qwen3: slower per step, better decisions')}
-          {p.kind === 'openai' ? t('; llama.cpp/vLLM/Unsloth 서버의 enable_thinking', '; enable_thinking on llama.cpp/vLLM/Unsloth servers') : ''})
-        </label>
+        <Check
+          testId="think"
+          checked={!!p.think}
+          onChange={(on) => set({ think: on })}
+          label={t('생각 모드', 'Thinking mode')}
+          desc={
+            t('qwen3 같은 추론 모델용: 단계당 느려지지만 판단이 정확해집니다.', 'For reasoning models such as qwen3: slower per step, better decisions.') +
+            (p.kind === 'openai' ? t(' llama.cpp/vLLM/Unsloth 서버의 enable_thinking입니다.', ' This is enable_thinking on llama.cpp/vLLM/Unsloth servers.') : '')
+          }
+        />
       )}
       <label className="field">
         <span>{t('온도 (temperature) — 비우면 서버 기본값', 'Temperature — leave empty for the server default')}</span>
