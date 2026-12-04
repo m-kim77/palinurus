@@ -1,0 +1,63 @@
+import { t } from '../i18n';
+import { parseBool } from './history';
+import { describeWebCall } from '../web/tool';
+
+export function describeCall(name: string, args: Record<string, unknown>): string {
+  const label = describeAction(name, args);
+  return parseBool(args.accept_dialog, false) ? `${label} · ${t('확인창 OK', 'dialog OK')}` : label;
+}
+
+function describeAction(name: string, args: Record<string, unknown>): string {
+  switch (name) {
+    case 'click':
+      return t(`클릭 [${args.ref}]`, `Click [${args.ref}]`);
+    case 'type':
+      return `${t('입력', 'Type')} [${args.ref}] "${String(args.text ?? '').slice(0, 40)}"${parseBool(args.submit, false) ? ' ⏎' : ''}`;
+    case 'select_option':
+      return `${t('선택', 'Select')} [${args.ref}] "${args.option}"`;
+    case 'hover':
+      return `${t('호버', 'Hover')} [${args.ref}]`;
+    case 'press_key':
+      return `${t('키', 'Key')} ${args.key}`;
+    case 'scroll':
+      return `${t('스크롤', 'Scroll')} ${args.direction ?? 'down'}`;
+    case 'navigate':
+      return `${t('이동', 'Go to')} ${args.url}`;
+    case 'go_back':
+      return t('뒤로 가기', 'Back');
+    case 'get_page':
+      return t('페이지 읽기', 'Read page');
+    case 'get_page_text':
+      return t('전체 텍스트 읽기', 'Read full text');
+    case 'inspect_request':
+      return `${t('요청 확인', 'Inspect request')} ${args.query ?? ''}`;
+    case 'present_table':
+      return t('표로 정리', 'Table');
+    case 'check_links':
+      return t('링크 점검', 'Check links');
+    case 'check_accessibility':
+      return t('접근성 점검', 'Accessibility check');
+    case 'screenshot':
+      return t('스크린샷', 'Screenshot');
+    case 'wait':
+      return args.until_text
+        ? t(`대기 "${String(args.until_text).slice(0, 30)}" 나올 때까지 (최대 ${args.seconds ?? 10}초)`, `Wait for "${String(args.until_text).slice(0, 30)}" (up to ${args.seconds ?? 10}s)`)
+        : t(`대기 ${args.seconds ?? 2}초`, `Wait ${args.seconds ?? 2}s`);
+    case 'list_files':
+      return `${t('파일 목록', 'List files')} ${args.path ?? ''}`;
+    case 'read_file':
+      return `${t('파일 읽기', 'Read file')} ${args.path}`;
+    case 'upload_file':
+      return `${t('파일 올리기', 'Upload file')} [${args.ref}] ${args.path}`;
+    case 'web_search':
+      return describeWebCall(args, t);
+    case 'list_tabs':
+      return t('탭 목록', 'List tabs');
+    case 'switch_tab':
+      return `${t('탭 전환', 'Switch tab')} ${args.tab ?? ''}`;
+    case 'open_tab':
+      return `${t('새 탭 열기', 'Open tab')} ${args.url ?? ''}`;
+    default:
+      return name;
+  }
+}

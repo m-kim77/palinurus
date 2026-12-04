@@ -1,0 +1,203 @@
+import type { ToolDef } from '../providers/types';
+import { WEB_TOOL } from '../web/tool';
+import type { ToolContext } from './tools';
+
+const REF = { type: 'integer', description: 'Element number shown in [brackets] in the latest page snapshot' };
+const ACCEPT_DIALOG = {
+  type: 'boolean',
+  description: 'Answer OK if the page pops up a confirmation dialog (default: Cancel). Only when the user wants to go ahead.',
+};
+
+const BROWSER_TOOLS: ToolDef[] = [
+  {
+    name: 'get_page',
+    description: 'Get a fresh snapshot of the current page: URL, title, numbered interactive elements and visible text.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'get_page_text',
+    description: 'Get the full readable text of the page (not just the visible part). Use for summarizing or finding information in long pages.',
+    parameters: { type: 'object', properties: { offset: { type: 'integer', description: 'Character offset to continue a long page' } } },
+  },
+  {
+    name: 'click',
+    description: 'Click an element (link, button, checkbox, tab, menu item…). The page snapshot after the click is returned.',
+    parameters: {
+      type: 'object',
+      properties: { ref: REF, double: { type: 'boolean', description: 'Double-click instead' }, accept_dialog: ACCEPT_DIALOG },
+      required: ['ref'],
+    },
+  },
+  {
+    name: 'type',
+    description: 'Type text into an input, textarea or editable element. Replaces existing content by default.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ref: REF,
+        text: { type: 'string', description: 'Text to type' },
+        submit: { type: 'boolean', description: 'Press Enter after typing (e.g. to search)' },
+        clear: { type: 'boolean', description: 'Clear existing content first (default true)' },
+        accept_dialog: ACCEPT_DIALOG,
+      },
+      required: ['ref', 'text'],
+    },
+  },
+  {
+    name: 'select_option',
+    description: 'Choose an option in a <select> dropdown (role combobox with options=[…]).',
+    parameters: { type: 'object', properties: { ref: REF, option: { type: 'string', description: 'Option text or value' } }, required: ['ref', 'option'] },
+  },
+  {
+    name: 'hover',
+    description: 'Move the mouse over an element without clicking (opens hover menus, tooltips, reveals hidden buttons).',
+    parameters: { type: 'object', properties: { ref: REF }, required: ['ref'] },
+  },
+  {
+    name: 'press_key',
+    description: 'Press a keyboard key or combo on the focused element, e.g. Enter, Tab, Escape, ArrowDown, PageDown, Control+A.',
+    parameters: { type: 'object', properties: { key: { type: 'string' }, accept_dialog: ACCEPT_DIALOG }, required: ['key'] },
+  },
+  {
+    name: 'scroll',
+    description: 'Scroll the page (or the scrollable element under ref) to reveal more content.',
+    parameters: {
+      type: 'object',
+      properties: {
+        direction: { type: 'string', enum: ['down', 'up', 'left', 'right'] },
+        amount: { type: 'integer', description: 'Pixels (default: most of a screen)' },
+        ref: { type: 'integer', description: 'Optional element to scroll inside' },
+      },
+      required: ['direction'],
+    },
+  },
+  {
+    name: 'present_table',
+    description:
+      'Show data you collected from the page to the user as a table (products with prices, search results, links, any list of items with fields). The user can copy or download it as CSV. Prefer this over writing a long list; call it once with all rows, then summarize in one sentence.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Short caption' },
+        columns: { type: 'array', items: { type: 'string' }, description: 'Column headers' },
+        rows: { type: 'array', items: { type: 'array', items: { type: 'string' } }, description: 'One array of cell values per row, in column order' },
+      },
+      required: ['columns', 'rows'],
+    },
+  },
+  {
+    name: 'check_links',
+    description:
+      'Check the links on the current page for broken targets (404, 5xx, connection errors) by requesting each one in the background, without leaving the page. Much faster and more reliable than clicking links one by one. Shows the user a table of all checked links and returns the broken ones.',
+    parameters: {
+      type: 'object',
+      properties: {
+        same_origin: { type: 'boolean', description: 'Only links on this site (default true)' },
+        max: { type: 'integer', description: 'Maximum number of links to check (default 100)' },
+      },
+    },
+  },
+  {
+    name: 'check_accessibility',
+    description:
+      'Run a quick accessibility audit of the current page: images without alt text, form fields without labels, buttons/links without a name, generic link text, heading structure, low text contrast, duplicate ids, positive tabindex, iframes without title, missing html lang. Returns counts and examples and shows the user a table.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'inspect_request',
+    description:
+      'Look at recent network requests of this tab (status, headers, request/response bodies). Use it to explain a failed request (4xx/5xx), check what an API returned, or verify that a form really sent the data. The query matches part of the URL, a method, a status code, or "error" for all failed ones.',
+    parameters: { type: 'object', properties: { query: { type: 'string', description: 'Part of the URL, e.g. "/api/coupon"; "error" for failed requests; empty for the newest' } } },
+  },
+  {
+    name: 'navigate',
+    description: 'Open a URL in the current tab.',
+    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+  },
+  { name: 'go_back', description: 'Go back to the previous page.', parameters: { type: 'object', properties: {} } },
+  {
+    name: 'wait',
+    description: 'Wait for the page to update (e.g. after a slow load), then return a fresh snapshot. With until_text, returns as soon as that text appears on the page.',
+    parameters: {
+      type: 'object',
+      properties: {
+        seconds: { type: 'number', description: 'Seconds to wait (default 2; with until_text the maximum, default 10, up to 30)' },
+        until_text: { type: 'string', description: 'Stop waiting as soon as this text is visible on the page' },
+      },
+    },
+  },
+];
+
+const SCREENSHOT_TOOL: ToolDef = {
+  name: 'screenshot',
+  description: 'Take a screenshot of the visible part of the page. Use when the text snapshot is not enough (images, charts, layout).',
+  parameters: { type: 'object', properties: {} },
+};
+
+const FILE_TOOLS: ToolDef[] = [
+  {
+    name: 'list_files',
+    description: "List files in the user's connected local folders. Paths look like \"FolderName/sub/file.txt\". Empty path lists the folders.",
+    parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path (default: all folders)' } } },
+  },
+  {
+    name: 'read_file',
+    description: "Read a text file (or view an image) from the user's connected local folders.",
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'e.g. "FolderName/notes/todo.md"' },
+        offset: { type: 'integer', description: 'Character offset for long files' },
+      },
+      required: ['path'],
+    },
+  },
+];
+
+const UPLOAD_TOOL: ToolDef = {
+  name: 'upload_file',
+  description:
+    "Choose a file from the user's connected local folders in a file input on the page (role file-input, or the upload button next to it), as if picked in the file dialog. Use list_files to find the path. Submit the form afterwards if needed.",
+  parameters: {
+    type: 'object',
+    properties: { ref: REF, path: { type: 'string', description: 'e.g. "FolderName/images/photo.png"' } },
+    required: ['ref', 'path'],
+  },
+};
+
+const TAB_TOOLS: ToolDef[] = [
+  {
+    name: 'list_tabs',
+    description: 'List the tabs the user gave you to work in (T1, T2…) with title and URL. These are the only tabs you can use.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'switch_tab',
+    description: 'Work in another of your tabs (T1, T2… from list_tabs). Later actions apply to that tab; what the user sees is not changed. Returns its page snapshot.',
+    parameters: { type: 'object', properties: { tab: { type: 'string', description: 'e.g. "T2"' } }, required: ['tab'] },
+  },
+  {
+    name: 'open_tab',
+    description:
+      'Open a URL in a new background tab, which becomes one of your tabs and the one you work in. Only when the current page must stay open (comparing pages, the user asks for a new tab); otherwise use navigate.',
+    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+  },
+];
+
+/** The tools of a look-only run: reading and moving around, nothing that changes the page or reaches beyond it. */
+export const READ_ONLY = new Set(['get_page', 'get_page_text', 'scroll', 'navigate', 'go_back', 'wait', 'screenshot', 'check_accessibility', 'inspect_request', 'list_tabs']);
+
+export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck'>): ToolDef[] {
+  const all = allToolDefs(ctx);
+  return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
+}
+
+function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck'>): ToolDef[] {
+  return [
+    ...BROWSER_TOOLS.filter((d) => d.name !== 'check_links' || ctx.linkCheck !== false),
+    ...(ctx.tabs ? TAB_TOOLS : []),
+    ...(ctx.web && !ctx.sites ? [WEB_TOOL] : []),
+    ...(ctx.vision ? [SCREENSHOT_TOOL] : []),
+    ...(ctx.folders.length ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
+  ];
+}
