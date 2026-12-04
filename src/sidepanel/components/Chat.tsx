@@ -471,13 +471,15 @@ export function Chat({
         </button>
       </div>
       <div className={`target ${controllable ? '' : 'warn'}`}>
-        <span className="target-label" data-testid="target">
+        <span className={`target-label${scope.length ? ' scoped' : ''}`} data-testid="target">
           {scope.length ? (
             <>
-              <span className="dot" /> 📌 {controllable ? t('AI가 보는 탭', 'AI tabs') : t('제어 불가 탭', 'Uncontrollable tab')}:{' '}
+              <span className="target-prefix">
+                <span className="dot" /> 📌 {controllable ? t('AI가 보는 탭', 'AI tabs') : t('제어 불가 탭', 'Uncontrollable tab')}:{' '}
+              </span>
               {scope.map((x) => (
                 <span key={x.id} className={`scope-tab ${x.id === tab?.id ? 'current' : ''}`} data-testid="scope-tab" title={x.url}>
-                  {scope.length > 1 && <b>{chat.alias(x.id!)}</b>} {tabLabel(x)}
+                  {scope.length > 1 && <b>{chat.alias(x.id!)}</b>} <span className="scope-name">{tabLabel(x)}</span>
                   {!chat.running && (
                     <button
                       className="scope-remove"

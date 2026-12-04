@@ -97,7 +97,8 @@ try {
   await shop.bringToFront();
   await panel.waitForSelector('[data-testid=target]');
 
-  const label = async () => (await panel.$eval('[data-testid=target]', (e) => e.innerText)).trim();
+  // The pinned-tab chips are flex items, so innerText puts line breaks between them.
+  const label = async () => (await panel.$eval('[data-testid=target]', (e) => e.innerText)).replace(/\s+/g, ' ').trim();
   const waitLabel = async (re) => {
     for (let i = 0; i < 25 && !re.test(await label()); i++) await sleep(200);
     return label();
