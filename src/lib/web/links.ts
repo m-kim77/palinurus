@@ -2,10 +2,6 @@
 
 export type LinkPart = { text: string } | { text: string; url: string };
 
-export function hasLink(text: string): boolean {
-  return /\bhttps?:\/\//.test(text);
-}
-
 const NON_ASCII = /[^\x00-\x7f]/;
 
 /**

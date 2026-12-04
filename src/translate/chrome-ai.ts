@@ -17,10 +17,6 @@ function api(): TranslatorStatic | undefined {
   return (globalThis as unknown as { Translator?: TranslatorStatic }).Translator;
 }
 
-export function chromeTranslatorExists(): boolean {
-  return !!api();
-}
-
 /** Our language codes → the BCP 47 tags the Translator API uses. */
 export function toApiLang(code: string): string {
   const c = code.toLowerCase();

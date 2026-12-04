@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultTarget, findLanguage, looksLikeTarget, surelyForeign } from '../../src/lib/translate/languages';
+import { defaultTarget, findLanguage, looksLikeTarget } from '../../src/lib/translate/languages';
 import {
   extractJson,
   markSegments,
@@ -40,8 +40,6 @@ describe('languages', () => {
     expect(looksLikeTarget('12,000 → 34%', 'ko')).toBe(true);
     // Latin targets are left to the model
     expect(looksLikeTarget('Hello there', 'en')).toBe(false);
-    expect(surelyForeign('こんにちは', 'en')).toBe(true);
-    expect(surelyForeign('Hola amigo', 'en')).toBe(false);
   });
 });
 

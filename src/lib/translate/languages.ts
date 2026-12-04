@@ -103,10 +103,3 @@ export function looksLikeTarget(text: string, target: string): boolean {
       return false;
   }
 }
-
-/** True for a Latin-script target and text with (almost) no Latin letters, i.e. surely foreign. */
-export function surelyForeign(text: string, target: string): boolean {
-  const latinTarget = !['ko', 'ja', 'zh', 'ru', 'uk', 'ar', 'he', 'hi', 'th'].includes(target.split('-')[0]);
-  const letters = count(text, /\p{L}/gu);
-  return latinTarget && letters > 0 && count(text, SCRIPTS.latin) / letters < 0.2;
-}

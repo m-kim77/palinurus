@@ -47,11 +47,6 @@ export function isControllableUrl(url?: string) {
   return /^(https?|file):/i.test(url) && !/^https:\/\/chromewebstore\.google\.com/i.test(url) && !/^https:\/\/chrome\.google\.com\/webstore/i.test(url);
 }
 
-export interface ActionResult {
-  text: string;
-  images?: string[];
-}
-
 /**
  * The address the AI asked to open, with https:// added when it has no scheme. The address comes
  * from the model, which a page's text can steer, so only web pages are opened: never local files
