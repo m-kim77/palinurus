@@ -51,7 +51,7 @@ const settings = {
   confirmRisky: false, // unattended: nobody is there to press Allow
 };
 
-const profile = mkdtempSync(join(tmpdir(), 'browser-pilot-chrome-'));
+const profile = mkdtempSync(join(tmpdir(), 'palinurus-chrome-'));
 const browser = await puppeteer.launch({
   executablePath: CHROME,
   headless: false,

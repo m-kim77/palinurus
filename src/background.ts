@@ -33,7 +33,7 @@ async function installHeaderRules() {
   });
 }
 
-installHeaderRules().catch((e) => console.error('[browser-pilot] header rule install failed', e));
+installHeaderRules().catch((e) => console.error('[palinurus] header rule install failed', e));
 startTranslateService();
 /** The UI language picked in Settings (or the browser's), so menu titles match the panel. */
 async function applyLanguage() {
@@ -44,8 +44,8 @@ async function applyLanguage() {
 async function installMenus() {
   await applyLanguage();
   await new Promise<void>((resolve) => chrome.contextMenus.removeAll(() => resolve()));
-  chrome.contextMenus.create({ id: 'ask-selection', title: t('Browser Pilot에 "%s" 에 대해 묻기', 'Ask Browser Pilot about "%s"'), contexts: ['selection'] });
-  chrome.contextMenus.create({ id: 'open-panel', title: t('Browser Pilot 열기', 'Open Browser Pilot'), contexts: ['page', 'frame', 'link', 'image'] });
+  chrome.contextMenus.create({ id: 'ask-selection', title: t('Palinurus에 "%s" 에 대해 묻기', 'Ask Palinurus about "%s"'), contexts: ['selection'] });
+  chrome.contextMenus.create({ id: 'open-panel', title: t('Palinurus 열기', 'Open Palinurus'), contexts: ['page', 'frame', 'link', 'image'] });
   chrome.contextMenus.create({ id: 'tr-selection', title: t('선택한 글 번역', 'Translate selection'), contexts: ['selection'] });
   chrome.contextMenus.create({ id: 'tr-image', title: t('이 이미지 번역', 'Translate this image'), contexts: ['image'] });
   chrome.contextMenus.create({ id: 'tr-page', title: t('페이지 번역 켜기/끄기', 'Translate page on/off'), contexts: ['page', 'frame', 'link', 'image'] });

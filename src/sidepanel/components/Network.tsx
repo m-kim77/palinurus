@@ -131,7 +131,7 @@ export function Network({ target }: { target: chrome.tabs.Tab | null }) {
         >
           {t('지우기', 'Clear')}
         </button>
-        <button className="ghost" data-testid="net-export" onClick={() => download(`browser-pilot-${Date.now()}.har`, log.toHAR(rows))}>
+        <button className="ghost" data-testid="net-export" onClick={() => download(`palinurus-${Date.now()}.har`, log.toHAR(rows))}>
           {t('HAR 내보내기', 'Export HAR')}
         </button>
         {attached && target?.id && (

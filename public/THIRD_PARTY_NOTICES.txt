@@ -1,4 +1,4 @@
-Browser Pilot includes the following third-party software.
+Palinurus includes the following third-party software.
 
 react, react-dom, scheduler
 https://github.com/facebook/react

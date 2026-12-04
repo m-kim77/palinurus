@@ -42,9 +42,9 @@ export interface SiteLimitSettings {
 export interface BridgeSettings {
   /** Connect to the bridge on 127.0.0.1 while the panel is open (default off). */
   enabled?: boolean;
-  /** The bridge's port (BROWSER_PILOT_PORT); default DEFAULT_PORT. */
+  /** The bridge's port (PALINURUS_PORT); default DEFAULT_PORT. */
   port?: number;
-  /** The pairing token (BROWSER_PILOT_TOKEN), made when the connection is first turned on. */
+  /** The pairing token (PALINURUS_TOKEN), made when the connection is first turned on. */
   token?: string;
 }
 

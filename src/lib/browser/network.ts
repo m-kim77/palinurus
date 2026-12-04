@@ -307,7 +307,7 @@ export class NetworkLog {
     return {
       log: {
         version: '1.2',
-        creator: { name: 'Browser Pilot', version: '0.1.0' },
+        creator: { name: 'Palinurus', version: '0.1.0' },
         pages: [],
         entries: entries.map((e) => ({
           startedDateTime: new Date(e.startedAt).toISOString(),
@@ -342,7 +342,7 @@ export class NetworkLog {
           },
           cache: {},
           timings: { send: 0, wait: (e.endedAt ?? e.startedAt) - e.startedAt, receive: 0 },
-          _browserPilotAction: e.actionLabel ?? null,
+          _palinurusAction: e.actionLabel ?? null,
           _resourceType: e.resourceType,
         })),
       },

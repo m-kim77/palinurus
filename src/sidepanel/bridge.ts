@@ -38,7 +38,7 @@ const MAX_RECORDS = 300;
 let uid = 1;
 
 const BUSY =
-  'Browser Pilot is busy: a chat or automation run is using the browser in the side panel. Wait until it has finished and call the tool again, or ask the user.';
+  'Palinurus is busy: a chat or automation run is using the browser in the side panel. Wait until it has finished and call the tool again, or ask the user.';
 
 /**
  * Connects the panel to the MCP bridge while Settings → MCP connection is on, and runs the calls
@@ -92,7 +92,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         ?.create(note, {
           type: 'basic',
           iconUrl: chrome.runtime.getURL('icons/icon128.png'),
-          title: 'Browser Pilot',
+          title: 'Palinurus',
           message:
             kind === 'upload'
               ? t(`${client}가 파일을 올리려고 합니다: ${what}. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to upload a file: ${what}. Allow or deny it in the side panel.`)
@@ -104,18 +104,18 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
 
   const run = async (call: BridgeCall, signal: AbortSignal): Promise<CallResult> => {
     const { settings, target, folders } = latest.current;
-    if (!settings) return { text: 'Browser Pilot is still starting.', error: true };
+    if (!settings) return { text: 'Palinurus is still starting.', error: true };
     const sites = sitePolicy(settings);
     // Enforced here, not only by the list: a client may call a tool it was not offered.
     if (!bridgeToolDefs({ folders, sites, linkCheck: settings.linkCheck }).some((d) => d.name === call.name)) {
-      return { text: `"${call.name}" is not available in Browser Pilot now${/file/.test(call.name) ? ' (no local folder is connected in its Files tab)' : ''}.`, error: true };
+      return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected in its Files tab)' : ''}.`, error: true };
     }
     if (runLock.busy) return { text: BUSY, error: true };
     // The chat's tabs; with none picked, the tab being viewed now, kept for the next calls.
     let ids = target.scopeIds;
     if (!ids.length) {
       const viewing = target.viewing?.id;
-      if (viewing == null) return { text: 'Browser Pilot has no tab to work in: the user should open a web page in this Chrome window.', error: true };
+      if (viewing == null) return { text: 'Palinurus has no tab to work in: the user should open a web page in this Chrome window.', error: true };
       ids = [viewing];
       target.setScope(ids, 'chat');
     }

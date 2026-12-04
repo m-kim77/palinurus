@@ -70,7 +70,7 @@ export class SelectionPopup {
     const head = document.createElement('div');
     head.className = 'head';
     const lang = findLanguage(target);
-    head.append(Object.assign(document.createElement('span'), { textContent: `Browser Pilot → ${lang?.native ?? target}` }));
+    head.append(Object.assign(document.createElement('span'), { textContent: `Palinurus → ${lang?.native ?? target}` }));
     head.append(Object.assign(document.createElement('span'), { className: 'sp' }));
     const copy = Object.assign(document.createElement('button'), { textContent: t('복사', 'Copy') });
     const close = Object.assign(document.createElement('button'), { textContent: '✕', title: t('닫기 (Esc)', 'Close (Esc)') });

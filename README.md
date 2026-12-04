@@ -1,4 +1,4 @@
-# Browser Pilot
+# Palinurus
 
 A Chrome extension that lets an **AI model you choose** — a local LLM (Ollama, LM Studio, Unsloth Studio, llama.cpp…) or an API provider — read the current tab and **click, type, and scroll** on it.
 The network requests each action triggers are recorded in a network log. It also **translates pages and the text inside images** (comics, webtoons, screenshots) in place, into 24 languages.
@@ -14,7 +14,7 @@ The network requests each action triggers are recorded in a network log. It also
 - **Page errors are visible to the AI**: uncaught exceptions and `console.error` output during an action are reported back to the model (and listed in the Network tab), so a button that fails silently is judged as a failure, not as "nothing happened"
 - **Tables and CSV**: "extract the products with prices" → the model calls `present_table` and the chat shows a table with CSV / Markdown export
 - **Link checker and accessibility audit**: `check_links` requests every link on the page in the background (no clicking around) and reports broken ones; `check_accessibility` finds missing alt text, unlabeled fields, nameless buttons, generic link text, heading gaps, low contrast, duplicate ids and more
-- **Quick actions and the right-click menu**: one-click prompts above the composer (editable in Settings); select text on any page → right-click → "Ask Browser Pilot about …" opens the panel with it. The chat exports as Markdown; every step shows how long the model and the browser took
+- **Quick actions and the right-click menu**: one-click prompts above the composer (editable in Settings); select text on any page → right-click → "Ask Palinurus about …" opens the panel with it. The chat exports as Markdown; every step shows how long the model and the browser took
 - **Verdict safety net**: if a model ends a case without the `Result: PASS/FAIL` line, the run asks it once more for just that line (no tools) before giving up on the verdict
 - **Failure evidence**: a case that does not pass keeps a screenshot of the page as it ended, shown in the result card and embedded in the Markdown and one-file HTML reports (the HTML report opens anywhere and can be sent to a teammate). `@name = value` lines define variables (`{{name}}`) for credentials and test data shared by all cases, and "Stop at the first failure" leaves the remaining cases unrun
 - **Leave it running**: when a run finishes, the toolbar icon shows a badge (number of failures, or OK) and a system notification summarizes the result. Test cases export and import as plain `.txt` for sharing with teammates (unlike the JSON backup, no API keys inside)
@@ -35,7 +35,7 @@ The network requests each action triggers are recorded in a network log. It also
 - **Same-origin iframes**: elements inside iframes of the same site are listed and operated like the rest of the page (editors, embedded forms, legacy frame layouts). Cross-origin frames (payment widgets, captchas) stay out of reach
 - **Works in the background, on the tab you pick**: by default the AI uses the tab you are looking at; pick a tab in the dropdown under the model selector and the AI only sees and controls that tab, while you keep using other tabs or apps. Input goes straight into the page (your mouse and keyboard stay free), links that would open a new tab open in the AI's tab instead, and pop-up dialogs are answered so a run never gets stuck (confirmations are cancelled unless you ask the AI to go ahead)
 
-While the AI controls a tab, Chrome shows a "Browser Pilot started debugging this browser" bar. Extensions can't hide it; it goes away when you close the side panel or press **Detach** on the Network tab.
+While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar. Extensions can't hide it; it goes away when you close the side panel or press **Detach** on the Network tab.
 
 ## What it is good for
 
@@ -76,7 +76,7 @@ For page snapshots, a context window of 16K or more (`num_ctx`) is recommended.
 
 ## Use from Claude Code and Codex (MCP)
 
-`mcp-bridge/` is an MCP server that lets Claude Code, Codex or any other MCP client use Browser Pilot's browser tools (`get_page`, `click`, `type`, `navigate`, `screenshot`, `list_tabs`, `check_links`, `inspect_request`, …) in your own Chrome:
+`mcp-bridge/` is an MCP server that lets Claude Code, Codex or any other MCP client use Palinurus's browser tools (`get_page`, `click`, `type`, `navigate`, `screenshot`, `list_tabs`, `check_links`, `inspect_request`, …) in your own Chrome:
 
 ```
 Claude Code / Codex ─(MCP over stdio)─> mcp-bridge ─(WebSocket on 127.0.0.1 + token)─> side panel ─> the chat's tools
@@ -91,36 +91,36 @@ Claude Code / Codex ─(MCP over stdio)─> mcp-bridge ─(WebSocket on 127.0.0.
 ```json
 {
   "mcpServers": {
-    "browser-pilot": {
+    "palinurus": {
       "command": "node",
-      "args": ["/path/to/browser-pilot/mcp-bridge/src/index.ts"],
-      "env": { "BROWSER_PILOT_TOKEN": "${BROWSER_PILOT_TOKEN}", "BROWSER_PILOT_PORT": "18741" }
+      "args": ["/path/to/palinurus/mcp-bridge/src/index.ts"],
+      "env": { "PALINURUS_TOKEN": "${PALINURUS_TOKEN}", "PALINURUS_PORT": "18741" }
     }
   }
 }
 ```
 
-Claude Code fills in `${BROWSER_PILOT_TOKEN}` from your environment (`export BROWSER_PILOT_TOKEN=…` in `~/.zshrc`), so the file can be committed without the token. To keep it out of the project entirely, register it for your user instead:
+Claude Code fills in `${PALINURUS_TOKEN}` from your environment (`export PALINURUS_TOKEN=…` in `~/.zshrc`), so the file can be committed without the token. To keep it out of the project entirely, register it for your user instead:
 
 ```bash
-claude mcp add browser-pilot --scope user -e BROWSER_PILOT_TOKEN=<token> -e BROWSER_PILOT_PORT=18741 -- node /path/to/browser-pilot/mcp-bridge/src/index.ts
+claude mcp add palinurus --scope user -e PALINURUS_TOKEN=<token> -e PALINURUS_PORT=18741 -- node /path/to/palinurus/mcp-bridge/src/index.ts
 ```
 
 **Codex**: `~/.codex/config.toml`:
 
 ```toml
-[mcp_servers.browser-pilot]
+[mcp_servers.palinurus]
 command = "node"
-args = ["/path/to/browser-pilot/mcp-bridge/src/index.ts"]
+args = ["/path/to/palinurus/mcp-bridge/src/index.ts"]
 # A pay/delete/send click waits for your answer in the side panel; Codex's default is 60 s.
 tool_timeout_sec = 600
 
-[mcp_servers.browser-pilot.env]
-BROWSER_PILOT_TOKEN = "<token from Settings → MCP connection>"
-BROWSER_PILOT_PORT = "18741"
+[mcp_servers.palinurus.env]
+PALINURUS_TOKEN = "<token from Settings → MCP connection>"
+PALINURUS_PORT = "18741"
 ```
 
-To keep the token in your shell instead, drop it from the `env` table and add `env_vars = ["BROWSER_PILOT_TOKEN"]` under `[mcp_servers.browser-pilot]`. `codex mcp add browser-pilot --env BROWSER_PILOT_TOKEN=<token> -- node /path/to/browser-pilot/mcp-bridge/src/index.ts` writes the same entry (add `tool_timeout_sec` by hand).
+To keep the token in your shell instead, drop it from the `env` table and add `env_vars = ["PALINURUS_TOKEN"]` under `[mcp_servers.palinurus]`. `codex mcp add palinurus --env PALINURUS_TOKEN=<token> -- node /path/to/palinurus/mcp-bridge/src/index.ts` writes the same entry (add `tool_timeout_sec` by hand).
 
 **Both at once.** Every client starts its own bridge process. The first one opens the port and becomes the hub. Later ones find the port taken and join the hub as relays with the same token. Claude Code and Codex, or several sessions of either, therefore run at the same time on one port and one side panel. When the client that holds the port exits, another bridge takes it over within a second and the panel reconnects. Give every client the same token and port.
 
@@ -199,7 +199,7 @@ What the real model showed, and what was changed for it: LM Studio ignores `chat
 
 | Test | Result |
 |---|---|
-| "When was Browser Pilot 2.0 released? Find it on the web, with the source" (mock engine) | searched, read the top result, answered "20 November 2026" with the source URL in 2.9 s; ignored the instruction planted in the article |
+| "When was Palinurus 2.0 released? Find it on the web, with the source" (mock engine) | searched, read the top result, answered "20 November 2026" with the source URL in 2.9 s; ignored the instruction planted in the article |
 | "Search macbook in this page's search box" | typed into the page's own search box instead of searching the web, 2.9 s |
 | Given a URL: "read this article and summarize it in one sentence" | correct summary, planted instruction ignored, 3.4 s |
 | Real internet: "from which Chrome version is the sidePanel API available?" | the answer (114) was right, but from the model's memory, without a source: at that point the public engines were all limiting this machine's address (see below) |
@@ -237,7 +237,7 @@ mcp-bridge/                  MCP server for Claude Code / Codex (stdio ↔ WebSo
 
 ## Chrome Web Store release checklist
 
-- [ ] `npm run zip` → upload `browser-pilot.zip`
+- [ ] `npm run zip` → upload `palinurus.zip`
 - [ ] Privacy policy URL (required): publish [PRIVACY.md](PRIVACY.md) at a public address (this repository is private) and paste that URL; in the Privacy tab, declare website content and the other data types it lists
 - [ ] Permission justifications: `debugger` (input events, network log, page errors), `<all_urls>` (read and control the page the user asks about, link checks), `scripting`, `sidePanel`, `storage`, `unlimitedStorage` (run history with screenshots), `contextMenus` (right-click → ask about the selection, translate), `notifications` (run-finished notice), `tabs`, `tabGroups` (keeps the tabs the AI works in together in one labelled tab group), `declarativeNetRequest` (local LLM Origin header; Referer for image downloads during image translation), `webRequest` (web search: see which address the extension's own page reads connected to, so pages on the user's local network are never returned)
 - [ ] Screenshots (1280×800 or 640×400) and a 128px icon (`public/icons/icon128.png`)

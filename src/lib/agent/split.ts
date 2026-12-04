@@ -32,7 +32,7 @@ export function looksLong(text: string): boolean {
   return 1 + (t.match(SEQUENCE)?.length ?? 0) + (t.match(CHAIN)?.length ?? 0) + commas >= LONG_PARTS;
 }
 
-export const PLAN_SYSTEM = `You plan browser tasks for Browser Pilot, an assistant that operates the user's Chrome tab with tools (navigate, click, type, scroll, read the page, web search, show a table).
+export const PLAN_SYSTEM = `You plan browser tasks for Palinurus, an assistant that operates the user's Chrome tab with tools (navigate, click, type, scroll, read the page, web search, show a table).
 Split the user's request into the steps to do one after another. Each step is one short instruction, written in the language of the user's request (a Korean request gets Korean steps).
 - 2 to ${MAX_PLAN_STEPS} steps. Several actions on the same page belong in one step (e.g. "fill in the login form and submit it").
 - Keep every detail the user gave (names, numbers, text to type, which items) in the step that needs it.

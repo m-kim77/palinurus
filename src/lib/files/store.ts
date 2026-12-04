@@ -29,6 +29,7 @@ type PermHandle = FileSystemDirectoryHandle & {
 };
 
 // ---------- IndexedDB (handles only) ----------
+// The extension's earlier name, kept so folders connected before the rename stay connected.
 const DB_NAME = 'browser-pilot';
 const STORE = 'folders';
 

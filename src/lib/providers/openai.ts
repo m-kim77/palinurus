@@ -157,7 +157,7 @@ export class OpenAIClient implements LLMClient {
     const h: Record<string, string> = { 'Content-Type': 'application/json' };
     if (this.cfg.apiKey) h.Authorization = `Bearer ${this.cfg.apiKey}`;
     if (this.cfg.baseUrl.includes('openrouter.ai')) {
-      h['X-Title'] = 'Browser Pilot';
+      h['X-Title'] = 'Palinurus';
     }
     return h;
   }

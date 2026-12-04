@@ -244,7 +244,7 @@ test('cases imported from a settings backup show up in the open automation tab a
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const file = join(await fs.mkdtemp(join(tmpdir(), 'bp-backup-')), 'backup.json');
-  await fs.writeFile(file, JSON.stringify({ app: 'browser-pilot', version: 1, settings: mockSettings(llm.url), automation: { text: '가져온 케이스 하나\n\n가져온 케이스 둘', startUrl: site.url + '/page2.html', useStartUrl: true } }));
+  await fs.writeFile(file, JSON.stringify({ app: 'palinurus', version: 1, settings: mockSettings(llm.url), automation: { text: '가져온 케이스 하나\n\n가져온 케이스 둘', startUrl: site.url + '/page2.html', useStartUrl: true } }));
   await page.getByTestId('backup-import').setInputFiles(file);
   await expect(page.getByText(/불러왔습니다: .*자동화 케이스/)).toBeVisible();
   await page.getByTestId('tab-auto').click();

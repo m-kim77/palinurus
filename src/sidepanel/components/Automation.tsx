@@ -391,7 +391,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
           </button>
         )}
         <span className="spacer" />
-        <button className="ghost" data-testid="cases-export" onClick={() => download(`browser-pilot-cases-${Date.now()}.txt`, text, 'text/plain')} disabled={!text.trim()} title={t('케이스를 텍스트 파일로 저장 (API 키 없음, 공유용)', 'Save the cases as a text file (no API keys; for sharing)')}>
+        <button className="ghost" data-testid="cases-export" onClick={() => download(`palinurus-cases-${Date.now()}.txt`, text, 'text/plain')} disabled={!text.trim()} title={t('케이스를 텍스트 파일로 저장 (API 키 없음, 공유용)', 'Save the cases as a text file (no API keys; for sharing)')}>
           {t('케이스 .txt', 'Cases .txt')}
         </button>
         <button className="ghost" onClick={() => caseFileRef.current?.click()} disabled={running || suggesting}>
@@ -486,20 +486,20 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
             >
               {copied ? t('복사됨', 'Copied') : t('Markdown 복사', 'Copy Markdown')}
             </button>
-            <button className="ghost" onClick={() => download(`browser-pilot-tests-${Date.now()}.md`, md(true), 'text/markdown')}>
+            <button className="ghost" onClick={() => download(`palinurus-tests-${Date.now()}.md`, md(true), 'text/markdown')}>
               .md
             </button>
-            <button className="ghost" data-testid="auto-html" title={t('스크린샷이 포함된 보고서 한 파일', 'One-file report with screenshots')} onClick={() => download(`browser-pilot-tests-${Date.now()}.html`, toHTML(shownResults, shown.meta ?? { model: provider?.model ?? '', startedAt: Date.now() }), 'text/html')}>
+            <button className="ghost" data-testid="auto-html" title={t('스크린샷이 포함된 보고서 한 파일', 'One-file report with screenshots')} onClick={() => download(`palinurus-tests-${Date.now()}.html`, toHTML(shownResults, shown.meta ?? { model: provider?.model ?? '', startedAt: Date.now() }), 'text/html')}>
               .html
             </button>
-            <button className="ghost" onClick={() => download(`browser-pilot-tests-${Date.now()}.json`, toJSON(shownResults, shown.meta), 'application/json')}>
+            <button className="ghost" onClick={() => download(`palinurus-tests-${Date.now()}.json`, toJSON(shownResults, shown.meta), 'application/json')}>
               .json
             </button>
             <button
               className="ghost"
               data-testid="auto-playwright"
               title={t('모델이 수행한 동작을 Playwright 테스트 코드로 저장 (모델 없이 CI에서 재실행)', 'Save what the model did as a Playwright test (replay in CI without a model)')}
-              onClick={() => download(`browser-pilot-tests-${Date.now()}.spec.ts`, playwright(), 'text/plain')}
+              onClick={() => download(`palinurus-tests-${Date.now()}.spec.ts`, playwright(), 'text/plain')}
             >
               Playwright
             </button>

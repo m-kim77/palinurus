@@ -12,7 +12,7 @@ export default defineConfig(({ mode }) => ({
     lib: {
       entry: resolve(import.meta.dirname, 'src/translate/content.ts'),
       formats: ['iife'],
-      name: 'BrowserPilotTranslate',
+      name: 'PalinurusTranslate',
       fileName: () => 'translate.js',
     },
   },

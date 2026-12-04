@@ -1,5 +1,5 @@
 {
-  "name": "browser-pilot",
+  "name": "palinurus",
   "version": "0.1.0",
   "private": true,
   "description": "Chrome extension that lets a local LLM see and operate the current tab, with a network log.",
@@ -16,7 +16,7 @@
     "test:real": "npm run build && REAL_LLM=1 playwright test real-llm",
     "test:chrome": "npm run build && node tests/chrome/real-chrome.mjs",
     "icons": "node scripts/make-icons.mjs",
-    "zip": "npm run build && cd dist && zip -qr ../browser-pilot.zip . && echo browser-pilot.zip",
+    "zip": "npm run build && cd dist && zip -qr ../palinurus.zip . && echo palinurus.zip",
     "test:bridge": "npm --workspace mcp-bridge test"
   },
   "dependencies": {

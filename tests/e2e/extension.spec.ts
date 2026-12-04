@@ -154,7 +154,7 @@ test('network log records the request triggered by the click, with bodies', asyn
   const har = JSON.parse(await (await import('node:fs/promises')).readFile(file, 'utf8'));
   const entry = har.log.entries.find((e: any) => e.request.url.endsWith('/api/login'));
   expect(entry.request.postData.text).toContain('test@example.com');
-  expect(entry._browserPilotAction).toContain('클릭');
+  expect(entry._palinurusAction).toContain('클릭');
 });
 
 test('off-screen elements are scrolled into view and clicked', async ({ openPanel }) => {
@@ -502,7 +502,7 @@ test('picked tabs: the AI only uses those, switches between them, and cannot rea
   const select = panel.getByTestId('target-select');
   // The list offers the web pages not picked yet, not the extension's own pages.
   await expect(select.locator('option', { hasText: 'Search' })).toHaveCount(1);
-  await expect(select.locator('option', { hasText: 'Browser Pilot' })).toHaveCount(0);
+  await expect(select.locator('option', { hasText: 'Palinurus' })).toHaveCount(0);
   await expect(select.locator('option', { hasText: 'Test Shop Login' })).toHaveCount(0);
   await select.selectOption(String(ids.second));
   await expect(panel.getByTestId('scope-tab')).toHaveCount(2);

@@ -161,7 +161,7 @@ describe('hub', () => {
     const { client } = await mcpClient(bridge, 'claude-code');
     const r = await client.callTool({ name: 'get_page', arguments: {} });
     assert.equal(r.isError, true);
-    assert.match((r.content as { text: string }[])[0].text, /open the Browser Pilot side panel/);
+    assert.match((r.content as { text: string }[])[0].text, /open the Palinurus side panel/);
   });
 
   it('passes a cancelled call on to the panel', async () => {
@@ -248,7 +248,7 @@ describe('several clients on one port', () => {
     await new Promise<void>((r) => other.listen(port, '127.0.0.1', r));
     cleanups.push(() => new Promise((r) => other.close(r)));
     const bridge = startBridge(port);
-    await until('problem', () => /not a Browser Pilot bridge/.test(bridge.problem));
+    await until('problem', () => /not a Palinurus bridge/.test(bridge.problem));
     assert.equal(bridge.role, null);
   });
 
@@ -256,6 +256,6 @@ describe('several clients on one port', () => {
     const bridge = startBridge(await freePort(), '');
     const r = await bridge.call('get_page', {}, 'claude-code');
     assert.equal(r.error, true);
-    assert.match(r.text, /BROWSER_PILOT_TOKEN is not set/);
+    assert.match(r.text, /PALINURUS_TOKEN is not set/);
   });
 });

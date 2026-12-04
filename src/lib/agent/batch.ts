@@ -473,6 +473,6 @@ pre{white-space:pre-wrap;background:#f6f6f6;padding:8px;border-radius:4px}img{ma
 <table><thead><tr><th>#</th><th>${escapeHtml(t('결과', 'Result'))}</th><th>${escapeHtml(t('테스트', 'Test'))}</th><th>${escapeHtml(t('단계', 'Steps'))}</th><th>${escapeHtml(t('시간', 'Time'))}</th><th>${escapeHtml(t('판정', 'Verdict'))}</th></tr></thead>
 <tbody>${results.map(row).join('')}</tbody></table>
 ${results.map(section).join('\n')}
-<p><small>Browser Pilot</small></p>
+<p><small>Palinurus</small></p>
 </body></html>`;
 }

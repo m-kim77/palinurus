@@ -225,12 +225,12 @@ export function stepToCode(s: Step): string {
  */
 export function toPlaywright(cases: ScriptCase[], meta: { model: string; url?: string; startedAt: number }): string {
   const out: string[] = [];
-  out.push(`// ${t('Browser Pilot가 기록한 실행', 'Recorded by Browser Pilot')} · ${new Date(meta.startedAt).toISOString()} · ${meta.model}`);
+  out.push(`// ${t('Palinurus가 기록한 실행', 'Recorded by Palinurus')} · ${new Date(meta.startedAt).toISOString()} · ${meta.model}`);
   out.push(`// ${t('모델이 실제로 수행한 동작을 Playwright 코드로 옮긴 것입니다. 기대 결과는 expect()로 직접 적어주세요.', 'The actions the model performed, as Playwright code. Add expect() lines for the outcome you care about.')}`);
   out.push(`// npx playwright test ${t('<이 파일>', '<this file>')}`);
   out.push(`import { test, expect } from '@playwright/test';`);
   out.push('');
-  out.push(`test.describe(${q(t('Browser Pilot 자동화', 'Browser Pilot automation'))}, () => {`);
+  out.push(`test.describe(${q(t('Palinurus 자동화', 'Palinurus automation'))}, () => {`);
   cases.forEach((c, i) => {
     const title = `${i + 1}. ${c.title}`.replace(/\s+/g, ' ').trim();
     const multiTab = c.steps.some((st) => st.action === 'tab');

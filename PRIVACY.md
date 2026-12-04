@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-04_ · [한국어는 아래에 있습니다](#개인정보처리방침)
 
-Browser Pilot is a Chrome extension that lets an AI model **you choose** read and operate your browser tabs, run test cases, and translate pages and images. The extension's developer runs **no server** for it: no account, no analytics, no advertising, and no data is sent to the developer.
+Palinurus is a Chrome extension that lets an AI model **you choose** read and operate your browser tabs, run test cases, and translate pages and images. The extension's developer runs **no server** for it: no account, no analytics, no advertising, and no data is sent to the developer.
 
 ## What the extension handles, and where it goes
 
@@ -44,7 +44,7 @@ Changes to this policy will be published at this address with a new date.
 
 _최종 수정: 2026-12-04_
 
-Browser Pilot은 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조작하고, 테스트 케이스를 실행하고, 페이지와 이미지를 번역하게 해 주는 크롬 확장 프로그램입니다. 개발자는 이 확장을 위한 **서버를 운영하지 않습니다.** 계정, 분석 도구, 광고가 없으며 어떤 데이터도 개발자에게 전송되지 않습니다.
+Palinurus는 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조작하고, 테스트 케이스를 실행하고, 페이지와 이미지를 번역하게 해 주는 크롬 확장 프로그램입니다. 개발자는 이 확장을 위한 **서버를 운영하지 않습니다.** 계정, 분석 도구, 광고가 없으며 어떤 데이터도 개발자에게 전송되지 않습니다.
 
 ## 다루는 데이터와 전송 대상
 

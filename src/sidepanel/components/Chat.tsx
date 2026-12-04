@@ -52,7 +52,7 @@ function downloadText(name: string, data: string, type: string) {
 
 /** The conversation as Markdown (what the user saw, not the raw model history). */
 export function chatToMarkdown(items: UIItem[], model?: string, secrets: Iterable<string> = []): string {
-  const out = [t('# Browser Pilot 대화', '# Browser Pilot chat'), '', `- ${new Date().toLocaleString()}${model ? ` · ${model}` : ''}`, ''];
+  const out = [t('# Palinurus 대화', '# Palinurus chat'), '', `- ${new Date().toLocaleString()}${model ? ` · ${model}` : ''}`, ''];
   for (const it of items) {
     switch (it.kind) {
       case 'user':
@@ -367,7 +367,7 @@ export function Chat({
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [chat.items, chat.thinking]);
 
-  // Text handed over by the context menu ("Browser Pilot에 … 묻기") lands in the composer.
+  // Text handed over by the context menu ("Palinurus에 … 묻기") lands in the composer.
   useEffect(() => {
     const take = async () => {
       const { pendingPrompt } = await chrome.storage.session.get('pendingPrompt').catch(() => ({ pendingPrompt: '' }));
@@ -453,7 +453,7 @@ export function Chat({
           title={t('대화를 Markdown 파일로 저장', 'Save the chat as a Markdown file')}
           data-testid="export-chat"
           disabled={!chat.items.length}
-          onClick={() => downloadText(`browser-pilot-chat-${Date.now()}.md`, chatToMarkdown(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/markdown')}
+          onClick={() => downloadText(`palinurus-chat-${Date.now()}.md`, chatToMarkdown(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/markdown')}
         >
           {t('내보내기', 'Export')}
         </button>
@@ -462,7 +462,7 @@ export function Chat({
           title={t('이 대화에서 수행한 동작을 Playwright 테스트 코드로 저장 (모델 없이 재실행)', 'Save the actions of this chat as a Playwright test (replay without a model)')}
           data-testid="export-playwright"
           disabled={!chat.items.some((it) => it.kind === 'tool' && it.step)}
-          onClick={() => downloadText(`browser-pilot-chat-${Date.now()}.spec.ts`, chatToPlaywright(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/plain')}
+          onClick={() => downloadText(`palinurus-chat-${Date.now()}.spec.ts`, chatToPlaywright(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/plain')}
         >
           Playwright
         </button>

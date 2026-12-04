@@ -14,7 +14,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const jitter = (ms: number) => ms + Math.floor(Math.random() * ms);
 
 export const NO_TOKEN =
-  'BROWSER_PILOT_TOKEN is not set (or too short) for this MCP server. Copy the token from the Browser Pilot side panel (Settings → MCP connection) into the server\'s env in .mcp.json or ~/.codex/config.toml, then restart the MCP client.';
+  'PALINURUS_TOKEN is not set (or too short) for this MCP server. Copy the token from the Palinurus side panel (Settings → MCP connection) into the server\'s env in .mcp.json or ~/.codex/config.toml, then restart the MCP client.';
 
 /**
  * One per MCP client process. Becomes the hub when the port is free, otherwise joins the hub as a
@@ -110,7 +110,7 @@ export class Bridge {
         } catch (e) {
           hub.close();
           if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE') {
-            this.problem = `The Browser Pilot bridge cannot listen on 127.0.0.1:${port}: ${(e as Error).message}`;
+            this.problem = `The Palinurus bridge cannot listen on 127.0.0.1:${port}: ${(e as Error).message}`;
             log?.(this.problem);
             await sleep(5000);
             continue;

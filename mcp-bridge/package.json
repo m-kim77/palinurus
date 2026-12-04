@@ -1,11 +1,11 @@
 {
-  "name": "browser-pilot-mcp",
+  "name": "palinurus-mcp",
   "version": "0.1.0",
   "private": true,
-  "description": "MCP server that lets Claude Code, Codex and other MCP clients use Browser Pilot's browser tools through its side panel.",
+  "description": "MCP server that lets Claude Code, Codex and other MCP clients use Palinurus's browser tools through its side panel.",
   "type": "module",
   "bin": {
-    "browser-pilot-mcp": "src/index.ts"
+    "palinurus-mcp": "src/index.ts"
   },
   "engines": {
     "node": ">=22.18"

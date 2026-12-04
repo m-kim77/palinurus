@@ -30,7 +30,7 @@ async function mcpClient(name: string, port: number, token: string) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [BRIDGE],
-    env: { ...getDefaultEnvironment(), BROWSER_PILOT_TOKEN: token, BROWSER_PILOT_PORT: String(port) },
+    env: { ...getDefaultEnvironment(), PALINURUS_TOKEN: token, PALINURUS_PORT: String(port) },
     stderr: 'pipe',
   });
   const client = new Client({ name, version: '1.0.0' });
@@ -159,10 +159,10 @@ test('settings: the connection is off by default; turning it on makes a token an
   await expect(page.getByTestId('tab-mcp')).toBeVisible();
   const token = await page.getByTestId('bridge-token').inputValue();
   expect(token).toMatch(/^[0-9a-f]{64}$/);
-  await expect(page.getByTestId('bridge-mcp-json')).toContainText('"BROWSER_PILOT_TOKEN": "${BROWSER_PILOT_TOKEN}"');
-  await expect(page.getByTestId('bridge-mcp-json')).toContainText('"BROWSER_PILOT_PORT": "18741"');
-  await expect(page.getByTestId('bridge-codex-toml')).toContainText(`BROWSER_PILOT_TOKEN = "${token}"`);
-  await expect(page.getByTestId('bridge-codex-toml')).toContainText('[mcp_servers.browser-pilot]');
+  await expect(page.getByTestId('bridge-mcp-json')).toContainText('"PALINURUS_TOKEN": "${PALINURUS_TOKEN}"');
+  await expect(page.getByTestId('bridge-mcp-json')).toContainText('"PALINURUS_PORT": "18741"');
+  await expect(page.getByTestId('bridge-codex-toml')).toContainText(`PALINURUS_TOKEN = "${token}"`);
+  await expect(page.getByTestId('bridge-codex-toml')).toContainText('[mcp_servers.palinurus]');
   await page.getByTestId('bridge-token-new').click();
   await expect(page.getByTestId('bridge-token')).not.toHaveValue(token);
   // Off again: the token stays for next time.

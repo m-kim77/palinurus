@@ -139,11 +139,11 @@ function BridgeSection({ settings, save, bridge }: { settings: Settings; save: (
             {st.text}
           </div>
           <label className="field">
-            <span>{t('포트 (BROWSER_PILOT_PORT)', 'Port (BROWSER_PILOT_PORT)')}</span>
+            <span>{t('포트 (PALINURUS_PORT)', 'Port (PALINURUS_PORT)')}</span>
             <NumberField min={1024} max={65535} value={port} onCommit={(n) => set({ port: n })} data-testid="bridge-port" />
           </label>
           <label className="field">
-            <span>{t('페어링 토큰 (BROWSER_PILOT_TOKEN)', 'Pairing token (BROWSER_PILOT_TOKEN)')}</span>
+            <span>{t('페어링 토큰 (PALINURUS_TOKEN)', 'Pairing token (PALINURUS_TOKEN)')}</span>
             <div className="row tight">
               <input data-testid="bridge-token" readOnly type={showToken ? 'text' : 'password'} value={token} autoComplete="off" />
               <button className="ghost" onClick={() => setShowToken(!showToken)}>
@@ -159,8 +159,8 @@ function BridgeSection({ settings, save, bridge }: { settings: Settings; save: (
           </label>
           <p className="hint small">
             {t(
-              'Claude Code: 프로젝트의 .mcp.json에 아래를 넣고, 셸에서 BROWSER_PILOT_TOKEN 환경 변수에 토큰을 지정하세요(.mcp.json에 토큰을 직접 적었다면 저장소에 올리지 마세요). 경로는 이 저장소의 실제 위치로 바꾸세요.',
-              'Claude Code: put this in the project\'s .mcp.json and set the BROWSER_PILOT_TOKEN environment variable to the token in your shell (if you write the token into .mcp.json itself, do not commit it). Replace the path with where this repository is.',
+              'Claude Code: 프로젝트의 .mcp.json에 아래를 넣고, 셸에서 PALINURUS_TOKEN 환경 변수에 토큰을 지정하세요(.mcp.json에 토큰을 직접 적었다면 저장소에 올리지 마세요). 경로는 이 저장소의 실제 위치로 바꾸세요.',
+              'Claude Code: put this in the project\'s .mcp.json and set the PALINURUS_TOKEN environment variable to the token in your shell (if you write the token into .mcp.json itself, do not commit it). Replace the path with where this repository is.',
             )}
           </p>
           <CopyBlock testId="bridge-mcp-json" text={mcpJson(port)} />
@@ -292,17 +292,17 @@ function BackupButtons({ settings, save }: { settings: Settings; save: (s: Setti
   const fileRef = useRef<HTMLInputElement>(null);
   const exportAll = async () => {
     const automation = (await chrome.storage.local.get('automation')).automation as { text?: string; startUrl?: string; useStartUrl?: boolean } | undefined;
-    const data = { app: 'browser-pilot', version: 1, exportedAt: new Date().toISOString(), settings, automation: automation ? { text: automation.text, startUrl: automation.startUrl, useStartUrl: automation.useStartUrl } : undefined };
+    const data = { app: 'palinurus', version: 1, exportedAt: new Date().toISOString(), settings, automation: automation ? { text: automation.text, startUrl: automation.startUrl, useStartUrl: automation.useStartUrl } : undefined };
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-    a.download = `browser-pilot-settings-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `palinurus-settings-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   };
   const importAll = async (file: File) => {
     try {
       const data = JSON.parse(await file.text());
-      if (data?.app !== 'browser-pilot' || !data.settings || !Array.isArray(data.settings.providers)) throw new Error(t('Browser Pilot 설정 파일이 아닙니다.', 'Not a Browser Pilot settings file.'));
+      if ((data?.app !== 'palinurus' && data?.app !== 'browser-pilot') || !data.settings || !Array.isArray(data.settings.providers)) throw new Error(t('Palinurus 설정 파일이 아닙니다.', 'Not a Palinurus settings file.'));
       // Only the fields of the right type come in; anything else keeps the current value.
       const incoming = validSettingsFields(data.settings);
       const providers = [...settings.providers];

@@ -10,7 +10,7 @@ import { ImageTranslator } from './images';
 import { SelectionPopup } from './popup';
 import { TextTranslator, TR_TAG } from './text';
 
-const KEY = '__browserPilotTranslate';
+const KEY = '__palinurusTranslate';
 
 interface Instance {
   alive(): boolean;

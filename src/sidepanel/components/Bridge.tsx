@@ -4,7 +4,7 @@ import { t } from '../../lib/i18n';
 import type { BridgeRecord, BridgeState } from '../bridge';
 
 /** Where the bridge script is; the panel cannot know the checkout's path. */
-const SCRIPT = '/path/to/browser-pilot/mcp-bridge/src/index.ts';
+const SCRIPT = '/path/to/palinurus/mcp-bridge/src/index.ts';
 
 export function statusText(s: LinkStatus, port: number): { ok: boolean; text: string } {
   switch (s.state) {
@@ -146,7 +146,7 @@ export function CopyBlock({ text, testId }: { text: string; testId: string }) {
 
 export function mcpJson(port: number): string {
   return JSON.stringify(
-    { mcpServers: { 'browser-pilot': { command: 'node', args: [SCRIPT], env: { BROWSER_PILOT_TOKEN: '${BROWSER_PILOT_TOKEN}', BROWSER_PILOT_PORT: String(port) } } } },
+    { mcpServers: { 'palinurus': { command: 'node', args: [SCRIPT], env: { PALINURUS_TOKEN: '${PALINURUS_TOKEN}', PALINURUS_PORT: String(port) } } } },
     null,
     2,
   );
@@ -154,13 +154,13 @@ export function mcpJson(port: number): string {
 
 export function codexToml(port: number, token: string): string {
   return [
-    '[mcp_servers.browser-pilot]',
+    '[mcp_servers.palinurus]',
     'command = "node"',
     `args = ["${SCRIPT}"]`,
     'tool_timeout_sec = 600',
     '',
-    '[mcp_servers.browser-pilot.env]',
-    `BROWSER_PILOT_TOKEN = "${token}"`,
-    `BROWSER_PILOT_PORT = "${port}"`,
+    '[mcp_servers.palinurus.env]',
+    `PALINURUS_TOKEN = "${token}"`,
+    `PALINURUS_PORT = "${port}"`,
   ].join('\n');
 }

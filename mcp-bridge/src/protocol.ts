@@ -1,5 +1,5 @@
 /**
- * The wire protocol between the bridge and the Browser Pilot side panel, and between bridges.
+ * The wire protocol between the bridge and the Palinurus side panel, and between bridges.
  *
  * Shared by both sides: the bridge imports it as ./protocol.ts (Node strips the types), the
  * extension imports it from its source tree. So it has no imports and uses only Web APIs
@@ -91,6 +91,7 @@ export function randomHex(bytes = 16): string {
 export async function makeProof(token: string, who: 'hub' | PeerRole, hubNonce: string, peerNonce: string): Promise<string> {
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey('raw', enc.encode(token), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  // 'browser-pilot' is the extension's earlier name; the label only has to match on both ends.
   return hex(await crypto.subtle.sign('HMAC', key, enc.encode(`browser-pilot/${PROTOCOL_VERSION}\n${who}\n${hubNonce}\n${peerNonce}`)));
 }
 

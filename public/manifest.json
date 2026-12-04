@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Browser Pilot",
+  "name": "Palinurus",
   "version": "0.1.0",
   "description": "An AI model you choose, local or cloud, reads and operates your current tab, runs test cases, and translates pages and images.",
   "minimum_chrome_version": "116",
@@ -9,12 +9,12 @@
   "background": { "service_worker": "background.js", "type": "module" },
   "side_panel": { "default_path": "sidepanel.html" },
   "action": {
-    "default_title": "Browser Pilot",
+    "default_title": "Palinurus",
     "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
   },
   "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
   "commands": {
-    "_execute_action": { "suggested_key": { "default": "Alt+Shift+P" }, "description": "Open Browser Pilot" },
+    "_execute_action": { "suggested_key": { "default": "Alt+Shift+P" }, "description": "Open Palinurus" },
     "translate-page": { "suggested_key": { "default": "Alt+Shift+T" }, "description": "Translate the page on/off" },
     "translate-images": { "description": "Translate the images on the page on/off" }
   }

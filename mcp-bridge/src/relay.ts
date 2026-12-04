@@ -44,15 +44,15 @@ export class Relay implements Route {
         ws.terminate();
         reject(e);
       };
-      const timer = setTimeout(() => fail(new JoinError('not-bridge', `Port ${this.opts.port} is in use by a program that is not a Browser Pilot bridge.`)), JOIN_MS);
+      const timer = setTimeout(() => fail(new JoinError('not-bridge', `Port ${this.opts.port} is in use by a program that is not a Palinurus bridge.`)), JOIN_MS);
       let expected = '';
       ws.on('error', (e: NodeJS.ErrnoException) => {
         if (e.code === 'ECONNREFUSED') fail(new JoinError('refused', `Nothing listens on port ${this.opts.port}.`));
-        else fail(new JoinError('not-bridge', `Port ${this.opts.port} is in use by a program that is not a Browser Pilot bridge (${e.message}).`));
+        else fail(new JoinError('not-bridge', `Port ${this.opts.port} is in use by a program that is not a Palinurus bridge (${e.message}).`));
       });
       ws.on('close', (code) => {
         if (!ready) {
-          if (code === CLOSE.auth) fail(new JoinError('auth', `The Browser Pilot bridge already running on port ${this.opts.port} has a different token. Give every MCP client the same BROWSER_PILOT_TOKEN.`));
+          if (code === CLOSE.auth) fail(new JoinError('auth', `The Palinurus bridge already running on port ${this.opts.port} has a different token. Give every MCP client the same PALINURUS_TOKEN.`));
           else if (code === CLOSE.version) fail(new JoinError('version', 'The bridge already running on this port is a different version; restart the MCP clients.'));
           else fail(new JoinError('refused', 'The bridge on this port closed the connection.'));
           return;

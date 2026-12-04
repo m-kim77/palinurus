@@ -32,16 +32,16 @@ test('web_search finds pages, reads them as text (EUC-KR too) and shows the sour
   // The tab stayed where it was.
   expect(target.url()).toBe(site.url + '/');
   // SearXNG JSON first; then the two pages, read without the page's cookies.
-  expect(web.log[0]).toMatch(/^127\.0\.0\.1:\d+\/search\?q=browser%20pilot%20release&language=all&safesearch=1&format=json$/);
+  expect(web.log[0]).toMatch(/^127\.0\.0\.1:\d+\/search\?q=palinurus%20release&language=all&safesearch=1&format=json$/);
   expect(web.log.slice(1)).toEqual([`news.test:${web.port}/article`, `news.test:${web.port}/euckr`]);
 
   const tools = page.getByTestId('msg-tool');
-  await expect(tools.nth(0)).toContainText('웹 검색 "browser pilot release"');
+  await expect(tools.nth(0)).toContainText('웹 검색 "palinurus release"');
   await expect(tools.nth(1)).toContainText(`웹 페이지 읽기 news.test:${web.port}/article`);
   // The search's sources are links the user can open.
   const links = tools.nth(0).getByTestId('sources').getByRole('link');
   await expect(links).toHaveCount(2);
-  await expect(links.first()).toHaveText('Browser Pilot 2.0 released');
+  await expect(links.first()).toHaveText('Palinurus 2.0 released');
   await expect(links.first()).toHaveAttribute('href', `http://news.test:${web.port}/article`);
   await expect(links.first()).toHaveAttribute('target', '_blank');
   await expect(tools.nth(0).getByTestId('sources')).toContainText('2026-11-20');
@@ -60,11 +60,11 @@ test('web_search finds pages, reads them as text (EUC-KR too) and shows the sour
 
 test('Google is searched in a background tab that closes again', async ({ openPanel, context }) => {
   const { page, target } = await openPanel(site.url + '/', { ...settingsWithWeb(), web: { engine: 'google', googleUrl: `http://google.test:${web.port}/g` } });
-  await ask(page, `scenario:echo-tool tool=web_search args=${JSON.stringify({ query: 'browser pilot 2.0' })}`);
+  await ask(page, `scenario:echo-tool tool=web_search args=${JSON.stringify({ query: 'palinurus 2.0' })}`);
   const answer = page.getByTestId('msg-assistant').last();
-  await expect(answer).toContainText('Web search "browser pilot 2.0" — Google, 1 result:');
+  await expect(answer).toContainText('Web search "palinurus 2.0" — Google, 1 result:');
   await expect(answer).toContainText(`http://news.test:${web.port}/article`);
-  expect(web.log).toContain(`google.test:${web.port}/g/search?q=browser%20pilot%202.0`);
+  expect(web.log).toContain(`google.test:${web.port}/g/search?q=palinurus%202.0`);
   // The tab the user was on stayed in front, and the search tab is gone.
   expect(await target.evaluate(() => document.visibilityState)).toBe('visible');
   await expect.poll(() => context.pages().filter((p) => p.url().includes('google.test')).length).toBe(0);

@@ -17,8 +17,8 @@ const HANDSHAKE_MS = 5000;
 const PING_MS = 15000;
 
 export const NOT_CONNECTED =
-  'Browser Pilot is not connected: open the Browser Pilot side panel in Chrome and turn on Settings → MCP connection (Claude Code · Codex), with the same token and port as this MCP server. Then call the tool again.';
-const PANEL_LEFT = 'The Browser Pilot side panel disconnected during this call; the action may or may not have happened. Call get_page to see the current state.';
+  'Palinurus is not connected: open the Palinurus side panel in Chrome and turn on Settings → MCP connection (Claude Code · Codex), with the same token and port as this MCP server. Then call the tool again.';
+const PANEL_LEFT = 'The Palinurus side panel disconnected during this call; the action may or may not have happened. Call get_page to see the current state.';
 
 export function send(ws: WebSocket, msg: HubMessage | PeerMessage) {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
@@ -74,7 +74,7 @@ export class Hub implements Route {
   constructor(opts: { port: number; token: string; log?: (msg: string) => void }) {
     this.opts = opts;
     this.http = createServer((_req, res) => {
-      res.writeHead(426, { 'Content-Type': 'text/plain' }).end('Browser Pilot MCP bridge (WebSocket only)\n');
+      res.writeHead(426, { 'Content-Type': 'text/plain' }).end('Palinurus MCP bridge (WebSocket only)\n');
     });
     this.wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
     this.http.on('upgrade', (req, socket, head) => {

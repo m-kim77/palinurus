@@ -29,7 +29,7 @@ export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision' | 
   const folderLine = ctx.folders.length
     ? `\nThe user connected these local folders, readable with list_files/read_file: ${ctx.folders.map((f) => f.name).join(', ')}.`
     : '';
-  return `You are Browser Pilot, an assistant that operates the user's Chrome tab. ${todayLine(now)}
+  return `You are Palinurus, an assistant that operates the user's Chrome tab. ${todayLine(now)}
 
 You receive the page as a text snapshot: interactive elements are listed as [number] role "name". Use that number as \`ref\` in tools.
 Rules:

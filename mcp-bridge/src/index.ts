@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Browser Pilot MCP bridge: an MCP server on stdio (one per client: Claude Code, Codex, …) that
- * passes tool calls to the Browser Pilot side panel over a token-authenticated WebSocket on
+ * Palinurus MCP bridge: an MCP server on stdio (one per client: Claude Code, Codex, …) that
+ * passes tool calls to the Palinurus side panel over a token-authenticated WebSocket on
  * 127.0.0.1. Settings come from the environment:
- *   BROWSER_PILOT_TOKEN  the pairing token shown in the side panel (Settings → MCP connection); required
- *   BROWSER_PILOT_PORT   the port set there (default 18741)
+ *   PALINURUS_TOKEN  the pairing token shown in the side panel (Settings → MCP connection); required
+ *   PALINURUS_PORT   the port set there (default 18741)
  */
 import { readFileSync } from 'node:fs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -12,16 +12,16 @@ import { Bridge } from './bridge.ts';
 import { DEFAULT_PORT, type WireTool } from './protocol.ts';
 import { createMcpServer } from './server.ts';
 
-const log = (msg: string) => process.stderr.write(`[browser-pilot-mcp] ${msg}\n`);
+const log = (msg: string) => process.stderr.write(`[palinurus-mcp] ${msg}\n`);
 
-const rawPort = process.env.BROWSER_PILOT_PORT?.trim();
+const rawPort = process.env.PALINURUS_PORT?.trim();
 let port = DEFAULT_PORT;
 if (rawPort) {
   const n = Number(rawPort);
   if (Number.isInteger(n) && n >= 1024 && n <= 65535) port = n;
-  else log(`BROWSER_PILOT_PORT=${rawPort} is not a port between 1024 and 65535; using ${DEFAULT_PORT}.`);
+  else log(`PALINURUS_PORT=${rawPort} is not a port between 1024 and 65535; using ${DEFAULT_PORT}.`);
 }
-const token = (process.env.BROWSER_PILOT_TOKEN ?? '').trim();
+const token = (process.env.PALINURUS_TOKEN ?? '').trim();
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
 /** The full tool list, offered until the side panel connects and sends its own (see tests/unit/bridge.test.ts). */

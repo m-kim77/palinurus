@@ -526,7 +526,7 @@ export function locateRef(ref: number, highlight: boolean): ElementPoint {
   }
   if (highlight) {
     const box = document.createElement('div');
-    box.setAttribute('data-browser-pilot', 'highlight');
+    box.setAttribute('data-palinurus', 'highlight');
     Object.assign(box.style, {
       position: 'fixed', left: r.left + dx - 3 + 'px', top: r.top + dy - 3 + 'px', width: r.width + 6 + 'px',
       height: r.height + 6 + 'px', border: '2px solid #ff5a1f', borderRadius: '4px', background: 'rgba(255,90,31,0.12)',
@@ -672,7 +672,7 @@ export function waitForDomQuiet(quietMs: number, maxMs: number, minMs = 0): Prom
     const delay = () => Math.max(quietMs, start + minMs - Date.now());
     let timer = setTimeout(done, delay());
     // Our own highlight box (added before a click, removed ~1s later) is not page activity.
-    const ours = (n: Node) => n instanceof Element && n.getAttribute('data-browser-pilot') === 'highlight';
+    const ours = (n: Node) => n instanceof Element && n.getAttribute('data-palinurus') === 'highlight';
     const obs = new MutationObserver((records) => {
       if (records.every((rec) => rec.type === 'childList' && [...rec.addedNodes, ...rec.removedNodes].every(ours))) return;
       clearTimeout(timer);
