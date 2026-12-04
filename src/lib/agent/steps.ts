@@ -5,6 +5,7 @@
  */
 import type { ElementMeta } from '../browser/injected';
 import { t } from '../i18n';
+import { CASE_CHECK_TIMEOUT, type CaseCheck } from './case-checks';
 
 export interface Step {
   action: 'click' | 'type' | 'select' | 'hover' | 'upload' | 'press' | 'scroll' | 'goto' | 'back' | 'wait' | 'tab';
@@ -85,6 +86,7 @@ export interface ScriptCase {
   /** The tab the case started in (T1, T2…), when it may switch tabs. */
   startTab?: string;
   steps: Step[];
+  checks?: CaseCheck[];
 }
 
 /** Playwright roles our snapshot roles map onto; others fall back to text locators. */
@@ -218,15 +220,24 @@ export function stepToCode(s: Step): string {
   return lines.join('\n');
 }
 
-/**
- * A Playwright spec with one test per case: what the model did, replayable
- * in CI without a model. Verdicts and the case text go in as comments; the
- * user adds the expect() lines that pin down the outcome they care about.
- */
+function checkToCode(check: CaseCheck): string {
+  const timeout = `{ timeout: ${CASE_CHECK_TIMEOUT} }`;
+  if (JSON.stringify(check).includes(MASK)) {
+    return `throw new Error(${q(t('마스킹한 검증값을 테스트 환경 변수로 연결하세요.', 'Supply the masked check using a test environment variable.'))});`;
+  }
+  switch (check.kind) {
+    case 'text': return `await expect(page.locator('body')).toContainText(${q(check.value)}, { useInnerText: true, timeout: ${CASE_CHECK_TIMEOUT} });`;
+    case 'url': return `await expect(page).toHaveURL(${q(check.value)}, ${timeout});`;
+    case 'path': return `await expect(page).toHaveURL((url) => url.pathname + url.search + url.hash === ${q(check.value)}, ${timeout});`;
+    case 'value': return `await expect(page.locator(${q(`css=${check.selector}`)})).toHaveValue(${q(check.value)}, ${timeout});`;
+  }
+}
+
+/** A Playwright spec with one test per case, recorded actions and explicit checks. */
 export function toPlaywright(cases: ScriptCase[], meta: { model: string; url?: string; startedAt: number }): string {
   const out: string[] = [];
   out.push(`// ${t('Palinurus가 기록한 실행', 'Recorded by Palinurus')} · ${new Date(meta.startedAt).toISOString()} · ${meta.model}`);
-  out.push(`// ${t('모델이 실제로 수행한 동작을 Playwright 코드로 옮긴 것입니다. 기대 결과는 expect()로 직접 적어주세요.', 'The actions the model performed, as Playwright code. Add expect() lines for the outcome you care about.')}`);
+  out.push(`// ${t('기록된 동작과 명시적 검증을 옮긴 코드입니다. 자연어 기대 결과는 expect()로 추가하세요.', 'Recorded actions and explicit checks. Add expect() lines for natural-language expectations.')}`);
   out.push(`// npx playwright test ${t('<이 파일>', '<this file>')}`);
   out.push(`import { test, expect } from '@playwright/test';`);
   out.push('');
@@ -245,7 +256,8 @@ export function toPlaywright(cases: ScriptCase[], meta: { model: string; url?: s
     if (c.startUrl && /^https?:/i.test(c.startUrl)) out.push(`    await page.goto(${q(c.startUrl)});`);
     if (!c.steps.length) out.push(`    // ${t('수행한 동작이 없습니다', 'no actions were performed')}`);
     for (const s of c.steps) for (const line of stepToCode(s).split('\n')) out.push(`    ${line}`);
-    out.push(`    // TODO: expect(…)`);
+    if (c.checks?.length) for (const check of c.checks) out.push(`    ${checkToCode(check)}`);
+    else out.push(`    // TODO: expect(…)`);
     out.push('  });');
     if (i < cases.length - 1) out.push('');
   });

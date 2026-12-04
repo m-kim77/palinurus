@@ -221,6 +221,42 @@ test('a PASS is overruled when the page threw during the case', async ({ openPan
   await expect(page.getByTestId('auto-case')).toContainText('TypeError');
 });
 
+test('case setup overrides the suite start page and explicit checks run and export', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/page2.html', mockSettings(llm.url));
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-use-url').check();
+  await page.getByTestId('auto-url').fill(site.url + '/page2.html');
+  await page.getByTestId('auto-cases').fill([
+    '@base = ' + site.url,
+    '',
+    '저장 scenario:qa-pass',
+    '준비 URL: {{base}}/?fresh=1',
+    '준비: 로그인 상태를 확인한다.',
+    '검증 문구: Alert closed',
+    '검증 URL: /?fresh=1',
+    '검증 값: ["#email", ""]',
+    '',
+    '잘못된 기대 결과 scenario:qa-glance',
+    'Check text: This text is absent',
+  ].join('\n'));
+  await page.getByTestId('auto-run').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+  const cards = page.getByTestId('auto-case');
+  await expect(cards.first()).toContainText('검증 3개 통과');
+  await expect(cards.nth(1)).toContainText('FAIL - 검증 실패 (1번)');
+  const firstUserTurn = JSON.stringify(llm.requests[0].body.messages);
+  expect(firstUserTurn.indexOf('로그인 상태를 확인한다')).toBeLessThan(firstUserTurn.indexOf('저장 scenario:qa-pass'));
+  expect(firstUserTurn).not.toContain('검증 문구: Alert closed');
+
+  const download = page.waitForEvent('download');
+  await page.getByTestId('auto-playwright').click();
+  const spec = await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8');
+  expect(spec).toContain(`await page.goto("${site.url}/?fresh=1");`);
+  expect(spec).toContain(`await expect(page.locator('body')).toContainText("Alert closed"`);
+  expect(spec).toContain(`await expect(page).toHaveURL((url) => url.pathname + url.search + url.hash === "/?fresh=1"`);
+  expect(spec).toContain(`await expect(page.locator("css=#email")).toHaveValue(""`);
+});
+
 for (const fromChromePage of [false, true]) {
   test(`a start page that answers 503 fails the case from a ${fromChromePage ? 'Chrome' : 'web'} page`, async ({ openPanel }) => {
     const { page } = await openPanel(fromChromePage ? 'chrome://version/' : site.url + '/', mockSettings(llm.url));

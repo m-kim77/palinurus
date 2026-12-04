@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { runAgent } from '../../lib/agent/agent';
 import { parseCases, runBatch, shownText, statusLabel, summarize, toHTML, toJSON, toMarkdown, type CaseResult } from '../../lib/agent/batch';
 import { toPlaywright } from '../../lib/agent/steps';
+import { readCaseDirectives } from '../../lib/agent/case-checks';
 import { buildUserTurn } from '../../lib/agent/prompt';
 import { runLock } from '../../lib/agent/runlock';
 import { BrowserController, isControllableUrl } from '../../lib/browser/actions';
+import { redactUrl } from '../../lib/browser/network';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import type { FolderSource } from '../../lib/files/store';
 import { t } from '../../lib/i18n';
@@ -94,6 +96,13 @@ const templates = (): { label: string; text: string }[] => [
         '',
         'Fill every field with valid values and submit. Expected: a success message appears and there are no error responses (4xx/5xx).',
       ].join('\n'),
+    ),
+  },
+  {
+    label: t('검증 예시', 'Explicit checks'),
+    text: t(
+      '# 준비 URL은 테스트 환경 주소로 바꾸세요.\n프로필 저장 테스트\n준비 URL: http://localhost:3000/profile\n준비: 이름 입력칸을 비워줘.\n이름에 Pilot을 입력하고 저장 버튼을 눌러줘.\n검증 문구: 저장 완료\n검증 URL: /profile\n검증 값: ["#display-name", "Pilot"]',
+      '# Change the setup URL to your test environment.\nSave a profile\nSetup URL: http://localhost:3000/profile\nSetup: Clear the name field.\nEnter Pilot as the name and click Save.\nCheck text: Saved\nCheck URL: /profile\nCheck value: ["#display-name", "Pilot"]',
     ),
   },
   {
@@ -268,8 +277,11 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
     if (!tab?.id) return setError(t('대상 탭을 찾을 수 없습니다.', 'The target tab could not be found.'));
     const toRun = only ? [{ id: only.id, title: only.title, text: only.text }] : cases;
     if (!toRun.length) return setError(t('테스트 케이스를 입력하세요 (빈 줄로 구분).', 'Enter test cases (separated by blank lines).'));
+    const directives = toRun.map((c) => readCaseDirectives(c.text));
+    const invalid = directives.findIndex((c) => c.error);
+    if (invalid >= 0) return setError(`${toRun[invalid].title} — ${directives[invalid].error}`);
     const url = useStartUrl ? startUrl.trim() : '';
-    if (!url && !isControllableUrl(tab.url)) return setError(t('현재 탭은 제어할 수 없는 페이지입니다. 시작 URL을 지정하거나 일반 웹페이지로 이동하세요.', 'The current tab cannot be controlled. Set a start URL or go to a normal web page.'));
+    if (!url && !directives[0].startUrl && !isControllableUrl(tab.url)) return setError(t('현재 탭은 제어할 수 없는 페이지입니다. 시작 URL을 지정하거나 일반 웹페이지로 이동하세요.', 'The current tab cannot be controlled. Set a start URL or go to a normal web page.'));
     if (runLock.busy) return setError(t('채팅에서 AI가 실행 중입니다. 끝난 뒤 다시 시도하세요.', 'The AI is busy in the Chat tab. Try again when it has finished.'));
     const ctrl = new AbortController();
     abort.current = ctrl;
@@ -361,7 +373,11 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
   const md = (images = false) => toMarkdown(shownResults, shown.meta ?? { model: provider?.model ?? '', startedAt: Date.now() }, { images });
   const playwright = () =>
     toPlaywright(
-      shownResults.map((r) => ({ title: r.title, text: shownText(r), status: statusLabel(r.status), verdict: r.verdict, startUrl: r.startUrl, steps: r.script ?? [] })),
+      shownResults.map((r) => {
+        const text = shownText(r);
+        const { startUrl, checks } = readCaseDirectives(text);
+        return { title: r.title, text, status: statusLabel(r.status), verdict: r.verdict, startUrl: startUrl ? redactUrl(startUrl) : r.startUrl, steps: r.script ?? [], checks };
+      }),
       shown.meta ?? { model: provider?.model ?? '', startedAt: Date.now() },
     );
   const compareWith = viewing != null ? history[viewing + 1] : previous;

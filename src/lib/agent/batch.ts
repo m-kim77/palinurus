@@ -20,6 +20,7 @@ import { t } from '../i18n';
 import { hasKorean, buildUserTurn } from './prompt';
 import { describeCall } from './tools';
 import { siteRefusal, type SitePolicy } from './sites';
+import { readCaseDirectives } from './case-checks';
 
 export interface BatchCase {
   id: string;
@@ -143,12 +144,14 @@ export function applyEvidence(
   return v;
 }
 
-export function casePrompt(c: BatchCase): string {
+export function casePrompt(c: BatchCase, directives = readCaseDirectives(c.text)): string {
+  const { setup, steps } = directives;
+  const lines = (setupLabel: string, testLabel: string) => setup.length ? [setupLabel, ...setup.map((s) => `- ${s}`), '', testLabel, ...steps] : steps;
   if (hasKorean(c.text)) {
     return [
       '다음 테스트 케이스를 이 페이지에서 직접 수행하고 결과를 판정해줘.',
       '',
-      c.text,
+      ...lines('먼저 수행할 준비 단계', '준비가 끝나면 수행할 테스트'),
       '',
       '실제 화면에서 확인한 내용, 네트워크 응답 상태(4xx/5xx), 페이지의 JavaScript 오류를 근거로 판정해. 기대 결과가 적혀 있지 않으면 "오류 없이 정상 동작하는가"를 기준으로 판정해. 눌러도 아무 반응이 없거나 오류 응답이 있으면 FAIL이야.',
       '마지막 줄에 "결과: PASS" 또는 "결과: FAIL - 이유" 형식으로 적어줘.',
@@ -157,7 +160,7 @@ export function casePrompt(c: BatchCase): string {
   return [
     'Carry out the following test case on this page yourself and judge the outcome.',
     '',
-    c.text,
+    ...lines('Complete these setup steps first', 'Then run this test'),
     '',
     'Judge from what you actually see on the page, the network response statuses (4xx/5xx) and JavaScript errors reported after your actions. If no expected result is given, judge whether the feature works without errors. No reaction to a click, or an error response, means FAIL.',
     'End with a last line in the form "Result: PASS" or "Result: FAIL - reason".',
@@ -235,21 +238,24 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       const t0 = Date.now();
       const secrets = new Set<string>();
       try {
+        const directives = readCaseDirectives(c.text);
+        if (directives.error) throw new Error(directives.error);
+        const startUrl = directives.startUrl ?? opts.startUrl;
         // Before the start page loads, so its own response (a 503, say) is recorded too.
         await debuggerManager.attach(opts.tabId).catch(() => {});
-        if (opts.startUrl) {
-          const why = opts.sites && siteRefusal(opts.startUrl, opts.sites);
+        if (startUrl) {
+          const why = opts.sites && siteRefusal(startUrl, opts.sites);
           if (why) throw new Error(`${t('시작 주소가 사이트 제한 밖입니다', 'The start URL is outside the site limit')}: ${why}`);
         }
-        const startResponse = opts.startUrl ? await loadStartPage(browser, opts.startUrl) : undefined;
+        const startResponse = startUrl ? await loadStartPage(browser, startUrl) : undefined;
         r.startUrl = (await browser.tab()).url;
-        const landedWhy = opts.startUrl && opts.sites && r.startUrl ? siteRefusal(r.startUrl, opts.sites) : undefined;
+        const landedWhy = startUrl && opts.sites && r.startUrl ? siteRefusal(r.startUrl, opts.sites) : undefined;
         if (landedWhy) throw new Error(`${t('시작 주소가 사이트 제한 밖으로 이동했습니다', 'The start URL went outside the site limit')}: ${landedWhy}`);
         // A page that could not be attached to before (new tab page) can be now.
         await debuggerManager.attach(opts.tabId).catch(() => {});
         await debuggerManager.setFocusEmulation(opts.tabId, true);
         const memo: SnapshotMemo = {}; // each case is a fresh conversation
-        const turn = await buildUserTurn({ browser, tabUrl: r.startUrl, attachPage: opts.attachPage, vision, attachments: [], text: casePrompt(c), memo });
+        const turn = await buildUserTurn({ browser, tabUrl: r.startUrl, attachPage: opts.attachPage, vision, attachments: [], text: casePrompt(c, directives), memo });
         const history: ChatMessage[] = [{ role: 'user', content: turn.content, images: turn.images.length ? turn.images : undefined }];
         let finalText = '';
         const toolIndex = new Map<string, number>();
@@ -297,6 +303,18 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             }
           }
         }
+        if (directives.checks.length && !runError && (reason === 'answer' || reason === 'max-steps')) {
+          const failed: number[] = [];
+          for (const [index, check] of directives.checks.entries()) {
+            if (await browser.checkCase(check) === false) failed.push(index + 1);
+          }
+          if (failed.length) {
+            const summary = t(`검증 실패 (${failed.join(', ')}번)`, `Checks failed (${failed.join(', ')})`);
+            v = { status: 'fail', line: v.status === 'fail' ? `${v.line} · ${summary}` : `FAIL - ${summary}` };
+          } else if (v.line && !opts.signal.aborted) {
+            v.line += ` · ${t(`검증 ${directives.checks.length}개 통과`, `${directives.checks.length} checks passed`)}`;
+          }
+        }
         r.endUrl = (await browser.tab().catch(() => ({ url: '' }))).url;
         // By time, not by position: the log drops its oldest entries when full and can be cleared mid-run.
         const bad = networkLog.entries.filter(
@@ -324,7 +342,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           minor: [...r.netErrors.filter((x) => !seriousNet.includes(x)), ...r.jsErrors.filter((x) => !exceptions.includes(x))],
         });
         r.verdict = v.line;
-        if (reason === 'aborted' || reason === 'declined') r.status = 'stopped';
+        if (opts.signal.aborted || reason === 'aborted' || reason === 'declined') r.status = 'stopped';
         else if (runError) {
           r.status = 'error';
           r.error = runError;

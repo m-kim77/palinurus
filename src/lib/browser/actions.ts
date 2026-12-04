@@ -24,6 +24,7 @@ import { a11yAudit, collectLinks, type A11yReport, type PageLink } from './audit
 import { parseKeyCombo } from './keys';
 import { networkLog } from './network';
 import { t } from '../i18n';
+import { CASE_CHECK_TIMEOUT, matchesCaseCheck, type CaseCheck } from '../agent/case-checks';
 
 async function exec<A extends any[], R>(tabId: number, func: (...args: A) => R, args: A): Promise<R> {
   try {
@@ -288,6 +289,17 @@ export class BrowserController {
       if (found) return Math.round((Date.now() - start) / 100) / 10;
       if (Date.now() - start >= maxMs || this.signal?.aborted) return null;
       await sleep(500, this.signal);
+    }
+  }
+
+  async checkCase(check: CaseCheck): Promise<boolean | undefined> {
+    const deadline = Date.now() + CASE_CHECK_TIMEOUT;
+    while (!this.signal?.aborted) {
+      const matched = await exec(this.tabId, matchesCaseCheck, [check]);
+      if (matched === 'selector') throw new Error(t('검증 값에 유효한 CSS 선택자를 사용하세요.', 'Use a valid CSS selector for Check value.'));
+      if (matched) return true;
+      if (Date.now() >= deadline) return false;
+      await sleep(Math.min(200, deadline - Date.now()), this.signal);
     }
   }
 

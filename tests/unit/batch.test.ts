@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { setLang } from '../../src/lib/i18n';
+import { readCaseDirectives } from '../../src/lib/agent/case-checks';
 
 setLang('ko');
 
@@ -23,6 +24,21 @@ describe('automation cases', () => {
     expect(cases).toHaveLength(1);
     expect(cases[0].text).toBe('qa@example.com / 1234 로 로그인\n기대: {{nope}} 그대로');
     expect(cases[0].title).toBe('qa@example.com / 1234 로 로그인');
+  });
+
+  it('parses bilingual setup and check directives while retaining ordinary expectations', () => {
+    const d = readCaseDirectives('Save the form\n준비 URL: https://example.com/profile\nSetup: Sign in\n기대 결과: 성공\nCheck URL: /saved#profile\n검증 값: ["#name", ""]');
+    expect(d).toMatchObject({
+      startUrl: 'https://example.com/profile',
+      steps: ['Save the form', '기대 결과: 성공'],
+      setup: ['Sign in'],
+      checks: [{ kind: 'path', value: '/saved#profile' }, { kind: 'value', selector: '#name', value: '' }],
+    });
+    expect(d.error).toBeUndefined();
+    expect(readCaseDirectives('Setup URL: file:///private').error).toBeDefined();
+    expect(readCaseDirectives('Check URL: //example.com').error).toBeDefined();
+    expect(readCaseDirectives('Check text: ').error).toBeDefined();
+    expect(readCaseDirectives('Check value: ["#name", 1]').error).toBeDefined();
   });
 
   it('reads the last verdict line in Korean or English, with markdown around it', () => {
