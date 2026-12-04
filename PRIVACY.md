@@ -30,7 +30,7 @@ Settings (including the API keys you enter), quick prompts, automation cases, re
 
 ## Permissions
 
-Chrome permissions are used only for the features above: reading and controlling the tab you ask about (`debugger`, `scripting`, `tabs`, `tabGroups`, `<all_urls>`), the side panel, local storage, right-click menu entries, run-finished notifications, removing the `Origin` header on the extension's own requests to local model servers and setting `Referer` when downloading images for translation (`declarativeNetRequest`), and checking which address a web search page was fetched from so pages on your local network are never returned (`webRequest`).
+Chrome permissions are used only for the features above: reading and controlling the tab you ask about (`debugger`, `scripting`, `tabs`, `tabGroups`, `<all_urls>`), the side panel, local storage, right-click menu entries, notifications (a test run finished, or a local MCP client asks for a risky click), removing the `Origin` header on the extension's own requests to local model servers and setting `Referer` when downloading images for translation (`declarativeNetRequest`), and checking which address a web search page was fetched from so pages on your local network are never returned, and reading the HTTP status of a test run's start page (`webRequest`).
 
 ## Contact
 
@@ -72,7 +72,7 @@ Palinurus는 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조
 
 ## 권한
 
-Chrome 권한은 위 기능에만 사용합니다. 사용자가 요청한 탭을 읽고 조작(`debugger`, `scripting`, `tabs`, `tabGroups`, `<all_urls>`), 사이드 패널, 로컬 저장소, 오른쪽 클릭 메뉴, 실행 완료 알림, 로컬 모델 서버로 보내는 확장 자신의 요청에서 `Origin` 헤더 제거와 번역할 이미지를 받을 때 `Referer` 설정(`declarativeNetRequest`), 웹 검색으로 읽은 페이지의 접속 주소를 확인해 사용자의 내부 네트워크 페이지가 결과로 나오지 않게 하는 데(`webRequest`) 씁니다.
+Chrome 권한은 위 기능에만 사용합니다. 사용자가 요청한 탭을 읽고 조작(`debugger`, `scripting`, `tabs`, `tabGroups`, `<all_urls>`), 사이드 패널, 로컬 저장소, 오른쪽 클릭 메뉴, 알림(테스트 실행이 끝났을 때, 로컬 MCP 클라이언트가 위험한 클릭을 요청할 때), 로컬 모델 서버로 보내는 확장 자신의 요청에서 `Origin` 헤더 제거와 번역할 이미지를 받을 때 `Referer` 설정(`declarativeNetRequest`), 웹 검색으로 읽은 페이지의 접속 주소를 확인해 사용자의 내부 네트워크 페이지가 결과로 나오지 않게 하고 자동화 실행의 시작 페이지 HTTP 상태를 읽는 데(`webRequest`) 씁니다.
 
 ## 문의
 
