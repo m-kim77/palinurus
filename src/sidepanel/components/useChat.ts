@@ -1,0 +1,260 @@
+import { useEffect, useRef, useState } from 'react';
+import type { AgentEvent, StepStatus } from '../../lib/agent/agent';
+import { runTask } from '../../lib/agent/split';
+import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
+import { runLock } from '../../lib/agent/runlock';
+import { describeCall } from '../../lib/agent/tools';
+import type { SnapshotMemo } from '../../lib/browser/delta';
+import { aliasFor, TabScope } from '../../lib/browser/tabscope';
+import type { ConfirmKind, ToolContext } from '../../lib/agent/tools';
+import type { FolderSource } from '../../lib/files/store';
+import { createClient, type ChatMessage } from '../../lib/providers';
+import { servedNote, syncServedModel } from '../../lib/providers/served';
+import { t } from '../../lib/i18n';
+import { activeProvider, sitePolicy, webToolOptions, type Settings } from '../../lib/settings';
+import type { TargetTab } from '../hooks';
+import type { UIItem } from './chatItems';
+
+let uid = 1;
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+export function useChat(settings: Settings | null, target: TargetTab, folders: FolderSource[]) {
+  const [items, setItems] = useState<UIItem[]>([]);
+  const [pending, setPending] = useState<{ what: string; kind: ConfirmKind; answer: (ok: boolean) => void } | null>(null);
+  const [running, setRunning] = useState(false);
+  const [thinking, setThinking] = useState(false);
+  const [locked, setLocked] = useState(runLock.busy);
+  useEffect(() => runLock.subscribe(setLocked), []);
+  const history = useRef<ChatMessage[]>([]);
+  const memo = useRef<SnapshotMemo>({});
+  const abort = useRef<AbortController | null>(null);
+  /** The tab the agent last worked in, so the next request continues there. */
+  const lastTabId = useRef<number | null>(null);
+  /** T1, T2… for this chat's tabs. */
+  const aliases = useRef(new Map<number, number>());
+  /** lastTabId as state, for the header (it changes when the AI switches tabs mid-run). */
+  const [currentTab, setCurrentTab] = useState<number | null>(null);
+
+  const push = (item: DistributiveOmit<UIItem, 'id'>) => {
+    const id = uid++;
+    setItems((xs) => [...xs, { ...item, id } as UIItem]);
+    return id;
+  };
+  const patch = (id: number, p: Partial<UIItem>) => setItems((xs) => xs.map((x) => (x.id === id ? ({ ...x, ...p } as UIItem) : x)));
+
+  /** Values typed into password-like fields in this chat, masked in its exports. In memory only. */
+  const secrets = useRef(new Set<string>());
+
+  const reset = () => {
+    abort.current?.abort();
+    history.current = [];
+    memo.current = {};
+    lastTabId.current = null;
+    setCurrentTab(null);
+    aliases.current = new Map();
+    secrets.current = new Set();
+    // A tab the chat took by itself is let go; tabs the user picked stay picked.
+    if (target.scopeBy === 'chat') target.setScope([], 'chat');
+    setItems([]);
+  };
+
+  const alias = (id: number) => aliasFor(aliases.current, id);
+
+  const stop = () => abort.current?.abort();
+
+  const send = async (text: string, attachments: Attachment[]) => {
+    if (!settings || running) return;
+    if (runLock.busy) {
+      push({ kind: 'error', text: t('자동화 탭에서 테스트가 실행 중입니다. 끝난 뒤 보내세요.', 'A test run is in progress in the Automation tab. Send again when it has finished.') });
+      return;
+    }
+    const saved = activeProvider(settings);
+    if (!saved) {
+      push({ kind: 'error', text: t('설정 탭에서 먼저 모델을 연결하세요.', 'Connect a model in the Settings tab first.') });
+      return;
+    }
+    // The chat keeps working in its own tabs whichever tab the user looks at. With none picked,
+    // it takes the tab being viewed now and keeps it until New chat.
+    let ids = target.scopeIds;
+    if (!ids.length) {
+      if (!target.viewing?.id) {
+        push({ kind: 'error', text: t('대상 탭을 찾을 수 없습니다.', 'The target tab could not be found.') });
+        return;
+      }
+      ids = [target.viewing.id];
+      target.setScope(ids, 'chat');
+    }
+    const startId = lastTabId.current != null && ids.includes(lastTabId.current) ? lastTabId.current : ids[0];
+    const start = target.scope.find((x) => x.id === startId) ?? (target.viewing?.id === startId ? target.viewing : undefined);
+    if (lastTabId.current != null && lastTabId.current !== startId) {
+      push({ kind: 'info', text: `${t('대상 탭이 바뀌었습니다', 'Target tab changed')}: ${start?.title || start?.url || alias(startId)}` });
+    }
+    lastTabId.current = startId;
+    setCurrentTab(startId);
+    push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: start?.url, tab: alias(startId) });
+    setRunning(true);
+    runLock.set(true);
+    const ctrl = new AbortController();
+    abort.current = ctrl;
+    // A local server answers with the model loaded in its own app; use that one, and say so.
+    const served = await syncServedModel(saved);
+    const provider = served.provider;
+    if (served.switched) push({ kind: 'info', text: servedNote(provider.name, served.switched.from, served.switched.to) });
+    const scope = new TabScope(ids, startId, aliases.current, {
+      signal: ctrl.signal,
+      // A tab the AI opened joins the chat's tabs (and shows up in the panel).
+      onChange: (next, cur) => {
+        target.setScope(next);
+        lastTabId.current = cur;
+        setCurrentTab(cur);
+      },
+    });
+    const vision = !!provider.vision;
+    const ctx: ToolContext = {
+      browser: scope.browser(),
+      tabs: scope,
+      folders,
+      vision,
+      signal: ctrl.signal,
+      memo: memo.current,
+      web: webToolOptions(settings),
+      sites: sitePolicy(settings),
+      linkCheck: settings.linkCheck,
+      confirm:
+        settings.confirmRisky === false
+          ? undefined
+          : (what, kind) =>
+              new Promise<boolean>((resolve) => {
+                const done = (ok: boolean) => {
+                  setPending(null);
+                  ctrl.signal.removeEventListener('abort', onAbort);
+                  resolve(ok);
+                };
+                const onAbort = () => done(false);
+                ctrl.signal.addEventListener('abort', onAbort);
+                setPending({ what, kind, answer: done });
+              }),
+    };
+
+    // The user's own images are reference material and must survive screenshot pruning.
+    const keepImages = attachments.some((a) => !!a.image) || undefined;
+    const turn = async (request: string): Promise<ChatMessage> => {
+      // A step of a long request starts wherever the previous step left off (tab and page).
+      const browser = ctx.browser;
+      const tabUrl = (await chrome.tabs.get(browser.tabId).catch(() => null))?.url ?? start?.url;
+      const { content, images } = await buildUserTurn({ browser, tabs: scope, tabUrl, attachPage: settings.autoAttachPage, vision, attachments, text: request, memo: memo.current });
+      return { role: 'user', content, images: images.length ? images : undefined, keepImages };
+    };
+
+    const toolItems = new Map<string, number>();
+    let planId = 0;
+    let planSteps: { text: string; status: StepStatus; note?: string }[] = [];
+    let warnedFull = false;
+    let lastLlmMs = 0;
+    let llmTotal = 0;
+    let toolTotal = 0;
+    let llmCalls = 0;
+    const t0 = Date.now();
+    const onEvent = (e: AgentEvent) => {
+      switch (e.type) {
+        case 'thinking':
+          setThinking(true);
+          break;
+        case 'assistant':
+          setThinking(false);
+          lastLlmMs = e.ms;
+          llmTotal += e.ms;
+          llmCalls += 1;
+          // A step's closing reply is its note, shown in the plan.
+          if (e.step != null && !e.toolCalls.length) break;
+          if (e.content || (!e.toolCalls.length && e.reasoning)) push({ kind: 'assistant', text: e.content || t('(빈 응답)', '(empty reply)'), reasoning: e.reasoning });
+          break;
+        case 'plan':
+          setThinking(false);
+          llmTotal += e.ms;
+          llmCalls += 1;
+          if (e.steps.length) {
+            planSteps = e.steps.map((s) => ({ text: s, status: 'pending' }));
+            planId = push({ kind: 'plan', steps: planSteps });
+          }
+          break;
+        case 'step':
+          planSteps = planSteps.map((s, i) => (i === e.index ? { ...s, status: e.status, note: e.note } : s));
+          patch(planId, { steps: planSteps });
+          if (e.status === 'running') push({ kind: 'info', text: `▶ ${e.index + 1}/${planSteps.length} ${planSteps[e.index].text}` });
+          break;
+        case 'context-full':
+          if (warnedFull) break;
+          warnedFull = true;
+          push({
+            kind: 'info',
+            text: t(
+              `⚠ 컨텍스트가 거의 가득 찼습니다 (${e.used}/${e.limit} 토큰). 앞부분이 잘려 AI가 지시를 잊을 수 있어요. 설정에서 컨텍스트 길이(num_ctx)를 늘리거나 "새 대화"를 시작하세요.`,
+              `⚠ The context is almost full (${e.used}/${e.limit} tokens). The beginning gets cut off and the AI may forget instructions. Raise the context length (num_ctx) in Settings or start a new chat.`,
+            ),
+          });
+          break;
+        case 'tool-start':
+          toolItems.set(e.call.id, push({ kind: 'tool', label: describeCall(e.call.name, e.call.arguments), status: 'running', llmMs: lastLlmMs }));
+          lastLlmMs = 0;
+          break;
+        case 'tool-end': {
+          const id = toolItems.get(e.call.id);
+          toolTotal += e.output.ms ?? 0;
+          if (e.output.secretValue) secrets.current.add(e.output.secretValue);
+          if (id) patch(id, { status: e.output.error ? 'error' : 'ok', detail: e.output.text, ms: e.output.ms, step: e.output.error ? undefined : e.output.step, sources: e.output.sources, ...(e.output.label ? { label: e.output.label } : {}) });
+          if (e.output.table) push({ kind: 'table', ...e.output.table });
+          break;
+        }
+        case 'done':
+          setThinking(false);
+          if (llmCalls > 1 || toolTotal > 0) {
+            const total = Date.now() - t0;
+            push({
+              kind: 'info',
+              text: t(
+                `⏱ ${(total / 1000).toFixed(1)}s · 모델 ${llmCalls}회 ${(llmTotal / 1000).toFixed(1)}s · 브라우저 동작 ${(toolTotal / 1000).toFixed(1)}s`,
+                `⏱ ${(total / 1000).toFixed(1)}s · model ${llmCalls}× ${(llmTotal / 1000).toFixed(1)}s · browser actions ${(toolTotal / 1000).toFixed(1)}s`,
+              ),
+            });
+          }
+          if (e.reason === 'error') push({ kind: 'error', text: e.error ?? t('알 수 없는 오류', 'Unknown error') });
+          if (e.reason === 'max-steps') push({ kind: 'info', text: t(`최대 단계(${settings.maxSteps})에 도달해 멈췄습니다. 계속하려면 "계속"이라고 보내세요.`, `Stopped after the maximum of ${settings.maxSteps} steps. Send "continue" to go on.`) });
+          if (e.reason === 'aborted') push({ kind: 'info', text: t('중단했습니다.', 'Stopped.') });
+          if (e.reason === 'declined') push({ kind: 'info', text: t('거부하셔서 그 동작을 하지 않고 멈췄습니다.', 'You declined, so that action was not done and the run stopped.') });
+          break;
+      }
+    };
+    // Exposed for debugging from DevTools / tests: the raw conversation sent to the model.
+    (window as unknown as { __bpHistory: ChatMessage[] }).__bpHistory = history.current;
+    try {
+      await scope.begin();
+      await runTask({
+        text,
+        turn,
+        split: settings.splitTasks !== false,
+        page: { url: start?.url, title: start?.title },
+        client: createClient(provider),
+        contextLimit: provider.numCtx || (provider.kind === 'ollama' ? 16384 : undefined),
+        ctx,
+        history: history.current,
+        maxSteps: settings.maxSteps,
+        signal: ctrl.signal,
+        onEvent,
+      });
+    } finally {
+      scope.end();
+      lastTabId.current = scope.current;
+      setCurrentTab(scope.current);
+      runLock.set(false);
+      setRunning(false);
+      setThinking(false);
+      abort.current = null;
+    }
+  };
+
+  return { items, running, thinking, locked, send, stop, reset, pending, alias, currentTab, secrets: secrets.current };
+}
+
+export type ChatState = ReturnType<typeof useChat>;

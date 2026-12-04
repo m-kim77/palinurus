@@ -1,0 +1,70 @@
+import type { StepStatus } from '../../lib/agent/agent';
+import { toMarkdownTable, type TableData } from '../../lib/agent/table';
+import { maskSecrets, toPlaywright, type ScriptCase, type Step } from '../../lib/agent/steps';
+import { t } from '../../lib/i18n';
+
+export type UIItem =
+  | { id: number; kind: 'user'; text: string; attachments: string[]; url?: string; tab?: string }
+  | { id: number; kind: 'assistant'; text: string; reasoning?: string }
+  | { id: number; kind: 'tool'; label: string; status: 'running' | 'ok' | 'error'; detail?: string; ms?: number; llmMs?: number; step?: Step; sources?: Source[] }
+  | { id: number; kind: 'error'; text: string }
+  | { id: number; kind: 'info'; text: string }
+  | { id: number; kind: 'plan'; steps: { text: string; status: StepStatus; note?: string }[] }
+  | ({ id: number; kind: 'table' } & TableData);
+
+export type Source = { title: string; url: string; date?: string };
+
+/** Each user request as one Playwright test made of the browser actions that followed it. */
+export function chatToPlaywright(items: UIItem[], model?: string, secrets: Iterable<string> = []): string {
+  const cases: ScriptCase[] = [];
+  for (const it of items) {
+    if (it.kind === 'user') cases.push({ title: it.text.split('\n')[0].slice(0, 80), text: it.text, status: '', verdict: '', startUrl: it.url, startTab: it.tab, steps: [] });
+    else if (it.kind === 'tool' && it.step && cases.length) cases[cases.length - 1].steps.push(it.step);
+  }
+  // Values typed into password-like fields stay out of the file, also where the request itself names them.
+  return maskSecrets(toPlaywright(cases, { model: model ?? '', startedAt: Date.now() }), secrets);
+}
+
+export function downloadText(name: string, data: string, type: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([data], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+/** The conversation as Markdown (what the user saw, not the raw model history). */
+export function chatToMarkdown(items: UIItem[], model?: string, secrets: Iterable<string> = []): string {
+  const out = [t('# Palinurus 대화', '# Palinurus chat'), '', `- ${new Date().toLocaleString()}${model ? ` · ${model}` : ''}`, ''];
+  for (const it of items) {
+    switch (it.kind) {
+      case 'user':
+        out.push(`**${t('사용자', 'User')}:** ${it.text}${it.attachments.length ? ` (${t('첨부', 'attachments')}: ${it.attachments.join(', ')})` : ''}`, '');
+        break;
+      case 'assistant':
+        out.push(`**AI:** ${it.text}`, '');
+        break;
+      case 'tool':
+        out.push(`- ${it.status === 'error' ? '✕' : '✓'} ${it.label}${it.ms != null ? ` (${(it.ms / 1000).toFixed(1)}s)` : ''}`);
+        for (const src of it.sources ?? []) out.push(`  - [${src.title.replace(/[[\]]/g, '')}](${src.url})`);
+        break;
+      case 'table':
+        out.push('', toMarkdownTable(it), '');
+        break;
+      case 'error':
+        out.push(`> ${t('오류', 'Error')}: ${it.text}`, '');
+        break;
+      case 'info':
+        out.push(`_${it.text}_`, '');
+        break;
+      case 'plan':
+        out.push(`**${t('계획', 'Plan')}:**`, '');
+        it.steps.forEach((st, i) => {
+          out.push(`${i + 1}. ${st.status === 'done' ? '✓' : st.status === 'failed' ? '✕' : '○'} ${st.text}${st.note ? ` — ${st.note}` : ''}`);
+        });
+        out.push('');
+        break;
+    }
+  }
+  return maskSecrets(out.join('\n'), secrets);
+}
