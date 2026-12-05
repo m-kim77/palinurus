@@ -1,7 +1,7 @@
 // Settings types and storage, without React, so the service worker and the
 // translation content script can use them too. The React hook lives in settings.ts.
 import { getLang, type Lang, type LangSetting } from './i18n';
-import type { ProviderConfig } from './providers/types';
+import { EFFORTS, type ProviderConfig } from './providers/types';
 import type { EngineSetting, RegionSetting, WebOptions } from './web/search';
 import { makeSitePolicy, type SitePolicy } from './agent/sites';
 import { DEFAULT_PORT, MIN_TOKEN_LENGTH, randomHex } from '../../mcp-bridge/src/protocol';
@@ -218,6 +218,7 @@ function normalizeProvider(v: unknown): ProviderConfig | undefined {
     vision: bool(v.vision),
     numCtx: num(v.numCtx),
     think: bool(v.think),
+    effort: oneOf(v.effort, EFFORTS),
     temperature: num(v.temperature),
     followLoaded: bool(v.followLoaded),
   });

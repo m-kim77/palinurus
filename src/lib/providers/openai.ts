@@ -138,6 +138,9 @@ export function parseLMStudioLoaded(body: any): string[] | null {
   return entries.filter((m) => m?.id && m.state === 'loaded' && m.type !== 'embeddings').map((m) => String(m.id));
 }
 
+/** "baseUrl|model|value" combinations that refused the reasoning setting; later calls leave it out. */
+const noReasoning = new Set<string>();
+
 /** "baseUrl|model" pairs the server refused to switch to; later calls go straight to its loaded model. */
 const servedByLoaded = new Set<string>();
 
@@ -178,6 +181,19 @@ export class OpenAIClient implements LLMClient {
     // LM Studio ignores the template switch for some models (Gemma 4 kept thinking ~1,800
     // tokens per paragraph); reasoning_effort "none" is what turns it off there.
     if (this.cfg.think === false && local) body.reasoning_effort = 'none';
+    else if (this.cfg.effort) {
+      // OpenAI-style APIs stop at xhigh (most at high); a value they don't take is dropped below.
+      const effort = this.cfg.effort === 'max' ? 'xhigh' : this.cfg.effort;
+      if (this.cfg.baseUrl.includes('openrouter.ai')) body.reasoning = { effort };
+      else body.reasoning_effort = effort;
+    }
+    const fallbackKey = `${trimSlash(this.cfg.baseUrl)}|${this.cfg.model}`;
+    // Per value: a server that refused "none" may still take "high".
+    const reasoningKey = `${fallbackKey}|${JSON.stringify(body.reasoning_effort ?? body.reasoning ?? null)}`;
+    if (noReasoning.has(reasoningKey)) {
+      delete body.reasoning_effort;
+      delete body.reasoning;
+    }
     if (local) body.max_tokens = MAX_OUTPUT_TOKENS;
     const post = () =>
       fetchJson(`${trimSlash(this.cfg.baseUrl)}/chat/completions`, {
@@ -187,7 +203,6 @@ export class OpenAIClient implements LLMClient {
         signal,
         timeoutMs: CHAT_TIMEOUT_MS,
       });
-    const fallbackKey = `${trimSlash(this.cfg.baseUrl)}|${this.cfg.model}`;
     let fellBack = false;
     if (local && body.model && servedByLoaded.has(fallbackKey)) {
       delete body.model;
@@ -200,9 +215,12 @@ export class OpenAIClient implements LLMClient {
         break;
       } catch (e) {
         if (!(e instanceof LLMError) || attempt >= 2) throw e;
-        if (e.status === 400 && body.reasoning_effort && /reasoning/i.test(e.message)) {
-          // Servers that only know low/medium/high (vLLM) reject "none": ask again without it.
+        if (e.status === 400 && (body.reasoning_effort || body.reasoning) && /reasoning/i.test(e.message)) {
+          // Servers that only know low/medium/high (vLLM) reject "none", models without reasoning
+          // reject the field, older ones reject xhigh: ask again without it, and remember.
           delete body.reasoning_effort;
+          delete body.reasoning;
+          noReasoning.add(reasoningKey);
         } else if (local && body.model && isModelNotLoaded(e)) {
           // Unsloth Studio serves only its loaded model unless "Switch model by request" is on;
           // with no model named it uses the loaded one. Remember, so the next call skips the 404.

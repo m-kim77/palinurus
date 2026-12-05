@@ -63,6 +63,8 @@ export const ANTHROPIC_MAX_TOKENS = 16000;
 const OPTIONAL_FIELDS: [field: string, refusal: RegExp][] = [
   ['temperature', /temperature|sampling/i],
   ['cache_control', /cache_control/i],
+  // Older models (Sonnet 4.5, Haiku 4.5) and some proxies don't take effort.
+  ['output_config', /effort|output_config/i],
 ];
 
 /** "baseUrl|model|field" combinations refused once; later calls leave the field out. */
@@ -99,6 +101,9 @@ export class AnthropicClient implements LLMClient {
     };
     if (tools.length) body.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
     if (this.cfg.temperature != null) body.temperature = this.cfg.temperature;
+    // Thinking depth. Current models think adaptively and effort sets how much; unset keeps
+    // the model's default (medium on Opus 5.5, high on most others).
+    if (this.cfg.effort) body.output_config = { effort: this.cfg.effort };
     const key = `${trimSlash(this.cfg.baseUrl)}|${this.cfg.model}|`;
     for (const [field] of OPTIONAL_FIELDS) if (refusedFields.has(key + field)) delete body[field];
     let res;

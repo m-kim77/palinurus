@@ -1,5 +1,9 @@
 export type ProviderKind = 'ollama' | 'openai' | 'anthropic';
 
+/** Thinking depth. Anthropic takes all five; OpenAI-style APIs take low/medium/high (some xhigh). */
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type Effort = (typeof EFFORTS)[number];
+
 export interface ProviderConfig {
   id: string;
   name: string;
@@ -17,6 +21,11 @@ export interface ProviderConfig {
    * local OpenAI-compatible servers: `chat_template_kwargs.enable_thinking`. Unset = server default.
    */
   think?: boolean;
+  /**
+   * How hard the model thinks per call. Anthropic: `output_config.effort`; OpenAI-compatible:
+   * `reasoning_effort` (OpenRouter: `reasoning.effort`). Unset = the model's default.
+   */
+  effort?: Effort;
   temperature?: number;
   /**
    * Local servers: before each run, switch to the model the server has loaded when it is not

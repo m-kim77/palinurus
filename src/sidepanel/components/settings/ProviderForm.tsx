@@ -1,9 +1,17 @@
 import { useState } from 'react';
-import { createClient, PRESETS, type ProviderConfig } from '../../../lib/providers';
+import { createClient, EFFORTS, PRESETS, type Effort, type ProviderConfig } from '../../../lib/providers';
 import { followsLoaded, pickServed, sameModel } from '../../../lib/providers/served';
 import { isLocalUrl, VISION_HINT } from '../../../lib/providers/util';
 import { t } from '../../../lib/i18n';
 import { Check } from './fields';
+
+const EFFORT_LABEL: Record<Effort, () => string> = {
+  low: () => t('low — 빠르게', 'low — fast'),
+  medium: () => 'medium',
+  high: () => 'high',
+  xhigh: () => t('xhigh — 깊게', 'xhigh — deep'),
+  max: () => t('max — 최대 (느림)', 'max — maximum (slow)'),
+};
 
 export function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; onSave: (p: ProviderConfig) => void; onCancel: () => void }) {
   const [p, setP] = useState(initial);
@@ -180,6 +188,32 @@ export function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderC
             (p.kind === 'openai' ? t(' llama.cpp/vLLM/Unsloth 서버의 enable_thinking입니다.', ' This is enable_thinking on llama.cpp/vLLM/Unsloth servers.') : '')
           }
         />
+      )}
+      {(p.kind === 'anthropic' || (p.kind === 'openai' && (!isLocalUrl(p.baseUrl) || !!p.think))) && (
+        <label className="field">
+          <span>
+            {t('생각 깊이 (effort) — 깊을수록 판단이 낫지만 느리고 토큰을 더 씁니다', 'Thinking effort — deeper is smarter but slower and uses more tokens')}
+          </span>
+          <select data-testid="effort" value={p.effort ?? ''} onChange={(e) => set({ effort: (e.target.value || undefined) as ProviderConfig['effort'] })}>
+            <option value="">{t('모델 기본값', 'Model default')}</option>
+            {(p.kind === 'anthropic' ? EFFORTS : EFFORTS.filter((x) => x !== 'max')).map((x) => (
+              <option key={x} value={x}>
+                {EFFORT_LABEL[x]()}
+              </option>
+            ))}
+          </select>
+          <small className="hint">
+            {p.kind === 'anthropic'
+              ? t(
+                  'Claude의 output_config.effort입니다. Opus 5.5 기본값은 medium, 그 외 대부분은 high. 브라우저 조작엔 medium~high를 권합니다.',
+                  "Claude's output_config.effort. Opus 5.5 defaults to medium, most others to high. medium–high suits browsing.",
+                )
+              : t(
+                  'reasoning_effort입니다 (OpenAI o·gpt-5, Gemini, Grok, gpt-oss 등). 받지 않는 모델이면 자동으로 빼고 보냅니다.',
+                  'This is reasoning_effort (OpenAI o/gpt-5, Gemini, Grok, gpt-oss…). Models that do not take it get the request without it.',
+                )}
+          </small>
+        </label>
       )}
       <label className="field">
         <span>{t('온도 (temperature) — 비우면 서버 기본값', 'Temperature — leave empty for the server default')}</span>
