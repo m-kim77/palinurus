@@ -80,6 +80,11 @@ function matches(value: string, typed: string) {
 export class BrowserController {
   /** The element the last click/type/select/hover/upload targeted (for replayable step records). */
   lastTarget?: ElementMeta;
+  /**
+   * Make links and forms that would open a new tab load in this tab instead. Off in a chat's
+   * tabs, where the new tab opens and joins them (TabScope); on for a single-tab automation run.
+   */
+  keepNewTabs = true;
 
   constructor(
     public tabId: number,
@@ -238,7 +243,7 @@ export class BrowserController {
 
   async click(ref: number, double = false): Promise<string> {
     const p = await this.locate(ref);
-    await exec(this.tabId, keepInTab, [ref]);
+    if (this.keepNewTabs) await exec(this.tabId, keepInTab, [ref]);
     await this.mouseClick(p.x, p.y, 1);
     if (double) await this.mouseClick(p.x, p.y, 2);
     return `Clicked [${ref}] <${p.tag}>${p.covered ? ` (note: point was covered by ${p.covered}; if nothing happened, close the overlay first)` : ''}`;
@@ -274,7 +279,7 @@ export class BrowserController {
       if (v && !matches(v.value, text)) note = ` (field now shows ${JSON.stringify(v.value.slice(0, 80))})`;
     }
     if (opts.submit) {
-      await exec(this.tabId, keepInTab, [ref]);
+      if (this.keepNewTabs) await exec(this.tabId, keepInTab, [ref]);
       await sleep(50);
       await this.pressKey('Enter');
     }

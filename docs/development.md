@@ -50,7 +50,7 @@ src/lib/providers/           Ollama / OpenAI-compatible / Anthropic adapters, au
 src/lib/browser/injected.ts  page snapshot, element lookup (injected into the page)
 src/lib/browser/actions.ts   click / type / scroll / navigate (CDP Input)
 src/lib/browser/dialogs.ts   answers alert / confirm / "leave page?" dialogs during a run
-src/lib/browser/newtabs.ts   pages the tab opens in a new tab (window.open) are loaded in the agent's tab instead
+src/lib/browser/newtabs.ts   tabs a page opens: kept in the background and added to the chat's tabs (automation: loaded in its tab)
 src/lib/browser/console.ts   page JavaScript errors / console.error (CDP Runtime + Log), reported to the model
 src/lib/browser/network.ts   network log, HAR, request inspection for the model
 src/lib/agent/               agent loop, tool definitions, history pruning, prompt builder

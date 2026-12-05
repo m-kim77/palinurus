@@ -32,9 +32,11 @@ export class TabScope {
   private ids: number[];
   current: number;
   private controllers = new Map<number, BrowserController>();
-  /** Tabs set up for a run (dialogs answered, new tabs kept in place, not discarded), with their earlier autoDiscardable. */
+  /** Tabs set up for a run (dialogs answered, tabs they open joining the scope, not discarded), with their earlier autoDiscardable. */
   private guarded = new Map<number, boolean | undefined>();
   private running = false;
+  /** Tabs a page of the scope opened during the run, not yet reported to the model. */
+  private openedByPage: number[] = [];
   private onReplaced = (added: number, removed: number) => this.replace(removed, added);
 
   constructor(
@@ -77,6 +79,8 @@ export class TabScope {
     let b = this.controllers.get(id);
     if (!b) {
       b = new BrowserController(id, this.opts.signal);
+      // A link that opens a new tab opens one: newTabs adds it to the scope.
+      b.keepNewTabs = false;
       this.controllers.set(id, b);
     }
     return b;
@@ -151,13 +155,33 @@ export class TabScope {
     // Checked before the tab exists, so a refused address leaves no empty tab behind.
     url = webUrl(url);
     const near = await chrome.tabs.get(this.current).catch(() => null);
-    // No openerTabId: newTabs would otherwise fold the new tab back into the current one.
+    // No openerTabId: newTabs would otherwise report it as a tab the page opened.
     const tab = await chrome.tabs.create({ url: 'about:blank', active: false, ...(near ? { windowId: near.windowId, index: near.index + 1 } : {}) });
     if (tab.id == null) throw new Error('Chrome did not open the tab.');
     this.add(tab.id);
     this.switchTo(tab.id);
     await this.browser(tab.id).navigate(url);
     return tab.id;
+  }
+
+  /** A page of the scope opened this tab (target=_blank, window.open, a popup): it joins the scope. */
+  private pageOpened(id: number) {
+    if (!this.running || this.has(id)) return;
+    this.add(id);
+    this.openedByPage.push(id);
+  }
+
+  /** The tabs pages opened since the last call, for the model: "T2 — url" each; then forgotten. */
+  async takeOpened(): Promise<string[]> {
+    const ids = this.openedByPage.splice(0);
+    const out: string[] = [];
+    for (const id of ids) {
+      if (!this.has(id)) continue;
+      const tab = await chrome.tabs.get(id).catch(() => null);
+      if (!tab) continue;
+      out.push(`${this.alias(id)} — ${tab.pendingUrl || tab.url || '(loading)'}`);
+    }
+    return out;
   }
 
   /** Sets every tab up for a run; tabs that join later are set up when they join. */
@@ -176,9 +200,9 @@ export class TabScope {
   private async guard(id: number) {
     if (this.guarded.has(id)) return;
     this.guarded.set(id, undefined);
-    // Answer page dialogs and keep pages the tab opens in the tab while the AI works on it.
+    // Answer page dialogs, and add the tabs and windows the page opens to the scope.
     dialogs.begin(id);
-    newTabs.begin(id);
+    newTabs.begin(id, (opened) => this.pageOpened(opened));
     void debuggerManager.setFocusEmulation(id, true);
     // A background tab must not be discarded to save memory halfway through a run.
     const tab = await chrome.tabs.get(id).catch(() => null);

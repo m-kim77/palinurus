@@ -306,6 +306,11 @@ export async function startMockLLM() {
       }
       if (firstUser.includes('scenario:newtab')) {
         if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'link', 'Search in a new tab') })]);
+        if (step === 1) {
+          const opened = /The page opened a new tab, now among your tabs: (T\d+) — \S*\/page2\.html/.exec(textOf(messages[messages.length - 1]));
+          if (!opened) return reply('new tab not reported');
+          return reply('', [call('switch_tab', { tab: opened[1] })]);
+        }
         return reply(snap.includes('Search products') ? 'newtab ok' : 'newtab fail');
       }
       if (firstUser.includes('scenario:far')) {

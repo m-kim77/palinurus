@@ -264,7 +264,11 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     const notes = dialogs.takeNotes(b.tabId);
     const net = networkLog.summarizeAction(actionId, b.tabId);
     const js = consoleLog.summarize(b.tabId, startedAt);
-    const out = await withPage(ctx, msg + (notes.length ? `\n${notes.join('\n')}` : '') + (net ? `\n${net}` : '') + (js ? `\n${js}` : ''), true);
+    const opened = (await ctx.tabs?.takeOpened()) ?? [];
+    const tabs = opened.length
+      ? `\nThe page opened ${opened.length === 1 ? 'a new tab' : 'new tabs'}, now among your tabs: ${opened.join('; ')}. You are still in ${ctx.tabs!.alias(b.tabId)}; use switch_tab to work in ${opened.length === 1 ? 'it' : 'one'}.`
+      : '';
+    const out = await withPage(ctx, msg + (notes.length ? `\n${notes.join('\n')}` : '') + tabs + (net ? `\n${net}` : '') + (js ? `\n${js}` : ''), true);
     return { ...out, step, ...(secret ? { label: describeCall(name, { ...args, text: MASK }), secretValue: String(args.text ?? '') } : {}) };
   } catch (e) {
     return { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };

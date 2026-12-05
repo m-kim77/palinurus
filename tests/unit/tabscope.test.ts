@@ -5,10 +5,16 @@ import { setLang } from '../../src/lib/i18n';
 const open = new Map<number, { id: number; title: string; url: string; windowId: number; index: number; autoDiscardable?: boolean; status?: string }>();
 const updates: [number, object][] = [];
 let nextId = 50;
+type NewTab = { id?: number; openerTabId?: number; url?: string; pendingUrl?: string; active?: boolean; windowId?: number };
+const onCreated: ((tab: NewTab) => void)[] = [];
+const onActivated: ((info: { tabId: number; windowId: number }) => void)[] = [];
+const onDebuggerEvent: ((source: { tabId?: number }, method: string, params: object) => void)[] = [];
 vi.stubGlobal('chrome', {
-  debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} }, sendCommand: async () => ({}) },
+  debugger: { onEvent: { addListener: (f: (typeof onDebuggerEvent)[number]) => onDebuggerEvent.push(f) }, onDetach: { addListener: () => {} }, sendCommand: async () => ({}) },
   tabs: {
-    onCreated: { addListener: () => {} },
+    onCreated: { addListener: (f: (typeof onCreated)[number]) => onCreated.push(f) },
+    onActivated: { addListener: (f: (typeof onActivated)[number]) => onActivated.push(f) },
+    query: async () => [{ id: 1, windowId: 1, active: true }],
     onUpdated: { addListener: () => {}, removeListener: () => {} },
     onRemoved: { addListener: () => {}, removeListener: () => {} },
     onReplaced: { addListener: () => {}, removeListener: () => {} },
@@ -87,6 +93,50 @@ describe('TabScope', () => {
     expect(updates).toContainEqual([1, { autoDiscardable: false }]);
     scope.end();
     expect(updates).toContainEqual([1, { autoDiscardable: true }]);
+  });
+
+  it('keeps a tab the page opens during a run in the background and adds it to the scope', async () => {
+    const changes: number[][] = [];
+    // T2 is in the background; the user looks at tab 1.
+    const scope = new TabScope([1, 2], 2, new Map(), { onChange: (ids) => changes.push(ids) });
+    expect(scope.browser().keepNewTabs).toBe(false);
+    await scope.begin();
+    await new Promise((r) => setTimeout(r, 0));
+    // The debugger says T2 opens it; Chrome names the active tab 1 as the opener and fronts the new tab.
+    for (const f of onDebuggerEvent) f({ tabId: 2 }, 'Page.windowOpen', { url: 'https://example.com/popup' });
+    open.set(60, { id: 60, title: '', url: 'https://example.com/popup', windowId: 1, index: 3 });
+    for (const f of onCreated) f({ id: 60, openerTabId: 1, pendingUrl: 'https://example.com/popup', active: true, windowId: 1 });
+    expect(scope.all()).toEqual([1, 2, 60]);
+    expect(scope.current).toBe(2);
+    expect(changes.at(-1)).toEqual([1, 2, 60]);
+    // The tab the user was looking at comes back to the front; nothing is loaded into the opener.
+    expect(updates).toContainEqual([1, { active: true }]);
+    expect(updates.some(([, p]) => 'url' in p)).toBe(false);
+    expect(await scope.takeOpened()).toEqual(['T3 — https://example.com/popup']);
+    expect(await scope.takeOpened()).toEqual([]);
+    scope.end();
+    // After the run, tabs the page opens are the user's own.
+    for (const f of onDebuggerEvent) f({ tabId: 2 }, 'Page.windowOpen', { url: 'https://example.com/later' });
+    open.set(61, { id: 61, title: '', url: 'https://example.com/later', windowId: 1, index: 4 });
+    for (const f of onCreated) f({ id: 61, openerTabId: 2, pendingUrl: 'https://example.com/later', windowId: 1 });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(scope.has(61)).toBe(false);
+  });
+
+  it('falls back to the opener Chrome names when no debugger event matched the new tab', async () => {
+    const scope = new TabScope([1], 1, new Map());
+    await scope.begin();
+    open.set(62, { id: 62, title: '', url: 'https://example.com/x', windowId: 1, index: 3 });
+    for (const f of onCreated) f({ id: 62, openerTabId: 1, url: 'https://example.com/x', windowId: 1 });
+    expect(scope.has(62)).toBe(false);
+    await new Promise((r) => setTimeout(r, 450));
+    expect(scope.has(62)).toBe(true);
+    // A tab with no opener (Ctrl+T) stays the user's.
+    open.set(63, { id: 63, title: '', url: 'chrome://newtab/', windowId: 1, index: 4 });
+    for (const f of onCreated) f({ id: 63, url: 'chrome://newtab/', windowId: 1 });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(scope.has(63)).toBe(false);
+    scope.end();
   });
 });
 

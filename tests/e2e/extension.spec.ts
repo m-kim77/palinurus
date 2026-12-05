@@ -406,13 +406,16 @@ test('settings: auto-detects local Ollama through the extension (Origin rule wor
   await expect(page.getByTestId('detected')).not.toContainText('찾지 못했습니다');
 });
 
-test('a link with target=_blank opens in the agent tab, not a new tab', async ({ context, openPanel }) => {
+test('a link with target=_blank opens a background tab that joins the chat, and the AI can switch to it', async ({ context, openPanel }) => {
   const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
   const pagesBefore = context.pages().length;
   await ask(page, 'scenario:newtab');
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('newtab ok');
-  expect(target.url()).toBe(site.url + '/page2.html');
-  expect(context.pages()).toHaveLength(pagesBefore);
+  expect(target.url()).toBe(site.url + '/');
+  expect(context.pages()).toHaveLength(pagesBefore + 1);
+  // The new tab stays behind the tab the user was looking at.
+  const opened = await page.evaluate(async (url) => (await chrome.tabs.query({ url })).map((t) => t.active), site.url + '/page2.html');
+  expect(opened).toEqual([false]);
 });
 
 test('page dialogs during a run are answered: alert OK, confirm Cancel unless accept_dialog', async ({ openPanel }) => {

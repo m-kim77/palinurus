@@ -195,7 +195,9 @@ try {
   await shop.goto(`${site.url}/`);
   const tabsBefore = (await browser.pages()).length;
   r = await ask('new-tab link (background tab)', 'scenario:newtab');
-  check('background tab: target=_blank link opens in the same tab', r.answer === 'newtab ok' && (await browser.pages()).length === tabsBefore, `${r.answer}, ${shop.url()}`);
+  const opened = (await browser.pages()).filter((p) => p !== shop && p.url() === `${site.url}/page2.html`);
+  check('background tab: target=_blank link opens a new tab the AI can switch to', r.answer === 'newtab ok' && (await browser.pages()).length === tabsBefore + 1 && opened.length === 1, `${r.answer}, ${shop.url()}`);
+  for (const p of opened) await p.close();
   await shop.goto(`${site.url}/`);
   await useProvider('mock-vision');
   llm.requests.length = 0;
