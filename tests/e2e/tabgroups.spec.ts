@@ -50,6 +50,28 @@ test('the AI tabs show as a "🤖 Pilot" tab group; dragging a tab in or out add
   await expect(panel.getByTestId('scope-tab')).toHaveCount(1);
 });
 
+test('a second Pilot group that lands in the window (a tab dragged out and back) is merged into the first', async ({ openPanel }) => {
+  const { page: panel, tabId } = await openPanel(site.url + '/', mockSettings(llm.url));
+  const groupOf = (id: number) => panel.evaluate(async (i) => (await chrome.tabs.get(i)).groupId, id);
+  await expect.poll(() => groupOf(tabId)).toBeGreaterThan(0);
+  const first = await groupOf(tabId);
+  // A chat tab in another window gets that window's own Pilot group.
+  const otherId: number = await panel.evaluate(async (u) => (await chrome.windows.create({ url: u })).tabs![0].id!, site.url + '/page2.html');
+  await panel.getByTestId('target-select').selectOption(String(otherId));
+  await expect.poll(() => groupOf(otherId)).toBeGreaterThan(0);
+  const second = await groupOf(otherId);
+  expect(second).not.toBe(first);
+  // That group is dragged into the first window, next to the first group.
+  await panel.evaluate(async ([g, t]) => {
+    const w = (await chrome.tabs.get(t)).windowId;
+    await chrome.tabGroups.move(g, { windowId: w, index: -1 });
+  }, [second, tabId]);
+  await expect.poll(() => groupOf(otherId)).toBe(first);
+  const pilots = await panel.evaluate(async (t) => (await chrome.tabGroups.query({ windowId: (await chrome.tabs.get(t)).windowId })).filter((g) => g.title === '🤖 Pilot').length, tabId);
+  expect(pilots).toBe(1);
+  await expect(panel.getByTestId('scope-tab')).toHaveCount(2);
+});
+
 test('a tab in a group of the user\'s own stays in it', async ({ context, openPanel }) => {
   const own = await context.newPage();
   await own.goto(site.url + '/page2.html');

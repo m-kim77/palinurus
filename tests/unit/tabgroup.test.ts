@@ -5,6 +5,10 @@ type FakeTab = { id: number; windowId: number; groupId: number; pinned?: boolean
 const tabs = new Map<number, FakeTab>();
 const groups = new Map<number, { id: number; windowId: number; title?: string; color?: string }>();
 let nextGroup = 500;
+/** Chrome refuses tab edits while the user drags a tab. */
+let dragging = false;
+/** Runs once inside the next tabs.group call: the user acting while a sync is under way. */
+let midSync: (() => void) | null = null;
 const events: [number, { groupId: number }][] = [];
 const setGroup = (id: number, groupId: number) => {
   tabs.get(id)!.groupId = groupId;
@@ -18,7 +22,9 @@ vi.stubGlobal('chrome', {
       if (!t) throw new Error('No tab');
       return { ...t };
     },
+    query: async (q: { groupId: number }) => [...tabs.values()].filter((t) => t.groupId === q.groupId).map((t) => ({ ...t })),
     group: async (p: { groupId?: number; tabIds: number[]; createProperties?: { windowId: number } }) => {
+      if (dragging) throw new Error('Tabs cannot be edited right now (user may be dragging a tab).');
       if (p.tabIds.some((id) => tabs.get(id)?.pinned)) throw new Error('Cannot group pinned tabs');
       let g = p.groupId;
       if (g == null) {
@@ -26,6 +32,9 @@ vi.stubGlobal('chrome', {
         groups.set(g, { id: g, windowId: p.createProperties!.windowId });
       }
       for (const id of p.tabIds) setGroup(id, g);
+      const f = midSync;
+      midSync = null;
+      f?.();
       return g;
     },
     ungroup: async (ids: number | number[]) => {
@@ -44,6 +53,8 @@ vi.stubGlobal('chrome', {
 const { ScopeGroup, GROUP_TITLE } = await import('../../src/lib/browser/tabgroup');
 
 beforeEach(() => {
+  dragging = false;
+  midSync = null;
   tabs.clear();
   groups.clear();
   events.length = 0;
@@ -126,5 +137,71 @@ describe('ScopeGroup', () => {
     await vi.waitFor(() => expect(tabs.get(2)!.groupId).toBeGreaterThan(0));
     expect(tabs.get(2)!.groupId).not.toBe(tabs.get(1)!.groupId);
     expect(left).toEqual([]);
+  });
+
+  it('a second group of ours that a dragged tab brought into the window is merged into the first', async () => {
+    const { g, joined, left, deliver } = make();
+    await g.sync([1, 5]);
+    deliver();
+    const g10 = tabs.get(1)!.groupId;
+    const g20 = tabs.get(5)!.groupId;
+    // Tab 5 came back to window 10 with its own Pilot group; tab 2 had been dropped into that one.
+    groups.get(g20)!.windowId = 10;
+    tabs.get(5)!.windowId = 10;
+    tabs.get(2)!.groupId = g20;
+    g.handleAttached(5);
+    await vi.waitFor(() => expect(tabs.get(5)!.groupId).toBe(g10));
+    deliver();
+    expect(tabs.get(2)!.groupId).toBe(g10);
+    expect(groups.has(g20)).toBe(false);
+    expect(g.list()).toEqual([g10]);
+    expect(joined).toEqual([2]);
+    expect(left).toEqual([]);
+  });
+
+  it('tries again when Chrome refuses to group while a tab is being dragged', async () => {
+    const { g, deliver } = make();
+    dragging = true;
+    await g.sync([1]);
+    expect(tabs.get(1)!.groupId).toBe(-1);
+    dragging = false;
+    await vi.waitFor(() => expect(tabs.get(1)!.groupId).toBeGreaterThan(0), { timeout: 2000 });
+    deliver();
+    expect(g.list()).toHaveLength(1);
+  });
+
+  it('a tab dragged into the group while a sync is under way joins once', async () => {
+    const { g, joined, deliver } = make();
+    await g.sync([1]);
+    deliver();
+    const ours = tabs.get(1)!.groupId;
+    // Chrome reports the user's drag (and the sync's own change) before the sync has finished.
+    midSync = () => {
+      setGroup(2, ours);
+      deliver();
+    };
+    await g.sync([1, 5]);
+    deliver();
+    await g.sync([1, 5, 2]);
+    deliver();
+    expect(joined).toEqual([2]);
+    expect(tabs.get(2)!.groupId).toBe(ours);
+  });
+
+  it('a tab dragged out of the group while a sync is under way leaves and is not put back', async () => {
+    const { g, joined, left, deliver } = make();
+    await g.sync([1, 2]);
+    deliver();
+    midSync = () => {
+      setGroup(1, -1);
+      deliver();
+    };
+    await g.sync([1, 2, 5]);
+    deliver();
+    await vi.waitFor(() => expect(left).toEqual([1]));
+    await g.sync([2, 5]);
+    deliver();
+    expect(tabs.get(1)!.groupId).toBe(-1);
+    expect(joined).toEqual([]);
   });
 });

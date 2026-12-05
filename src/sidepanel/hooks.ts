@@ -142,11 +142,14 @@ export function useScopeGroup(target: TargetTab, enabled: boolean) {
     const off = g.onChange(() => groupListeners.forEach((f) => f()));
     const onUpdated = (id: number, info: { groupId?: number }) => g.handleUpdated(id, info);
     const onRemoved = (group: { id: number }) => g.handleGroupRemoved(group.id);
+    const onAttached = (id: number) => g.handleAttached(id);
     chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onAttached.addListener(onAttached);
     chrome.tabGroups?.onRemoved.addListener(onRemoved);
     return () => {
       off();
       chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onAttached.removeListener(onAttached);
       chrome.tabGroups?.onRemoved.removeListener(onRemoved);
     };
   }, []);

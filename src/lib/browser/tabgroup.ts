@@ -17,23 +17,41 @@ export interface ScopeGroupHooks {
 
 type GroupInfo = { groupId?: number };
 
+/** Stands for "the group being created" in what a sync expects a tab's groupId to become. */
+const NEW_GROUP = -2;
+/** How long a groupId change a sync made is waited for. */
+const EXPECT_MS = 5000;
+
 export class ScopeGroup {
-  /** Our group in each window. */
+  /** The group we use in each window. */
   private groups = new Map<number, number>();
+  /**
+   * Every group we made that still exists. Usually one per window, but a tab dragged out of the
+   * strip and back can bring a second one along; the next sync merges it into the first.
+   */
+  private owned = new Set<number>();
   /** Tabs we keep in a group, with the window they were in. */
   private placed = new Map<number, number>();
   private ids: number[] = [];
   private queue: Promise<void> = Promise.resolve();
   private listeners = new Set<() => void>();
   private stopped = false;
-  /** A sync is moving tabs: the groupId changes it causes are ours, not the user's. */
+  /** A sync is running (tabs.onAttached during it is not the user's). */
   private busy = false;
+  /**
+   * The groupId changes a sync made and Chrome has not reported yet: those events are ours.
+   * Every other change is the user's, even one that happens while a sync runs.
+   */
+  private expected = new Map<number, { groupId: number; at: number }>();
+  /** Chrome refused a change (the user is dragging a tab): the sync runs again shortly. */
+  private retry?: ReturnType<typeof setTimeout>;
+  private retries = 0;
 
   constructor(private hooks: ScopeGroupHooks) {}
 
   /** Our group ids, for the background worker to ungroup when the panel closes. */
   list(): number[] {
-    return [...new Set(this.groups.values())];
+    return [...this.owned];
   }
 
   onChange(f: () => void) {
@@ -42,7 +60,7 @@ export class ScopeGroup {
   }
 
   isOurs(groupId: number | undefined) {
-    return groupId != null && groupId >= 0 && this.list().includes(groupId);
+    return groupId != null && groupId >= 0 && this.owned.has(groupId);
   }
 
   /** Group exactly these tabs (in the background, one sync at a time). */
@@ -61,11 +79,22 @@ export class ScopeGroup {
 
   /** chrome.tabs.onUpdated with a groupId change. */
   handleUpdated(tabId: number, info: GroupInfo) {
-    if (info.groupId == null || this.stopped || this.busy) return;
+    if (info.groupId == null) return;
+    const exp = this.expected.get(tabId);
+    if (exp && Date.now() - exp.at < EXPECT_MS && (exp.groupId === info.groupId || (exp.groupId === NEW_GROUP && info.groupId >= 0))) {
+      this.expected.delete(tabId);
+      return;
+    }
+    if (this.stopped) return;
     if (this.isOurs(info.groupId)) {
       if (!this.ids.includes(tabId)) {
+        // Counted at once, so a sync already queued neither ungroups it nor reports it again.
+        this.ids.push(tabId);
         this.placed.set(tabId, -1);
         this.hooks.onJoin(tabId);
+      } else if (this.groups.get(this.placed.get(tabId) ?? -1) !== info.groupId) {
+        // Into another group of ours (one that came along with a dragged tab): merge them.
+        void this.enqueue(() => this.apply());
       }
       return;
     }
@@ -77,15 +106,29 @@ export class ScopeGroup {
       .then((tab) => {
         // Moved to another window: Chrome drops it from the group; put it in that window's group.
         if (was !== -1 && tab.windowId !== was && this.ids.includes(tabId)) return void this.enqueue(() => this.apply());
-        if (this.ids.includes(tabId)) this.hooks.onLeave(tabId);
+        if (!this.ids.includes(tabId)) return;
+        // Left at once, so a sync already queued does not put it back in the group.
+        this.ids = this.ids.filter((x) => x !== tabId);
+        this.hooks.onLeave(tabId);
       })
       .catch(() => {});
   }
 
+  /** chrome.tabs.onAttached: a tab (or a whole group of ours, dragged) arrived in a window. */
+  handleAttached(tabId: number) {
+    if (this.stopped || this.busy) return;
+    if (this.ids.includes(tabId) || this.placed.has(tabId)) void this.enqueue(() => this.apply());
+  }
+
   /** chrome.tabGroups.onRemoved: the group went away (all its tabs closed or ungrouped). */
   handleGroupRemoved(groupId: number) {
+    this.owned.delete(groupId);
     for (const [w, g] of this.groups) if (g === groupId) this.groups.delete(w);
     this.changed();
+  }
+
+  private expect(tabIds: number[], groupId: number) {
+    for (const id of tabIds) this.expected.set(id, { groupId, at: Date.now() });
   }
 
   private enqueue(f: () => Promise<void>) {
@@ -94,24 +137,86 @@ export class ScopeGroup {
   }
 
   private async apply() {
+    clearTimeout(this.retry);
     this.busy = true;
+    let result: { ok: boolean; joined: number[] } = { ok: true, joined: [] };
     try {
-      await this.regroup();
+      result = await this.regroup();
     } finally {
       this.busy = false;
     }
+    // Tabs the user had put in a second group of ours are the chat's too (counted here first, so
+    // the groupId event of the merge is not taken for another join).
+    for (const id of result.joined) {
+      if (this.ids.includes(id)) continue;
+      this.ids.push(id);
+      this.hooks.onJoin(id);
+    }
     this.changed();
+    if (result.ok) this.retries = 0;
+    else if (this.retries++ < 10) this.retry = setTimeout(() => void this.enqueue(() => this.apply()), 500);
   }
 
-  private async regroup() {
+  /** Whether grouping can work in this window (popups and app windows cannot hold groups). */
+  private async normalWindow(windowId: number) {
+    const w = await chrome.windows?.get(windowId).catch(() => null);
+    return !w?.type || w.type === 'normal';
+  }
+
+  private async regroup(): Promise<{ ok: boolean; joined: number[] }> {
+    let ok = true;
+    const joined: number[] = [];
     const want = new Set(this.ids);
+    // A group of ours that moved to another window comes back under a new id: a "🤖 Pilot" group
+    // holding one of the chat's tabs is ours.
+    for (const id of new Set([...want, ...this.placed.keys()])) {
+      const tab = await chrome.tabs.get(id).catch(() => null);
+      if (!tab || tab.groupId == null || tab.groupId < 0 || this.owned.has(tab.groupId)) continue;
+      const info = await chrome.tabGroups.get(tab.groupId).catch(() => null);
+      if (info?.title === GROUP_TITLE) this.owned.add(tab.groupId);
+    }
+    // Where our groups are now: a group dragged along with a tab can be in another window.
+    const windowOf = new Map<number, number>();
+    for (const g of [...this.owned]) {
+      const info = await chrome.tabGroups.get(g).catch((e) => {
+        if (/no group/i.test(String((e as Error)?.message ?? e))) this.owned.delete(g);
+        return null;
+      });
+      if (info) windowOf.set(g, info.windowId);
+    }
+    // One group per window: the one used there so far, else one that arrived.
+    const primary = new Map<number, number>();
+    for (const [w, g] of this.groups) if (windowOf.get(g) === w) primary.set(w, g);
+    for (const [g, w] of windowOf) if (!primary.has(w)) primary.set(w, g);
+    this.groups = primary;
+
     // Tabs that left the chat leave the group. Forget them first, so the groupId change it
     // causes is not taken for the user dragging them out.
+    // One Chrome refuses to ungroup now stays placed, so the next try ungroups it.
+    const leaving = new Set<number>();
     for (const id of [...this.placed.keys()]) {
       if (want.has(id)) continue;
-      this.placed.delete(id);
       const tab = await chrome.tabs.get(id).catch(() => null);
-      if (tab && this.isOurs(tab.groupId)) await chrome.tabs.ungroup(id).catch(() => {});
+      if (tab && this.isOurs(tab.groupId)) {
+        this.expect([id], -1);
+        if (!(await chrome.tabs.ungroup(id).then(() => true, () => false))) {
+          this.expected.delete(id);
+          leaving.add(id);
+          ok = false;
+          continue;
+        }
+      }
+      this.placed.delete(id);
+    }
+    // Tabs in a group of ours that the chat does not have yet: the user dragged them there (into
+    // a second group that came along, or at a moment Chrome's event was missed).
+    for (const g of windowOf.keys()) {
+      if (this.stopped) continue;
+      const inside = await chrome.tabs.query({ groupId: g }).catch(() => [] as chrome.tabs.Tab[]);
+      for (const t of inside) if (t.id != null && !want.has(t.id) && !leaving.has(t.id)) {
+        want.add(t.id);
+        joined.push(t.id);
+      }
     }
     const byWindow = new Map<number, number[]>();
     for (const id of want) {
@@ -122,31 +227,42 @@ export class ScopeGroup {
         this.placed.set(id, tab.windowId);
         continue;
       }
-      // In a group of the user's own: leave it there.
+      // In a group of the user's own: leave it there. A second group of ours is merged below.
       if (tab.groupId != null && tab.groupId >= 0 && !this.isOurs(tab.groupId)) continue;
       byWindow.set(tab.windowId, [...(byWindow.get(tab.windowId) ?? []), id]);
     }
     for (const [windowId, tabIds] of byWindow) {
+      if (!(await this.normalWindow(windowId))) continue;
       for (const id of tabIds) this.placed.set(id, windowId);
       let groupId = this.groups.get(windowId);
-      if (groupId != null && !(await chrome.tabGroups.get(groupId).catch(() => null))) groupId = undefined;
       try {
         const ids = tabIds as [number, ...number[]];
         if (groupId != null) {
+          this.expect(ids, groupId);
           await chrome.tabs.group({ groupId, tabIds: ids });
         } else {
+          this.expect(ids, NEW_GROUP);
           const created: number = await chrome.tabs.group({ tabIds: ids, createProperties: { windowId } });
+          this.owned.add(created);
           this.groups.set(windowId, created);
           await chrome.tabGroups.update(created, { title: GROUP_TITLE, color: GROUP_COLOR }).catch(() => {});
         }
       } catch {
-        for (const id of tabIds) this.placed.delete(id);
+        // Most often "Tabs cannot be edited right now (user may be dragging a tab)".
+        ok = false;
+        for (const id of tabIds) {
+          this.placed.delete(id);
+          this.expected.delete(id);
+        }
       }
     }
     // Groups left empty disappear by themselves; forget them.
-    for (const [w, g] of [...this.groups]) {
-      if (!(await chrome.tabGroups.get(g).catch(() => null))) this.groups.delete(w);
+    for (const g of [...this.owned]) {
+      if (await chrome.tabGroups.get(g).catch(() => null)) continue;
+      this.owned.delete(g);
+      for (const [w, x] of this.groups) if (x === g) this.groups.delete(w);
     }
+    return { ok, joined };
   }
 
   private changed() {
