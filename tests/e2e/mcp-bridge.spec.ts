@@ -96,7 +96,7 @@ test('Claude Code and Codex share one bridge port and drive the panel under its 
     expect(site.log.filter((r) => String(r.headers.host).startsWith('blocked.test'))).toHaveLength(0);
 
     // The panel keeps a record of what each client did.
-    await page.getByTestId('tab-mcp').click();
+    await page.getByTestId('bridge-indicator').click();
     const records = page.getByTestId('bridge-record');
     await expect(records.filter({ hasText: 'Claude Code' }).first()).toBeVisible();
     await expect(records.filter({ hasText: 'Codex' }).first()).toBeVisible();
@@ -132,7 +132,7 @@ test('the panel runs nothing for a program on the port that cannot prove the tok
     expect(got.length).toBeGreaterThan(0);
     expect(got.every((m) => JSON.parse(m).type === 'auth' && !m.includes(token))).toBe(true);
     await expect(target.locator('#result')).toHaveText('');
-    await page.getByTestId('tab-mcp').click();
+    await page.getByTestId('bridge-indicator').click();
     await expect(page.getByTestId('bridge-record')).toHaveCount(0);
   } finally {
     await new Promise((r) => wss.close(r));
@@ -152,11 +152,11 @@ test('the panel runs nothing for a program on the port that cannot prove the tok
 
 test('settings: the connection is off by default; turning it on makes a token and shows both client configs', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/');
-  await expect(page.getByTestId('tab-mcp')).toHaveCount(0);
+  await expect(page.getByTestId('bridge-indicator')).toHaveCount(0);
   await page.getByTestId('tab-settings').click();
   await expect(page.getByTestId('bridge-enabled')).not.toBeChecked();
   await page.getByTestId('bridge-enabled').check();
-  await expect(page.getByTestId('tab-mcp')).toBeVisible();
+  await expect(page.getByTestId('bridge-indicator')).toBeVisible();
   const token = await page.getByTestId('bridge-token').inputValue();
   expect(token).toMatch(/^[0-9a-f]{64}$/);
   await expect(page.getByTestId('bridge-mcp-json')).toContainText('"PALINURUS_TOKEN": "${PALINURUS_TOKEN}"');
@@ -167,7 +167,7 @@ test('settings: the connection is off by default; turning it on makes a token an
   await expect(page.getByTestId('bridge-token')).not.toHaveValue(token);
   // Off again: the token stays for next time.
   await page.getByTestId('bridge-enabled').uncheck();
-  await expect(page.getByTestId('tab-mcp')).toHaveCount(0);
+  await expect(page.getByTestId('bridge-indicator')).toHaveCount(0);
   const saved = await page.evaluate(async () => (await chrome.storage.local.get('settings')).settings.bridge);
   expect(saved.enabled).toBe(false);
   expect(saved.token).toMatch(/^[0-9a-f]{64}$/);

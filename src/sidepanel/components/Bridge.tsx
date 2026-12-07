@@ -38,21 +38,28 @@ export function statusText(s: LinkStatus, port: number): { ok: boolean; text: st
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 /** What Claude Code, Codex and other MCP clients did in the browser, newest last. */
-export function BridgeView({ bridge, openSettings }: { bridge: BridgeState; openSettings: () => void }) {
+export function BridgeView({ bridge, openSettings, embedded = false }: { bridge: BridgeState; openSettings?: () => void; embedded?: boolean }) {
   const listRef = useRef<HTMLDivElement>(null);
   const st = statusText(bridge.status, bridge.port);
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [bridge.records]);
   return (
-    <div className="chat bridge">
+    <div className={embedded ? 'bridge bridge-embedded' : 'chat bridge'}>
       <div className="chat-head">
-        <span className={`bridge-status ${st.ok ? 'ok' : ''}`} data-testid="bridge-view-status">
-          {st.text}
-        </span>
-        <button className="ghost" onClick={openSettings}>
-          {t('설정', 'Settings')}
-        </button>
+        {embedded ? (
+          <b className="small">{t('연결 로그', 'Activity log')}</b>
+        ) : (
+          <span className={`bridge-status ${st.ok ? 'ok' : ''}`} data-testid="bridge-view-status">
+            {st.text}
+          </span>
+        )}
+        {embedded && <span className="spacer" />}
+        {!embedded && openSettings && (
+          <button className="ghost" onClick={openSettings}>
+            {t('설정', 'Settings')}
+          </button>
+        )}
         <button className="ghost" data-testid="bridge-clear" disabled={!bridge.records.length} onClick={bridge.clear}>
           {t('기록 지우기', 'Clear')}
         </button>

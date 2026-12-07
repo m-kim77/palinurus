@@ -3,30 +3,25 @@ import { getLang, setLang, t } from '../lib/i18n';
 import { syncAllServed } from '../lib/providers/served';
 import { useSettings } from '../lib/settings';
 import { Automation } from './components/Automation';
-import { BridgeConfirmBar, BridgeView } from './components/Bridge';
+import { BridgeConfirmBar } from './components/Bridge';
 import { useBridge } from './bridge';
 import { Chat, useChat } from './components/Chat';
-import { Files } from './components/Files';
 import { Network } from './components/Network';
 import { SettingsView } from './components/Settings';
-import { Translate } from './components/Translate';
 import { useDetachOnClose, useFolders, useScopeGroup, useTargetTab } from './hooks';
 
-type Tab = 'chat' | 'auto' | 'mcp' | 'translate' | 'network' | 'files' | 'settings';
+type Tab = 'chat' | 'auto' | 'network' | 'settings';
 
-const tabs = (mcp: boolean): { key: Tab; label: string }[] => [
+const tabs = (): { key: Tab; label: string }[] => [
   { key: 'chat', label: t('채팅', 'Chat') },
   { key: 'auto', label: t('자동화', 'Automation') },
-  // What Claude Code / Codex did, while Settings → MCP connection is on.
-  ...(mcp ? [{ key: 'mcp' as const, label: 'MCP' }] : []),
-  { key: 'translate', label: t('번역', 'Translate') },
   { key: 'network', label: t('네트워크', 'Network') },
-  { key: 'files', label: t('파일', 'Files') },
   { key: 'settings', label: t('설정', 'Settings') },
 ];
 
 export function App() {
   const [tab, setTab] = useState<Tab>('chat');
+  const [settingsSection, setSettingsSection] = useState<string | null>(null);
   const [settings, saveSettings] = useSettings();
   const target = useTargetTab();
   const [folders, reloadFolders] = useFolders();
@@ -56,38 +51,74 @@ export function App() {
   setLang(settings.language);
   const lang = getLang();
 
+  const openSettingsAt = (section?: string) => {
+    setTab('settings');
+    setSettingsSection(section ?? null);
+  };
+
   return (
     <div className="app" key={lang}>
-      <nav className="tabs" role="tablist">
-        {tabs(bridge.enabled).map((t) => (
+      <div className="tabbar">
+        <nav className="tabs" role="tablist">
+          {tabs().map((item) => (
+            <button
+              key={item.key}
+              role="tab"
+              data-testid={`tab-${item.key}`}
+              aria-selected={tab === item.key}
+              className={tab === item.key ? 'active' : ''}
+              onClick={() => {
+                setTab(item.key);
+                if (item.key !== 'settings') setSettingsSection(null);
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+        {bridge.enabled && (
           <button
-            key={t.key}
-            role="tab"
-            data-testid={`tab-${t.key}`}
-            aria-selected={tab === t.key}
-            className={tab === t.key ? 'active' : ''}
-            onClick={() => setTab(t.key)}
+            className="mcp-pill"
+            data-testid="bridge-indicator"
+            title={t('MCP 연결 로그 보기 (설정 → MCP)', 'View MCP activity log (Settings → MCP)')}
+            onClick={() => openSettingsAt('mcp')}
           >
-            {t.label}
-            {t.key === 'files' && folders.length > 0 && <span className="badge">{folders.length}</span>}
-            {t.key === 'mcp' && <span className={`link-dot ${bridge.status.state === 'connected' ? 'on' : ''}`} data-testid="bridge-dot" />}
+            <span className={`link-dot ${bridge.status.state === 'connected' ? 'on' : ''}`} data-testid="bridge-dot" />
+            MCP
           </button>
-        ))}
-      </nav>
+        )}
+      </div>
       <BridgeConfirmBar bridge={bridge} />
       <main className="content">
         {/* Chat and Automation stay mounted while hidden: a run in progress, its results and an unsent draft must survive a look at another tab. */}
         <div className="panel" style={{ display: tab === 'chat' ? 'contents' : 'none' }}>
-          <Chat chat={chat} settings={settings} saveSettings={saveSettings} target={target} openSettings={() => setTab('settings')} />
+          <Chat
+            active={tab === 'chat'}
+            chat={chat}
+            settings={settings}
+            saveSettings={saveSettings}
+            target={target}
+            folders={folders}
+            reloadFolders={reloadFolders}
+            openSettings={openSettingsAt}
+          />
         </div>
         <div className="panel" style={{ display: tab === 'auto' ? 'contents' : 'none' }}>
           <Automation settings={settings} target={target} folders={folders} />
         </div>
-        {tab === 'mcp' && bridge.enabled && <BridgeView bridge={bridge} openSettings={() => setTab('settings')} />}
-        {tab === 'translate' && <Translate settings={settings} save={saveSettings} target={target} />}
         {tab === 'network' && <Network target={target.tab} />}
-        {tab === 'files' && <Files folders={folders} reload={reloadFolders} />}
-        {tab === 'settings' && <SettingsView settings={settings} save={saveSettings} bridge={bridge} />}
+        {tab === 'settings' && (
+          <SettingsView
+            settings={settings}
+            save={saveSettings}
+            bridge={bridge}
+            target={target}
+            folders={folders}
+            reloadFolders={reloadFolders}
+            initialSection={settingsSection}
+            onSectionScrolled={() => setSettingsSection(null)}
+          />
+        )}
       </main>
     </div>
   );

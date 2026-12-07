@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { t } from '../../../lib/i18n';
 import { bridgePort, newBridgeToken, type BridgeSettings, type Settings } from '../../../lib/settings';
 import type { BridgeState } from '../../bridge';
-import { codexToml, CopyBlock, mcpJson, statusText } from '../Bridge';
+import { BridgeView, codexToml, CopyBlock, mcpJson, statusText } from '../Bridge';
 import { Check, More, NumberField } from './fields';
 
 export function BridgeSection({ settings, save, bridge }: { settings: Settings; save: (s: Settings) => void; bridge?: BridgeState }) {
@@ -56,6 +56,7 @@ export function BridgeSection({ settings, save, bridge }: { settings: Settings; 
           <CopyBlock testId="bridge-mcp-json" text={mcpJson(port)} />
           <p className="hint small">{t('Codex: ~/.codex/config.toml에 추가하세요 (토큰 포함).', 'Codex: add this to ~/.codex/config.toml (the token is included).')}</p>
           <CopyBlock testId="bridge-codex-toml" text={codexToml(port, token)} />
+          {bridge && <BridgeView bridge={bridge} embedded />}
           <More>
             {t(
               '브릿지는 127.0.0.1에서만 열리고, 패널과 브릿지는 토큰을 직접 보내지 않고 서로 토큰을 아는지 확인한 뒤에만 연결됩니다. 여러 클라이언트를 동시에 켜도 먼저 켠 쪽이 포트를 열고 나머지는 그쪽을 거쳐 같은 패널을 씁니다. AI 탭, 사이트 제한, 결제·삭제·전송 전 확인이 채팅과 똑같이 적용되며, 사이드 패널이 열려 있는 동안만 동작합니다. 웹 검색과 표 도구는 넘기지 않습니다(클라이언트가 직접 합니다).',

@@ -273,7 +273,8 @@ test('store screenshots', async ({ context, openPanel }) => {
 
   // 5) Page translation in place.
   await target.goto(`${site.notes}/article`);
-  await panel.getByTestId('tab-translate').click();
+  await panel.getByTestId('tab-settings').click();
+  await panel.getByTestId('settings-nav-translate').click();
   await panel.getByTestId('tr-text').click();
   await expect(target.locator('bp-tr').filter({ hasText: 'Han River' }).first()).toBeVisible();
   await expect(target.locator('bp-tr').filter({ hasText: 'dinner' })).toBeVisible();

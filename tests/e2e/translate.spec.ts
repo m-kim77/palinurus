@@ -40,7 +40,8 @@ async function command(panel: Page, tabId: number, msg: object) {
 test('page text: translations appear under each paragraph, nearest first, and go away again', async ({ openPanel }) => {
   const { page, target } = await openPanel(site.url + '/translate.html', mockSettings(llm.url));
   const before = await target.locator('body').innerHTML();
-  await page.getByTestId('tab-translate').click();
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('settings-nav-translate').click();
   await page.getByTestId('tr-text').click();
 
   await expect(target.locator('#p1 bp-tr')).toHaveText('[KO] This is the first paragraph.');
@@ -90,7 +91,8 @@ test('page text: translations appear under each paragraph, nearest first, and go
 
 test('page text: translation-only mode keeps links and restores the original', async ({ openPanel }) => {
   const { page, target } = await openPanel(site.url + '/translate.html', { ...mockSettings(llm.url), translate: { mode: 'replace' } });
-  await page.getByTestId('tab-translate').click();
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('settings-nav-translate').click();
   await page.getByTestId('tr-text').click();
   await expect(target.locator('#p1')).toHaveText('[KO] This is the first paragraph.');
   // Each piece went back where it came from: the link keeps its own words.
@@ -106,7 +108,8 @@ test('page text: translation-only mode keeps links and restores the original', a
 
 test('page text: stays on for the next page of the same site, and sites can be always on', async ({ openPanel }) => {
   const { page, target } = await openPanel(site.url + '/translate.html', mockSettings(llm.url));
-  await page.getByTestId('tab-translate').click();
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('settings-nav-translate').click();
   await page.getByTestId('tr-text').click();
   await expect(target.locator('#p1 bp-tr')).toBeVisible();
   await target.locator('#next').click();
@@ -123,7 +126,8 @@ test('page text: stays on for the next page of the same site, and sites can be a
 
 test('page text: a dead model shows the error and the retry button', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/translate.html', mockSettings('http://127.0.0.1:9/v1'));
-  await page.getByTestId('tab-translate').click();
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('settings-nav-translate').click();
   await page.getByTestId('tr-text').click();
   await expect(page.getByTestId('tr-error')).toContainText(/연결 실패|Connection failed/, { timeout: 20_000 });
   await expect(page.getByTestId('tr-error').getByRole('button')).toBeVisible();
@@ -142,7 +146,8 @@ test('images: same- and cross-origin pictures get translated boxes drawn over th
     return new Promise((r) => (img.onload = r));
   }, other.url + '/img/500x320.png');
 
-  await page.getByTestId('tab-translate').click();
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('settings-nav-translate').click();
   await page.getByTestId('tr-images').click();
   const items = target.locator('bp-root .it');
   await expect(items).toHaveCount(2);
@@ -217,7 +222,8 @@ test('images: a replacement at the same URL and size is read after a reload', as
 
 test('images: a long webtoon is read piece by piece as it scrolls into view', async ({ openPanel }) => {
   const { page, target } = await openPanel(site.url + '/tall.html', mockSettings(llm.url, { vision: true }));
-  await page.getByTestId('tab-translate').click();
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('settings-nav-translate').click();
   await page.getByTestId('tr-images').click();
   const items = target.locator('bp-root .it');
   await expect(items.first()).toBeVisible();

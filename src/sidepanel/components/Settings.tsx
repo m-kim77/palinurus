@@ -1,10 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { detectLocalServers, PRESETS, type DetectedServer, type Preset, type ProviderConfig } from '../../lib/providers';
 import { sameModel } from '../../lib/providers/served';
 import { trimSlash, VISION_HINT } from '../../lib/providers/util';
+import type { FolderSource } from '../../lib/files/store';
 import { t, type LangSetting } from '../../lib/i18n';
 import { effectiveQuickPrompts, type Settings } from '../../lib/settings';
 import type { BridgeState } from '../bridge';
+import type { TargetTab } from '../hooks';
+import { Files } from './Files';
+import { Translate } from './Translate';
 import { BackupButtons } from './settings/BackupButtons';
 import { BridgeSection } from './settings/BridgeSection';
 import { Check, LimitField } from './settings/fields';
@@ -28,12 +32,41 @@ function newProvider(preset: Preset, model = ''): ProviderConfig {
   };
 }
 
-export function SettingsView({ settings, save, bridge }: { settings: Settings; save: (s: Settings) => Promise<void>; bridge?: BridgeState }) {
+export function SettingsView({
+  settings,
+  save,
+  bridge,
+  target,
+  folders = [],
+  reloadFolders,
+  initialSection,
+  onSectionScrolled,
+}: {
+  settings: Settings;
+  save: (s: Settings) => Promise<void>;
+  bridge?: BridgeState;
+  target?: TargetTab;
+  folders?: FolderSource[];
+  reloadFolders?: () => Promise<void>;
+  initialSection?: string | null;
+  onSectionScrolled?: () => void;
+}) {
   const [editing, setEditing] = useState<ProviderConfig | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [detected, setDetected] = useState<DetectedServer[] | null>(null);
   /** The connection whose × was pressed: the next press on "Delete" removes it. */
   const [removing, setRemoving] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!initialSection) return;
+    if (editing) {
+      setEditing(null);
+      return;
+    }
+    const el = document.getElementById(`set-${initialSection}`);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    onSectionScrolled?.();
+  }, [initialSection, editing, onSectionScrolled]);
 
   const upsert = async (p: ProviderConfig) => {
     const exists = settings.providers.some((x) => x.id === p.id);
@@ -55,14 +88,16 @@ export function SettingsView({ settings, save, bridge }: { settings: Settings; s
   if (editing) return <ProviderForm initial={editing} onSave={upsert} onCancel={() => setEditing(null)} />;
 
   const sections: [string, string][] = [
-    ['models', t('모델', 'Models')],
-    ['agent', t('에이전트', 'Agent')],
+    ['models', t('모델 연결', 'Models')],
+    ['agent', t('채팅', 'Chat')],
     ['vault', t('보관함', 'Vault')],
-    ['sites', t('사이트', 'Sites')],
-    ['web', t('검색', 'Search')],
+    ['sites', t('도구·사이트', 'Tools')],
+    ['translate', t('번역', 'Translate')],
+    ['web', t('웹 검색', 'Web')],
     ['mcp', 'MCP'],
-    ['quick', t('빠른 작업', 'Quick')],
-    ['general', t('일반', 'General')],
+    ['files', t('파일', 'Files')],
+    ['usage', t('사용량', 'Usage')],
+    ['backup', t('백업', 'Backup')],
   ];
 
   return (
@@ -258,15 +293,35 @@ export function SettingsView({ settings, save, bridge }: { settings: Settings; s
 
       <SiteLimitSection settings={settings} save={save} />
 
+      {target && (
+        <section id="set-translate" data-testid="settings-translate">
+          <h3>{t('번역', 'Translation')}</h3>
+          <Translate settings={settings} save={save} target={target} />
+        </section>
+      )}
+
       <WebSearchSection settings={settings} save={save} />
 
       <BridgeSection settings={settings} save={save} bridge={bridge} />
+
+      {reloadFolders && (
+        <section id="set-files" data-testid="settings-files">
+          <h3>{t('로컬 폴더', 'Local folders')}</h3>
+          <Files folders={folders} reload={reloadFolders} />
+        </section>
+      )}
 
       <section id="set-quick">
         <h3>{t('빠른 작업', 'Quick actions')}</h3>
         <p className="hint small">{t('채팅 입력창 위에 버튼으로 표시됩니다. 한 줄에 하나.', 'Shown as buttons above the chat box. One per line.')}</p>
         <QuickPromptsEditor value={effectiveQuickPrompts(settings)} onCommit={(quickPrompts) => save({ ...settings, quickPrompts })} />
       </section>
+
+      <section id="set-usage" data-testid="settings-usage">
+        <h3>{t('사용량', 'Usage')}</h3>
+        <p className="hint small">{t('모델별 실행 통계가 여기에 표시됩니다.', 'Per-model run metrics will appear here.')}</p>
+      </section>
+
       <section id="set-general">
         <h3>{t('언어', 'Language')}</h3>
         <select data-testid="language" value={settings.language ?? 'auto'} onChange={(e) => save({ ...settings, language: e.target.value as LangSetting })}>
@@ -275,12 +330,12 @@ export function SettingsView({ settings, save, bridge }: { settings: Settings; s
           <option value="en">English</option>
         </select>
       </section>
-      <section>
+      <section id="set-backup">
         <h3>{t('백업', 'Backup')}</h3>
         <p className="hint small">
           {t(
-            '모델 연결, 빠른 작업, 자동화 케이스를 JSON 파일로 저장하거나 다른 컴퓨터에서 불러옵니다. API 키도 포함되니 파일을 안전하게 보관하세요.',
-            'Save model connections, quick actions and automation cases to a JSON file, or load them on another computer. API keys are included, so keep the file safe.',
+            '모델 연결, 빠른 작업, 자동화 케이스를 JSON 파일로 저장하거나 다른 컴퓨터에서 불러옵니다. 기본적으로 API 키와 비밀값은 제외됩니다.',
+            'Save model connections, quick actions and automation cases to a JSON file, or load them on another computer. API keys and secrets are excluded by default.',
           )}
         </p>
         <BackupButtons settings={settings} save={save} />

@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Attachment } from '../../lib/agent/prompt';
 import { isControllableUrl } from '../../lib/browser/actions';
-import { fileToDataUrl, formatSize, isImageFile, isProbablyText, readTextFile } from '../../lib/files/store';
+import { fileToDataUrl, formatSize, isImageFile, isProbablyText, readTextFile, type FolderSource } from '../../lib/files/store';
 import { t, t as i18n } from '../../lib/i18n';
+import { sendTranslate, translateStatus } from '../../lib/translate/control';
+import { STATUS, type StatusMessage, type TranslateStatus } from '../../lib/translate/protocol';
 import { activeProvider, effectiveQuickPrompts, sitePolicy, webEnabled, type Settings } from '../../lib/settings';
 import { useTabList, type TargetTab } from '../hooks';
 import { chatToMarkdown, chatToPlaywright, downloadText } from './chatItems';
 import { Item } from './ChatItem';
+import { Files } from './Files';
 import type { ChatState } from './useChat';
 
 export { chatToMarkdown, chatToPlaywright } from './chatItems';
@@ -22,17 +25,23 @@ async function toAttachment(file: File): Promise<Attachment> {
 }
 
 export function Chat({
+  active = true,
   chat,
   settings,
   saveSettings,
   target,
+  folders = [],
+  reloadFolders,
   openSettings,
 }: {
+  active?: boolean;
   chat: ChatState;
   settings: Settings;
   saveSettings: (s: Settings) => Promise<void>;
   target: TargetTab;
-  openSettings: () => void;
+  folders?: FolderSource[];
+  reloadFolders?: () => Promise<void>;
+  openSettings: (section?: string) => void;
 }) {
   const tabs = useTabList();
   const [input, setInput] = useState('');
@@ -40,6 +49,11 @@ export function Chat({
   const [dragOver, setDragOver] = useState(false);
   const [attachError, setAttachError] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [translateOpen, setTranslateOpen] = useState(false);
+  const [trStatus, setTrStatus] = useState<TranslateStatus | undefined>();
+  const [trBusy, setTrBusy] = useState(false);
+  const [trError, setTrError] = useState('');
   const [editingNote, setEditingNote] = useState(false);
   const [pauseNote, setPauseNote] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
@@ -49,6 +63,13 @@ export function Chat({
   // The site limit turns web search off (it would read other sites); the button shows that.
   const siteLimited = !!sitePolicy(settings);
   const webOn = webEnabled(settings) && !siteLimited;
+
+  useEffect(() => {
+    if (!active) {
+      setFilesOpen(false);
+      setTranslateOpen(false);
+    }
+  }, [active]);
 
   useEffect(() => {
     if (!chat.paused) setPauseNote('');
@@ -101,6 +122,42 @@ export function Chat({
   const scope = target.scope;
   const tab = scope.find((x) => x.id === chat.currentTab) ?? scope[0] ?? (target.scopeIds.length ? null : target.viewing);
   const controllable = isControllableUrl(tab?.url);
+
+  useEffect(() => {
+    if (!translateOpen) return;
+    setTrError('');
+    const tabId = tab?.id;
+    if (tabId == null || !controllable) {
+      setTrStatus(undefined);
+      return;
+    }
+    let alive = true;
+    translateStatus(tabId)
+      .then((s) => alive && setTrStatus(s))
+      .catch(() => alive && setTrStatus(undefined));
+    const onMsg = (msg: StatusMessage, sender: chrome.runtime.MessageSender) => {
+      if (msg?.type === STATUS && sender.tab?.id === tabId) setTrStatus(msg.status);
+    };
+    chrome.runtime.onMessage.addListener(onMsg);
+    return () => {
+      alive = false;
+      chrome.runtime.onMessage.removeListener(onMsg);
+    };
+  }, [translateOpen, tab?.id, tab?.url, controllable]);
+
+  const toggleTranslate = async (cmd: 'text-on' | 'text-off' | 'images-on' | 'images-off') => {
+    if (tab?.id == null || trBusy) return;
+    setTrBusy(true);
+    setTrError('');
+    try {
+      const s = (await sendTranslate(tab.id, cmd)) as TranslateStatus | undefined;
+      if (s) setTrStatus(s);
+    } catch (e) {
+      setTrError((e as Error).message);
+    } finally {
+      setTrBusy(false);
+    }
+  };
   const tabLabel = (t: chrome.tabs.Tab) => {
     const name = t.title || t.url || i18n('새 탭', 'New tab');
     return name.length > 48 ? `${name.slice(0, 47)}…` : name;
@@ -160,6 +217,14 @@ export function Chat({
           Playwright
         </button>
         <button
+          className={`ghost${translateOpen ? ' active-btn' : ''}`}
+          title={t('페이지·이미지 번역', 'Translate page & images')}
+          data-testid="chat-translate-btn"
+          onClick={() => setTranslateOpen((v) => !v)}
+        >
+          {t('번역', 'A/文')}
+        </button>
+        <button
           className="ghost"
           title={t('최근 대화 목록 (최대 50개)', 'Recent chats (up to 50)')}
           data-testid="chat-history-btn"
@@ -173,6 +238,37 @@ export function Chat({
           {t('새 대화', 'New chat')}
         </button>
       </div>
+      {translateOpen && (
+        <div className="popover-panel" data-testid="chat-translate-popover">
+          <div className="row tight">
+            <button
+              className={trStatus?.text.on ? '' : 'ghost'}
+              disabled={trBusy || !controllable || tab?.id == null}
+              onClick={() => toggleTranslate(trStatus?.text.on ? 'text-off' : 'text-on')}
+            >
+              {trStatus?.text.on ? t('📄 페이지 번역 끄기', '📄 Stop page') : t('📄 페이지 번역', '📄 Translate page')}
+            </button>
+            <button
+              className={trStatus?.images.on ? '' : 'ghost'}
+              disabled={trBusy || !controllable || tab?.id == null}
+              onClick={() => toggleTranslate(trStatus?.images.on ? 'images-off' : 'images-on')}
+            >
+              {trStatus?.images.on ? t('🖼 이미지 번역 끄기', '🖼 Stop images') : t('🖼 이미지 번역', '🖼 Translate images')}
+            </button>
+            <button
+              className="ghost"
+              data-testid="chat-translate-settings"
+              onClick={() => {
+                setTranslateOpen(false);
+                openSettings('translate');
+              }}
+            >
+              {t('옵션', 'Options')}
+            </button>
+          </div>
+          {trError && <div className="attach-error">{trError}</div>}
+        </div>
+      )}
       {historyOpen && (
         <div className="history-drawer" data-testid="chat-history-drawer">
           <div className="history-head">
@@ -351,7 +447,7 @@ export function Chat({
             {!settings.providers.length ? (
               <>
                 <p>{t('먼저 LLM을 연결하세요.', 'Connect an LLM first.')}</p>
-                <button onClick={openSettings}>{t('모델 연결하기', 'Connect a model')}</button>
+                <button onClick={() => openSettings('models')}>{t('모델 연결하기', 'Connect a model')}</button>
               </>
             ) : (
               <>
@@ -424,6 +520,18 @@ export function Chat({
           ))}
         </div>
       )}
+      {filesOpen && reloadFolders && (
+        <div className="popover-panel files-popover" data-testid="chat-files-popover">
+          <div className="history-head">
+            <b>{t('연결된 폴더', 'Connected folders')}</b>
+            <span className="spacer" />
+            <button className="ghost small-btn" onClick={() => setFilesOpen(false)}>
+              ✕
+            </button>
+          </div>
+          <Files folders={folders} reload={reloadFolders} />
+        </div>
+      )}
       {editingNote && (
         <div className="target-note" data-testid="edit-note">
           {t('메시지 수정 중 — 브라우저 상태는 되돌리지 않습니다.', 'Editing message — browser state is not reverted.')}
@@ -455,6 +563,16 @@ export function Chat({
           <button className="ghost" onClick={() => fileRef.current?.click()} title={t('파일 첨부', 'Attach a file')}>
             📎
           </button>
+          {reloadFolders && (
+            <button
+              className={`ghost${filesOpen ? ' active-btn' : ''}`}
+              data-testid="chat-files-btn"
+              onClick={() => setFilesOpen((v) => !v)}
+              title={t('로컬 폴더 연결', 'Connect local folders')}
+            >
+              📁{folders.length > 0 ? <span className="badge">{folders.length}</span> : null}
+            </button>
+          )}
           <button
             className={`ghost web-toggle ${webOn ? 'on' : ''}`}
             data-testid="web-toggle"

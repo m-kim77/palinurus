@@ -34,7 +34,8 @@ test('capture translation screens', async ({ openPanel }) => {
   const site = await startSite();
   const llm = await startMockLLM();
   const { page, target } = await openPanel(site.url + '/comic.html', mockSettings(llm.url, { name: 'Unsloth', model: 'Qwen3-VL', vision: true }));
-  await page.getByTestId('tab-translate').click();
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('settings-nav-translate').click();
   await page.getByTestId('tr-text').click();
   await page.getByTestId('tr-images').click();
   await expect(target.locator('bp-root .it').first()).toBeVisible();

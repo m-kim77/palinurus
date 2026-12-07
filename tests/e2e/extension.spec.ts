@@ -291,7 +291,8 @@ test('invalid ref returns an error the model can recover from', async ({ openPan
 
 test('connected folder: model lists and reads a file; node_modules is skipped', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
-  await page.getByTestId('tab-files').click();
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('settings-nav-files').click();
   await page.getByTestId('folder-input').setInputFiles(join(import.meta.dirname, 'fixtures/folder'));
   await expect(page.getByTestId('folder-card')).toHaveCount(1);
   await page.getByTestId('folder-card').getByRole('button', { name: /folder/ }).click();
@@ -307,7 +308,8 @@ test('connected folder: model lists and reads a file; node_modules is skipped', 
 
 test('upload_file puts a file from a connected folder into a file input', async ({ openPanel }) => {
   const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
-  await page.getByTestId('tab-files').click();
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('settings-nav-files').click();
   await page.getByTestId('folder-input').setInputFiles(join(import.meta.dirname, 'fixtures/folder'));
   await expect(page.getByTestId('folder-card')).toHaveCount(1);
   await page.getByTestId('tab-chat').click();
