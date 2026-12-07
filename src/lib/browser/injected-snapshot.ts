@@ -42,9 +42,11 @@ export interface PageSnapshot {
   focused?: number;
   /** True when a visible reCAPTCHA / hCaptcha / Turnstile iframe is on the page. */
   captcha?: boolean;
+  /** ElementMeta array parallel to refs (1-based ref = index + 1), included when requested for replay. */
+  meta?: ElementMeta[];
 }
 
-export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; maxText: number }): PageSnapshot {
+export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; maxText: number; includeMeta?: boolean }): PageSnapshot {
   const W = window as any;
   const refs: WeakRef<Element>[] = [];
   const meta: ElementMeta[] = [];
@@ -402,19 +404,21 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     return chunks.join('').replace(/^ /, '').replace(/ *\n */g, '\n').replace(/\n{2,}/g, '\n');
   };
   const body = document.body ?? document.documentElement;
-  const mainEl = document.querySelector('main, [role=main], article, #content, #main') as HTMLElement | null;
-  let viewText: string;
-  if (mainEl && mainEl !== body) {
-    const mainText = collect(mainEl, null, opts.maxText);
-    const rest = collect(body, mainEl, Math.max(300, opts.maxText - mainText.length));
-    viewText = mainText + (rest ? `\n[outside main content]\n${rest}` : '');
-  } else {
-    viewText = collect(body, null, opts.maxText);
-  }
-  for (const doc of frameDocs) {
-    const left = Math.max(300, opts.maxText - viewText.length);
-    const t = collect(doc.body, null, left);
-    if (t) viewText += `\n[iframe]\n${t}`;
+  const mainEl = opts.maxText > 0 ? (document.querySelector('main, [role=main], article, #content, #main') as HTMLElement | null) : null;
+  let viewText = '';
+  if (opts.maxText > 0) {
+    if (mainEl && mainEl !== body) {
+      const mainText = collect(mainEl, null, opts.maxText);
+      const rest = collect(body, mainEl, Math.max(300, opts.maxText - mainText.length));
+      viewText = mainText + (rest ? `\n[outside main content]\n${rest}` : '');
+    } else {
+      viewText = collect(body, null, opts.maxText);
+    }
+    for (const doc of frameDocs) {
+      const left = Math.max(300, opts.maxText - viewText.length);
+      const t = collect(doc.body, null, left);
+      if (t) viewText += `\n[iframe]\n${t}`;
+    }
   }
   const CAPTCHA_RE = /(?:google\.com\/recaptcha|recaptcha\.net\/recaptcha|hcaptcha\.com|challenges\.cloudflare\.com\/turnstile)/i;
   let captcha = false;
@@ -441,5 +445,6 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     textTruncated: truncated,
     focused,
     ...(captcha ? { captcha: true } : {}),
+    ...(opts.includeMeta ? { meta } : {}),
   };
 }

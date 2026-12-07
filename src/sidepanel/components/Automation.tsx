@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { runAgent } from '../../lib/agent/agent';
 import { parseCases, runBatch, shownText, statusLabel, substituteVars, summarize, toHTML, toJSON, toMarkdown, type CaseResult } from '../../lib/agent/batch';
+import { findSavedScripts } from '../../lib/agent/replay';
 import { toPlaywright } from '../../lib/agent/steps';
 import { readCaseDirectives } from '../../lib/agent/case-checks';
 import { buildUserTurn } from '../../lib/agent/prompt';
@@ -217,11 +218,13 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
   };
 
   const cases = parseCases(text);
+  const savedScripts = findSavedScripts(results, history);
+  const replayableCount = cases.filter((c) => savedScripts.has(c.text)).length;
 
   /** Runs all cases, or only the given one (rerun after a fix) keeping the other results. */
-  const start = async (only?: CaseResult) => {
+  const start = async (only?: CaseResult, replay = false) => {
     setError('');
-    if (!provider) return setError(t('설정 탭에서 먼저 모델을 연결하세요.', 'Connect a model in the Settings tab first.'));
+    if (!replay && !provider) return setError(t('설정 탭에서 먼저 모델을 연결하세요.', 'Connect a model in the Settings tab first.'));
     if (!tab?.id) return setError(t('대상 탭을 찾을 수 없습니다.', 'The target tab could not be found.'));
     const toRun = only ? [{ id: only.id, title: only.title, text: only.text }] : cases;
     if (!toRun.length) return setError(t('테스트 케이스를 입력하세요 (빈 줄로 구분).', 'Enter test cases (separated by blank lines).'));
@@ -251,16 +254,23 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
     runningRef.current = true;
     setRunning(true);
     setOpen(null);
-    // A local server answers with the model loaded in its own app; run (and label the report) with that one.
-    const model = (await syncServedModel(provider)).provider;
-    const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
-    const m = only && meta ? meta : { model: `${model.name} · ${model.model}`, url: url || tab.url, startedAt: Date.now() };
-    setStore((cur) => updateSuite(cur, suiteId, { meta: m }));
-    setViewing(null);
-    // The last finished full run is what a new run is compared against.
-    if (!only) setPrevious(history[0]);
     let finalResults: CaseResult[] = [];
     try {
+      // A local server answers with the model loaded in its own app; run (and label the report) with that one.
+      // Skip contacting local server on pure LLM-free replay when every case has saved steps (still pass provider for fallback).
+      const allHaveScripts = replay && toRun.every((c) => savedScripts.has(c.text));
+      const model = provider ? (allHaveScripts ? provider : (await syncServedModel(provider)).provider) : undefined;
+      const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
+      const modelLabel = replay
+        ? model
+          ? `${t('재실행', 'Replay')} (${model.name} · ${model.model})`
+          : t('재실행 (LLM 없음)', 'Replay (no LLM)')
+        : `${model!.name} · ${model!.model}`;
+      const m = only && meta ? meta : { model: modelLabel, url: url || tab.url, startedAt: Date.now() };
+      setStore((cur) => updateSuite(cur, suiteId, { meta: m }));
+      setViewing(null);
+      // The last finished full run is what a new run is compared against.
+      if (!only) setPrevious(history[0]);
       finalResults = await runBatch({
         cases: toRun,
         provider: model,
@@ -276,6 +286,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
         // Skip suite-level setup-once when rerunning a single case.
         resetMode: only && suiteResetMode === 'setup-once' ? 'none' : suiteResetMode,
         setupCase: expandedSetup,
+        replayScripts: replay ? savedScripts : undefined,
         signal: ctrl.signal,
         onUpdate: (rs) =>
           setStore((cur) => {
@@ -500,9 +511,25 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
             {t('중지', 'Stop')}
           </button>
         ) : (
-          <button data-testid="auto-run" onClick={() => start()} disabled={busy || !cases.length}>
-            ▶ {cases.length ? t(`${cases.length}개 케이스 실행`, `Run ${cases.length} case${cases.length === 1 ? '' : 's'}`) : t('실행', 'Run')}
-          </button>
+          <>
+            <button data-testid="auto-run" onClick={() => start()} disabled={busy || !cases.length}>
+              ▶ {cases.length ? t(`${cases.length}개 케이스 실행`, `Run ${cases.length} case${cases.length === 1 ? '' : 's'}`) : t('실행', 'Run')}
+            </button>
+            {replayableCount > 0 && (
+              <button
+                className="ghost"
+                data-testid="auto-replay"
+                onClick={() => start(undefined, true)}
+                disabled={busy || !cases.length}
+                title={t(
+                  `이전에 통과한 단계(${replayableCount}/${cases.length}개)를 LLM 없이 바로 재실행합니다. 요소를 찾지 못하면 LLM으로 자동 폴백합니다.`,
+                  `Replay previously passed steps (${replayableCount}/${cases.length}) without calling the LLM. Automatically falls back to the LLM if an element is missing.`,
+                )}
+              >
+                ⚡ {t('재실행 (LLM 없이)', 'Replay (no LLM)')}
+              </button>
+            )}
+          </>
         )}
         <span className="muted small">
           {tab ? `${t('대상', 'Target')}: ${(tab.title || tab.url || '').slice(0, 40)}` : t('대상 탭 없음', 'No target tab')}
@@ -575,6 +602,16 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
                 <span className={`badge-status ${r.status}`} data-testid="auto-status">
                   {r.status === 'running' ? <span className="spinner" /> : statusLabel(r.status)}
                 </span>
+                {r.replayed && (
+                  <span className="badge-status replay" data-testid="auto-replayed" title={t('LLM 없이 저장된 단계를 재실행했습니다', 'Replayed saved steps without LLM')}>
+                    ⚡ {t('재실행', 'Replay')}
+                  </span>
+                )}
+                {!r.replayed && r.replayFallback && (
+                  <span className="badge-status changed" data-testid="auto-fallback" title={r.replayFallback}>
+                    ↩ {t('LLM 폴백', 'LLM fallback')}
+                  </span>
+                )}
                 {previousStatus(r, compareWith) && (
                   <span className={`badge-status changed ${r.status}`} data-testid="auto-changed" title={t('이전 실행과 결과가 다릅니다', 'Differs from the previous run')}>
                     {t('이전', 'was')} {statusLabel(previousStatus(r, compareWith)!)}

@@ -258,6 +258,7 @@ button.rec.on { background: var(--bad); color: #fff; }
 .badge-status.fail, .badge-status.error { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--bad); }
 .badge-status.running { background: color-mix(in srgb, var(--accent) 15%, transparent); }
 .badge-status.changed { background: transparent; border: 1px dashed var(--border); color: var(--muted); font-weight: 500; }
+.badge-status.replay { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-weight: 600; }
 .case-row { display: flex; gap: 4px; align-items: baseline; }
 .case-row .case-line { flex: 1; min-width: 0; }
 .case-row .rerun { padding: 0 6px; font-size: 12px; flex: none; }

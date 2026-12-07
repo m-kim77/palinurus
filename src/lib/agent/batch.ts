@@ -20,9 +20,10 @@ import { t } from '../i18n';
 import { hasKorean, buildUserTurn } from './prompt';
 import { describeCall } from './tools';
 import type { ToolGroupFlags } from './tool-defs';
-import { rewriteVaultRefsForPrompt, type VaultEntry } from '../vault/store';
+import { expandSecretVariants, rewriteVaultRefsForPrompt, type VaultEntry } from '../vault/store';
 import { siteRefusal, type SitePolicy } from './sites';
 import { readCaseDirectives } from './case-checks';
+import { replaySteps } from './replay';
 import type { ResetMode } from './suites';
 
 export { shownText, statusLabel, summarize, toHTML, toJSON, toMarkdown } from './batch-report';
@@ -61,6 +62,10 @@ export interface CaseResult {
   script?: Step[];
   /** Where values typed into password-like fields occur in `text`; reports and exports show them masked. */
   textMask?: [number, number][];
+  /** True when the case completed via LLM-free step replay. */
+  replayed?: boolean;
+  /** Set when step replay could not complete and fell back to the LLM. */
+  replayFallback?: string;
 }
 
 const VAR_LINE = /^\s*@([\w.-]+)\s*=\s*(.*)$/;
@@ -180,7 +185,8 @@ export function casePrompt(c: BatchCase, directives = readCaseDirectives(c.text)
 
 export interface BatchOptions {
   cases: BatchCase[];
-  provider: ProviderConfig;
+  /** Required for LLM runs and LLM fallback; optional when every case is replayed without an LLM. */
+  provider?: ProviderConfig;
   tabId: number;
   folders: FolderSource[];
   /** None: no limit. */
@@ -204,6 +210,10 @@ export interface BatchOptions {
   setupCase?: string;
   /** Override for clearing site data in unit tests. */
   clearSiteData?: (origin: string) => Promise<void>;
+  /** Saved passing scripts keyed by exact case text; when given, cases try LLM-free replay first. */
+  replayScripts?: Map<string, Step[]>;
+  /** Override element polling timeout during replay (unit tests). */
+  replayLocateTimeoutMs?: number;
   signal: AbortSignal;
   onUpdate: (results: CaseResult[]) => void;
 }
@@ -266,13 +276,14 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
     jsErrors: [],
   }));
   const emit = () => opts.onUpdate(results.map((r) => ({ ...r })));
-  const client = createClient(opts.provider);
-  const vision = !!opts.provider.vision;
+  const client = opts.provider ? createClient(opts.provider) : undefined;
+  const vision = !!opts.provider?.vision;
   const browser = new BrowserController(opts.tabId, opts.signal);
   dialogs.begin(opts.tabId);
   newTabs.begin(opts.tabId);
   try {
     if (opts.resetMode === 'setup-once' && opts.setupCase?.trim() && opts.cases.length > 0 && !opts.signal.aborted) {
+      if (!client || !opts.provider) throw new Error(t('준비 케이스 실행에는 연결된 LLM이 필요합니다.', 'A connected LLM is required to run the setup case.'));
       const setupRaw = opts.setupCase.trim();
       const rawSetupDir = readCaseDirectives(setupRaw);
       if (rawSetupDir.error) throw new Error(`${t('준비 케이스 오류', 'Setup case error')}: ${rawSetupDir.error}`);
@@ -382,6 +393,44 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       }
     }
     emit();
+    const prepareStartPage = async (startUrl: string | undefined): Promise<{ startResponse?: { url: string; status: number }; landedUrl?: string }> => {
+      await debuggerManager.attach(opts.tabId).catch(() => {});
+      if (startUrl) {
+        const why = opts.sites && siteRefusal(startUrl, opts.sites);
+        if (why) throw new Error(`${t('시작 주소가 사이트 제한 밖입니다', 'The start URL is outside the site limit')}: ${why}`);
+      }
+      let startResponse: { url: string; status: number } | undefined;
+      if (opts.resetMode === 'clear-site-data') {
+        const currentUrl = (await browser.tab().catch(() => ({ url: undefined }))).url;
+        const resetTarget = startUrl ?? currentUrl;
+        const resetWhy = opts.sites && resetTarget ? siteRefusal(resetTarget, opts.sites) : undefined;
+        if (resetWhy) throw new Error(`${t('현재 주소가 사이트 제한 밖입니다', 'The target URL is outside the site limit')}: ${resetWhy}`);
+        const canAttachNow = !startUrl || isControllableUrl(currentUrl) || !!opts.clearSiteData;
+        if (canAttachNow) {
+          const cleared = await clearOriginData(opts.tabId, resetTarget, opts.clearSiteData);
+          if (startUrl) {
+            startResponse = await loadStartPage(browser, startUrl);
+          } else if (cleared) {
+            await browser.reload();
+            await browser.settle();
+          }
+        } else if (startUrl) {
+          // Current tab is non-debuggable (e.g. chrome://newtab): navigate first, then clear origin and reload cleanly.
+          await loadStartPage(browser, startUrl);
+          await clearOriginData(opts.tabId, startUrl, opts.clearSiteData);
+          startResponse = await loadStartPage(browser, startUrl);
+        }
+      } else {
+        startResponse = startUrl ? await loadStartPage(browser, startUrl) : undefined;
+      }
+      const landedUrl = (await browser.tab()).url;
+      const landedWhy = opts.sites && landedUrl ? siteRefusal(landedUrl, opts.sites) : undefined;
+      if (landedWhy) throw new Error(`${t('시작 주소가 사이트 제한 밖으로 이동했습니다', 'The start URL went outside the site limit')}: ${landedWhy}`);
+      await debuggerManager.attach(opts.tabId).catch(() => {});
+      await debuggerManager.setFocusEmulation(opts.tabId, true);
+      return { startResponse, landedUrl };
+    };
+
     for (let i = 0; i < opts.cases.length; i++) {
       const c = opts.cases[i];
       const r = results[i];
@@ -392,131 +441,170 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       }
       r.status = 'running';
       emit();
-      const t0 = Date.now();
+      let t0 = Date.now();
       const secrets = new Set<string>();
       try {
         const rawDirectives = readCaseDirectives(c.text);
         if (rawDirectives.error) throw new Error(rawDirectives.error);
         const startUrl = rawDirectives.startUrl ?? opts.startUrl;
-        // Before the start page loads, so its own response (a 503, say) is recorded too.
-        await debuggerManager.attach(opts.tabId).catch(() => {});
-        if (startUrl) {
-          const why = opts.sites && siteRefusal(startUrl, opts.sites);
-          if (why) throw new Error(`${t('시작 주소가 사이트 제한 밖입니다', 'The start URL is outside the site limit')}: ${why}`);
-        }
-        let startResponse: { url: string; status: number } | undefined;
-        if (opts.resetMode === 'clear-site-data') {
-          const currentUrl = (await browser.tab().catch(() => ({ url: undefined }))).url;
-          const resetTarget = startUrl ?? currentUrl;
-          const resetWhy = opts.sites && resetTarget ? siteRefusal(resetTarget, opts.sites) : undefined;
-          if (resetWhy) throw new Error(`${t('현재 주소가 사이트 제한 밖입니다', 'The target URL is outside the site limit')}: ${resetWhy}`);
-          const canAttachNow = !startUrl || isControllableUrl(currentUrl) || !!opts.clearSiteData;
-          if (canAttachNow) {
-            const cleared = await clearOriginData(opts.tabId, resetTarget, opts.clearSiteData);
-            if (startUrl) {
-              startResponse = await loadStartPage(browser, startUrl);
-            } else if (cleared) {
-              await browser.reload();
-              await browser.settle();
-            }
-          } else if (startUrl) {
-            // Current tab is non-debuggable (e.g. chrome://newtab): navigate first, then clear origin and reload cleanly.
-            await loadStartPage(browser, startUrl);
-            await clearOriginData(opts.tabId, startUrl, opts.clearSiteData);
-            startResponse = await loadStartPage(browser, startUrl);
-          }
-        } else {
-          startResponse = startUrl ? await loadStartPage(browser, startUrl) : undefined;
-        }
-        r.startUrl = (await browser.tab()).url;
-        const landedWhy = opts.sites && r.startUrl ? siteRefusal(r.startUrl, opts.sites) : undefined;
-        if (landedWhy) throw new Error(`${t('시작 주소가 사이트 제한 밖으로 이동했습니다', 'The start URL went outside the site limit')}: ${landedWhy}`);
-        // A page that could not be attached to before (new tab page) can be now.
-        await debuggerManager.attach(opts.tabId).catch(() => {});
-        await debuggerManager.setFocusEmulation(opts.tabId, true);
-        const memo: SnapshotMemo = {}; // each case is a fresh conversation
-        // Rewrite {{vault:key}} BEFORE parsing directives so setup/steps prompts get the safe instructions.
-        const safeText = rewriteVaultRefsForPrompt(c.text, opts.vault, r.startUrl);
-        const directives = readCaseDirectives(safeText);
-        const safeCase: BatchCase = { ...c, text: safeText };
-        const turn = await buildUserTurn({
-          browser,
-          tabUrl: r.startUrl,
-          attachPage: opts.attachPage,
-          vision,
-          attachments: [],
-          text: casePrompt(safeCase, directives),
-          memo,
-          vault: opts.vault,
-          activeSecrets: secrets,
-        });
-        const history: ChatMessage[] = [{ role: 'user', content: turn.content, images: turn.images.length ? turn.images : undefined }];
-        let finalText = '';
-        const toolIndex = new Map<string, number>();
+        let { startResponse, landedUrl } = await prepareStartPage(startUrl);
+        r.startUrl = landedUrl;
+        // Rewrite {{vault:key}} BEFORE parsing directives so both replay and LLM get expanded snippets in checks.
+        let safeText = rewriteVaultRefsForPrompt(c.text, opts.vault, r.startUrl);
+        let directives = readCaseDirectives(safeText);
+
+        // Try LLM-free replay first when replayScripts was provided.
+        let handledByReplay = false;
         let runError: string | undefined;
         let reason = '';
-        await runAgent({
-          client,
-          contextLimit: opts.provider.numCtx || (opts.provider.kind === 'ollama' ? 16384 : undefined),
-          ctx: {
+        let v: { status: 'pass' | 'fail' | 'unknown'; line: string } = { status: 'unknown', line: '' };
+        let checks = directives.checks;
+
+        if (opts.replayScripts) {
+          const savedScript = opts.replayScripts.get(c.text);
+          if (savedScript?.length) {
+            const outcome = await replaySteps({
+              browser,
+              steps: savedScript,
+              sites: opts.sites,
+              vault: opts.vault,
+              signal: opts.signal,
+              locateTimeoutMs: opts.replayLocateTimeoutMs,
+              onStep: (label) => {
+                r.tools.push(label);
+                r.steps = r.tools.length;
+                emit();
+              },
+            });
+            for (const s of outcome.secrets) secrets.add(s);
+            if (outcome.aborted || opts.signal.aborted) {
+              handledByReplay = true;
+              reason = 'aborted';
+            } else if (outcome.siteViolation) {
+              // Never fall back to LLM after a site-policy escape.
+              throw new Error(outcome.fallbackReason ?? t('사이트 제한 밖으로 이동했습니다.', 'Navigation left the allowed sites.'));
+            } else if (outcome.ok) {
+              handledByReplay = true;
+              r.replayed = true;
+              r.script = savedScript;
+              reason = 'answer';
+              v = { status: 'pass', line: t('PASS - 재실행 통과 (LLM 미사용)', 'PASS - Replayed without LLM') };
+            } else {
+              // Replay failed mechanically (UI changed / missing element / unreplayable step): fall back to LLM.
+              if (!client || !opts.provider) {
+                throw new Error(
+                  t(
+                    `재실행 실패 (${outcome.fallbackReason ?? '오류'}) — 폴백할 LLM 모델이 연결되어 있지 않습니다.`,
+                    `Replay failed (${outcome.fallbackReason ?? 'error'}) and no LLM model is connected for fallback.`,
+                  ),
+                );
+              }
+              r.replayFallback = outcome.fallbackReason;
+              r.tools = [];
+              r.steps = 0;
+              r.script = undefined;
+              t0 = Date.now();
+              if (startUrl || opts.resetMode === 'clear-site-data') {
+                ({ startResponse, landedUrl } = await prepareStartPage(startUrl));
+                r.startUrl = landedUrl;
+              } else {
+                r.startUrl = (await browser.tab().catch(() => ({ url: r.startUrl }))).url;
+              }
+              safeText = rewriteVaultRefsForPrompt(c.text, opts.vault, r.startUrl);
+              directives = readCaseDirectives(safeText);
+              checks = directives.checks;
+            }
+          } else {
+            if (!client || !opts.provider) {
+              throw new Error(t('저장된 실행 단계가 없고 연결된 LLM이 없습니다.', 'No saved steps for this case and no LLM is connected.'));
+            }
+            r.replayFallback = t('저장된 단계 없음', 'No saved steps');
+          }
+        }
+
+        if (!handledByReplay) {
+          if (!client || !opts.provider) {
+            throw new Error(t('설정 탭에서 먼저 모델을 연결하세요.', 'Connect a model in the Settings tab first.'));
+          }
+          const memo: SnapshotMemo = {}; // each case is a fresh conversation
+          const safeCase: BatchCase = { ...c, text: safeText };
+          const turn = await buildUserTurn({
             browser,
-            folders: opts.folders,
+            tabUrl: r.startUrl,
+            attachPage: opts.attachPage,
             vision,
-            signal: opts.signal,
+            attachments: [],
+            text: casePrompt(safeCase, directives),
             memo,
-            sites: opts.sites,
-            toolGroups: { qa: opts.toolGroups?.qa ?? (opts.linkCheck !== false), dev: false },
             vault: opts.vault,
             activeSecrets: secrets,
-          },
-          history,
-          maxSteps: opts.maxSteps,
-          signal: opts.signal,
-          onEvent: (e) => {
-            if (e.type === 'assistant' && e.content) finalText = e.content;
-            if (e.type === 'tool-start') {
-              toolIndex.set(e.call.id, r.tools.length);
-              r.tools.push(describeCall(e.call.name, e.call.arguments));
-              r.steps = r.tools.length;
-              emit();
-            }
-            // A typed secret is masked in the label once the action knows its field.
-            if (e.type === 'tool-end' && e.output.label && toolIndex.has(e.call.id)) r.tools[toolIndex.get(e.call.id)!] = e.output.label;
-            if (e.type === 'tool-end' && e.output.secretValue) secrets.add(e.output.secretValue);
-            if (e.type === 'tool-end' && e.output.error) r.toolErrors.push(`${e.output.label ?? describeCall(e.call.name, e.call.arguments)}: ${e.output.text.split('\n')[0].slice(0, 160)}`);
-            if (e.type === 'tool-end' && !e.output.error && e.output.step) (r.script ??= []).push(e.output.step);
-            if (e.type === 'done') {
-              reason = e.reason;
-              if (e.reason === 'error') runError = e.error;
-            }
-          },
-        });
-        r.answer = finalText;
-        let v = parseVerdict(finalText);
-        if (v.status === 'unknown' && reason === 'answer' && !opts.signal.aborted) {
-          // Some models forget the verdict line; one short follow-up (no tools) beats losing the case.
-          const ask = t('위 테스트의 판정을 "결과: PASS" 또는 "결과: FAIL - 이유" 한 줄로만 적어줘.', 'Give the verdict for the test above as a single line: "Result: PASS" or "Result: FAIL - reason".');
-          const res = await client
-            .chat([{ role: 'system', content: buildSystemPrompt({ folders: opts.folders, vision }) }, ...pruneHistory(history), { role: 'user', content: ask }], [], opts.signal)
-            .catch(() => null);
-          if (res?.content) {
-            const again = parseVerdict(res.content);
-            if (again.status !== 'unknown') {
-              v = again;
-              r.answer = `${finalText}\n\n${res.content.trim()}`;
+          });
+          const history: ChatMessage[] = [{ role: 'user', content: turn.content, images: turn.images.length ? turn.images : undefined }];
+          let finalText = '';
+          const toolIndex = new Map<string, number>();
+          await runAgent({
+            client,
+            contextLimit: opts.provider.numCtx || (opts.provider.kind === 'ollama' ? 16384 : undefined),
+            ctx: {
+              browser,
+              folders: opts.folders,
+              vision,
+              signal: opts.signal,
+              memo,
+              sites: opts.sites,
+              toolGroups: { qa: opts.toolGroups?.qa ?? (opts.linkCheck !== false), dev: false },
+              vault: opts.vault,
+              activeSecrets: secrets,
+            },
+            history,
+            maxSteps: opts.maxSteps,
+            signal: opts.signal,
+            onEvent: (e) => {
+              if (e.type === 'assistant' && e.content) finalText = e.content;
+              if (e.type === 'tool-start') {
+                toolIndex.set(e.call.id, r.tools.length);
+                r.tools.push(describeCall(e.call.name, e.call.arguments));
+                r.steps = r.tools.length;
+                emit();
+              }
+              // A typed secret is masked in the label once the action knows its field.
+              if (e.type === 'tool-end' && e.output.label && toolIndex.has(e.call.id)) r.tools[toolIndex.get(e.call.id)!] = e.output.label;
+              if (e.type === 'tool-end' && e.output.secretValue) secrets.add(e.output.secretValue);
+              if (e.type === 'tool-end' && e.output.error) r.toolErrors.push(`${e.output.label ?? describeCall(e.call.name, e.call.arguments)}: ${e.output.text.split('\n')[0].slice(0, 160)}`);
+              if (e.type === 'tool-end' && !e.output.error && e.output.step) (r.script ??= []).push(e.output.step);
+              if (e.type === 'done') {
+                reason = e.reason;
+                if (e.reason === 'error') runError = e.error;
+              }
+            },
+          });
+          r.answer = finalText;
+          v = parseVerdict(finalText);
+          if (v.status === 'unknown' && reason === 'answer' && !opts.signal.aborted) {
+            // Some models forget the verdict line; one short follow-up (no tools) beats losing the case.
+            const ask = t('위 테스트의 판정을 "결과: PASS" 또는 "결과: FAIL - 이유" 한 줄로만 적어줘.', 'Give the verdict for the test above as a single line: "Result: PASS" or "Result: FAIL - reason".');
+            const res = await client
+              .chat([{ role: 'system', content: buildSystemPrompt({ folders: opts.folders, vision }) }, ...pruneHistory(history), { role: 'user', content: ask }], [], opts.signal)
+              .catch(() => null);
+            if (res?.content) {
+              const again = parseVerdict(res.content);
+              if (again.status !== 'unknown') {
+                v = again;
+                r.answer = `${finalText}\n\n${res.content.trim()}`;
+              }
             }
           }
         }
-        if (directives.checks.length && !runError && (reason === 'answer' || reason === 'max-steps' || reason === 'repeating')) {
+        if (checks.length && !runError && (reason === 'answer' || reason === 'max-steps' || reason === 'repeating')) {
           const failed: number[] = [];
-          for (const [index, check] of directives.checks.entries()) {
+          for (const [index, check] of checks.entries()) {
             if (await browser.checkCase(check) === false) failed.push(index + 1);
           }
           if (failed.length) {
             const summary = t(`검증 실패 (${failed.join(', ')}번)`, `Checks failed (${failed.join(', ')})`);
             v = { status: 'fail', line: v.status === 'fail' ? `${v.line} · ${summary}` : `FAIL - ${summary}` };
           } else if (v.line && !opts.signal.aborted) {
-            v.line += ` · ${t(`검증 ${directives.checks.length}개 통과`, `${directives.checks.length} checks passed`)}`;
+            v.line += ` · ${t(`검증 ${checks.length}개 통과`, `${checks.length} checks passed`)}`;
           }
         }
         r.endUrl = (await browser.tab().catch(() => ({ url: '' }))).url;
@@ -562,9 +650,14 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         r.error = (e as Error).message;
       }
       // Keep the original case for reruns and mask the report even when the run ends with an error.
-      if (secrets.size) {
-        const mask = (s: string) => maskSecrets(s, secrets);
-        r.textMask = secretRanges(r.text, secrets);
+      const rawSecrets = new Set<string>(secrets);
+      if (opts.vault) {
+        for (const e of opts.vault) if (e.kind === 'secret' && e.value) rawSecrets.add(e.value);
+      }
+      const allSecrets = new Set<string>(expandSecretVariants(rawSecrets));
+      if (allSecrets.size) {
+        const mask = (s: string) => maskSecrets(s, allSecrets);
+        r.textMask = secretRanges(r.text, allSecrets);
         r.title = mask(r.title);
         r.answer = mask(r.answer);
         r.verdict = mask(r.verdict);
@@ -573,6 +666,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         r.netErrors = r.netErrors.map(mask);
         r.jsErrors = r.jsErrors.map(mask);
         if (r.error) r.error = mask(r.error);
+        if (r.replayFallback) r.replayFallback = mask(r.replayFallback);
       }
       r.startUrl = r.startUrl && redactUrl(r.startUrl);
       r.endUrl = r.endUrl && redactUrl(r.endUrl);

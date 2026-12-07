@@ -107,7 +107,7 @@ export class BrowserController {
     }
   }
 
-  async snapshot(opts = { maxElements: 150, maxOffscreen: 40, maxText: 2500 }): Promise<PageSnapshot> {
+  async snapshot(opts: { maxElements: number; maxOffscreen: number; maxText: number; includeMeta?: boolean } = { maxElements: 150, maxOffscreen: 40, maxText: 2500 }): Promise<PageSnapshot> {
     const tab = await this.tab();
     if (!isControllableUrl(tab.url)) {
       throw new Error(t(`현재 탭(${tab.url || '빈 탭'})은 제어할 수 없는 페이지입니다. 일반 웹페이지(http/https)로 이동하세요.`, `The current tab (${tab.url || 'empty tab'}) cannot be controlled. Go to a normal web page (http/https).`));
