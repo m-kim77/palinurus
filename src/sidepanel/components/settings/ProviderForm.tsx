@@ -1,17 +1,44 @@
 import { useState } from 'react';
-import { createClient, EFFORTS, PRESETS, type Effort, type ProviderConfig } from '../../../lib/providers';
+import { createClient, PRESETS, THINKING, thinkingOf, type ProviderConfig, type Thinking } from '../../../lib/providers';
 import { followsLoaded, pickServed, sameModel } from '../../../lib/providers/served';
 import { isLocalUrl, VISION_HINT } from '../../../lib/providers/util';
 import { t } from '../../../lib/i18n';
 import { Check } from './fields';
 
-const EFFORT_LABEL: Record<Effort, () => string> = {
-  low: () => t('low — 빠르게', 'low — fast'),
-  medium: () => 'medium',
-  high: () => 'high',
-  xhigh: () => t('xhigh — 깊게', 'xhigh — deep'),
-  max: () => t('max — 최대 (느림)', 'max — maximum (slow)'),
+const THINKING_LABEL: Record<Thinking, () => string> = {
+  off: () => t('끄기 — 가장 빠름', 'off — fastest'),
+  on: () => t('켜기 — 모델이 알아서', 'on — the model decides'),
+  low: () => t('얕게 (low)', 'low'),
+  medium: () => t('보통 (medium)', 'medium'),
+  high: () => t('깊게 (high)', 'high'),
+  xhigh: () => t('더 깊게 (xhigh)', 'xhigh'),
+  max: () => t('최대 (max) — 느림', 'max — slow'),
 };
+
+/** What the chosen level becomes for this server. */
+function thinkingHint(p: ProviderConfig): string {
+  if (p.kind === 'anthropic')
+    return t(
+      'Claude의 output_config.effort로 보냅니다. Opus 5.5·Fable은 생각을 끌 수 없어 "끄기"는 low가 됩니다.',
+      'Sent as Claude\'s output_config.effort. Opus 5.5 and Fable cannot stop thinking, so "off" becomes low.',
+    );
+  if (p.kind === 'ollama')
+    return t(
+      'Ollama의 think입니다. 단계는 gpt-oss처럼 단계를 아는 모델에만 적용되고, Qwen 등은 "켜기"로 동작합니다.',
+      "Ollama's think. Levels apply to models that have them (gpt-oss); Qwen and others treat them as on.",
+    );
+  if (isLocalUrl(p.baseUrl))
+    return t(
+      '템플릿의 enable_thinking과 reasoning_effort로 보냅니다. Qwen처럼 켜기/끄기만 있는 모델은 단계가 "켜기"로 동작합니다.',
+      'Sent as the template\'s enable_thinking and reasoning_effort. On/off-only models such as Qwen treat a level as on.',
+    );
+  if (/dashscope|aliyuncs|qwencloud/i.test(p.baseUrl))
+    return t('Qwen API의 enable_thinking과 thinking_budget(생각 토큰 상한)으로 보냅니다.', "Sent as the Qwen API's enable_thinking and thinking_budget (a cap on thinking tokens).");
+  return t(
+    'reasoning_effort로 보냅니다 (OpenAI·Gemini·Grok 등). 받지 않는 모델이면 그 값만 빼고 다시 보냅니다.',
+    'Sent as reasoning_effort (OpenAI, Gemini, Grok…). A model that does not take it gets the request again without it.',
+  );
+}
 
 export function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; onSave: (p: ProviderConfig) => void; onCancel: () => void }) {
   const [p, setP] = useState(initial);
@@ -177,44 +204,22 @@ export function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderC
           />
         </label>
       )}
-      {(p.kind === 'ollama' || (p.kind === 'openai' && isLocalUrl(p.baseUrl))) && (
-        <Check
-          testId="think"
-          checked={!!p.think}
-          onChange={(on) => set({ think: on })}
-          label={t('생각 모드', 'Thinking mode')}
-          desc={
-            t('qwen3 같은 추론 모델용: 단계당 느려지지만 판단이 정확해집니다.', 'For reasoning models such as qwen3: slower per step, better decisions.') +
-            (p.kind === 'openai' ? t(' llama.cpp/vLLM/Unsloth 서버의 enable_thinking입니다.', ' This is enable_thinking on llama.cpp/vLLM/Unsloth servers.') : '')
-          }
-        />
-      )}
-      {(p.kind === 'anthropic' || (p.kind === 'openai' && (!isLocalUrl(p.baseUrl) || !!p.think))) && (
-        <label className="field">
-          <span>
-            {t('생각 깊이 (effort) — 깊을수록 판단이 낫지만 느리고 토큰을 더 씁니다', 'Thinking effort — deeper is smarter but slower and uses more tokens')}
-          </span>
-          <select data-testid="effort" value={p.effort ?? ''} onChange={(e) => set({ effort: (e.target.value || undefined) as ProviderConfig['effort'] })}>
-            <option value="">{t('모델 기본값', 'Model default')}</option>
-            {(p.kind === 'anthropic' ? EFFORTS : EFFORTS.filter((x) => x !== 'max')).map((x) => (
-              <option key={x} value={x}>
-                {EFFORT_LABEL[x]()}
-              </option>
-            ))}
-          </select>
-          <small className="hint">
-            {p.kind === 'anthropic'
-              ? t(
-                  'Claude의 output_config.effort입니다. Opus 5.5 기본값은 medium, 그 외 대부분은 high. 브라우저 조작엔 medium~high를 권합니다.',
-                  "Claude's output_config.effort. Opus 5.5 defaults to medium, most others to high. medium–high suits browsing.",
-                )
-              : t(
-                  'reasoning_effort입니다 (OpenAI o·gpt-5, Gemini, Grok, gpt-oss 등). 받지 않는 모델이면 자동으로 빼고 보냅니다.',
-                  'This is reasoning_effort (OpenAI o/gpt-5, Gemini, Grok, gpt-oss…). Models that do not take it get the request without it.',
-                )}
-          </small>
-        </label>
-      )}
+      <label className="field">
+        <span>{t('생각 — 깊을수록 판단이 낫지만 느리고 토큰을 더 씁니다', 'Thinking — deeper is smarter but slower and uses more tokens')}</span>
+        <select
+          data-testid="thinking-level"
+          value={thinkingOf(p) ?? ''}
+          onChange={(e) => set({ thinking: (e.target.value || undefined) as Thinking | undefined, think: undefined })}
+        >
+          <option value="">{t('서버 기본값', 'Server default')}</option>
+          {THINKING.map((x) => (
+            <option key={x} value={x}>
+              {THINKING_LABEL[x]()}
+            </option>
+          ))}
+        </select>
+        <small className="hint">{thinkingHint(p)}</small>
+      </label>
       <label className="field">
         <span>{t('온도 (temperature) — 비우면 서버 기본값', 'Temperature — leave empty for the server default')}</span>
         <input

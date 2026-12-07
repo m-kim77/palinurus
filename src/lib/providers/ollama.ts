@@ -1,5 +1,6 @@
 import type { ChatMessage, ChatResult, LLMClient, ModelStatus, ProviderConfig, ToolDef } from './types';
-import { LLMError } from './types';
+import { LLMError, type Effort, type Thinking } from './types';
+import { depth, thinkingOf } from './thinking';
 import { CHAT_TIMEOUT_MS, extractTextToolCalls, fetchJson, genId, MAX_OUTPUT_TOKENS, parseArgs, parseDataUrl, stripThink, trimSlash } from './util';
 import { t } from '../i18n';
 
@@ -52,6 +53,15 @@ export function parseOllamaResponse(body: any): ChatResult {
   };
 }
 
+/**
+ * Ollama's `think`: true/false, or "low"/"medium"/"high" for models with levels (gpt-oss).
+ * Unset stays off, as Ollama connections always were: thinking makes small models slow.
+ */
+export function ollamaThink(thinking: Thinking | undefined): boolean | Effort {
+  if (thinking == null || thinking === 'off') return false;
+  return depth(thinking, 'high') ?? true;
+}
+
 export class OllamaClient implements LLMClient {
   constructor(private cfg: ProviderConfig) {}
 
@@ -61,7 +71,7 @@ export class OllamaClient implements LLMClient {
       messages: toOllamaMessages(messages),
       stream: false,
       options: { num_ctx: this.cfg.numCtx || 16384, num_predict: MAX_OUTPUT_TOKENS, ...(this.cfg.temperature != null ? { temperature: this.cfg.temperature } : {}) },
-      think: !!this.cfg.think,
+      think: ollamaThink(thinkingOf(this.cfg)),
     };
     if (tools.length) body.tools = tools.map((t) => ({ type: 'function', function: t }));
     const url = `${trimSlash(this.cfg.baseUrl)}/api/chat`;
@@ -71,10 +81,20 @@ export class OllamaClient implements LLMClient {
     try {
       res = await post(body);
     } catch (e) {
-      // Models without thinking support reject the `think` field.
       if (e instanceof LLMError && /think/i.test(e.message)) {
-        delete body.think;
-        res = await post(body);
+        // Only some models (gpt-oss) take a level; the rest only on/off, and models without
+        // thinking reject the field.
+        if (typeof body.think === 'string') {
+          body.think = true;
+          res = await post(body).catch((e2) => {
+            if (!(e2 instanceof LLMError && /think/i.test(e2.message))) throw e2;
+            delete body.think;
+            return post(body);
+          });
+        } else {
+          delete body.think;
+          res = await post(body);
+        }
       } else if (e instanceof LLMError && /does not support tools/i.test(e.message)) {
         throw new LLMError(t(`${this.cfg.model} 모델은 도구 호출(tool calling)을 지원하지 않습니다. qwen3, llama3.1, mistral 계열 등을 사용하세요.`, `${this.cfg.model} does not support tool calling. Use a qwen3, llama3.1 or mistral family model.`));
       } else throw e;

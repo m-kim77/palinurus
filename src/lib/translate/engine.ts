@@ -52,7 +52,7 @@ export function pickProvider(s: Settings, kind: 'text' | 'image'): ProviderConfi
 
 /** Translation wants a quick, literal answer: no thinking, low temperature. */
 function clientFor(cfg: ProviderConfig): LLMClient {
-  return createClient({ ...cfg, think: false, temperature: 0.3 });
+  return createClient({ ...cfg, thinking: 'off', temperature: 0.3 });
 }
 
 function noModel(): Error {

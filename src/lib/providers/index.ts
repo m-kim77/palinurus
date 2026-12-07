@@ -5,6 +5,7 @@ import type { LLMClient, ProviderConfig, ProviderKind } from './types';
 import { trimSlash } from './util';
 
 export * from './types';
+export * from './thinking';
 
 export function createClient(cfg: ProviderConfig): LLMClient {
   switch (cfg.kind) {
@@ -111,6 +112,20 @@ export const PRESETS: Preset[] = [
     needsKey: true,
     keyHint: 'sk-…',
     keyUrl: 'https://platform.deepseek.com/api_keys',
+  },
+  {
+    key: 'qwen',
+    label: 'Qwen (Alibaba Cloud)',
+    kind: 'openai',
+    baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+    local: false,
+    needsKey: true,
+    keyHint: 'sk-…',
+    keyUrl: 'https://www.alibabacloud.com/help/en/model-studio/get-api-key',
+    note: {
+      ko: 'Model Studio(DashScope) 키를 쓰세요. 중국 리전은 주소를 dashscope.aliyuncs.com으로 바꾸세요.',
+      en: 'Use a Model Studio (DashScope) key. For the China region change the host to dashscope.aliyuncs.com.',
+    },
   },
   {
     key: 'groq',

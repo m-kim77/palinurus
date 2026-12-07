@@ -1,5 +1,6 @@
 import type { ChatMessage, ChatResult, LLMClient, ModelStatus, ProviderConfig, ToolDef } from './types';
 import { LLMError } from './types';
+import { depth, THINKING_BUDGET, thinkingOf } from './thinking';
 import { CHAT_TIMEOUT_MS, extractTextToolCalls, fetchJson, genId, isLocalUrl, MAX_OUTPUT_TOKENS, parseArgs, stripThink, trimSlash } from './util';
 import { t } from '../i18n';
 
@@ -138,8 +139,54 @@ export function parseLMStudioLoaded(body: any): string[] | null {
   return entries.filter((m) => m?.id && m.state === 'loaded' && m.type !== 'embeddings').map((m) => String(m.id));
 }
 
-/** "baseUrl|model|value" combinations that refused the reasoning setting; later calls leave it out. */
-const noReasoning = new Set<string>();
+/**
+ * The thinking setting in the dialect of the server behind an OpenAI-compatible endpoint.
+ * Fields a server refuses are dropped one at a time (THINKING_FIELDS), so sending a field a
+ * model does not know costs one retry, once.
+ */
+export function thinkingFields(cfg: ProviderConfig, local: boolean): Record<string, unknown> {
+  const thinking = thinkingOf(cfg);
+  if (thinking == null) return {};
+  const base = cfg.baseUrl;
+  if (local) {
+    // llama.cpp, vLLM and Unsloth Studio pass chat_template_kwargs to the model's template:
+    // enable_thinking is the switch of Qwen, DeepSeek, GLM and others; templates with levels
+    // (gpt-oss) read reasoning_effort there. LM Studio reads the top-level reasoning_effort,
+    // and only "none" stops some models (Gemma 4 kept thinking with the template switch off).
+    if (thinking === 'off') return { chat_template_kwargs: { enable_thinking: false }, reasoning_effort: 'none' };
+    const level = depth(thinking, 'high');
+    return level
+      ? { chat_template_kwargs: { enable_thinking: true, reasoning_effort: level }, reasoning_effort: level }
+      : { chat_template_kwargs: { enable_thinking: true } };
+  }
+  if (/dashscope|aliyuncs|qwencloud/i.test(base)) {
+    // Alibaba Cloud's Qwen: an on/off switch and a cap on thinking tokens instead of levels.
+    if (thinking === 'off') return { enable_thinking: false };
+    const level = depth(thinking, 'max');
+    const budget = level && THINKING_BUDGET[level];
+    return { enable_thinking: true, ...(budget ? { thinking_budget: budget } : {}) };
+  }
+  // OpenAI goes up to xhigh; Gemini, Grok, Groq and the rest stop at high.
+  const top = base.includes('api.openai.com') || base.includes('openrouter.ai') ? 'xhigh' : 'high';
+  if (base.includes('openrouter.ai')) {
+    if (thinking === 'on') return { reasoning: { enabled: true } };
+    return { reasoning: { effort: thinking === 'off' ? 'none' : depth(thinking, top) } };
+  }
+  if (thinking === 'on') return {};
+  return { reasoning_effort: thinking === 'off' ? 'none' : depth(thinking, top) };
+}
+
+/** Thinking fields a server may refuse with a 400, in the order to drop them, with how the error names them. */
+const THINKING_FIELDS: [field: string, refusal: RegExp][] = [
+  ['reasoning_effort', /reasoning/i],
+  ['reasoning', /reasoning/i],
+  ['thinking_budget', /budget/i],
+  ['enable_thinking', /thinking/i],
+  ['chat_template_kwargs', /chat_template_kwargs|template/i],
+];
+
+/** "baseUrl|model|field|value" combinations refused once; later calls leave the field out. */
+const refusedThinking = new Set<string>();
 
 /** "baseUrl|model" pairs the server refused to switch to; later calls go straight to its loaded model. */
 const servedByLoaded = new Set<string>();
@@ -175,25 +222,10 @@ export class OpenAIClient implements LLMClient {
     };
     if (tools.length) body.tools = toOpenAITools(tools);
     if (this.cfg.temperature != null) body.temperature = this.cfg.temperature;
-    // Local servers (llama.cpp, vLLM, Unsloth Studio) take the chat template's
-    // thinking switch here; cloud APIs would reject the unknown field.
-    if (this.cfg.think != null && local) body.chat_template_kwargs = { enable_thinking: this.cfg.think };
-    // LM Studio ignores the template switch for some models (Gemma 4 kept thinking ~1,800
-    // tokens per paragraph); reasoning_effort "none" is what turns it off there.
-    if (this.cfg.think === false && local) body.reasoning_effort = 'none';
-    else if (this.cfg.effort) {
-      // OpenAI-style APIs stop at xhigh (most at high); a value they don't take is dropped below.
-      const effort = this.cfg.effort === 'max' ? 'xhigh' : this.cfg.effort;
-      if (this.cfg.baseUrl.includes('openrouter.ai')) body.reasoning = { effort };
-      else body.reasoning_effort = effort;
-    }
+    Object.assign(body, thinkingFields(this.cfg, local));
     const fallbackKey = `${trimSlash(this.cfg.baseUrl)}|${this.cfg.model}`;
-    // Per value: a server that refused "none" may still take "high".
-    const reasoningKey = `${fallbackKey}|${JSON.stringify(body.reasoning_effort ?? body.reasoning ?? null)}`;
-    if (noReasoning.has(reasoningKey)) {
-      delete body.reasoning_effort;
-      delete body.reasoning;
-    }
+    const refusalKey = (field: string) => `${fallbackKey}|${field}|${JSON.stringify(body[field])}`;
+    for (const [field] of THINKING_FIELDS) if (field in body && refusedThinking.has(refusalKey(field))) delete body[field];
     if (local) body.max_tokens = MAX_OUTPUT_TOKENS;
     const post = () =>
       fetchJson(`${trimSlash(this.cfg.baseUrl)}/chat/completions`, {
@@ -214,13 +246,14 @@ export class OpenAIClient implements LLMClient {
         res = await post();
         break;
       } catch (e) {
-        if (!(e instanceof LLMError) || attempt >= 2) throw e;
-        if (e.status === 400 && (body.reasoning_effort || body.reasoning) && /reasoning/i.test(e.message)) {
+        if (!(e instanceof LLMError) || attempt >= 4) throw e;
+        const refused = e.status === 400 ? THINKING_FIELDS.find(([f, re]) => f in body && re.test(e.message)) : undefined;
+        if (refused) {
           // Servers that only know low/medium/high (vLLM) reject "none", models without reasoning
-          // reject the field, older ones reject xhigh: ask again without it, and remember.
-          delete body.reasoning_effort;
-          delete body.reasoning;
-          noReasoning.add(reasoningKey);
+          // reject the field, thinking-only models reject turning it off: ask again without
+          // that field, and remember (per value: a server that refused "none" may take "high").
+          refusedThinking.add(refusalKey(refused[0]));
+          delete body[refused[0]];
         } else if (local && body.model && isModelNotLoaded(e)) {
           // Unsloth Studio serves only its loaded model unless "Switch model by request" is on;
           // with no model named it uses the loaded one. Remember, so the next call skips the 404.

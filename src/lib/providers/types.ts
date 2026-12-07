@@ -4,6 +4,10 @@ export type ProviderKind = 'ollama' | 'openai' | 'anthropic';
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type Effort = (typeof EFFORTS)[number];
 
+/** How much the model thinks: off, on (at the model's own depth) or a depth. */
+export const THINKING = ['off', 'on', ...EFFORTS] as const;
+export type Thinking = (typeof THINKING)[number];
+
 export interface ProviderConfig {
   id: string;
   name: string;
@@ -17,15 +21,12 @@ export interface ProviderConfig {
   /** Ollama only: context window. Ollama's default is too small for page snapshots. */
   numCtx?: number;
   /**
-   * Enable "thinking" for reasoning models (slower, better choices). Ollama: `think`;
-   * local OpenAI-compatible servers: `chat_template_kwargs.enable_thinking`. Unset = server default.
+   * How much the model thinks per call, translated for each API (see thinking.ts).
+   * Unset = whatever the server does by default.
    */
+  thinking?: Thinking;
+  /** Older settings and tests: true = thinking "on", false = "off". `thinking` wins. */
   think?: boolean;
-  /**
-   * How hard the model thinks per call. Anthropic: `output_config.effort`; OpenAI-compatible:
-   * `reasoning_effort` (OpenRouter: `reasoning.effort`). Unset = the model's default.
-   */
-  effort?: Effort;
   temperature?: number;
   /**
    * Local servers: before each run, switch to the model the server has loaded when it is not

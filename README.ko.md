@@ -56,7 +56,7 @@ UI 언어는 브라우저 언어를 따르며 설정 → 언어에서 바꿀 수
 | llama.cpp | `http://localhost:8080/v1` | `llama-server --jinja` (도구 호출에 필요) |
 | API 키 | — | OpenAI, Anthropic, Gemini, OpenRouter, xAI, DeepSeek, Groq, Mistral |
 
-페이지 스냅샷에는 컨텍스트 16K 이상을 권장합니다. 추론 모델(qwen3 계열)은 **생각 모드**를 켜 두는 쪽이 판단이 정확하고, 이미지 번역에는 비전 모델이 필요합니다. 어떤 모델을 돌려 봤고 결과가 어땠는지는 [docs/test-results.ko.md](docs/test-results.ko.md)에 있습니다.
+페이지 스냅샷에는 컨텍스트 16K 이상을 권장합니다. 추론 모델(Qwen 계열 등)은 연결 설정의 **생각**을 켜 두는 쪽이 판단이 정확하고, 이미지 번역에는 비전 모델이 필요합니다. 어떤 모델을 돌려 봤고 결과가 어땠는지는 [docs/test-results.ko.md](docs/test-results.ko.md)에 있습니다.
 
 ## 통제는 사용자가
 

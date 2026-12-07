@@ -23,7 +23,7 @@ function newProvider(preset: Preset, model = ''): ProviderConfig {
     model,
     vision: VISION_HINT.test(model),
     // Thinking noticeably improves action choices on small models; ignored by models without it.
-    ...(preset.kind === 'ollama' ? { numCtx: 16384, think: true } : preset.local ? { think: true } : {}),
+    ...(preset.kind === 'ollama' ? { numCtx: 16384, thinking: 'on' as const } : preset.local ? { thinking: 'on' as const } : {}),
   };
 }
 

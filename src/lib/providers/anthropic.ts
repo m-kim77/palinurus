@@ -1,5 +1,6 @@
 import type { ChatMessage, ChatResult, LLMClient, ProviderConfig, ToolDef } from './types';
 import { LLMError } from './types';
+import { depth, thinkingOf } from './thinking';
 import { CHAT_TIMEOUT_MS, fetchJson, parseDataUrl, trimSlash } from './util';
 import { t } from '../i18n';
 
@@ -101,9 +102,12 @@ export class AnthropicClient implements LLMClient {
     };
     if (tools.length) body.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
     if (this.cfg.temperature != null) body.temperature = this.cfg.temperature;
-    // Thinking depth. Current models think adaptively and effort sets how much; unset keeps
-    // the model's default (medium on Opus 5.5, high on most others).
-    if (this.cfg.effort) body.output_config = { effort: this.cfg.effort };
+    // Thinking depth. Current models think adaptively and effort sets how much; unset or "on"
+    // keeps the model's default (medium on Opus 5.5, high on most others). Opus 5.5 and Fable
+    // cannot stop thinking, so "off" asks for the least.
+    const thinking = thinkingOf(this.cfg);
+    const effort = thinking === 'off' ? 'low' : depth(thinking, 'max');
+    if (effort) body.output_config = { effort };
     const key = `${trimSlash(this.cfg.baseUrl)}|${this.cfg.model}|`;
     for (const [field] of OPTIONAL_FIELDS) if (refusedFields.has(key + field)) delete body[field];
     let res;
