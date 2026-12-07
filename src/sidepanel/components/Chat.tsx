@@ -41,6 +41,7 @@ export function Chat({
   const [attachError, setAttachError] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
+  const [pauseNote, setPauseNote] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const provider = activeProvider(settings);
@@ -48,6 +49,10 @@ export function Chat({
   // The site limit turns web search off (it would read other sites); the button shows that.
   const siteLimited = !!sitePolicy(settings);
   const webOn = webEnabled(settings) && !siteLimited;
+
+  useEffect(() => {
+    if (!chat.paused) setPauseNote('');
+  }, [chat.paused]);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
@@ -269,6 +274,57 @@ export function Chat({
         </div>
       )}
 
+      {chat.paused && (
+        <div className="pause-bar" data-testid="pause-bar" role="alertdialog">
+          <div className="pause-head">
+            <b>
+              {chat.paused.source === 'tool'
+                ? t(
+                    `⏸ 사용자 작업 필요 (${chat.paused.reason ?? 'other'})`,
+                    `⏸ User action needed (${chat.paused.reason ?? 'other'})`,
+                  )
+                : t('⏸ 일시정지됨', '⏸ Paused')}
+            </b>
+            {chat.paused.message && <span className="pause-msg">{chat.paused.message}</span>}
+          </div>
+          <div className="row tight">
+            <input
+              data-testid="pause-note"
+              value={pauseNote}
+              onChange={(e) => setPauseNote(e.target.value)}
+              placeholder={t('AI에게 남길 메모 (선택: 예: 로그인 완료했어요)', 'Optional note for the AI (e.g. finished logging in)')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  const note = pauseNote;
+                  setPauseNote('');
+                  chat.paused?.resume(note);
+                }
+              }}
+            />
+            <button
+              data-testid="pause-resume"
+              onClick={() => {
+                const note = pauseNote;
+                setPauseNote('');
+                chat.paused?.resume(note);
+              }}
+            >
+              {t('계속', 'Continue')}
+            </button>
+            <button
+              className="danger"
+              data-testid="pause-stop"
+              onClick={() => {
+                setPauseNote('');
+                chat.paused?.stop();
+              }}
+            >
+              {t('중지', 'Stop')}
+            </button>
+          </div>
+        </div>
+      )}
       {chat.pending && (
         <div className="confirm-bar" data-testid="confirm-bar" role="alertdialog">
           <span>
@@ -414,9 +470,16 @@ export function Chat({
             🌐
           </button>
           {chat.running ? (
-            <button className="danger" data-testid="stop" onClick={chat.stop}>
-              {t('중지', 'Stop')}
-            </button>
+            <>
+              {!chat.paused && (
+                <button className="ghost" data-testid="pause-btn" disabled={chat.pauseRequested} onClick={chat.pause}>
+                  {chat.pauseRequested ? t('대기 중…', 'Pausing…') : t('일시정지', 'Pause')}
+                </button>
+              )}
+              <button className="danger" data-testid="stop" onClick={chat.stop}>
+                {t('중지', 'Stop')}
+              </button>
+            </>
           ) : (
             <button data-testid="send" onClick={submit} disabled={!input.trim() || chat.locked || !chat.ready} title={chat.locked ? t('자동화 탭에서 실행 중', 'Running in the Automation tab') : ''}>
               {t('보내기', 'Send')}

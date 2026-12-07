@@ -6,7 +6,7 @@ import { runLock } from '../../lib/agent/runlock';
 import { describeCall } from '../../lib/agent/tools';
 import type { SnapshotMemo } from '../../lib/browser/delta';
 import { aliasFor, TabScope } from '../../lib/browser/tabscope';
-import type { ConfirmKind, ToolContext } from '../../lib/agent/tools';
+import type { ConfirmKind, ToolContext, UserActionReason, UserActionResult } from '../../lib/agent/tools';
 import type { FolderSource } from '../../lib/files/store';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import { servedNote, syncServedModel } from '../../lib/providers/served';
@@ -36,6 +36,19 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   /** Bumped on reset/openSession to ignore stale async saves or loads. */
   const chatGen = useRef(0);
   const [pending, setPending] = useState<{ what: string; kind: ConfirmKind; answer: (ok: boolean) => void } | null>(null);
+  const [pauseRequested, setPauseRequestedState] = useState(false);
+  const pauseRequestedRef = useRef(false);
+  const setPauseRequested = (v: boolean) => {
+    pauseRequestedRef.current = v;
+    setPauseRequestedState(v);
+  };
+  const [paused, setPaused] = useState<{
+    source: 'user' | 'tool';
+    reason?: UserActionReason;
+    message?: string;
+    resume: (note?: string) => void;
+    stop: () => void;
+  } | null>(null);
   const [running, setRunningState] = useState(false);
   const runningRef = useRef(false);
   const setRunning = (v: boolean) => {
@@ -183,7 +196,14 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
 
   const alias = (id: number) => aliasFor(aliases.current, id);
 
-  const stop = () => abort.current?.abort();
+  const stop = () => {
+    setPauseRequested(false);
+    abort.current?.abort();
+  };
+
+  const pause = () => {
+    if (runningRef.current && !paused) setPauseRequested(true);
+  };
 
   const send = async (text: string, attachments: Attachment[]) => {
     // Before the saved chat is back, a request would start from an empty history and the wrong tab.
@@ -223,6 +243,35 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     runFrom.current = historyIndex;
     const ctrl = new AbortController();
     abort.current = ctrl;
+    setPauseRequested(false);
+    const waitForResume = (source: 'user' | 'tool', reason?: UserActionReason, message?: string) => {
+      if (ctrl.signal.aborted) return Promise.resolve<UserActionResult>({ resumed: false });
+      return new Promise<UserActionResult>((resolve) => {
+        setPauseRequested(false);
+        setThinking(false);
+        const finish = (res: UserActionResult) => {
+          setPaused(null);
+          ctrl.signal.removeEventListener('abort', onAbort);
+          resolve(res);
+        };
+        const onAbort = () => finish({ resumed: false });
+        ctrl.signal.addEventListener('abort', onAbort);
+        setPaused({
+          source,
+          reason,
+          message,
+          resume: (note) => finish({ resumed: true, note }),
+          stop: () => {
+            ctrl.abort();
+            finish({ resumed: false });
+          },
+        });
+      });
+    };
+    const waitIfPaused = async (): Promise<UserActionResult | null> => {
+      if (!pauseRequestedRef.current) return null;
+      return waitForResume('user');
+    };
     // A local server answers with the model loaded in its own app; use that one, and say so.
     const served = await syncServedModel(saved);
     const provider = served.provider;
@@ -247,6 +296,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       web: webToolOptions(settings),
       sites: sitePolicy(settings),
       linkCheck: settings.linkCheck,
+      requestUserAction: (reason, message) => waitForResume('tool', reason, message),
       confirm:
         settings.confirmRisky === false
           ? undefined
@@ -460,11 +510,14 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         ctx,
         history: history.current,
         maxSteps: settings.stepLimit,
+        waitIfPaused,
         signal: ctrl.signal,
         onEvent,
       });
     } finally {
       clearStream(true);
+      setPauseRequested(false);
+      setPaused(null);
       scope.end();
       lastTabId.current = scope.current;
       setCurrentTab(scope.current);
@@ -512,6 +565,9 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     ready,
     send,
     stop,
+    pause,
+    pauseRequested,
+    paused,
     reset,
     openSession,
     removeSession,

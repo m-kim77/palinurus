@@ -57,6 +57,8 @@ function describeAction(name: string, args: Record<string, unknown>): string {
       return `${t('탭 전환', 'Switch tab')} ${args.tab ?? ''}`;
     case 'open_tab':
       return `${t('새 탭 열기', 'Open tab')} ${args.url ?? ''}`;
+    case 'request_user_action':
+      return `${t('사용자 작업 요청', 'User action needed')} (${args.reason ?? 'other'})`;
     default:
       return name;
   }

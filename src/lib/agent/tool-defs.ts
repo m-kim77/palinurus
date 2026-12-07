@@ -184,20 +184,35 @@ const TAB_TOOLS: ToolDef[] = [
   },
 ];
 
+const USER_ACTION_TOOL: ToolDef = {
+  name: 'request_user_action',
+  description:
+    'Pause and ask the user to perform a manual step you cannot or should not do (login, CAPTCHA, 2FA, payment/confirmation). Resumes with the user\'s note and a fresh full page snapshot once they press Continue.',
+  parameters: {
+    type: 'object',
+    properties: {
+      reason: { type: 'string', enum: ['login', 'captcha', '2fa', 'confirm', 'other'], description: 'Why the user needs to step in' },
+      message: { type: 'string', description: 'Short instruction for the user in their language' },
+    },
+    required: ['reason', 'message'],
+  },
+};
+
 /** The tools of a look-only run: reading and moving around, nothing that changes the page or reaches beyond it. */
 export const READ_ONLY = new Set(['get_page', 'get_page_text', 'scroll', 'navigate', 'go_back', 'wait', 'screenshot', 'check_accessibility', 'inspect_request', 'list_tabs']);
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck'>): ToolDef[] {
+export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'requestUserAction'>): ToolDef[] {
   const all = allToolDefs(ctx);
   return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
 }
 
-function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck'>): ToolDef[] {
+function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'requestUserAction'>): ToolDef[] {
   return [
     ...BROWSER_TOOLS.filter((d) => d.name !== 'check_links' || ctx.linkCheck !== false),
     ...(ctx.tabs ? TAB_TOOLS : []),
     ...(ctx.web && !ctx.sites ? [WEB_TOOL] : []),
     ...(ctx.vision ? [SCREENSHOT_TOOL] : []),
     ...(ctx.folders.length ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
+    ...(ctx.requestUserAction ? [USER_ACTION_TOOL] : []),
   ];
 }

@@ -225,6 +225,24 @@ async function runSteps(opts: TaskOptions, plan: string[]) {
         break;
       }
       set(i, 'done', clip(answer, NOTE_CHARS));
+      if (opts.waitIfPaused && i + 1 < steps.length) {
+        const paused = await opts.waitIfPaused();
+        if (paused) {
+          if (!paused.resumed || signal.aborted) {
+            end = { type: 'done', reason: 'aborted' };
+            break;
+          }
+          if (ctx.memo) {
+            ctx.memo.tabId = undefined;
+            ctx.memo.text = undefined;
+          }
+          if (paused.note?.trim()) {
+            const userNote = `User note: ${clip(paused.note.trim(), 200)}`;
+            const base = steps[i].note ? `${clip(steps[i].note!, Math.max(100, NOTE_CHARS - userNote.length - 1))}\n` : '';
+            set(i, 'done', `${base}${userNote}`);
+          }
+        }
+      }
       continue;
     }
     if (done.reason === 'aborted') {

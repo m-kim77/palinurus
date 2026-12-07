@@ -1,4 +1,5 @@
 import { FatalPageError, isControllableUrl, type BrowserController } from '../browser/actions';
+import { formatSnapshot } from '../browser/format';
 import { TabScope } from '../browser/tabscope';
 import { t } from '../i18n';
 import { debuggerManager } from '../browser/debugger';
@@ -24,6 +25,11 @@ export { describeCall } from './tool-labels';
 
 /** What a confirmation asks about: a risky click (or Enter), or a local file going to a page. */
 export type ConfirmKind = 'click' | 'upload';
+export type UserActionReason = 'login' | 'captcha' | '2fa' | 'confirm' | 'other';
+export interface UserActionResult {
+  resumed: boolean;
+  note?: string;
+}
 
 export interface ToolContext {
   /** The tab actions apply to; with `tabs`, the scope's current tab (switch_tab and open_tab change it). */
@@ -40,6 +46,11 @@ export interface ToolContext {
    * (kind 'upload'); absent in unattended runs.
    */
   confirm?: (what: string, kind: ConfirmKind) => Promise<boolean>;
+  /**
+   * Interactive chat only: pauses the run so the user can log in, solve a CAPTCHA, complete 2FA, etc.
+   * Absent in automation and MCP bridge runs, so request_user_action is not offered there.
+   */
+  requestUserAction?: (reason: UserActionReason, message: string) => Promise<UserActionResult>;
   /** Settings for the web_search tool; absent = no web search (turned off, or an automation run). */
   web?: WebOptions;
   /** Look only: no clicking, typing or other changes to the page, and navigation stays on the site (AI test suggestions). */
@@ -66,6 +77,8 @@ export interface ToolOutput {
   sources?: { title: string; url: string; date?: string }[];
   /** The user said no to this action: the run ends here, whatever the model would do next. */
   declined?: boolean;
+  /** The user pressed Stop while a tool was waiting for them (e.g. request_user_action). */
+  aborted?: boolean;
   /** Replaces describeCall's label once the action ran (a typed secret is masked). */
   label?: string;
   /** The value typed into a password-like field: kept in memory only, to mask it in what is exported. */
@@ -149,6 +162,29 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'web_search') {
       if (!ctx.web) return { text: 'Web search is turned off (Settings → Web search). Answer from the page, or use navigate to open a search site.', error: true };
       return await runWebTool(args, { ...ctx.web, signal: ctx.signal });
+    }
+    if (name === 'request_user_action') {
+      if (!ctx.requestUserAction) return { text: 'request_user_action is not available in this run.', error: true };
+      const rawReason = String(args.reason ?? 'other');
+      const reason: UserActionReason = (['login', 'captcha', '2fa', 'confirm', 'other'] as const).includes(rawReason as UserActionReason)
+        ? (rawReason as UserActionReason)
+        : 'other';
+      const message = String(args.message ?? '').trim() || 'Please complete this step and press Continue.';
+      const res = await ctx.requestUserAction(reason, message);
+      if (!res.resumed || ctx.signal?.aborted) {
+        return { text: 'Stopped by user while waiting for manual action.', aborted: true };
+      }
+      if (ctx.memo) {
+        ctx.memo.tabId = undefined;
+        ctx.memo.text = undefined;
+      }
+      const note = res.note?.trim();
+      const prefix = `User resumed after manual action (${reason}).${note ? `\nUser note: ${note}` : ''}`;
+      try {
+        return await withPage(ctx, prefix, false);
+      } catch (e) {
+        return { text: `${prefix}\n\n(Could not read page snapshot: ${(e as Error).message})` };
+      }
     }
     if (!ACTIONS.has(name)) return { text: `Unknown tool "${name}".`, error: true };
 
@@ -383,7 +419,15 @@ async function tabTool(name: string, args: Record<string, unknown>, ctx: ToolCon
 
 /** The page after a tool call: a full snapshot, or (after an action, when allowed) only the lines that changed since the last full one. */
 async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean): Promise<ToolOutput> {
-  const snap = await ctx.browser.snapshotText();
+  let snap: string;
+  let captcha = false;
+  if (typeof ctx.browser.snapshot === 'function') {
+    const raw = await ctx.browser.snapshot();
+    snap = formatSnapshot(raw);
+    captcha = !!raw.captcha;
+  } else {
+    snap = await ctx.browser.snapshotText();
+  }
   const images = ctx.vision ? [await ctx.browser.screenshot().catch(() => '')].filter(Boolean) : undefined;
   const memo = ctx.memo;
   const delta = allowDelta && memo?.text && memo.tabId === ctx.browser.tabId ? diffSnapshot(memo.text, snap) : null;
@@ -391,5 +435,9 @@ async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean): 
     memo.tabId = ctx.browser.tabId;
     memo.text = snap;
   }
-  return { text: (prefix ? prefix + '\n\n' : '') + (delta ?? snap), images };
+  const captchaHint =
+    captcha && ctx.requestUserAction
+      ? '\n\nNote: a CAPTCHA widget is visible on this page. Call request_user_action with reason "captcha" so the user can solve it.'
+      : '';
+  return { text: (prefix ? prefix + '\n\n' : '') + (delta ?? snap) + captchaHint, images };
 }

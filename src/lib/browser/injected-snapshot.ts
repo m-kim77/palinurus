@@ -40,6 +40,8 @@ export interface PageSnapshot {
   text: string;
   textTruncated: boolean;
   focused?: number;
+  /** True when a visible reCAPTCHA / hCaptcha / Turnstile iframe is on the page. */
+  captcha?: boolean;
 }
 
 export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; maxText: number }): PageSnapshot {
@@ -414,6 +416,18 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     const t = collect(doc.body, null, left);
     if (t) viewText += `\n[iframe]\n${t}`;
   }
+  const CAPTCHA_RE = /(?:google\.com\/recaptcha|recaptcha\.net\/recaptcha|hcaptcha\.com|challenges\.cloudflare\.com\/turnstile)/i;
+  let captcha = false;
+  for (const doc of [document, ...frameDocs]) {
+    for (const f of Array.from(doc.querySelectorAll('iframe'))) {
+      const src = f.getAttribute('src') ?? '';
+      if (CAPTCHA_RE.test(src) && isVisible(f)) {
+        captcha = true;
+        break;
+      }
+    }
+    if (captcha) break;
+  }
   return {
     url: location.href,
     title: document.title,
@@ -426,5 +440,6 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     text: viewText,
     textTruncated: truncated,
     focused,
+    ...(captcha ? { captcha: true } : {}),
   };
 }

@@ -2,7 +2,7 @@ import { LLMError, type ChatDelta, type ChatMessage, type LLMClient, type ToolCa
 import { sleep } from '../timers';
 import { announcesAction, delegatesAction, pruneHistory } from './history';
 import { REPEAT_WARNING, isRepeating, rememberStep, stepSignature } from './repeat';
-import { executeTool, getToolDefs, type ToolContext, type ToolOutput } from './tools';
+import { executeTool, getToolDefs, type ToolContext, type ToolOutput, type UserActionResult } from './tools';
 import { sitePolicyLines } from './sites';
 
 /** Today's date in the user's time zone, so the model can tell "latest" from stale. */
@@ -76,6 +76,11 @@ export interface RunOptions {
   maxSteps?: number;
   /** Stream partial text/reasoning deltas to onEvent (default true). */
   stream?: boolean;
+  /**
+   * Checked at turn boundaries (after tool results are appended, before the next model call).
+   * Returns null when not paused; otherwise resolves once the user clicks Resume or Stop.
+   */
+  waitIfPaused?: () => Promise<UserActionResult | null>;
   signal: AbortSignal;
   onEvent: (e: AgentEvent) => void;
 }
@@ -102,13 +107,24 @@ export async function chatWithRetry(
   }
 }
 
-/** Adds the repeat warning to the step's last tool result, so every provider gets it in a valid place. */
-function warnRepeat(history: ChatMessage[]) {
+/** Appends extra text (repeat warning, or pause-resume memo + fresh snapshot) to the last tool result. */
+function appendToLastTool(history: ChatMessage[], extra: string, image?: string) {
   const last = history[history.length - 1];
-  if (last?.role === 'tool') history[history.length - 1] = { ...last, content: `${last.content}\n\n${REPEAT_WARNING}` };
+  if (last?.role === 'tool') {
+    history[history.length - 1] = {
+      ...last,
+      content: `${last.content}\n\n${extra}`,
+      ...(image ? { images: [...(last.images ?? []), image] } : {}),
+    };
+  }
 }
 
-export async function runAgent({ client, contextLimit, ctx, history, maxSteps, stream = true, signal, onEvent }: RunOptions) {
+/** Adds the repeat warning to the step's last tool result, so every provider gets it in a valid place. */
+function warnRepeat(history: ChatMessage[]) {
+  appendToLastTool(history, REPEAT_WARNING);
+}
+
+export async function runAgent({ client, contextLimit, ctx, history, maxSteps, stream = true, waitIfPaused, signal, onEvent }: RunOptions) {
   let warned = false;
   let nudged = false;
   let repeatWarned = false;
@@ -166,9 +182,10 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         return onEvent({ type: 'done', reason: 'answer' });
       }
       let declined = false;
+      let stopped = false;
       const results: string[] = [];
       for (const call of calls) {
-        if (signal.aborted || declined) {
+        if (signal.aborted || declined || stopped) {
           history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: 'Cancelled by user.' });
           continue;
         }
@@ -178,8 +195,10 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: output.text, images: output.images });
         onEvent({ type: 'tool-end', call, output });
         if (output.fatal) return onEvent({ type: 'done', reason: 'error', error: output.text.replace(/^Error: /, '') });
+        if (output.aborted || signal.aborted) stopped = true;
         if (output.declined) declined = true;
       }
+      if (stopped || signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
       // A "no" from the user ends the run here; it is not left to the model to stop.
       if (declined) return onEvent({ type: 'done', reason: 'declined' });
       seen = rememberStep(seen, stepSignature(calls, results));
@@ -188,6 +207,31 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         if (repeatWarned) return onEvent({ type: 'done', reason: 'repeating' });
         repeatWarned = true;
         warnRepeat(history);
+      }
+      // Pause only at turn boundaries (after tool results, before the next LLM call).
+      if (waitIfPaused && hasStepLeft(step + 1)) {
+        const paused = await waitIfPaused();
+        if (paused) {
+          if (!paused.resumed || signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
+          if (ctx.memo) {
+            ctx.memo.tabId = undefined;
+            ctx.memo.text = undefined;
+          }
+          let snap = '';
+          try {
+            snap = await ctx.browser.snapshotText();
+            if (ctx.memo) {
+              ctx.memo.tabId = ctx.browser.tabId;
+              ctx.memo.text = snap;
+            }
+          } catch {
+            /* keep going even if the current page is temporarily uncontrollable */
+          }
+          const img = ctx.vision ? await ctx.browser.screenshot().catch(() => '') : '';
+          const note = paused.note?.trim();
+          const extra = ['[User paused and resumed]', note ? `User note: ${note}` : '', snap].filter(Boolean).join('\n\n');
+          appendToLastTool(history, extra, img || undefined);
+        }
       }
     }
     onEvent({ type: 'done', reason: 'max-steps' });
