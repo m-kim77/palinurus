@@ -241,7 +241,7 @@ test('quick prompts fill the composer; a prompt handed over by the context menu 
 });
 
 test('check_links finds the broken link without leaving the page; check_accessibility reports the planted issues', async ({ openPanel }) => {
-  const { page, target } = await openPanel(site.url + '/a11y.html', mockSettings(llm.url));
+  const { page, target } = await openPanel(site.url + '/a11y.html', { ...mockSettings(llm.url), toolGroups: { qa: true } });
   await ask(page, 'scenario:links');
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('links ok');
   expect(target.url()).toBe(site.url + '/a11y.html');

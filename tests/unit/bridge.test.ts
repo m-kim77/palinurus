@@ -46,18 +46,20 @@ describe('bridge handshake proofs', () => {
 
 describe('bridge tools', () => {
   it("are the chat's tools under the same settings, without web search and the table tool", () => {
-    const all = names(bridgeToolDefs({ folders: [FOLDER], linkCheck: true }));
-    expect(all).toEqual(expect.arrayContaining(['get_page', 'click', 'type', 'navigate', 'list_tabs', 'switch_tab', 'open_tab', 'screenshot', 'check_links', 'list_files', 'upload_file']));
+    const all = names(bridgeToolDefs({ folders: [FOLDER], toolGroups: { qa: true, dev: true } }));
+    expect(all).toEqual(expect.arrayContaining(['get_page', 'click', 'type', 'navigate', 'go_forward', 'reload', 'drag', 'find', 'list_tabs', 'switch_tab', 'open_tab', 'close_tab', 'screenshot', 'check_links', 'get_console', 'evaluate_js', 'list_files', 'upload_file']));
     expect(all).not.toContain('present_table');
     expect(all).not.toContain('web_search');
-    const plain = names(bridgeToolDefs({ folders: [], linkCheck: false }));
+    const plain = names(bridgeToolDefs({ folders: [], toolGroups: { qa: false, dev: false } }));
     expect(plain).not.toContain('check_links');
+    expect(plain).not.toContain('get_console');
+    expect(plain).not.toContain('evaluate_js');
     expect(plain).not.toContain('list_files');
-    expect(names(bridgeToolDefs({ folders: [], sites: makeSitePolicy('example.com', ''), linkCheck: true }))).toContain('navigate');
+    expect(names(bridgeToolDefs({ folders: [], sites: makeSitePolicy('example.com', ''), toolGroups: { qa: true } }))).toContain('navigate');
   });
 
   it("the bridge's list for before the panel connects is the full list (vitest run -u rewrites it)", async () => {
-    const full = JSON.stringify(bridgeToolDefs({ folders: [FOLDER], linkCheck: true }), null, 2) + '\n';
+    const full = JSON.stringify(bridgeToolDefs({ folders: [FOLDER], toolGroups: { qa: true, dev: true } }), null, 2) + '\n';
     await expect(full).toMatchFileSnapshot('../../mcp-bridge/src/tools.json');
   });
 });

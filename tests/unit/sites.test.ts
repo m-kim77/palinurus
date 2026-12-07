@@ -77,7 +77,7 @@ describe('settings', () => {
     expect(sitePolicy(on)).toBeDefined();
     expect(webToolOptions(on)).toBeUndefined();
     expect(webToolOptions(normalizeSettings({ siteLimit: { ...lists, enabled: false } }))).toBeDefined();
-    expect(on.linkCheck).toBe(false);
+    expect(on.toolGroups?.qa).toBe(false);
     // A wrongly typed value is dropped rather than breaking the panel.
     expect(normalizeSettings({ siteLimit: { enabled: 'yes', allow: 3 } }).siteLimit).toEqual({});
   });
@@ -141,7 +141,8 @@ describe('tools under a site limit', () => {
     const names = (x: object) => getToolDefs({ folders: [], vision: false, ...x }).map((d) => d.name);
     expect(names({ web })).toContain('web_search');
     expect(names({ web, sites: POLICY })).not.toContain('web_search');
-    expect(names({})).toContain('check_links');
+    expect(names({})).not.toContain('check_links');
+    expect(names({ toolGroups: { qa: true } })).toContain('check_links');
     expect(names({ linkCheck: false })).not.toContain('check_links');
     const prompt = buildSystemPrompt({ folders: [], vision: false, web, sites: POLICY });
     expect(prompt).toContain('allowed: example.com, *.example.com, example.org; excluded: admin-*.example.com, partner.example.com');
@@ -208,7 +209,7 @@ describe('tools under a site limit', () => {
       fetched.push([u, init.redirect]);
       return { status: 0, ok: false, type: 'opaqueredirect', url: u, body: null };
     });
-    const r = await executeTool('check_links', { same_origin: false }, ctxFor(b));
+    const r = await executeTool('check_links', { same_origin: false }, ctxFor(b, { toolGroups: { qa: true } }));
     // Only the allowed link, and its redirect is reported rather than followed to who knows where.
     expect(fetched).toEqual([['https://example.com/a', 'manual']]);
     expect(r.text).toMatch(/1 links outside the allowed sites skipped\): 0 broken/);

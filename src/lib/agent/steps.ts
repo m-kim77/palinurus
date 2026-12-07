@@ -8,8 +8,15 @@ import { t } from '../i18n';
 import { CASE_CHECK_TIMEOUT, type CaseCheck } from './case-checks';
 
 export interface Step {
-  action: 'click' | 'type' | 'select' | 'hover' | 'upload' | 'press' | 'scroll' | 'goto' | 'back' | 'wait' | 'tab';
+  action: 'click' | 'type' | 'select' | 'hover' | 'upload' | 'press' | 'scroll' | 'goto' | 'back' | 'forward' | 'reload' | 'wait' | 'tab' | 'close_tab' | 'drag';
   target?: ElementMeta;
+  /** drag: destination element when dragging to another ref. */
+  toTarget?: ElementMeta;
+  /** drag: relative offset when dragging by dx/dy. */
+  dx?: number;
+  dy?: number;
+  /** reload: bypass cache. */
+  hard?: boolean;
   value?: string;
   /** type: press Enter afterwards; wait: seconds. */
   submit?: boolean;
@@ -164,6 +171,28 @@ export function stepToCode(s: Step): string {
     case 'back':
       lines.push('await page.goBack();');
       break;
+    case 'forward':
+      lines.push('await page.goForward();');
+      break;
+    case 'reload':
+      lines.push('await page.reload();');
+      break;
+    case 'drag': {
+      const to = s.toTarget ? locatorFor(s.toTarget) : undefined;
+      if (to) {
+        lines.push(`await ${el?.code ?? 'page.locator("*")'}.dragTo(${to.code});${note || (to.note ? ` // ${to.note}` : '')}`);
+      } else {
+        const dx = s.dx ?? 0;
+        const dy = s.dy ?? 0;
+        lines.push(`{ const box = await ${el?.code ?? 'page.locator("*")'}.boundingBox(); if (box) { await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down(); await page.mouse.move(box.x + box.width / 2 + ${dx}, box.y + box.height / 2 + ${dy}, { steps: 8 }); await page.mouse.up(); } }${note}`);
+      }
+      break;
+    }
+    case 'close_tab': {
+      const alias = q(s.value ?? '');
+      lines.push(`if (tabs[${alias}]) { const closing = tabs[${alias}]; delete tabs[${alias}]; await closing.close(); if (page === closing) page = Object.values(tabs)[0] ?? first; }`);
+      break;
+    }
     case 'click':
       lines.push(`await ${el?.code ?? 'page.locator("*")'}.${s.double ? 'dblclick' : 'click'}();${note}`);
       break;
@@ -244,7 +273,7 @@ export function toPlaywright(cases: ScriptCase[], meta: { model: string; url?: s
   out.push(`test.describe(${q(t('Palinurus 자동화', 'Palinurus automation'))}, () => {`);
   cases.forEach((c, i) => {
     const title = `${i + 1}. ${c.title}`.replace(/\s+/g, ' ').trim();
-    const multiTab = c.steps.some((st) => st.action === 'tab');
+    const multiTab = c.steps.some((st) => st.action === 'tab' || st.action === 'close_tab');
     if (multiTab) {
       out.push(`  test(${q(title)}, async ({ page: first }) => {`);
       out.push(`    let page = first;`);

@@ -5,6 +5,7 @@ import { EFFORTS, THINKING, type ProviderConfig } from './providers/types';
 import { thinkingOf } from './providers/thinking';
 import type { EngineSetting, RegionSetting, WebOptions } from './web/search';
 import { makeSitePolicy, type SitePolicy } from './agent/sites';
+import type { ToolGroupFlags } from './agent/tool-defs';
 import { DEFAULT_PORT, MIN_TOKEN_LENGTH, randomHex } from '../../mcp-bridge/src/protocol';
 
 export interface WebSettings {
@@ -121,7 +122,9 @@ export interface Settings {
   web?: WebSettings;
   /** Keep the AI on listed sites: navigate, open_tab and link clicks elsewhere are refused, and a run stops if a page leaves them. */
   siteLimit?: SiteLimitSettings;
-  /** Give the AI the check_links tool, which requests every link of the page in the background (default on). */
+  /** Optional tool groups: qa (check_links, check_accessibility, get_console; off by default in chat) and dev (evaluate_js; off by default). */
+  toolGroups?: ToolGroupFlags;
+  /** Legacy flag migrated to toolGroups.qa. */
   linkCheck?: boolean;
   bridge?: BridgeSettings;
 }
@@ -255,6 +258,16 @@ function normalizeSiteLimit(v: unknown): SiteLimitSettings | undefined {
   return compact({ enabled: bool(v.enabled), allow: str(v.allow), block: str(v.block) });
 }
 
+function normalizeToolGroups(v: unknown, legacyLinkCheck?: boolean): ToolGroupFlags | undefined {
+  if (isObj(v)) {
+    const out = compact({ qa: bool(v.qa), dev: bool(v.dev) });
+    return Object.keys(out).length ? out : undefined;
+  }
+  // Migrate legacy linkCheck setting into toolGroups.qa when toolGroups has not been saved yet.
+  if (legacyLinkCheck !== undefined) return { qa: legacyLinkCheck };
+  return undefined;
+}
+
 function normalizeBridge(v: unknown): BridgeSettings | undefined {
   if (!isObj(v)) return undefined;
   const port = num(v.port);
@@ -314,7 +327,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     translate: normalizeTranslate(v.translate),
     web: normalizeWeb(v.web),
     siteLimit: normalizeSiteLimit(v.siteLimit),
-    linkCheck: bool(v.linkCheck),
+    toolGroups: normalizeToolGroups(v.toolGroups, bool(v.linkCheck)),
     bridge: normalizeBridge(v.bridge),
   });
 }

@@ -330,8 +330,10 @@ export function Chat({
           <span>
             {chat.pending.kind === 'upload'
               ? t('AI가 내 파일을 이 사이트에 올리려고 합니다', 'The AI is about to upload your file to this site')
-              : t('AI가 누르려고 합니다', 'The AI is about to click')}
-            : <b>{chat.pending.what}</b>
+              : chat.pending.kind === 'eval'
+                ? t('AI가 페이지에서 JavaScript를 실행하려고 합니다', 'The AI wants to run JavaScript on this page')
+                : t('AI가 누르려고 합니다', 'The AI is about to click')}
+            : {chat.pending.kind === 'eval' ? <pre className="eval-code">{chat.pending.what}</pre> : <b>{chat.pending.what}</b>}
           </span>
           <span className="confirm-actions">
             <button data-testid="confirm-allow" onClick={() => chat.pending?.answer(true)}>

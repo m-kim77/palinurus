@@ -19,6 +19,7 @@ import { pruneHistory } from './history';
 import { t } from '../i18n';
 import { hasKorean, buildUserTurn } from './prompt';
 import { describeCall } from './tools';
+import type { ToolGroupFlags } from './tool-defs';
 import { siteRefusal, type SitePolicy } from './sites';
 import { readCaseDirectives } from './case-checks';
 
@@ -178,7 +179,9 @@ export interface BatchOptions {
   stopOnFail?: boolean;
   /** Site limit for every case (also checked for startUrl). */
   sites?: SitePolicy;
-  /** false: no check_links tool. */
+  /** Tool groups (automation defaults qa: true, dev: false). */
+  toolGroups?: ToolGroupFlags;
+  /** Legacy flag: false disables QA tools. */
   linkCheck?: boolean;
   signal: AbortSignal;
   onUpdate: (results: CaseResult[]) => void;
@@ -262,7 +265,15 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         await runAgent({
           client,
           contextLimit: opts.provider.numCtx || (opts.provider.kind === 'ollama' ? 16384 : undefined),
-          ctx: { browser, folders: opts.folders, vision, signal: opts.signal, memo, sites: opts.sites, linkCheck: opts.linkCheck },
+          ctx: {
+            browser,
+            folders: opts.folders,
+            vision,
+            signal: opts.signal,
+            memo,
+            sites: opts.sites,
+            toolGroups: { qa: opts.toolGroups?.qa ?? (opts.linkCheck !== false), dev: false },
+          },
           history,
           maxSteps: opts.maxSteps,
           signal: opts.signal,

@@ -130,6 +130,7 @@ pre { font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; word-b
 .pause-bar { margin: 4px 10px 6px; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; background: color-mix(in srgb, var(--accent) 8%, var(--bg)); display: flex; flex-direction: column; gap: 6px; }
 .pause-head { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .pause-msg { color: var(--fg); }
+.eval-code { margin: 4px 0 0; padding: 5px 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg2); max-height: 120px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
 .msg.assistant { background: var(--bg2); }
 .msg.thinking, .msg.info { color: var(--muted); font-size: 12px; padding: 2px 4px; }
 .msg.error { background: color-mix(in srgb, var(--bad) 12%, transparent); color: var(--bad); }

@@ -37,16 +37,19 @@ export class TabScope {
   private running = false;
   /** Tabs a page of the scope opened during the run, not yet reported to the model. */
   private openedByPage: number[] = [];
+  /** Tabs opened by the AI (open_tab) or by a page during the run; only these may be closed via close_tab. */
+  private closable: Set<number>;
   private onReplaced = (added: number, removed: number) => this.replace(removed, added);
 
   constructor(
     ids: number[],
     current: number,
     private aliases: Map<number, number>,
-    private opts: { signal?: AbortSignal; onChange?: (ids: number[], current: number) => void } = {},
+    private opts: { signal?: AbortSignal; closable?: Set<number>; onChange?: (ids: number[], current: number) => void } = {},
   ) {
     this.ids = [...new Set(ids)];
     this.current = this.ids.includes(current) ? current : this.ids[0];
+    this.closable = opts.closable ?? new Set<number>();
     for (const id of this.ids) aliasFor(aliases, id);
   }
 
@@ -103,15 +106,35 @@ export class TabScope {
   remove(id: number) {
     if (!this.has(id)) return;
     this.ids = this.ids.filter((x) => x !== id);
+    this.closable.delete(id);
     this.controllers.delete(id);
     if (this.current === id && this.ids.length) this.current = this.ids[0];
     this.changed();
+  }
+
+  /** Whether `id` was opened by the AI or a page (and is therefore allowed to be closed by close_tab). */
+  canClose(id: number): boolean {
+    return this.has(id) && this.closable.has(id) && this.ids.length > 1;
+  }
+
+  /** Closes a tab opened by the AI or by a page. Refuses user-picked tabs and the last remaining tab. */
+  async close(id: number): Promise<void> {
+    if (!this.has(id)) throw new Error('That tab is not one of your tabs.');
+    if (this.ids.length <= 1) throw new Error('Cannot close the last remaining tab.');
+    if (!this.closable.has(id)) throw new Error('Cannot close a tab the user picked; only tabs opened by the AI or a page can be closed.');
+    if (this.guarded.has(id)) this.unguard(id);
+    this.remove(id);
+    await chrome.tabs.remove(id).catch(() => {});
   }
 
   /** Chrome swapped the tab for another (prerendered page, discarded tab reloaded): same tab, new id. */
   replace(oldId: number, newId: number) {
     if (!this.has(oldId)) return;
     this.ids = this.ids.map((x) => (x === oldId ? newId : x));
+    if (this.closable.has(oldId)) {
+      this.closable.delete(oldId);
+      this.closable.add(newId);
+    }
     const n = this.aliases.get(oldId);
     if (n != null) {
       this.aliases.delete(oldId);
@@ -159,6 +182,7 @@ export class TabScope {
     const tab = await chrome.tabs.create({ url: 'about:blank', active: false, ...(near ? { windowId: near.windowId, index: near.index + 1 } : {}) });
     if (tab.id == null) throw new Error('Chrome did not open the tab.');
     this.add(tab.id);
+    this.closable.add(tab.id);
     this.switchTo(tab.id);
     await this.browser(tab.id).navigate(url);
     return tab.id;
@@ -168,6 +192,7 @@ export class TabScope {
   private pageOpened(id: number) {
     if (!this.running || this.has(id)) return;
     this.add(id);
+    this.closable.add(id);
     this.openedByPage.push(id);
   }
 

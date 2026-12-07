@@ -80,6 +80,40 @@ export class ConsoleLog {
     return this.entries.filter((e) => e.tabId === tabId && e.at >= since);
   }
 
+  /** Queries buffered console/error entries of a tab with optional level, substring and count cap. */
+  query(tabId: number, opts: { level?: 'all' | 'error' | 'warning'; query?: string; limit?: number } = {}): { entries: ConsoleEntry[]; total: number } {
+    const level = opts.level ?? 'all';
+    const q = (opts.query ?? '').trim().toLowerCase();
+    const limit = Math.min(100, Math.max(1, opts.limit ?? 30));
+    const matched = this.entries.filter((e) => {
+      if (e.tabId !== tabId) return false;
+      if (level !== 'all' && e.level !== level) return false;
+      if (q && !e.text.toLowerCase().includes(q) && !(e.url ?? '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+    return { entries: matched.slice(-limit), total: matched.length };
+  }
+
+  /** Formats queried entries for the model with a total character cap. */
+  formatQuery(tabId: number, opts: { level?: 'all' | 'error' | 'warning'; query?: string; limit?: number } = {}, maxChars = 6000): string {
+    const { entries, total } = this.query(tabId, opts);
+    if (!entries.length) return 'No matching console entries recorded for this tab.';
+    const lines: string[] = [];
+    let chars = 0;
+    for (const e of entries) {
+      const loc = e.url ? ` (${stripOrigin(e.url)}${e.line ? `:${e.line}` : ''})` : '';
+      const line = `[${e.level}/${e.source}] ${e.text}${loc}`;
+      if (chars + line.length + 1 > maxChars) {
+        lines.push('…(truncated)');
+        break;
+      }
+      lines.push(line);
+      chars += line.length + 1;
+    }
+    const header = total > entries.length ? `Showing latest ${entries.length} of ${total} matching console entries:` : `Console entries (${entries.length}):`;
+    return `${header}\n${lines.join('\n')}`;
+  }
+
   /**
    * Short text for the model about errors during an action. Identical
    * messages are collapsed; warnings are only mentioned when there are no errors.

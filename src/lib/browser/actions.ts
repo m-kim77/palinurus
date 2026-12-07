@@ -3,6 +3,7 @@ import { formatSnapshot } from './format';
 import {
   type ElementMeta,
   domSnapshot,
+  findElements,
   formSubmitLabel,
   hasText,
   keepInTab,
@@ -80,6 +81,8 @@ function matches(value: string, typed: string) {
 export class BrowserController {
   /** The element the last click/type/select/hover/upload targeted (for replayable step records). */
   lastTarget?: ElementMeta;
+  /** The destination element of the last drag (when to_ref was given). */
+  lastDropTarget?: ElementMeta;
   /**
    * Make links and forms that would open a new tab load in this tab instead. Off in a chat's
    * tabs, where the new tab opens and joins them (TabScope); on for a single-tab automation run.
@@ -185,11 +188,11 @@ export class BrowserController {
     if (!domQuietAt || domQuietAt < netIdleAt - 100) await exec(this.tabId, waitForDomQuiet, [300, 1500]).catch(() => {});
   }
 
-  private async locate(ref: number): Promise<Required<Pick<ElementPoint, 'x' | 'y'>> & ElementPoint> {
-    const p = await exec(this.tabId, locateRef, [ref, true]);
+  private async locate(ref: number, opts: { highlight?: boolean; scroll?: boolean } = {}): Promise<Required<Pick<ElementPoint, 'x' | 'y'>> & ElementPoint> {
+    const p = await exec(this.tabId, locateRef, [ref, opts.highlight ?? true, opts.scroll ?? true]);
     if (!p?.ok) throw new Error(p?.error ?? `ref ${ref} not found`);
     this.lastTarget = p.target;
-    await sleep(60);
+    if (opts.scroll !== false) await sleep(60);
     return p as any;
   }
 
@@ -363,6 +366,111 @@ export class BrowserController {
     await chrome.tabs.goBack(this.tabId);
     await this.waitForLoad();
     return 'Went back';
+  }
+
+  async forward(): Promise<string> {
+    await chrome.tabs.goForward(this.tabId);
+    await this.waitForLoad();
+    return 'Went forward';
+  }
+
+  async reload(hard = false): Promise<string> {
+    await chrome.tabs.reload(this.tabId, { bypassCache: hard });
+    await this.waitForLoad();
+    return hard ? 'Hard reloaded page' : 'Reloaded page';
+  }
+
+  async find(query: string, max = 20) {
+    return exec(this.tabId, findElements, [query, Math.min(50, Math.max(1, max))]);
+  }
+
+  async drag(fromRef: number, opts: { toRef?: number; dx?: number; dy?: number }): Promise<string> {
+    this.lastDropTarget = undefined;
+    let from = await this.locate(fromRef);
+    const fromTarget = from.target;
+    let x2: number;
+    let y2: number;
+    let desc: string;
+    if (opts.toRef != null) {
+      // Read destination coordinates without scrolling first so fromRef stays at (from.x, from.y).
+      let to = await this.locate(opts.toRef, { highlight: false, scroll: false });
+      if (to.inView === false) {
+        to = await this.locate(opts.toRef, { highlight: false, scroll: true });
+        from = await this.locate(fromRef, { highlight: false, scroll: false });
+      }
+      x2 = to.x;
+      y2 = to.y;
+      this.lastDropTarget = to.target;
+      desc = `Dragged [${fromRef}] to [${opts.toRef}]`;
+    } else {
+      const dx = Math.round(opts.dx ?? 0);
+      const dy = Math.round(opts.dy ?? 0);
+      x2 = Math.round(from.x + dx);
+      y2 = Math.round(from.y + dy);
+      desc = `Dragged [${fromRef}] by (${dx}, ${dy})`;
+    }
+    this.lastTarget = fromTarget;
+    const x1 = from.x;
+    const y1 = from.y;
+    const steps = 8;
+
+    if (from.draggable) {
+      let dragData: any = { items: [], dragOperationsMask: 1 };
+      const unsub = debuggerManager.onEvent((tid, method, params) => {
+        if (tid === this.tabId && method === 'Input.dragIntercepted' && params?.data) {
+          dragData = params.data;
+        }
+      });
+      try {
+        await debuggerManager.send(this.tabId, 'Input.setInterceptDrags', { enabled: true }).catch(() => {});
+        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1 });
+        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', clickCount: 1 });
+        // Small movement triggers HTML5 dragstart and Input.dragIntercepted.
+        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1 + Math.sign(x2 - x1 || 1) * 6, y: y1 + Math.sign(y2 - y1) * 6, buttons: 1 });
+        await sleep(80, this.signal);
+        await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragEnter', x: x2, y: y2, data: dragData });
+        await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragOver', x: x2, y: y2, data: dragData });
+        await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'drop', x: x2, y: y2, data: dragData });
+        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', clickCount: 1 });
+      } finally {
+        unsub();
+        await debuggerManager.send(this.tabId, 'Input.setInterceptDrags', { enabled: false }).catch(() => {});
+      }
+    } else {
+      await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1 });
+      await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', clickCount: 1 });
+      for (let i = 1; i <= steps; i++) {
+        const mx = Math.round(x1 + ((x2 - x1) * i) / steps);
+        const my = Math.round(y1 + ((y2 - y1) * i) / steps);
+        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my, buttons: 1 });
+        await sleep(25, this.signal);
+      }
+      await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', clickCount: 1 });
+    }
+    return desc;
+  }
+
+  async evaluateJs(expression: string, maxChars = 4000): Promise<string> {
+    const res = await debuggerManager.send<{
+      result?: { type?: string; value?: unknown; description?: string; unserializableValue?: string };
+      exceptionDetails?: { text?: string; exception?: { description?: string } };
+    }>(this.tabId, 'Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+      timeout: 5000,
+    });
+    if (res.exceptionDetails) {
+      const msg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation threw an exception';
+      throw new Error(msg.slice(0, maxChars));
+    }
+    const r = res.result;
+    let out: string;
+    if (!r || r.type === 'undefined') out = 'undefined';
+    else if (r.unserializableValue) out = r.unserializableValue;
+    else if (r.value !== undefined) out = typeof r.value === 'string' ? r.value : JSON.stringify(r.value, null, 2);
+    else out = r.description ?? r.type ?? '';
+    return out.length > maxChars ? `${out.slice(0, maxChars)}\n…(truncated, ${out.length} chars total)` : out;
   }
 
   private async waitForLoad(maxMs = 15000) {

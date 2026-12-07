@@ -16,15 +16,15 @@ import { isRiskyLabel, uploadWhat } from './risky';
 import type { WebOptions } from '../web/search';
 import { runWebTool } from '../web/tool';
 import { siteRefusal, type SitePolicy } from './sites';
-import { READ_ONLY } from './tool-defs';
+import { devToolsEnabled, qaToolsEnabled, READ_ONLY, type ToolGroupFlags } from './tool-defs';
 import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
 
 export { getToolDefs } from './tool-defs';
 export { describeCall } from './tool-labels';
 
-/** What a confirmation asks about: a risky click (or Enter), or a local file going to a page. */
-export type ConfirmKind = 'click' | 'upload';
+/** What a confirmation asks about: a risky click (or Enter), a local file going to a page, or JS evaluation. */
+export type ConfirmKind = 'click' | 'upload' | 'eval';
 export type UserActionReason = 'login' | 'captcha' | '2fa' | 'confirm' | 'other';
 export interface UserActionResult {
   resumed: boolean;
@@ -46,6 +46,8 @@ export interface ToolContext {
    * (kind 'upload'); absent in unattended runs.
    */
   confirm?: (what: string, kind: ConfirmKind) => Promise<boolean>;
+  /** Always asks before evaluate_js runs, showing the expression (even when confirmRisky is off). */
+  confirmEval?: (expression: string) => Promise<boolean>;
   /**
    * Interactive chat only: pauses the run so the user can log in, solve a CAPTCHA, complete 2FA, etc.
    * Absent in automation and MCP bridge runs, so request_user_action is not offered there.
@@ -57,7 +59,9 @@ export interface ToolContext {
   readOnly?: boolean;
   /** Site limit: pages outside it cannot be opened or acted on, and a run whose page leaves it stops. */
   sites?: SitePolicy;
-  /** false: no check_links tool (it requests every link of the page in the background). */
+  /** Optional tool groups: qa (check_links, check_accessibility, get_console) and dev (evaluate_js). */
+  toolGroups?: ToolGroupFlags;
+  /** Legacy flag migrated to toolGroups.qa; kept for backwards compatibility with older callers/tests. */
   linkCheck?: boolean;
 }
 
@@ -85,7 +89,8 @@ export interface ToolOutput {
   secretValue?: string;
 }
 
-const ACTIONS = new Set(['click', 'type', 'select_option', 'hover', 'press_key', 'scroll', 'navigate', 'go_back', 'wait', 'upload_file']);
+const ACTIONS = new Set(['click', 'type', 'select_option', 'hover', 'drag', 'press_key', 'scroll', 'navigate', 'go_back', 'go_forward', 'reload', 'wait', 'upload_file']);
+const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console']);
 
 export async function executeTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
   const t0 = Date.now();
@@ -97,9 +102,10 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
 async function executeToolInner(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
   // Enforced here, not only by leaving the tools out: a model may call a tool it was not given.
   if (ctx.readOnly && !READ_ONLY.has(name)) return { text: `"${name}" is not available here: this run may only look at the page, not change it.`, error: true };
-  if (name === 'check_links' && ctx.linkCheck === false) return { text: 'check_links is turned off (Settings). Look at the links in the page snapshot instead.', error: true };
+  if (QA_TOOL_NAMES.has(name) && !qaToolsEnabled(ctx)) return { text: `${name} is turned off (Settings → Tool groups → QA).`, error: true };
+  if (name === 'evaluate_js' && !devToolsEnabled(ctx)) return { text: 'evaluate_js is turned off (Settings → Tool groups → Dev).', error: true };
   if (name === 'web_search' && ctx.sites) return { text: 'Web search is off while the site limit is on: it would read pages of other sites.', error: true };
-  if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab') return tabTool(name, args, ctx);
+  if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab' || name === 'close_tab') return tabTool(name, args, ctx);
   const b = ctx.browser;
   try {
     if (name === 'get_page') return withPage(ctx, '', false);
@@ -108,6 +114,38 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const r = await b.fullText(offset);
       const end = offset + r.text.length;
       return { text: `Page text (${offset}-${end} of ${r.total} chars${end < r.total ? `; call again with offset=${end} for more` : ''}):\n${r.text}` };
+    }
+    if (name === 'find') {
+      const query = String(args.query ?? '').trim();
+      if (!query) return { text: 'find needs a non-empty query.', error: true };
+      const max = Math.min(50, Math.max(1, Number(args.max) || 20));
+      const found = await b.find(query, max);
+      if (!found.length) return { text: `No visible elements matched "${query}".` };
+      const lines = found.map((e) => `[${e.ref}] ${e.role}${e.name ? ` "${e.name}"` : ''}${e.hint ? ` {${e.hint}}` : ''}${e.inView ? '' : ' (off-screen)'}`);
+      return { text: `Found ${found.length} element${found.length === 1 ? '' : 's'} matching "${query}":\n${lines.join('\n')}` };
+    }
+    if (name === 'get_console') {
+      const rawLevel = String(args.level ?? 'all').toLowerCase();
+      const level = rawLevel === 'error' || rawLevel === 'warning' ? rawLevel : 'all';
+      const query = String(args.query ?? '');
+      const limit = Number(args.limit) || 30;
+      return { text: consoleLog.formatQuery(b.tabId, { level, query, limit }) };
+    }
+    if (name === 'evaluate_js') {
+      const expression = String(args.expression ?? '').trim();
+      if (!expression) return { text: 'evaluate_js needs a JavaScript expression.', error: true };
+      if (ctx.sites) {
+        const refused = await siteLimitRefusal('evaluate_js', args, b, ctx.sites);
+        if (refused) return { text: refused, error: true };
+      }
+      const ask = ctx.confirmEval ?? (ctx.confirm ? (expr: string) => ctx.confirm!(expr, 'eval') : undefined);
+      if (!ask) return { text: 'evaluate_js requires interactive user confirmation and cannot run unattended.', error: true };
+      if (!(await ask(expression))) {
+        return { text: 'The user declined running this JavaScript expression. The run was stopped; nothing was run.', error: true, declined: true };
+      }
+      await debuggerManager.attach(b.tabId);
+      const result = await b.evaluateJs(expression);
+      return { text: `Result:\n${result}` };
     }
     if (name === 'screenshot') return { text: 'Screenshot attached.', images: [await b.screenshot()] };
     if (name === 'present_table') {
@@ -248,6 +286,17 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           msg = await b.hover(parseRef(args.ref));
           step = { action: 'hover', target: b.lastTarget };
           break;
+        case 'drag': {
+          const fromRef = parseRef(args.from_ref);
+          const toRef = args.to_ref != null ? parseRef(args.to_ref) : undefined;
+          const dx = args.dx != null ? Number(args.dx) : undefined;
+          const dy = args.dy != null ? Number(args.dy) : undefined;
+          const hasDelta = (dx !== undefined && Number.isFinite(dx)) || (dy !== undefined && Number.isFinite(dy));
+          if (toRef == null && !hasDelta) throw new Error('drag needs either to_ref or numeric dx/dy.');
+          msg = await b.drag(fromRef, { toRef, dx: Number.isFinite(dx) ? dx : 0, dy: Number.isFinite(dy) ? dy : 0 });
+          step = { action: 'drag', target: b.lastTarget, ...(b.lastDropTarget ? { toTarget: b.lastDropTarget } : { dx: Number.isFinite(dx) ? dx : 0, dy: Number.isFinite(dy) ? dy : 0 }) };
+          break;
+        }
         case 'upload_file': {
           const file = await getFile(ctx.folders, String(args.path ?? ''));
           if (file.size > 20 * 1024 * 1024) throw new Error(`${file.name} is too large to upload through the extension (${formatSize(file.size)}; limit 20 MB).`);
@@ -274,6 +323,16 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           msg = await b.back();
           step = { action: 'back' };
           break;
+        case 'go_forward':
+          msg = await b.forward();
+          step = { action: 'forward' };
+          break;
+        case 'reload': {
+          const hard = parseBool(args.hard, false);
+          msg = await b.reload(hard);
+          step = { action: 'reload', hard: hard || undefined };
+          break;
+        }
         default: {
           const until = String(args.until_text ?? '').trim();
           const s = Math.min(30, Math.max(0.5, Number(args.seconds) || (until ? 10 : 2)));
@@ -399,6 +458,19 @@ async function tabTool(name: string, args: Record<string, unknown>, ctx: ToolCon
       scope.switchTo(id);
       step = { action: 'tab', value: scope.alias(id), url: tabs.find((x) => x.id === id)?.url };
       prefix = `Now working in ${scope.alias(id)}.`;
+    } else if (name === 'close_tab') {
+      const id = scope.resolve(args.tab);
+      const tabs = await scope.list();
+      if (id == null || !tabs.some((x) => x.id === id)) {
+        return {
+          text: `"${String(args.tab ?? '')}" is not one of your tabs. You can only use: ${tabs.map((x) => x.alias).join(', ')}.`,
+          error: true,
+        };
+      }
+      const closedAlias = scope.alias(id);
+      await scope.close(id);
+      step = { action: 'close_tab', value: closedAlias };
+      prefix = `Closed ${closedAlias}. Now working in ${scope.alias(scope.current)}.`;
     } else {
       const url = String(args.url ?? '').trim();
       if (!url) return { text: 'open_tab needs a url.', error: true };

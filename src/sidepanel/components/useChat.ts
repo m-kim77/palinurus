@@ -70,6 +70,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const lastTabId = useRef<number | null>(null);
   /** T1, T2… for this chat's tabs. */
   const aliases = useRef(new Map<number, number>());
+  /** Tabs opened by the AI or a page in this chat (allowed for close_tab across turns). */
+  const closableTabs = useRef(new Set<number>());
   /** lastTabId as state, for the header (it changes when the AI switches tabs mid-run). */
   const [currentTab, setCurrentTab] = useState<number | null>(null);
 
@@ -134,6 +136,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     lastTabId.current = null;
     setCurrentTab(null);
     aliases.current = new Map();
+    closableTabs.current = new Set();
     secrets.current = new Set();
     // A tab the chat took by itself is let go; tabs the user picked stay picked.
     if (target.scopeBy === 'chat') target.setScope([], 'chat');
@@ -153,6 +156,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     lastTabId.current = null;
     setCurrentTab(null);
     aliases.current = new Map();
+    closableTabs.current = new Set();
     secrets.current = new Set();
     if (target.scopeBy === 'chat') target.setScope([], 'chat');
     uid = Math.max(uid, ...loaded.items.map((x) => x.id + 1));
@@ -278,6 +282,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     if (served.switched) push({ kind: 'info', text: servedNote(provider.name, served.switched.from, served.switched.to) });
     const scope = new TabScope(ids, startId, aliases.current, {
       signal: ctrl.signal,
+      closable: closableTabs.current,
       // A tab the AI opened joins the chat's tabs (and shows up in the panel).
       onChange: (next, cur) => {
         target.setScope(next);
@@ -295,8 +300,19 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       memo: memo.current,
       web: webToolOptions(settings),
       sites: sitePolicy(settings),
-      linkCheck: settings.linkCheck,
+      toolGroups: settings.toolGroups,
       requestUserAction: (reason, message) => waitForResume('tool', reason, message),
+      confirmEval: (expression) =>
+        new Promise<boolean>((resolve) => {
+          const done = (ok: boolean) => {
+            setPending(null);
+            ctrl.signal.removeEventListener('abort', onAbort);
+            resolve(ok);
+          };
+          const onAbort = () => done(false);
+          ctrl.signal.addEventListener('abort', onAbort);
+          setPending({ what: expression, kind: 'eval', answer: done });
+        }),
       confirm:
         settings.confirmRisky === false
           ? undefined

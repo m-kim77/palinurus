@@ -59,13 +59,15 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const sessions = useRef(new Map<string, { memo: SnapshotMemo; current: number | null }>());
   /** T1, T2… for the clients' tabs, shared by all clients while the panel is open. */
   const aliases = useRef(new Map<number, number>());
+  /** Tabs opened by MCP clients or pages while the panel is open (allowed for close_tab across calls). */
+  const closableTabs = useRef(new Set<number>());
 
   const cfg = settings?.bridge;
   const enabled = !!cfg?.enabled && !!cfg.token;
   const port = cfg?.port ?? DEFAULT_PORT;
   const token = cfg?.token ?? '';
   const sites = settings ? sitePolicy(settings) : undefined;
-  const tools = settings ? bridgeToolDefs({ folders, sites, linkCheck: settings.linkCheck }) : [];
+  const tools = settings ? bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups }) : [];
   const toolsKey = JSON.stringify(tools);
 
   const push = (r: Omit<BridgeRecord, 'id' | 'at'>) => {
@@ -96,7 +98,9 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
           message:
             kind === 'upload'
               ? t(`${client}가 파일을 올리려고 합니다: ${what}. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to upload a file: ${what}. Allow or deny it in the side panel.`)
-              : t(`${client}가 "${what}"을(를) 누르려고 합니다. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to click "${what}". Allow or deny it in the side panel.`),
+              : kind === 'eval'
+                ? t(`${client}가 JavaScript를 실행하려고 합니다. 사이드 패널에서 코드를 확인하고 허용하거나 거부하세요.`, `${client} wants to evaluate JavaScript. Review the code and allow or deny it in the side panel.`)
+                : t(`${client}가 "${what}"을(를) 누르려고 합니다. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to click "${what}". Allow or deny it in the side panel.`),
           requireInteraction: true,
         })
         .catch(() => {});
@@ -107,7 +111,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     if (!settings) return { text: 'Palinurus is still starting.', error: true };
     const sites = sitePolicy(settings);
     // Enforced here, not only by the list: a client may call a tool it was not offered.
-    if (!bridgeToolDefs({ folders, sites, linkCheck: settings.linkCheck }).some((d) => d.name === call.name)) {
+    if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups }).some((d) => d.name === call.name)) {
       return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected in its Files tab)' : ''}.`, error: true };
     }
     if (runLock.busy) return { text: BUSY, error: true };
@@ -129,6 +133,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     runLock.set(true);
     const scope = new TabScope(ids, own.current ?? ids[0], aliases.current, {
       signal,
+      closable: closableTabs.current,
       onChange: (next, cur) => {
         latest.current.target.setScope(next);
         own.current = cur;
@@ -144,7 +149,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         signal,
         memo: own.memo,
         sites,
-        linkCheck: settings.linkCheck,
+        toolGroups: settings.toolGroups,
+        confirmEval: (expression) => ask(expression, 'eval', client, signal),
         confirm: settings.confirmRisky === false ? undefined : (what, kind) => ask(what, kind, client, signal),
       };
       const out = await executeTool(call.name, call.args, ctx);

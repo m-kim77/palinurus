@@ -36,11 +36,18 @@ export function SiteLimitSection({ settings, save }: { settings: Settings; save:
         </>
       )}
       <Check
-        testId="link-check"
-        checked={settings.linkCheck !== false}
-        onChange={(on) => save({ ...settings, linkCheck: on })}
-        label={t('링크 점검 도구 사용', 'Let the AI use the link check')}
-        desc={t('페이지의 링크를 백그라운드에서 한꺼번에 요청합니다.', 'Requests every link of the page in the background.')}
+        testId="tool-group-qa"
+        checked={!!settings.toolGroups?.qa}
+        onChange={(on) => save({ ...settings, toolGroups: { ...settings.toolGroups, qa: on }, linkCheck: undefined })}
+        label={t('QA 도구 그룹 (링크 점검 · 접근성 · 콘솔)', 'QA tool group (link check, accessibility, console)')}
+        desc={t('채팅과 MCP에서 check_links, check_accessibility, get_console 도구를 켭니다. 자동화 탭에서는 항상 켜져 있습니다.', 'Enables check_links, check_accessibility and get_console in Chat and MCP. Always on in Automation.')}
+      />
+      <Check
+        testId="tool-group-dev"
+        checked={!!settings.toolGroups?.dev}
+        onChange={(on) => save({ ...settings, toolGroups: { ...settings.toolGroups, dev: on } })}
+        label={t('개발자 도구 그룹 (evaluate_js)', 'Developer tool group (evaluate_js)')}
+        desc={t('페이지에서 JavaScript 식을 실행합니다. 채팅과 MCP에서는 실행할 때마다 코드를 보여주고 확인을 받습니다.', 'Evaluates a JavaScript expression in the page. Always asks for confirmation showing the code in Chat and MCP.')}
       />
     </section>
   );

@@ -35,6 +35,8 @@ export interface ElementPoint {
   y?: number;
   tag?: string;
   covered?: string;
+  draggable?: boolean;
+  inView?: boolean;
   target?: ElementMeta;
 }
 
@@ -54,13 +56,13 @@ export function navTargetOf(ref: number): string {
   return '';
 }
 
-export function locateRef(ref: number, highlight: boolean): ElementPoint {
+export function locateRef(ref: number, highlight: boolean, scroll = true): ElementPoint {
   const W = window as any;
   const el: Element | undefined = W.__bp?.refs?.[ref - 1]?.deref();
   if (!el || !el.isConnected) {
     return { ok: false, error: `ref ${ref} not found on the current page. Call get_page to get fresh refs.` };
   }
-  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
+  if (scroll) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
   // Offset of the element's frame in the top viewport (same-origin iframes).
   let dx = 0;
   let dy = 0;
@@ -120,7 +122,144 @@ export function locateRef(ref: number, highlight: boolean): ElementPoint {
     setTimeout(() => (box.style.opacity = '0'), 700);
     setTimeout(() => box.remove(), 1200);
   }
-  return { ok: true, x, y, tag: el.tagName.toLowerCase(), covered, target: W.__bp?.meta?.[ref - 1] };
+  const draggable = (el as HTMLElement).draggable === true || el.getAttribute('draggable') === 'true';
+  const inView = x >= 0 && y >= 0 && x <= window.innerWidth && y <= window.innerHeight;
+  return { ok: true, x, y, tag: el.tagName.toLowerCase(), covered, draggable, inView, target: W.__bp?.meta?.[ref - 1] };
+}
+
+/**
+ * Searches the document (and same-origin iframes) for elements matching `query` by text, label,
+ * placeholder, test id, id or href — even beyond the 150-element snapshot cap — and registers
+ * them in window.__bp so the returned [ref] numbers can be used immediately by click/type/drag.
+ */
+export function findElements(query: string, max = 20): { ref: number; role: string; name: string; tag: string; hint?: string; inView: boolean }[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const W = window as any;
+  if (!W.__bp) W.__bp = { refs: [], meta: [] };
+  const refs: WeakRef<Element>[] = W.__bp.refs;
+  const meta: ElementMeta[] = W.__bp.meta;
+
+  const existingRef = (el: Element): number => {
+    for (let i = 0; i < refs.length; i++) {
+      if (refs[i]?.deref() === el) return i + 1;
+    }
+    return 0;
+  };
+  const clean = (s: string | null | undefined, n = 80) => {
+    const t = (s ?? '').replace(/\s+/g, ' ').trim();
+    return t.length > n ? t.slice(0, n - 1) + '…' : t;
+  };
+  const roleOf = (el: Element): string => {
+    const r = el.getAttribute('role');
+    if (r) return r;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'a') return 'link';
+    if (tag === 'button') return 'button';
+    if (tag === 'select') return 'combobox';
+    if (tag === 'textarea') return 'textbox';
+    if (tag === 'input') {
+      const tp = (el as HTMLInputElement).type;
+      if (tp === 'checkbox') return 'checkbox';
+      if (tp === 'radio') return 'radio';
+      if (tp === 'submit' || tp === 'button' || tp === 'reset') return 'button';
+      return 'textbox';
+    }
+    return tag;
+  };
+  const isInput = (el: Element) => el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+  const framePath = (el: Element): string[] => {
+    const path: string[] = [];
+    for (let doc = el.ownerDocument; doc !== document; ) {
+      const fe = doc.defaultView?.frameElement;
+      if (!fe) break;
+      const tag = fe.tagName.toLowerCase();
+      const attr = (['id', 'name', 'title', 'src'] as const).find((a) => fe.getAttribute(a));
+      const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      let sel = attr ? `${tag}[${attr}="${esc(fe.getAttribute(attr)!)}"]` : tag;
+      const same = Array.from(fe.ownerDocument.querySelectorAll(sel));
+      if (same.length > 1) sel += ` >> nth=${same.indexOf(fe)}`;
+      path.unshift(sel);
+      doc = fe.ownerDocument;
+    }
+    return path;
+  };
+  const nameOf = (el: Element): string => {
+    const aria = el.getAttribute('aria-label');
+    if (aria) return clean(aria);
+    if (isInput(el)) {
+      const inp = el as HTMLInputElement;
+      if (inp.labels?.length) return clean(inp.labels[0].innerText);
+      if (inp.placeholder) return clean(inp.placeholder);
+    }
+    const title = el.getAttribute('title') || el.getAttribute('alt');
+    if (title) return clean(title);
+    return clean((el as HTMLElement).innerText || el.textContent);
+  };
+  const hintOf = (el: Element): { hint?: string; hintAttr?: string } => {
+    for (const attr of ['data-testid', 'data-test', 'data-cy', 'data-qa', 'id', 'name']) {
+      const v = el.getAttribute(attr);
+      if (v) return { hint: v, hintAttr: attr };
+    }
+    return {};
+  };
+
+  const docs: Document[] = [document];
+  for (let i = 0; i < docs.length; i++) {
+    for (const f of Array.from(docs[i].querySelectorAll('iframe, frame'))) {
+      try {
+        const d = (f as HTMLIFrameElement).contentDocument;
+        if (d?.body && !docs.includes(d)) docs.push(d);
+      } catch {
+        /* cross-origin */
+      }
+    }
+  }
+
+  const SELECTOR =
+    'a[href],button,input:not([type=hidden]),select,textarea,summary,label,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=slider],[contenteditable=""],[contenteditable=true],[onclick],[draggable=true],[data-testid],[data-test],[data-cy],[data-qa],img,h1,h2,h3,h4,li,td,th';
+  const results: { ref: number; role: string; name: string; tag: string; hint?: string; inView: boolean }[] = [];
+  const seen = new Set<Element>();
+  const vh = window.innerHeight;
+  const vw = window.innerWidth;
+
+  for (const doc of docs) {
+    for (const el of Array.from(doc.querySelectorAll(SELECTOR))) {
+      if (results.length >= max) break;
+      if (seen.has(el)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      const st = (doc.defaultView ?? window).getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+      const name = nameOf(el);
+      const { hint, hintAttr } = hintOf(el);
+      const href = el.getAttribute('href') ?? '';
+      const val = isInput(el) ? ((el as HTMLInputElement).type === 'password' ? '' : (el as HTMLInputElement).value ?? '') : '';
+      const hay = `${name} ${hint ?? ''} ${href} ${val}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+      seen.add(el);
+      const role = roleOf(el);
+      const tag = el.tagName.toLowerCase();
+      let ref = existingRef(el);
+      if (!ref) {
+        const frames = framePath(el);
+        refs.push(new WeakRef(el));
+        meta.push({
+          role,
+          name,
+          tag,
+          ...(el.tagName === 'INPUT' ? { inputType: (el as HTMLInputElement).type } : {}),
+          ...(hint ? { hint, hintAttr } : {}),
+          ...(frames.length ? { frames } : {}),
+        });
+        ref = refs.length;
+      }
+      const inView = rect.bottom > 0 && rect.top < vh && rect.right > 0 && rect.left < vw;
+      results.push({ ref, role, name, tag, ...(hint ? { hint } : {}), inView });
+    }
+    if (results.length >= max) break;
+  }
+  return results;
 }
 
 /**

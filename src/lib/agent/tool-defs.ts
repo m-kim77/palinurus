@@ -2,13 +2,20 @@ import type { ToolDef } from '../providers/types';
 import { WEB_TOOL } from '../web/tool';
 import type { ToolContext } from './tools';
 
+export interface ToolGroupFlags {
+  /** QA tools: check_links, check_accessibility, get_console. Default off in chat, on in automation. */
+  qa?: boolean;
+  /** Developer tools: evaluate_js. Default off everywhere unless enabled in Settings. */
+  dev?: boolean;
+}
+
 const REF = { type: 'integer', description: 'Element number shown in [brackets] in the latest page snapshot' };
 const ACCEPT_DIALOG = {
   type: 'boolean',
   description: 'Answer OK if the page pops up a confirmation dialog (default: Cancel). Only when the user wants to go ahead.',
 };
 
-const BROWSER_TOOLS: ToolDef[] = [
+const CORE_TOOLS: ToolDef[] = [
   {
     name: 'get_page',
     description: 'Get a fresh snapshot of the current page: URL, title, numbered interactive elements and visible text.',
@@ -18,6 +25,18 @@ const BROWSER_TOOLS: ToolDef[] = [
     name: 'get_page_text',
     description: 'Get the full readable text of the page (not just the visible part). Use for summarizing or finding information in long pages.',
     parameters: { type: 'object', properties: { offset: { type: 'integer', description: 'Character offset to continue a long page' } } },
+  },
+  {
+    name: 'find',
+    description: 'Search the whole page (including elements beyond the 150-element snapshot cap) by visible text, label, test id, id or href, and return usable [ref] numbers.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Text or identifier to look for' },
+        max: { type: 'integer', description: 'Maximum matches to return (default 20)' },
+      },
+      required: ['query'],
+    },
   },
   {
     name: 'click',
@@ -54,6 +73,20 @@ const BROWSER_TOOLS: ToolDef[] = [
     parameters: { type: 'object', properties: { ref: REF }, required: ['ref'] },
   },
   {
+    name: 'drag',
+    description: 'Drag an element onto another element (to_ref) or by a pixel offset (dx, dy). Works for both sliders/pointer drags and draggable=true elements.',
+    parameters: {
+      type: 'object',
+      properties: {
+        from_ref: { type: 'integer', description: 'Ref of the element to drag' },
+        to_ref: { type: 'integer', description: 'Ref of the drop target element' },
+        dx: { type: 'integer', description: 'Horizontal pixels to drag (when to_ref is omitted)' },
+        dy: { type: 'integer', description: 'Vertical pixels to drag (when to_ref is omitted)' },
+      },
+      required: ['from_ref'],
+    },
+  },
+  {
     name: 'press_key',
     description: 'Press a keyboard key or combo on the focused element, e.g. Enter, Tab, Escape, ArrowDown, PageDown, Control+A.',
     parameters: { type: 'object', properties: { key: { type: 'string' }, accept_dialog: ACCEPT_DIALOG }, required: ['key'] },
@@ -86,6 +119,38 @@ const BROWSER_TOOLS: ToolDef[] = [
     },
   },
   {
+    name: 'inspect_request',
+    description:
+      'Look at recent network requests of this tab (status, headers, request/response bodies). Use it to explain a failed request (4xx/5xx), check what an API returned, or verify that a form really sent the data. The query matches part of the URL, a method, a status code, or "error" for all failed ones.',
+    parameters: { type: 'object', properties: { query: { type: 'string', description: 'Part of the URL, e.g. "/api/coupon"; "error" for failed requests; empty for the newest' } } },
+  },
+  {
+    name: 'navigate',
+    description: 'Open a URL in the current tab.',
+    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+  },
+  { name: 'go_back', description: 'Go back to the previous page.', parameters: { type: 'object', properties: {} } },
+  { name: 'go_forward', description: 'Go forward in tab history.', parameters: { type: 'object', properties: {} } },
+  {
+    name: 'reload',
+    description: 'Reload the current page.',
+    parameters: { type: 'object', properties: { hard: { type: 'boolean', description: 'Bypass cache (hard reload)' } } },
+  },
+  {
+    name: 'wait',
+    description: 'Wait for the page to update (e.g. after a slow load), then return a fresh snapshot. With until_text, returns as soon as that text appears on the page.',
+    parameters: {
+      type: 'object',
+      properties: {
+        seconds: { type: 'number', description: 'Seconds to wait (default 2; with until_text the maximum, default 10, up to 30)' },
+        until_text: { type: 'string', description: 'Stop waiting as soon as this text is visible on the page' },
+      },
+    },
+  },
+];
+
+const QA_TOOLS: ToolDef[] = [
+  {
     name: 'check_links',
     description:
       'Check the links on the current page for broken targets (404, 5xx, connection errors) by requesting each one in the background, without leaving the page. Much faster and more reliable than clicking links one by one. Shows the user a table of all checked links and returns the broken ones.',
@@ -104,26 +169,29 @@ const BROWSER_TOOLS: ToolDef[] = [
     parameters: { type: 'object', properties: {} },
   },
   {
-    name: 'inspect_request',
-    description:
-      'Look at recent network requests of this tab (status, headers, request/response bodies). Use it to explain a failed request (4xx/5xx), check what an API returned, or verify that a form really sent the data. The query matches part of the URL, a method, a status code, or "error" for all failed ones.',
-    parameters: { type: 'object', properties: { query: { type: 'string', description: 'Part of the URL, e.g. "/api/coupon"; "error" for failed requests; empty for the newest' } } },
-  },
-  {
-    name: 'navigate',
-    description: 'Open a URL in the current tab.',
-    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
-  },
-  { name: 'go_back', description: 'Go back to the previous page.', parameters: { type: 'object', properties: {} } },
-  {
-    name: 'wait',
-    description: 'Wait for the page to update (e.g. after a slow load), then return a fresh snapshot. With until_text, returns as soon as that text appears on the page.',
+    name: 'get_console',
+    description: 'Read buffered console errors and warnings recorded for the current tab.',
     parameters: {
       type: 'object',
       properties: {
-        seconds: { type: 'number', description: 'Seconds to wait (default 2; with until_text the maximum, default 10, up to 30)' },
-        until_text: { type: 'string', description: 'Stop waiting as soon as this text is visible on the page' },
+        level: { type: 'string', enum: ['all', 'error', 'warning'], description: 'Filter by level (default all)' },
+        query: { type: 'string', description: 'Optional substring to match in message or URL' },
+        limit: { type: 'integer', description: 'Maximum entries to return (default 30, max 100)' },
       },
+    },
+  },
+];
+
+const DEV_TOOLS: ToolDef[] = [
+  {
+    name: 'evaluate_js',
+    description: 'Evaluate a JavaScript expression in the current page context and return its JSON-serialized result. Always asks the user for confirmation before running.',
+    parameters: {
+      type: 'object',
+      properties: {
+        expression: { type: 'string', description: 'JavaScript expression to evaluate' },
+      },
+      required: ['expression'],
     },
   },
 ];
@@ -182,6 +250,11 @@ const TAB_TOOLS: ToolDef[] = [
       'Open a URL in a new background tab, which becomes one of your tabs and the one you work in. Only when the current page must stay open (comparing pages, the user asks for a new tab); otherwise use navigate.',
     parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
   },
+  {
+    name: 'close_tab',
+    description: 'Close a tab opened by you or by a page (T2…). Cannot close tabs the user picked or the last remaining tab.',
+    parameters: { type: 'object', properties: { tab: { type: 'string', description: 'e.g. "T2"' } }, required: ['tab'] },
+  },
 ];
 
 const USER_ACTION_TOOL: ToolDef = {
@@ -199,16 +272,45 @@ const USER_ACTION_TOOL: ToolDef = {
 };
 
 /** The tools of a look-only run: reading and moving around, nothing that changes the page or reaches beyond it. */
-export const READ_ONLY = new Set(['get_page', 'get_page_text', 'scroll', 'navigate', 'go_back', 'wait', 'screenshot', 'check_accessibility', 'inspect_request', 'list_tabs']);
+export const READ_ONLY = new Set([
+  'get_page',
+  'get_page_text',
+  'find',
+  'scroll',
+  'navigate',
+  'go_back',
+  'go_forward',
+  'reload',
+  'wait',
+  'screenshot',
+  'check_accessibility',
+  'get_console',
+  'inspect_request',
+  'list_tabs',
+]);
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'requestUserAction'>): ToolDef[] {
+export function qaToolsEnabled(ctx: Pick<ToolContext, 'toolGroups' | 'linkCheck'>): boolean {
+  if (ctx.toolGroups?.qa !== undefined) return ctx.toolGroups.qa;
+  if (ctx.linkCheck !== undefined) return ctx.linkCheck;
+  return false;
+}
+
+export function devToolsEnabled(ctx: Pick<ToolContext, 'toolGroups'>): boolean {
+  return !!ctx.toolGroups?.dev;
+}
+
+export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction'>): ToolDef[] {
   const all = allToolDefs(ctx);
   return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
 }
 
-function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'requestUserAction'>): ToolDef[] {
+function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction'>): ToolDef[] {
+  const qa = qaToolsEnabled(ctx);
+  const dev = devToolsEnabled(ctx);
   return [
-    ...BROWSER_TOOLS.filter((d) => d.name !== 'check_links' || ctx.linkCheck !== false),
+    ...CORE_TOOLS,
+    ...(qa ? QA_TOOLS : []),
+    ...(dev ? DEV_TOOLS : []),
     ...(ctx.tabs ? TAB_TOOLS : []),
     ...(ctx.web && !ctx.sites ? [WEB_TOOL] : []),
     ...(ctx.vision ? [SCREENSHOT_TOOL] : []),

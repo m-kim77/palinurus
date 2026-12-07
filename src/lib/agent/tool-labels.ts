@@ -25,6 +25,22 @@ function describeAction(name: string, args: Record<string, unknown>): string {
       return `${t('이동', 'Go to')} ${args.url}`;
     case 'go_back':
       return t('뒤로 가기', 'Back');
+    case 'go_forward':
+      return t('앞으로 가기', 'Forward');
+    case 'reload':
+      return args.hard ? t('강력 새로고침', 'Hard reload') : t('새로고침', 'Reload');
+    case 'drag':
+      return args.to_ref != null
+        ? t(`드래그 [${args.from_ref}] → [${args.to_ref}]`, `Drag [${args.from_ref}] → [${args.to_ref}]`)
+        : t(`드래그 [${args.from_ref}] (${args.dx ?? 0}, ${args.dy ?? 0})`, `Drag [${args.from_ref}] (${args.dx ?? 0}, ${args.dy ?? 0})`);
+    case 'find':
+      return `${t('요소 찾기', 'Find')} "${String(args.query ?? '').slice(0, 30)}"`;
+    case 'get_console':
+      return t('콘솔 조회', 'Read console');
+    case 'evaluate_js':
+      return `${t('JS 실행', 'Eval JS')} ${String(args.expression ?? '').slice(0, 35)}`;
+    case 'close_tab':
+      return `${t('탭 닫기', 'Close tab')} ${args.tab ?? ''}`;
     case 'get_page':
       return t('페이지 읽기', 'Read page');
     case 'get_page_text':

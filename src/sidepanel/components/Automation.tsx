@@ -229,7 +229,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
         startUrl: url || undefined,
         stopOnFail,
         sites: sitePolicy(settings),
-        linkCheck: settings.linkCheck,
+        toolGroups: { qa: true, dev: false },
         signal: ctrl.signal,
         onUpdate: (rs) => (only ? setResults((prev) => prev.map((p) => rs.find((r) => r.id === p.id) ?? p)) : setResults(rs)),
       });
@@ -267,7 +267,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
       await runAgent({
         client: createClient(model),
         // Suggesting cases only looks at the site: nothing is clicked, typed or submitted on the real page.
-        ctx: { browser, folders: [], vision: !!model.vision, signal: ctrl.signal, memo, readOnly: true, sites: sitePolicy(settings), linkCheck: settings.linkCheck },
+        ctx: { browser, folders: [], vision: !!model.vision, signal: ctrl.signal, memo, readOnly: true, sites: sitePolicy(settings), toolGroups: { qa: true, dev: false } },
         history,
         maxSteps: 10,
         signal: ctrl.signal,
