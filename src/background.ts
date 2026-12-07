@@ -1,5 +1,6 @@
 // Service worker: opens the side panel on toolbar click and installs the
 // header rule that lets local LLM servers (Ollama etc.) accept our requests.
+import { chatKey } from './lib/chat-session';
 import { setLang, t, type LangSetting } from './lib/i18n';
 import { loadSettings, normalizeSettings } from './lib/settings-store';
 import { broadcastView, sendTranslate, translateView } from './lib/translate/control';
@@ -12,6 +13,9 @@ chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => 
 // processes, so the extension's storage is closed to them; the translation script is sent the
 // few display options it needs instead (TranslateView).
 chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
+// Session storage holds each panel's chat, with what the AI read and typed (chatStore.ts). Closed to
+// content scripts is Chrome's default there; it is set anyway so a later change cannot open it by accident.
+chrome.storage.session.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
 
 // Ollama (and some other local servers) reject requests whose Origin header is
 // a chrome-extension:// URL with 403. Strip Origin from requests made by this
@@ -129,6 +133,15 @@ chrome.runtime.onConnect.addListener((port) => {
         .catch(() => {});
     }
   });
+});
+
+// A panel keeps its chat in session storage (chatStore.ts); it goes with the panel's window, or with
+// the tab of sidepanel.html opened as a page. What a closing panel writes after this, the next panel sweeps up.
+chrome.windows.onRemoved.addListener((id) => {
+  chrome.storage.session.remove(chatKey({ kind: 'window', id })).catch(() => {});
+});
+chrome.tabs.onRemoved.addListener((id) => {
+  chrome.storage.session.remove(chatKey({ kind: 'tab', id })).catch(() => {});
 });
 
 // ---------- translation: shortcuts, and staying on across page loads ----------

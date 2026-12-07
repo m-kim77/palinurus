@@ -561,6 +561,53 @@ test('closing every picked tab goes back to the viewed tab, with a notice', asyn
   await expect(panel.getByTestId('target')).toContainText('Search');
 });
 
+test('the chat comes back when the panel is reopened, goes on from it, and New chat clears it', async ({ openPanel, context, extensionId }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await ask(page, 'hello');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('OK');
+
+  // Reloading the panel page is what closing and reopening the side panel does to it.
+  await page.reload();
+  await expect(page.getByTestId('msg-user')).toContainText('hello');
+  await expect(page.getByTestId('msg-assistant')).toHaveText('OK');
+
+  // Another panel keeps its own chat and does not pick this one up.
+  const other = await context.newPage();
+  await other.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+  await expect(other.getByTestId('chat-input')).toBeVisible();
+  await expect(other.getByTestId('msg-user')).toHaveCount(0);
+  await other.close();
+
+  await ask(page, 'again');
+  const sent = JSON.stringify(llm.requests.at(-1).body.messages);
+  expect(sent).toContain('hello');
+  expect(sent).toContain('again');
+
+  await page.getByTestId('new-chat').click();
+  await expect(page.getByTestId('msg-user')).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId('chat-input')).toBeVisible();
+  await expect(page.getByTestId('msg-user')).toHaveCount(0);
+});
+
+test('a request the panel closed on shows as stopped and can be continued', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('chat-input').fill('scenario:interrupt');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('stop')).toBeVisible();
+  // The running request has been saved.
+  await expect.poll(() => page.evaluate(async () => JSON.stringify(await chrome.storage.session.get(null)))).toContain('"runFrom"');
+
+  await page.reload();
+  await expect(page.getByText('패널이 닫혀 작업이 중간에 멈췄습니다')).toBeVisible();
+  await expect(page.getByTestId('stop')).toHaveCount(0);
+
+  await ask(page, '계속');
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('resumed');
+  // The cut-off request is still in the conversation the model gets.
+  expect(JSON.stringify(llm.requests.at(-1).body.messages)).toContain('scenario:interrupt');
+});
+
 test('uncontrollable tab shows a warning instead of crashing', async ({ context, extensionId }) => {
   const panel = await context.newPage();
   await panel.goto(`chrome-extension://${extensionId}/sidepanel.html`);

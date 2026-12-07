@@ -22,6 +22,8 @@ Data leaves your computer only when you use a feature that needs it, and only to
 
 Settings (including the API keys you enter), quick prompts, automation cases, recent run history with screenshots, a translation cache, and access handles to folders you connect are stored in Chrome's local extension storage on this device. They are not synced and are not sent to the developer. Removing the extension deletes them.
 
+The current chat of each window (its messages, the page text and screenshots the AI read, and what it typed) is kept in Chrome's session storage so it survives closing the side panel. Session storage lives in memory: the chat is not written to disk, and it is cleared when you press New chat or close the window or the browser.
+
 ## What the extension does not do
 
 - It does not sell or share data with third parties beyond the services you configure.

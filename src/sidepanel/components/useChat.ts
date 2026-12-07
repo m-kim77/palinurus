@@ -14,6 +14,8 @@ import { t } from '../../lib/i18n';
 import { activeProvider, sitePolicy, webToolOptions, type Settings } from '../../lib/settings';
 import type { TargetTab } from '../hooks';
 import type { UIItem } from './chatItems';
+import type { ChatSnapshot, RestoredChat } from './chatStore';
+import { useSavedChat } from './useSavedChat';
 
 let uid = 1;
 
@@ -45,9 +47,46 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
 
   /** Values typed into password-like fields in this chat, masked in its exports. In memory only. */
   const secrets = useRef(new Set<string>());
+  /** While a request runs: the history's length when it started (a restored chat tells from it what was cut off). */
+  const runFrom = useRef<number | null>(null);
+  /** The user was told this chat cannot be kept; once per chat is enough. */
+  const unsavedWarned = useRef(false);
+
+  const snapshot = (): ChatSnapshot => ({
+    items,
+    history: history.current,
+    lastTabId: lastTabId.current,
+    aliases: [...aliases.current],
+    scope: { ids: target.scopeIds, by: target.scopeBy },
+    secrets: [...secrets.current],
+    ...(runFrom.current != null ? { runFrom: runFrom.current } : {}),
+  });
+
+  const restore = (chat: RestoredChat) => {
+    history.current = chat.history;
+    lastTabId.current = chat.lastTabId;
+    setCurrentTab(chat.lastTabId);
+    aliases.current = new Map(chat.aliases);
+    secrets.current = new Set(chat.secrets);
+    uid = Math.max(uid, ...chat.items.map((x) => x.id + 1));
+    setItems(chat.items);
+    // A tab picked as the panel opened (?tabId=) wins over the saved ones.
+    if (!target.scopeIds.length && chat.scope.ids.length) target.setScope(chat.scope.ids, chat.scope.by);
+  };
+
+  const onUnsaved = (reason: string) => {
+    if (unsavedWarned.current) return;
+    unsavedWarned.current = true;
+    push({ kind: 'info', text: t(`⚠ 이 대화는 저장하지 못했습니다(${reason}). 패널을 닫으면 사라집니다.`, `⚠ This chat could not be kept (${reason}). It is lost when the panel closes.`) });
+  };
+
+  /** The saved chat is back (or there was none); sending waits for it. */
+  const ready = useSavedChat({ snapshot, restore, onUnsaved }, [items, running, currentTab, target.scopeIds.join(','), target.scopeBy]);
 
   const reset = () => {
     abort.current?.abort();
+    runFrom.current = null;
+    unsavedWarned.current = false;
     history.current = [];
     memo.current = {};
     lastTabId.current = null;
@@ -64,7 +103,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const stop = () => abort.current?.abort();
 
   const send = async (text: string, attachments: Attachment[]) => {
-    if (!settings || running) return;
+    // Before the saved chat is back, a request would start from an empty history and the wrong tab.
+    if (!settings || running || !ready) return;
     if (runLock.busy) {
       push({ kind: 'error', text: t('자동화 탭에서 테스트가 실행 중입니다. 끝난 뒤 보내세요.', 'A test run is in progress in the Automation tab. Send again when it has finished.') });
       return;
@@ -95,6 +135,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: start?.url, tab: alias(startId) });
     setRunning(true);
     runLock.set(true);
+    runFrom.current = history.current.length;
     const ctrl = new AbortController();
     abort.current = ctrl;
     // A local server answers with the model loaded in its own app; use that one, and say so.
@@ -248,6 +289,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       scope.end();
       lastTabId.current = scope.current;
       setCurrentTab(scope.current);
+      runFrom.current = null;
       runLock.set(false);
       setRunning(false);
       setThinking(false);
@@ -255,7 +297,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     }
   };
 
-  return { items, running, thinking, locked, send, stop, reset, pending, alias, currentTab, secrets: secrets.current };
+  return { items, running, thinking, locked, ready, send, stop, reset, pending, alias, currentTab, secrets: secrets.current };
 }
 
 export type ChatState = ReturnType<typeof useChat>;

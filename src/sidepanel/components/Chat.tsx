@@ -82,7 +82,7 @@ export function Chat({
 
   const submit = () => {
     const text = input.trim();
-    if (!text || chat.running) return;
+    if (!text || chat.running || !chat.ready) return;
     chat.send(text, attachments);
     setInput('');
     setAttachments([]);
@@ -340,7 +340,7 @@ export function Chat({
               {t('중지', 'Stop')}
             </button>
           ) : (
-            <button data-testid="send" onClick={submit} disabled={!input.trim() || chat.locked} title={chat.locked ? t('자동화 탭에서 실행 중', 'Running in the Automation tab') : ''}>
+            <button data-testid="send" onClick={submit} disabled={!input.trim() || chat.locked || !chat.ready} title={chat.locked ? t('자동화 탭에서 실행 중', 'Running in the Automation tab') : ''}>
               {t('보내기', 'Send')}
             </button>
           )}

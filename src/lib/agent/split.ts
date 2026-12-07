@@ -125,6 +125,15 @@ function compactTurn(text: string, steps: PlanStep[]): ChatMessage {
   return { role: 'user', content: `User request: ${text}\n(Done in steps:\n${planLines(steps).join('\n')})` };
 }
 
+/**
+ * A request the side panel was closed on before it finished, for the chat's history: a planned
+ * request reaches the history only at its end, so without this "continue" would not know it.
+ */
+export function interruptedTurn(text: string, steps: PlanStep[] = []): ChatMessage {
+  const plan = steps.length ? `\nPlan so far:\n${planLines(steps).join('\n')}` : '';
+  return { role: 'user', content: `User request: ${text}\n(Stopped part way: the side panel was closed while this was running, so the page may be half done.)${plan}` };
+}
+
 /** "FAILED: …" at the very start (markup allowed); "실패:" when the model translated it. */
 const FAILED = /^[\s*_`#>"'“-]*(?:FAILED|실패)[*_`]*\s*[:：][*_`]*\s*/i;
 

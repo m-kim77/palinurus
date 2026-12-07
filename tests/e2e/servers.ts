@@ -478,6 +478,12 @@ export async function startMockLLM() {
         if (step === 2) return reply('', [call('navigate', { url: `${allowed}/redirect?to=${encodeURIComponent(`${blocked}/page2.html`)}` })]);
         return reply('sitelimit fail: the run went on after leaving the sites');
       }
+      if (firstUser.includes('scenario:interrupt')) {
+        // Slow enough that a test can close the panel mid-request; picks up again on "계속".
+        if (now.includes('계속')) return reply('resumed');
+        await new Promise((r) => setTimeout(r, 5000));
+        return reply('too late');
+      }
       if (firstUser.includes('scenario:bad-ref')) {
         if (step === 0) return reply('', [call('click', { ref: 9999 })]);
         return reply(textOf(messages[messages.length - 1]).includes('not found') ? 'recovered' : 'no error seen');
