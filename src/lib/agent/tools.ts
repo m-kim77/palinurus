@@ -11,7 +11,8 @@ import { sleep } from '../timers';
 import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFile, fileToDataUrl, type FolderSource } from '../files/store';
 import { parseBool, parseRef } from './history';
 import { normalizeTable, type TableData } from './table';
-import { isSecretField, MASK, type Step } from './steps';
+import { isSecretField, MASK, maskSecrets, type Step } from './steps';
+import { expandSecretVariants, originMatches, sessionActiveSecrets, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 import { isRiskyLabel, uploadWhat } from './risky';
 import type { WebOptions } from '../web/search';
 import { runWebTool } from '../web/tool';
@@ -63,6 +64,12 @@ export interface ToolContext {
   toolGroups?: ToolGroupFlags;
   /** Legacy flag migrated to toolGroups.qa; kept for backwards compatibility with older callers/tests. */
   linkCheck?: boolean;
+  /** Unlocked vault entries available to fill_saved (metadata exposed per origin; values stay hidden). */
+  vault?: VaultEntry[];
+  /** Explicit override for whether fill_saved is listed in tool definitions (e.g. MCP schema snapshot). */
+  hasVault?: boolean;
+  /** Secret values injected in this session; masked out of all subsequent tool outputs and screenshots. */
+  activeSecrets?: Set<string>;
 }
 
 export interface ToolOutput {
@@ -89,12 +96,34 @@ export interface ToolOutput {
   secretValue?: string;
 }
 
-const ACTIONS = new Set(['click', 'type', 'select_option', 'hover', 'drag', 'press_key', 'scroll', 'navigate', 'go_back', 'go_forward', 'reload', 'wait', 'upload_file']);
+const ACTIONS = new Set(['click', 'type', 'fill_saved', 'select_option', 'hover', 'drag', 'press_key', 'scroll', 'navigate', 'go_back', 'go_forward', 'reload', 'wait', 'upload_file']);
 const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console']);
+
+function collectMaskSecrets(ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): string[] {
+  const all = new Set<string>(sessionActiveSecrets);
+  if (ctx.activeSecrets) for (const s of ctx.activeSecrets) all.add(s);
+  if (ctx.vault) for (const e of ctx.vault) if (e.kind === 'secret' && e.value) all.add(e.value);
+  return expandSecretVariants(all);
+}
+
+function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ToolOutput {
+  const variants = collectMaskSecrets(ctx);
+  if (!variants.length) return out;
+  const maskedText = maskSecrets(out.text, variants);
+  const maskedTable = out.table
+    ? {
+        ...out.table,
+        title: out.table.title ? maskSecrets(out.table.title, variants) : undefined,
+        columns: out.table.columns.map((c) => maskSecrets(c, variants)),
+        rows: out.table.rows.map((r) => r.map((cell) => maskSecrets(cell, variants))),
+      }
+    : undefined;
+  return { ...out, text: maskedText, ...(maskedTable ? { table: maskedTable } : {}) };
+}
 
 export async function executeTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
   const t0 = Date.now();
-  const out = await executeToolInner(name, args, ctx);
+  const out = applyActiveSecretMask(await executeToolInner(name, args, ctx), ctx);
   out.ms = Date.now() - t0;
   return out;
 }
@@ -147,7 +176,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const result = await b.evaluateJs(expression);
       return { text: `Result:\n${result}` };
     }
-    if (name === 'screenshot') return { text: 'Screenshot attached.', images: [await b.screenshot()] };
+    if (name === 'screenshot') return { text: 'Screenshot attached.', images: [await b.screenshot(collectMaskSecrets(ctx))] };
     if (name === 'present_table') {
       const table = normalizeTable(args);
       if (!table.rows.length) return { text: 'present_table needs at least one row (rows: array of arrays of cell texts, columns: array of headers).', error: true };
@@ -252,7 +281,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     dialogs.setAccept(b.tabId, dialog);
     let msg: string;
     let step: Step | undefined;
-    let secret = false;
+    let secretValue: string | undefined;
     b.lastTarget = undefined;
     try {
       switch (name) {
@@ -269,10 +298,45 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           msg = await b.type(parseRef(args.ref), text, { clear, submit });
           // A password, code or card number stays out of the action log, reports and exported scripts.
           if (isSecretField(b.lastTarget) && text) {
-            secret = true;
+            secretValue = text;
+            ctx.activeSecrets?.add(text);
+            sessionActiveSecrets.add(text);
             msg = msg.replace(JSON.stringify(text.length > 60 ? text.slice(0, 60) + '…' : text), `"${MASK}"`);
             step = { action: 'type', target: b.lastTarget, submit, dialog, secret: true, append: !clear || undefined };
           } else step = { action: 'type', target: b.lastTarget, value: text, submit, dialog, append: !clear || undefined };
+          break;
+        }
+        case 'fill_saved': {
+          const key = String(args.key ?? '').trim();
+          const ref = parseRef(args.ref);
+          const submit = parseBool(args.submit, false);
+          if (!ctx.vault) throw new Error('The vault is locked or empty. Ask the user to unlock it in Settings.');
+          const info = await b.refOriginInfo(ref);
+          if (!info?.ok) throw new Error(info?.error ?? `ref ${ref} not found.`);
+          const entry = ctx.vault.find((e) => e.key === key && originMatches(info.origin, e.origins));
+          // Uniform error prevents cross-origin key existence probing.
+          if (!entry) throw new Error(`Saved key "${key}" is not available for origin "${info.origin || '(unknown)'}".`);
+          if (entry.kind === 'secret' && info.inputType !== 'password') {
+            throw new Error(`Saved secret "${key}" can only be filled into a password field (target is <${info.tag ?? 'unknown'}${info.inputType ? ` type="${info.inputType}"` : ''}>).`);
+          }
+          // Register secret BEFORE injecting so downstream masking still applies even if injection throws.
+          if (entry.kind === 'secret') {
+            secretValue = entry.value;
+            ctx.activeSecrets?.add(entry.value);
+            sessionActiveSecrets.add(entry.value);
+          }
+          if (typeof b.fillSaved === 'function') {
+            await b.fillSaved(ref, entry.value, { requirePassword: entry.kind === 'secret', allowedOrigins: entry.origins, submit });
+          } else {
+            await b.type(ref, entry.value, { clear: true, submit });
+          }
+          if (entry.kind === 'secret') {
+            msg = `Filled saved secret "${entry.key}" into [${ref}] (value hidden)${submit ? ' and pressed Enter' : ''}`;
+            step = { action: 'type', target: b.lastTarget, submit, dialog, secret: true, secretKey: entry.key };
+          } else {
+            msg = `Filled saved snippet "${entry.key}" into [${ref}]${submit ? ' and pressed Enter' : ''}`;
+            step = { action: 'type', target: b.lastTarget, value: entry.value, submit, dialog };
+          }
           break;
         }
         case 'select_option': {
@@ -364,7 +428,16 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       ? `\nThe page opened ${opened.length === 1 ? 'a new tab' : 'new tabs'}, now among your tabs: ${opened.join('; ')}. You are still in ${ctx.tabs!.alias(b.tabId)}; use switch_tab to work in ${opened.length === 1 ? 'it' : 'one'}.`
       : '';
     const out = await withPage(ctx, msg + (notes.length ? `\n${notes.join('\n')}` : '') + tabs + (net ? `\n${net}` : '') + (js ? `\n${js}` : ''), true);
-    return { ...out, step, ...(secret ? { label: describeCall(name, { ...args, text: MASK }), secretValue: String(args.text ?? '') } : {}) };
+    return {
+      ...out,
+      step,
+      ...(secretValue
+        ? {
+            label: name === 'type' ? describeCall(name, { ...args, text: MASK }) : describeCall(name, args),
+            secretValue,
+          }
+        : {}),
+    };
   } catch (e) {
     return { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
   }
@@ -426,7 +499,7 @@ async function riskyAction(name: string, args: Record<string, unknown>, b: Brows
     return el && isRiskyLabel(el.name, el.hint) ? { what: el.name || el.hint || `[${args.ref}]`, kind: 'click' } : undefined;
   }
   const enter = name === 'press_key' && /^(?:enter|numpadenter|return)$/i.test(String(args.key ?? '').trim());
-  if (enter || (name === 'type' && parseBool(args.submit, false))) {
+  if (enter || ((name === 'type' || name === 'fill_saved') && parseBool(args.submit, false))) {
     const label = await b.submitLabel(enter ? 0 : parseRef(args.ref));
     return label && isRiskyLabel(label) ? { what: `${label.split(' · ')[0]} (Enter)`, kind: 'click' } : undefined;
   }
@@ -493,23 +566,32 @@ async function tabTool(name: string, args: Record<string, unknown>, ctx: ToolCon
 async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean): Promise<ToolOutput> {
   let snap: string;
   let captcha = false;
+  let pageUrl = '';
   if (typeof ctx.browser.snapshot === 'function') {
     const raw = await ctx.browser.snapshot();
     snap = formatSnapshot(raw);
     captcha = !!raw.captcha;
+    pageUrl = raw.url ?? '';
   } else {
     snap = await ctx.browser.snapshotText();
+    pageUrl = /^URL:\s*(.+)$/m.exec(snap)?.[1]?.trim() ?? '';
   }
-  const images = ctx.vision ? [await ctx.browser.screenshot().catch(() => '')].filter(Boolean) : undefined;
+  const maskList = collectMaskSecrets(ctx);
+  if (maskList.length) snap = maskSecrets(snap, maskList);
+  const images = ctx.vision ? [await ctx.browser.screenshot(maskList).catch(() => '')].filter(Boolean) : undefined;
   const memo = ctx.memo;
   const delta = allowDelta && memo?.text && memo.tabId === ctx.browser.tabId ? diffSnapshot(memo.text, snap) : null;
   if (!delta && memo) {
     memo.tabId = ctx.browser.tabId;
     memo.text = snap;
   }
+  const vaultHint = vaultHintsForUrl(ctx.vault, pageUrl);
   const captchaHint =
     captcha && ctx.requestUserAction
       ? '\n\nNote: a CAPTCHA widget is visible on this page. Call request_user_action with reason "captcha" so the user can solve it.'
       : '';
-  return { text: (prefix ? prefix + '\n\n' : '') + (delta ?? snap) + captchaHint, images };
+  return {
+    text: (prefix ? prefix + '\n\n' : '') + (vaultHint ? vaultHint + '\n\n' : '') + (delta ?? snap) + captchaHint,
+    images,
+  };
 }

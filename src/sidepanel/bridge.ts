@@ -10,6 +10,7 @@ import { TabScope } from '../lib/browser/tabscope';
 import type { FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
 import { sitePolicy, type Settings } from '../lib/settings';
+import { loadVaultEntries, VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
 import type { TargetTab } from './hooks';
 
 export interface BridgeRecord {
@@ -49,14 +50,28 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const [status, setStatus] = useState<LinkStatus>({ state: 'off' });
   const [records, setRecords] = useState<BridgeRecord[]>([]);
   const [pending, setPending] = useState<BridgePending | null>(null);
+  const [hasVault, setHasVault] = useState(false);
   const latest = useRef({ settings, target, folders });
   latest.current = { settings, target, folders };
   const link = useRef<BridgeLink | null>(null);
+  useEffect(() => {
+    const refresh = () => {
+      loadVaultEntries()
+        .then((list) => setHasVault(!!list?.length))
+        .catch(() => setHasVault(false));
+    };
+    refresh();
+    const onChanged = (changes: Record<string, chrome.storage.StorageChange>) => {
+      if (VAULT_STORAGE_KEY in changes || VAULT_SESSION_KEY in changes) refresh();
+    };
+    chrome.storage?.onChanged?.addListener(onChanged);
+    return () => chrome.storage?.onChanged?.removeListener(onChanged);
+  }, []);
   /**
    * Per client process: the last full snapshot it got (so action results can send only what
-   * changed) and the tab it last worked in (switch_tab and open_tab change it).
+   * changed), the tab it last worked in, and any active secret values to mask from tool outputs.
    */
-  const sessions = useRef(new Map<string, { memo: SnapshotMemo; current: number | null }>());
+  const sessions = useRef(new Map<string, { memo: SnapshotMemo; current: number | null; secrets: Set<string> }>());
   /** T1, T2… for the clients' tabs, shared by all clients while the panel is open. */
   const aliases = useRef(new Map<number, number>());
   /** Tabs opened by MCP clients or pages while the panel is open (allowed for close_tab across calls). */
@@ -67,7 +82,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const port = cfg?.port ?? DEFAULT_PORT;
   const token = cfg?.token ?? '';
   const sites = settings ? sitePolicy(settings) : undefined;
-  const tools = settings ? bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups }) : [];
+  const tools = settings ? bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, hasVault }) : [];
   const toolsKey = JSON.stringify(tools);
 
   const push = (r: Omit<BridgeRecord, 'id' | 'at'>) => {
@@ -110,8 +125,9 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     const { settings, target, folders } = latest.current;
     if (!settings) return { text: 'Palinurus is still starting.', error: true };
     const sites = sitePolicy(settings);
+    const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
     // Enforced here, not only by the list: a client may call a tool it was not offered.
-    if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups }).some((d) => d.name === call.name)) {
+    if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, vault }).some((d) => d.name === call.name)) {
       return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected in its Files tab)' : ''}.`, error: true };
     }
     if (runLock.busy) return { text: BUSY, error: true };
@@ -128,7 +144,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     const label = describeCall(call.name, call.name === 'type' ? { ...call.args, text: MASK } : call.args);
     const id = push({ client, name: call.name, label, status: 'running' });
     let session = sessions.current.get(call.session);
-    if (!session) sessions.current.set(call.session, (session = { memo: {}, current: null }));
+    if (!session) sessions.current.set(call.session, (session = { memo: {}, current: null, secrets: new Set() }));
     const own = session;
     runLock.set(true);
     const scope = new TabScope(ids, own.current ?? ids[0], aliases.current, {
@@ -150,6 +166,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         memo: own.memo,
         sites,
         toolGroups: settings.toolGroups,
+        vault,
+        activeSecrets: own.secrets,
         confirmEval: (expression) => ask(expression, 'eval', client, signal),
         confirm: settings.confirmRisky === false ? undefined : (what, kind) => ask(what, kind, client, signal),
       };

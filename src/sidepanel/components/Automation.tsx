@@ -12,6 +12,7 @@ import type { FolderSource } from '../../lib/files/store';
 import { t } from '../../lib/i18n';
 import { activeProvider, sitePolicy, type Settings } from '../../lib/settings';
 import { syncServedModel } from '../../lib/providers/served';
+import { loadVaultEntries } from '../../lib/vault/store';
 import type { TargetTab } from '../hooks';
 import { suggestPrompt, templates } from './automationTemplates';
 
@@ -212,6 +213,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
     setOpen(null);
     // A local server answers with the model loaded in its own app; run (and label the report) with that one.
     const model = (await syncServedModel(provider)).provider;
+    const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
     const m = only && meta ? meta : { model: `${model.name} · ${model.model}`, url: url || tab.url, startedAt: Date.now() };
     setMeta(m);
     setViewing(null);
@@ -230,6 +232,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
         stopOnFail,
         sites: sitePolicy(settings),
         toolGroups: { qa: true, dev: false },
+        vault,
         signal: ctrl.signal,
         onUpdate: (rs) => (only ? setResults((prev) => prev.map((p) => rs.find((r) => r.id === p.id) ?? p)) : setResults(rs)),
       });

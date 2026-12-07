@@ -12,6 +12,7 @@ import { createClient, type ChatMessage } from '../../lib/providers';
 import { servedNote, syncServedModel } from '../../lib/providers/served';
 import { t } from '../../lib/i18n';
 import { deleteChatSession, listChatSessions, loadChatSession, saveChatSession, truncateChatAtUserItem, type ChatSessionMeta } from '../../lib/chats/store';
+import { loadVaultEntries } from '../../lib/vault/store';
 import { activeProvider, sitePolicy, webToolOptions, type Settings } from '../../lib/settings';
 import type { TargetTab } from '../hooks';
 import type { UIItem } from './chatItems';
@@ -280,6 +281,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     const served = await syncServedModel(saved);
     const provider = served.provider;
     if (served.switched) push({ kind: 'info', text: servedNote(provider.name, served.switched.from, served.switched.to) });
+    const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
     const scope = new TabScope(ids, startId, aliases.current, {
       signal: ctrl.signal,
       closable: closableTabs.current,
@@ -301,6 +303,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       web: webToolOptions(settings),
       sites: sitePolicy(settings),
       toolGroups: settings.toolGroups,
+      vault,
+      activeSecrets: secrets.current,
       requestUserAction: (reason, message) => waitForResume('tool', reason, message),
       confirmEval: (expression) =>
         new Promise<boolean>((resolve) => {
@@ -335,7 +339,18 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       // A step of a long request starts wherever the previous step left off (tab and page).
       const browser = ctx.browser;
       const tabUrl = (await chrome.tabs.get(browser.tabId).catch(() => null))?.url ?? start?.url;
-      const { content, images } = await buildUserTurn({ browser, tabs: scope, tabUrl, attachPage: settings.autoAttachPage, vision, attachments, text: request, memo: memo.current });
+      const { content, images } = await buildUserTurn({
+        browser,
+        tabs: scope,
+        tabUrl,
+        attachPage: settings.autoAttachPage,
+        vision,
+        attachments,
+        text: request,
+        memo: memo.current,
+        vault,
+        activeSecrets: secrets.current,
+      });
       return { role: 'user', content, images: images.length ? images : undefined, keepImages };
     };
 

@@ -14,7 +14,16 @@ const SOME_TABS = new TabScope([], 0, new Map());
 /** Calls that may return images. Other results stay text: a screenshot with every action would be costly for the client. */
 export const IMAGE_TOOLS = new Set(['screenshot', 'read_file']);
 
-/** The tools an MCP client gets: the chat's (getToolDefs) under the same site limit and tool-group settings. */
-export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'linkCheck' | 'toolGroups'>): ToolDef[] {
-  return getToolDefs({ folders: ctx.folders, vision: true, tabs: SOME_TABS, sites: ctx.sites, linkCheck: ctx.linkCheck, toolGroups: ctx.toolGroups }).filter((d) => !LEFT_OUT.has(d.name));
+/** The tools an MCP client gets: the chat's (getToolDefs) under the same site limit, vault and tool-group settings. */
+export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault'>): ToolDef[] {
+  return getToolDefs({
+    folders: ctx.folders,
+    vision: true,
+    tabs: SOME_TABS,
+    sites: ctx.sites,
+    linkCheck: ctx.linkCheck,
+    toolGroups: ctx.toolGroups,
+    vault: ctx.vault,
+    hasVault: ctx.hasVault,
+  }).filter((d) => !LEFT_OUT.has(d.name));
 }

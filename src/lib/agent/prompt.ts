@@ -1,6 +1,8 @@
 import { isControllableUrl, type BrowserController } from '../browser/actions';
 import type { SnapshotMemo } from '../browser/delta';
 import { TabScope } from '../browser/tabscope';
+import { maskSecrets } from './steps';
+import { vaultHintsForUrl, type VaultEntry } from '../vault/store';
 
 export interface Attachment {
   name: string;
@@ -27,22 +29,29 @@ export async function buildUserTurn(opts: {
   memo?: SnapshotMemo;
   /** The chat's tabs; listed when there are several, so the model knows which one the page is. */
   tabs?: TabScope;
+  /** Unlocked vault entries (only metadata for the current site origin is disclosed to the model). */
+  vault?: VaultEntry[];
+  /** Active secret values to mask out of snapshots and screenshots. */
+  activeSecrets?: Set<string>;
 }): Promise<{ content: string; images: string[] }> {
   const parts: string[] = [];
   const images: string[] = [];
   if (opts.tabs && opts.tabs.size > 1) {
     parts.push(`Your tabs (the only ones you can use; the page below is the current one):\n${TabScope.describe(await opts.tabs.list())}`);
   }
+  const vaultHint = vaultHintsForUrl(opts.vault, opts.tabUrl);
+  if (vaultHint) parts.push(vaultHint);
   if (opts.attachPage) {
     if (isControllableUrl(opts.tabUrl)) {
       try {
-        const snap = await opts.browser.snapshotText();
+        let snap = await opts.browser.snapshotText();
+        if (opts.activeSecrets?.size) snap = maskSecrets(snap, opts.activeSecrets);
         parts.push(`Current page:\n${snap}`);
         if (opts.memo) {
           opts.memo.tabId = opts.browser.tabId;
           opts.memo.text = snap;
         }
-        if (opts.vision) images.push(await opts.browser.screenshot());
+        if (opts.vision) images.push(await opts.browser.screenshot(opts.activeSecrets));
       } catch (e) {
         parts.push(`(Could not read the current page: ${(e as Error).message})`);
       }

@@ -1,0 +1,271 @@
+/**
+ * Encrypted local vault for saved secrets (passwords, tokens) and snippets (emails, addresses).
+ *
+ * - Ciphertext lives in chrome.storage.local under VAULT_KEY (never inside settings or backups).
+ * - Encrypted with AES-256-GCM using a key derived from the user's passphrase via PBKDF2-SHA256.
+ * - While unlocked, the raw derived AES key is kept only in chrome.storage.session (memory only),
+ *   so closing the browser or pressing Lock forgets it immediately.
+ */
+
+export const VAULT_STORAGE_KEY = 'vault';
+export const VAULT_SESSION_KEY = 'vaultSessionKey';
+const VAULT_VERSION = 1;
+const PBKDF2_ITERATIONS = 200_000;
+
+export type VaultKind = 'secret' | 'snippet';
+
+export interface VaultEntry {
+  key: string;
+  label: string;
+  value: string;
+  kind: VaultKind;
+  /** Origins this entry may be filled on (e.g. ["https://example.com"]). */
+  origins: string[];
+}
+
+export interface EncryptedVaultBlob {
+  version: typeof VAULT_VERSION;
+  salt: string;
+  iv: string;
+  ciphertext: string;
+}
+
+export type VaultStatus = 'empty' | 'locked' | 'unlocked';
+
+function toBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function fromBase64(b64: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(b64);
+  const buf = new ArrayBuffer(bin.length);
+  const out = new Uint8Array(buf);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** Shared in-memory set of secret values injected during this panel session (masked across Chat, Automation and MCP). */
+export const sessionActiveSecrets = new Set<string>();
+
+/** Expands secret strings with URL- and form-encoded variants so encoded request bodies are masked too. */
+export function expandSecretVariants(secrets: Iterable<string>): string[] {
+  const out = new Set<string>();
+  const add = (v: string) => {
+    if (v.length >= 3) out.add(v);
+  };
+  for (const s of secrets) {
+    if (!s || s.length < 3) continue;
+    add(s);
+    const enc = encodeURIComponent(s);
+    add(enc);
+    add(enc.replace(/%20/g, '+'));
+    // RFC 3986 / application/x-www-form-urlencoded also percent-encodes !'()*
+    const strict = enc.replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+    add(strict);
+    add(strict.replace(/%20/g, '+'));
+  }
+  return [...out].sort((a, b) => b.length - a.length);
+}
+
+/** Normalizes a URL or origin string into canonical scheme://host[:port], or empty string if invalid. */
+export function normalizeOrigin(raw: string): string {
+  const s = raw.trim();
+  if (!s || s.toLowerCase() === 'null') return '';
+  try {
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`;
+    const u = new URL(withScheme);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    if (!u.hostname || u.hostname.toLowerCase() === 'null') return '';
+    return u.origin.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/** Parses newline- or comma-separated origin entries into unique normalized origins. */
+export function parseOrigins(raw: string | string[]): string[] {
+  const list = Array.isArray(raw) ? raw : raw.split(/[\n,]/);
+  const set = new Set<string>();
+  for (const item of list) {
+    const norm = normalizeOrigin(item);
+    if (norm) set.add(norm);
+  }
+  return [...set];
+}
+
+/** Strict origin comparison: frameOrigin must have an explicit http:// or https:// scheme (rejects opaque "null"). */
+export function originMatches(frameOrigin: string | undefined, allowedOrigins: string[]): boolean {
+  if (!frameOrigin || !/^https?:\/\//i.test(frameOrigin.trim())) return false;
+  const norm = normalizeOrigin(frameOrigin);
+  if (!norm || !allowedOrigins.length) return false;
+  return allowedOrigins.some((o) => normalizeOrigin(o) === norm);
+}
+
+/** Formats a vault key as a valid environment variable name for Playwright export (e.g. naver-pw -> NAVER_PW). */
+export function vaultKeyToEnvVar(key: string): string {
+  const cleaned = key
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!cleaned) return 'BP_SECRET';
+  return /^[0-9]/.test(cleaned) ? `BP_${cleaned}` : cleaned;
+}
+
+/** Returns entries allowed on `urlOrOrigin` (metadata only, never values, for model prompts). */
+export function vaultHintsForUrl(entries: readonly VaultEntry[] | undefined, urlOrOrigin?: string): string {
+  if (!entries?.length || !urlOrOrigin) return '';
+  const origin = normalizeOrigin(urlOrOrigin);
+  if (!origin) return '';
+  const matched = entries.filter((e) => originMatches(origin, e.origins));
+  if (!matched.length) return '';
+  const list = matched.map((e) => `${e.key}${e.label && e.label !== e.key ? ` ("${e.label}")` : ''} [${e.kind}]`).join(', ');
+  return `Saved values available for this site (use fill_saved {ref, key}; secret values stay hidden from you): ${list}`;
+}
+
+/**
+ * Rewrites {{vault:key}} references in automation cases so secret values never enter the LLM prompt:
+ * - secret (or snippet whose origin does not match pageOrigin): instructs the model to call fill_saved
+ * - snippet whose origin matches pageOrigin: may inline its value safely
+ */
+export function rewriteVaultRefsForPrompt(text: string, entries?: readonly VaultEntry[], pageUrl?: string): string {
+  const pageOrigin = pageUrl ? normalizeOrigin(pageUrl) : '';
+  return text.replace(/\{\{\s*vault:([\w.-]+)\s*\}\}/gi, (_all, key: string) => {
+    const entry = entries?.find((e) => e.key === key);
+    if (entry?.kind === 'snippet' && pageOrigin && originMatches(pageOrigin, entry.origins)) return entry.value;
+    return `(saved ${entry?.kind === 'snippet' ? 'snippet' : 'secret'} "${key}" — call fill_saved with key="${key}")`;
+  });
+}
+
+async function deriveAesKey(passphrase: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  const enc = new TextEncoder().encode(passphrase);
+  const baseKey = await crypto.subtle.importKey('raw', enc, 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+async function importRawAesKey(rawB64: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey('raw', fromBase64(rawB64), { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+}
+
+async function exportRawAesKey(key: CryptoKey): Promise<string> {
+  const raw = await crypto.subtle.exportKey('raw', key);
+  return toBase64(new Uint8Array(raw));
+}
+
+export async function encryptVaultData(entries: VaultEntry[], key: CryptoKey, saltB64: string): Promise<EncryptedVaultBlob> {
+  const iv = new Uint8Array(new ArrayBuffer(12));
+  crypto.getRandomValues(iv);
+  const plaintext = new TextEncoder().encode(JSON.stringify(entries));
+  const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
+  return {
+    version: VAULT_VERSION,
+    salt: saltB64,
+    iv: toBase64(iv),
+    ciphertext: toBase64(new Uint8Array(encrypted)),
+  };
+}
+
+export async function decryptVaultData(blob: EncryptedVaultBlob, key: CryptoKey): Promise<VaultEntry[]> {
+  const iv = fromBase64(blob.iv);
+  const data = fromBase64(blob.ciphertext);
+  const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
+  const parsed = JSON.parse(new TextDecoder().decode(decrypted));
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (e): e is VaultEntry =>
+      !!e &&
+      typeof e === 'object' &&
+      typeof e.key === 'string' &&
+      typeof e.value === 'string' &&
+      (e.kind === 'secret' || e.kind === 'snippet') &&
+      Array.isArray(e.origins),
+  );
+}
+
+async function readBlob(): Promise<EncryptedVaultBlob | null> {
+  const r = await chrome.storage.local.get(VAULT_STORAGE_KEY);
+  const b = r[VAULT_STORAGE_KEY] as EncryptedVaultBlob | undefined;
+  if (!b || typeof b !== 'object' || b.version !== VAULT_VERSION || typeof b.salt !== 'string' || typeof b.iv !== 'string' || typeof b.ciphertext !== 'string') {
+    return null;
+  }
+  return b;
+}
+
+async function readSessionKey(): Promise<string | null> {
+  const r = await chrome.storage.session.get(VAULT_SESSION_KEY).catch(() => ({} as Record<string, unknown>));
+  const raw = r[VAULT_SESSION_KEY];
+  return typeof raw === 'string' && raw ? raw : null;
+}
+
+export async function getVaultStatus(): Promise<VaultStatus> {
+  const blob = await readBlob();
+  if (!blob) return 'empty';
+  const sessionKey = await readSessionKey();
+  return sessionKey ? 'unlocked' : 'locked';
+}
+
+export async function setupVault(passphrase: string): Promise<void> {
+  if (!passphrase || passphrase.length < 4) throw new Error('Passphrase must be at least 4 characters.');
+  const salt = new Uint8Array(new ArrayBuffer(16));
+  crypto.getRandomValues(salt);
+  const saltB64 = toBase64(salt);
+  const key = await deriveAesKey(passphrase, salt);
+  const blob = await encryptVaultData([], key, saltB64);
+  await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: blob });
+  await chrome.storage.session.set({ [VAULT_SESSION_KEY]: await exportRawAesKey(key) });
+}
+
+export async function unlockVault(passphrase: string): Promise<VaultEntry[]> {
+  const blob = await readBlob();
+  if (!blob) throw new Error('Vault has not been set up yet.');
+  const key = await deriveAesKey(passphrase, fromBase64(blob.salt));
+  let entries: VaultEntry[];
+  try {
+    entries = await decryptVaultData(blob, key);
+  } catch {
+    throw new Error('Incorrect passphrase.');
+  }
+  await chrome.storage.session.set({ [VAULT_SESSION_KEY]: await exportRawAesKey(key) });
+  return entries;
+}
+
+export async function lockVault(): Promise<void> {
+  await chrome.storage.session.remove(VAULT_SESSION_KEY).catch(() => {});
+}
+
+export async function resetVault(): Promise<void> {
+  await chrome.storage.local.remove(VAULT_STORAGE_KEY);
+  await chrome.storage.session.remove(VAULT_SESSION_KEY).catch(() => {});
+}
+
+export async function loadVaultEntries(): Promise<VaultEntry[] | null> {
+  const blob = await readBlob();
+  if (!blob) return null;
+  const rawKey = await readSessionKey();
+  if (!rawKey) return null;
+  try {
+    const key = await importRawAesKey(rawKey);
+    return await decryptVaultData(blob, key);
+  } catch {
+    await lockVault();
+    return null;
+  }
+}
+
+export async function saveVaultEntries(entries: VaultEntry[]): Promise<void> {
+  const blob = await readBlob();
+  if (!blob) throw new Error('Vault has not been set up yet.');
+  const rawKey = await readSessionKey();
+  if (!rawKey) throw new Error('Vault is locked.');
+  const key = await importRawAesKey(rawKey);
+  const next = await encryptVaultData(entries, key, blob.salt);
+  await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: next });
+}

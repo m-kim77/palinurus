@@ -257,6 +257,22 @@ const TAB_TOOLS: ToolDef[] = [
   },
 ];
 
+const FILL_SAVED_TOOL: ToolDef = {
+  name: 'fill_saved',
+  description:
+    'Fill an input with a value from the user\'s saved vault by key name (the secret value itself is never shown to you). Only works when the element\'s frame origin matches the entry\'s allowed origins; secrets can only be filled into password fields.',
+  parameters: {
+    type: 'object',
+    properties: {
+      ref: REF,
+      key: { type: 'string', description: 'Saved entry key name listed for this site' },
+      submit: { type: 'boolean', description: 'Press Enter after filling' },
+      accept_dialog: ACCEPT_DIALOG,
+    },
+    required: ['ref', 'key'],
+  },
+};
+
 const USER_ACTION_TOOL: ToolDef = {
   name: 'request_user_action',
   description:
@@ -299,14 +315,15 @@ export function devToolsEnabled(ctx: Pick<ToolContext, 'toolGroups'>): boolean {
   return !!ctx.toolGroups?.dev;
 }
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction'>): ToolDef[] {
+export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault'>): ToolDef[] {
   const all = allToolDefs(ctx);
   return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
 }
 
-function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction'>): ToolDef[] {
+function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault'>): ToolDef[] {
   const qa = qaToolsEnabled(ctx);
   const dev = devToolsEnabled(ctx);
+  const hasVault = ctx.hasVault ?? !!(ctx.vault && ctx.vault.length > 0);
   return [
     ...CORE_TOOLS,
     ...(qa ? QA_TOOLS : []),
@@ -315,6 +332,7 @@ function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs
     ...(ctx.web && !ctx.sites ? [WEB_TOOL] : []),
     ...(ctx.vision ? [SCREENSHOT_TOOL] : []),
     ...(ctx.folders.length ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
+    ...(hasVault ? [FILL_SAVED_TOOL] : []),
     ...(ctx.requestUserAction ? [USER_ACTION_TOOL] : []),
   ];
 }

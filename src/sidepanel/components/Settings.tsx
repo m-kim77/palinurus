@@ -11,6 +11,7 @@ import { Check, LimitField } from './settings/fields';
 import { ProviderForm } from './settings/ProviderForm';
 import { QuickPromptsEditor } from './settings/QuickPromptsEditor';
 import { SiteLimitSection } from './settings/SiteLimitSection';
+import { VaultSection } from './settings/VaultSection';
 import { WebSearchSection } from './settings/WebSearchSection';
 
 
@@ -56,6 +57,7 @@ export function SettingsView({ settings, save, bridge }: { settings: Settings; s
   const sections: [string, string][] = [
     ['models', t('모델', 'Models')],
     ['agent', t('에이전트', 'Agent')],
+    ['vault', t('보관함', 'Vault')],
     ['sites', t('사이트', 'Sites')],
     ['web', t('검색', 'Search')],
     ['mcp', 'MCP'],
@@ -251,6 +253,8 @@ export function SettingsView({ settings, save, bridge }: { settings: Settings; s
           desc={t('실행 요약에 입·출력 토큰, 초당 토큰(tok/s), 첫 토큰 시간을 표시합니다.', 'Include input/output tokens, tok/s and time to first token in the run summary.')}
         />
       </section>
+
+      <VaultSection />
 
       <SiteLimitSection settings={settings} save={save} />
 

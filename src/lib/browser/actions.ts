@@ -3,14 +3,18 @@ import { formatSnapshot } from './format';
 import {
   type ElementMeta,
   domSnapshot,
+  fillSavedDirect,
   findElements,
   formSubmitLabel,
   hasText,
   keepInTab,
   locateRef,
+  maskDomSecrets,
   navTargetOf,
   pageText,
   readValue,
+  refOriginInfo,
+  restoreDomSecrets,
   scrollInfo,
   selectContents,
   selectOption,
@@ -127,13 +131,38 @@ export class BrowserController {
     return exec(this.tabId, pageText, [offset, maxChars]);
   }
 
-  async screenshot(): Promise<string> {
-    const res = await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', {
-      format: 'jpeg',
-      quality: 60,
-      captureBeyondViewport: false,
-    });
-    return `data:image/jpeg;base64,${res.data}`;
+  async screenshot(secrets?: Iterable<string>): Promise<string> {
+    const secretList = secrets ? [...secrets].filter((s) => s.length >= 3) : [];
+    let masked = 0;
+    if (secretList.length) {
+      masked = await exec(this.tabId, maskDomSecrets, [secretList]).catch(() => 0);
+    }
+    try {
+      const res = await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', {
+        format: 'jpeg',
+        quality: 60,
+        captureBeyondViewport: false,
+      });
+      return `data:image/jpeg;base64,${res.data}`;
+    } finally {
+      if (masked > 0) await exec(this.tabId, restoreDomSecrets, []).catch(() => {});
+    }
+  }
+
+  async refOriginInfo(ref: number) {
+    return exec(this.tabId, refOriginInfo, [ref]);
+  }
+
+  /** Atomically validates origin, overlay coverage and password-field requirement, then sets value directly on [ref]. */
+  async fillSaved(ref: number, value: string, opts: { requirePassword: boolean; allowedOrigins: string[]; submit?: boolean }): Promise<void> {
+    const r = await exec(this.tabId, fillSavedDirect, [ref, value, opts.requirePassword, opts.allowedOrigins]);
+    if (!r?.ok) throw new Error(r?.error ?? `ref ${ref} not found`);
+    this.lastTarget = r.target;
+    if (opts.submit) {
+      if (this.keepNewTabs) await exec(this.tabId, keepInTab, [ref]);
+      await sleep(50);
+      await this.pressKey('Enter');
+    }
   }
 
   /**

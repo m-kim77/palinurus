@@ -1,0 +1,218 @@
+import { useCallback, useEffect, useState } from 'react';
+import { t } from '../../../lib/i18n';
+import {
+  getVaultStatus,
+  loadVaultEntries,
+  lockVault,
+  parseOrigins,
+  resetVault,
+  saveVaultEntries,
+  setupVault,
+  unlockVault,
+  type VaultEntry,
+  type VaultKind,
+  type VaultStatus,
+} from '../../../lib/vault/store';
+
+export function VaultSection() {
+  const [status, setStatus] = useState<VaultStatus>('empty');
+  const [entries, setEntries] = useState<VaultEntry[]>([]);
+  const [passphrase, setPassphrase] = useState('');
+  const [err, setErr] = useState('');
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  // Add/edit form state
+  const [key, setKey] = useState('');
+  const [label, setLabel] = useState('');
+  const [kind, setKind] = useState<VaultKind>('secret');
+  const [origins, setOrigins] = useState('');
+  const [value, setValue] = useState('');
+
+  const refresh = useCallback(async () => {
+    const st = await getVaultStatus().catch(() => 'empty' as VaultStatus);
+    setStatus(st);
+    if (st === 'unlocked') {
+      const list = await loadVaultEntries().catch(() => null);
+      if (list) setEntries(list);
+      else setStatus('locked');
+    } else {
+      setEntries([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const onSetupOrUnlock = async () => {
+    setErr('');
+    try {
+      if (status === 'empty') {
+        await setupVault(passphrase);
+        setEntries([]);
+        setStatus('unlocked');
+      } else {
+        const list = await unlockVault(passphrase);
+        setEntries(list);
+        setStatus('unlocked');
+      }
+      setPassphrase('');
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+
+  const onAdd = async () => {
+    setErr('');
+    const k = key.trim();
+    const parsedOrigins = parseOrigins(origins);
+    if (!k) return setErr(t('키 이름을 입력하세요.', 'Enter a key name.'));
+    if (!value) return setErr(t('값을 입력하세요.', 'Enter a value.'));
+    if (!parsedOrigins.length) return setErr(t('허용할 사이트 주소를 하나 이상 입력하세요 (예: https://example.com).', 'Enter at least one allowed site origin (e.g. https://example.com).'));
+    const next: VaultEntry[] = [
+      ...entries.filter((e) => e.key !== k),
+      { key: k, label: label.trim() || k, value, kind, origins: parsedOrigins },
+    ];
+    try {
+      await saveVaultEntries(next);
+      setEntries(next);
+      setKey('');
+      setLabel('');
+      setOrigins('');
+      setValue('');
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+
+  const onDelete = async (k: string) => {
+    setErr('');
+    const next = entries.filter((e) => e.key !== k);
+    try {
+      await saveVaultEntries(next);
+      setEntries(next);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+
+  return (
+    <section id="set-vault" data-testid="vault-section">
+      <h3>{t('비밀값 보관함', 'Secret vault')}</h3>
+      <p className="hint small">
+        {t(
+          '아이디·비밀번호를 로컬에서 암호화해 저장합니다. secret 항목은 지정한 사이트의 비밀번호 입력칸에만 들어가며 LLM은 실제 값을 볼 수 없습니다. 설정 백업에도 포함되지 않습니다.',
+          'Stores credentials encrypted locally. Secrets are only filled into password fields on their allowed origins and are never revealed to the LLM. Excluded from settings backups.',
+        )}
+      </p>
+
+      {status !== 'unlocked' ? (
+        <div className="card">
+          <div className="row tight">
+            <input
+              type="password"
+              data-testid="vault-passphrase"
+              value={passphrase}
+              onChange={(e) => setPassphrase(e.target.value)}
+              placeholder={status === 'empty' ? t('새 암호 (4자 이상)', 'New passphrase (4+ chars)') : t('보관함 암호 입력', 'Enter vault passphrase')}
+              onKeyDown={(e) => e.key === 'Enter' && onSetupOrUnlock()}
+            />
+            <button data-testid="vault-unlock-btn" onClick={onSetupOrUnlock}>
+              {status === 'empty' ? t('보관함 만들기', 'Create vault') : t('잠금 해제', 'Unlock')}
+            </button>
+          </div>
+          {status === 'locked' && (
+            <div className="row">
+              {confirmReset ? (
+                <>
+                  <small className="muted">{t('저장된 항목이 모두 삭제됩니다.', 'All stored entries will be deleted.')}</small>
+                  <button
+                    className="danger small-btn"
+                    onClick={async () => {
+                      await resetVault();
+                      setConfirmReset(false);
+                      await refresh();
+                    }}
+                  >
+                    {t('초기화 확인', 'Confirm reset')}
+                  </button>
+                  <button className="ghost small-btn" onClick={() => setConfirmReset(false)}>
+                    {t('취소', 'Cancel')}
+                  </button>
+                </>
+              ) : (
+                <button className="ghost small-btn" onClick={() => setConfirmReset(true)}>
+                  {t('암호를 잊었어요 (초기화)', 'Forgot passphrase (reset)')}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="row">
+            <span className="status ok">{t(`🔓 잠금 해제됨 (${entries.length}개)`, `🔓 Unlocked (${entries.length})`)}</span>
+            <span className="spacer" />
+            <button
+              className="ghost small-btn"
+              data-testid="vault-lock-btn"
+              onClick={async () => {
+                await lockVault();
+                await refresh();
+              }}
+            >
+              {t('잠그기', 'Lock')}
+            </button>
+          </div>
+
+          {entries.map((e) => (
+            <div key={e.key} className="card" data-testid="vault-entry">
+              <div className="card-head">
+                <b>{e.key}</b>
+                <span className="tag">{e.kind}</span>
+                <small className="muted">{e.label}</small>
+                <span className="spacer" />
+                <button className="ghost small-btn" onClick={() => onDelete(e.key)} aria-label={t('삭제', 'Delete')}>
+                  ×
+                </button>
+              </div>
+              <small className="muted">{e.origins.join(', ')}</small>
+            </div>
+          ))}
+
+          <div className="card">
+            <div className="row tight">
+              <input data-testid="vault-key" value={key} onChange={(e) => setKey(e.target.value)} placeholder={t('키 (예: naver_pw)', 'Key (e.g. site_pw)')} />
+              <select data-testid="vault-kind" value={kind} onChange={(e) => setKind(e.target.value as VaultKind)}>
+                <option value="secret">{t('secret (숨김·비번)', 'secret (hidden)')}</option>
+                <option value="snippet">{t('snippet (이메일 등)', 'snippet (visible)')}</option>
+              </select>
+            </div>
+            <div className="row tight" style={{ marginTop: 6 }}>
+              <input data-testid="vault-label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder={t('설명 (예: 네이버 비밀번호)', 'Label (e.g. Site password)')} />
+              <input
+                data-testid="vault-value"
+                type={kind === 'secret' ? 'password' : 'text'}
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                placeholder={t('값', 'Value')}
+              />
+            </div>
+            <div className="row tight" style={{ marginTop: 6 }}>
+              <input
+                data-testid="vault-origins"
+                value={origins}
+                onChange={(e) => setOrigins(e.target.value)}
+                placeholder={t('허용 출처 (예: https://nid.naver.com)', 'Allowed origins (e.g. https://example.com)')}
+              />
+              <button data-testid="vault-add-btn" onClick={onAdd}>
+                {t('추가', 'Add')}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+      {err && <div className="attach-error">{err}</div>}
+    </section>
+  );
+}

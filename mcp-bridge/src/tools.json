@@ -467,5 +467,34 @@
         "path"
       ]
     }
+  },
+  {
+    "name": "fill_saved",
+    "description": "Fill an input with a value from the user's saved vault by key name (the secret value itself is never shown to you). Only works when the element's frame origin matches the entry's allowed origins; secrets can only be filled into password fields.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "integer",
+          "description": "Element number shown in [brackets] in the latest page snapshot"
+        },
+        "key": {
+          "type": "string",
+          "description": "Saved entry key name listed for this site"
+        },
+        "submit": {
+          "type": "boolean",
+          "description": "Press Enter after filling"
+        },
+        "accept_dialog": {
+          "type": "boolean",
+          "description": "Answer OK if the page pops up a confirmation dialog (default: Cancel). Only when the user wants to go ahead."
+        }
+      },
+      "required": [
+        "ref",
+        "key"
+      ]
+    }
   }
 ]

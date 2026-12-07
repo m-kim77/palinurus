@@ -3,6 +3,8 @@ import { sleep } from '../timers';
 import { announcesAction, delegatesAction, pruneHistory } from './history';
 import { REPEAT_WARNING, isRepeating, rememberStep, stepSignature } from './repeat';
 import { executeTool, getToolDefs, type ToolContext, type ToolOutput, type UserActionResult } from './tools';
+import { maskSecrets } from './steps';
+import { expandSecretVariants, sessionActiveSecrets } from '../vault/store';
 import { sitePolicyLines } from './sites';
 
 /** Today's date in the user's time zone, so the model can tell "latest" from stale. */
@@ -217,9 +219,14 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
             ctx.memo.tabId = undefined;
             ctx.memo.text = undefined;
           }
+          const allSecrets = new Set<string>(sessionActiveSecrets);
+          if (ctx.activeSecrets) for (const s of ctx.activeSecrets) allSecrets.add(s);
+          if (ctx.vault) for (const e of ctx.vault) if (e.kind === 'secret' && e.value) allSecrets.add(e.value);
+          const maskList = expandSecretVariants(allSecrets);
           let snap = '';
           try {
             snap = await ctx.browser.snapshotText();
+            if (maskList.length) snap = maskSecrets(snap, maskList);
             if (ctx.memo) {
               ctx.memo.tabId = ctx.browser.tabId;
               ctx.memo.text = snap;
@@ -227,7 +234,7 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
           } catch {
             /* keep going even if the current page is temporarily uncontrollable */
           }
-          const img = ctx.vision ? await ctx.browser.screenshot().catch(() => '') : '';
+          const img = ctx.vision ? await ctx.browser.screenshot(maskList).catch(() => '') : '';
           const note = paused.note?.trim();
           const extra = ['[User paused and resumed]', note ? `User note: ${note}` : '', snap].filter(Boolean).join('\n\n');
           appendToLastTool(history, extra, img || undefined);

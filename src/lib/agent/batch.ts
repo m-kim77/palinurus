@@ -20,6 +20,7 @@ import { t } from '../i18n';
 import { hasKorean, buildUserTurn } from './prompt';
 import { describeCall } from './tools';
 import type { ToolGroupFlags } from './tool-defs';
+import { rewriteVaultRefsForPrompt, type VaultEntry } from '../vault/store';
 import { siteRefusal, type SitePolicy } from './sites';
 import { readCaseDirectives } from './case-checks';
 
@@ -183,6 +184,8 @@ export interface BatchOptions {
   toolGroups?: ToolGroupFlags;
   /** Legacy flag: false disables QA tools. */
   linkCheck?: boolean;
+  /** Unlocked vault entries (available via fill_saved and {{vault:key}} references). */
+  vault?: VaultEntry[];
   signal: AbortSignal;
   onUpdate: (results: CaseResult[]) => void;
 }
@@ -239,9 +242,9 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       const t0 = Date.now();
       const secrets = new Set<string>();
       try {
-        const directives = readCaseDirectives(c.text);
-        if (directives.error) throw new Error(directives.error);
-        const startUrl = directives.startUrl ?? opts.startUrl;
+        const rawDirectives = readCaseDirectives(c.text);
+        if (rawDirectives.error) throw new Error(rawDirectives.error);
+        const startUrl = rawDirectives.startUrl ?? opts.startUrl;
         // Before the start page loads, so its own response (a 503, say) is recorded too.
         await debuggerManager.attach(opts.tabId).catch(() => {});
         if (startUrl) {
@@ -256,7 +259,21 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         await debuggerManager.attach(opts.tabId).catch(() => {});
         await debuggerManager.setFocusEmulation(opts.tabId, true);
         const memo: SnapshotMemo = {}; // each case is a fresh conversation
-        const turn = await buildUserTurn({ browser, tabUrl: r.startUrl, attachPage: opts.attachPage, vision, attachments: [], text: casePrompt(c, directives), memo });
+        // Rewrite {{vault:key}} BEFORE parsing directives so setup/steps prompts get the safe instructions.
+        const safeText = rewriteVaultRefsForPrompt(c.text, opts.vault, r.startUrl);
+        const directives = readCaseDirectives(safeText);
+        const safeCase: BatchCase = { ...c, text: safeText };
+        const turn = await buildUserTurn({
+          browser,
+          tabUrl: r.startUrl,
+          attachPage: opts.attachPage,
+          vision,
+          attachments: [],
+          text: casePrompt(safeCase, directives),
+          memo,
+          vault: opts.vault,
+          activeSecrets: secrets,
+        });
         const history: ChatMessage[] = [{ role: 'user', content: turn.content, images: turn.images.length ? turn.images : undefined }];
         let finalText = '';
         const toolIndex = new Map<string, number>();
@@ -273,6 +290,8 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             memo,
             sites: opts.sites,
             toolGroups: { qa: opts.toolGroups?.qa ?? (opts.linkCheck !== false), dev: false },
+            vault: opts.vault,
+            activeSecrets: secrets,
           },
           history,
           maxSteps: opts.maxSteps,
@@ -384,8 +403,10 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       r.secs = Math.round((Date.now() - t0) / 100) / 10;
       emit();
       if (!opts.signal.aborted && ['fail', 'error', 'unknown'].includes(r.status)) {
-        // What the page looked like when the case ended: evidence for the report.
-        r.screenshot = await browser.screenshot().catch(() => undefined);
+        // What the page looked like when the case ended: evidence for the report (masking secrets).
+        const shotSecrets = new Set<string>(secrets);
+        if (opts.vault) for (const e of opts.vault) if (e.kind === 'secret' && e.value) shotSecrets.add(e.value);
+        r.screenshot = await browser.screenshot(shotSecrets).catch(() => undefined);
         emit();
         if (opts.stopOnFail) break;
       }

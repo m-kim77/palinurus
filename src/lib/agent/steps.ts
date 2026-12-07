@@ -5,6 +5,7 @@
  */
 import type { ElementMeta } from '../browser/injected';
 import { t } from '../i18n';
+import { vaultKeyToEnvVar } from '../vault/store';
 import { CASE_CHECK_TIMEOUT, type CaseCheck } from './case-checks';
 
 export interface Step {
@@ -30,6 +31,8 @@ export interface Step {
   opened?: boolean;
   /** type: the field takes a password, code or card number; the value is not recorded. */
   secret?: boolean;
+  /** fill_saved: vault key name, exported as process.env.<KEY> in Playwright specs. */
+  secretKey?: string;
   /** type: added to what the field held (clear: false) instead of replacing it. */
   append?: boolean;
   /** select: the chosen option's visible text (value holds its value attribute, when it has one). */
@@ -199,15 +202,24 @@ export function stepToCode(s: Step): string {
     case 'hover':
       lines.push(`await ${el?.code ?? 'page.locator("*")'}.hover();${note}`);
       break;
-    case 'type':
+    case 'type': {
+      const envVar = s.secretKey ? vaultKeyToEnvVar(s.secretKey) : 'BP_SECRET';
       if (s.append) {
         // Added to what was there: click into the field and type, as the run did, rather than fill() replacing it.
         lines.push(`await ${el?.code ?? 'page.locator("input")'}.click();${note}`);
-        lines.push(s.secret ? `await page.keyboard.insertText(process.env.BP_SECRET ?? ''); // ${t('입력값은 기록하지 않았습니다: BP_SECRET 환경 변수로 넣으세요', 'the value was not recorded: pass it in the BP_SECRET environment variable')}` : `await page.keyboard.insertText(${q(s.value ?? '')});`);
-      } else if (s.secret) lines.push(`await ${el?.code ?? 'page.locator("input")'}.fill(process.env.BP_SECRET ?? '');${note} // ${t('입력값은 기록하지 않았습니다: BP_SECRET 환경 변수로 넣으세요', 'the value was not recorded: pass it in the BP_SECRET environment variable')}`);
-      else lines.push(`await ${el?.code ?? 'page.locator("input")'}.fill(${q(s.value ?? '')});${note}`);
+        lines.push(
+          s.secret
+            ? `await page.keyboard.insertText(process.env.${envVar} ?? ''); // ${t(`입력값은 기록하지 않았습니다: ${envVar} 환경 변수로 넣으세요`, `the value was not recorded: pass it in the ${envVar} environment variable`)}`
+            : `await page.keyboard.insertText(${q(s.value ?? '')});`,
+        );
+      } else if (s.secret) {
+        lines.push(
+          `await ${el?.code ?? 'page.locator("input")'}.fill(process.env.${envVar} ?? '');${note} // ${t(`입력값은 기록하지 않았습니다: ${envVar} 환경 변수로 넣으세요`, `the value was not recorded: pass it in the ${envVar} environment variable`)}`,
+        );
+      } else lines.push(`await ${el?.code ?? 'page.locator("input")'}.fill(${q(s.value ?? '')});${note}`);
       if (s.submit) lines.push(`await ${el?.code ?? 'page.locator("input")'}.press('Enter');`);
       break;
+    }
     case 'select': {
       // The option that was chosen, by its value when it has one; the model may have typed only part of its text.
       const option = s.value ? `{ value: ${q(s.value)} }` : `{ label: ${q(s.label ?? '')} }`;

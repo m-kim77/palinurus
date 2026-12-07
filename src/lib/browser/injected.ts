@@ -58,11 +58,39 @@ export function navTargetOf(ref: number): string {
 
 export function locateRef(ref: number, highlight: boolean, scroll = true): ElementPoint {
   const W = window as any;
-  const el: Element | undefined = W.__bp?.refs?.[ref - 1]?.deref();
-  if (!el || !el.isConnected) {
+  const original: Element | undefined = W.__bp?.refs?.[ref - 1]?.deref();
+  if (!original || !original.isConnected) {
     return { ok: false, error: `ref ${ref} not found on the current page. Call get_page to get fresh refs.` };
   }
+  let el: Element = original;
   if (scroll) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
+  // Custom-styled checkboxes/radios (Naver Forms, many UI kits) hide the real <input> (zero size or
+  // parked off-screen) and draw a label instead. A click at the input's own point then hits nothing,
+  // so aim at its label (or wrapper): clicking that toggles the input the way a person's click does.
+  const tag = original.tagName.toLowerCase();
+  const inputType = tag === 'input' ? (original as HTMLInputElement).type : '';
+  if (inputType === 'checkbox' || inputType === 'radio') {
+    const b = original.getBoundingClientRect();
+    const cx = b.left + b.width / 2;
+    const cy = b.top + b.height / 2;
+    const unreachable = b.width < 4 || b.height < 4 || (scroll && (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight));
+    if (unreachable) {
+      const input = original as HTMLInputElement;
+      // The wrapper only counts when it belongs to this input alone, so the click cannot pick another option.
+      const parent = original.parentElement;
+      const ownWrapper = parent && parent.querySelectorAll('input[type=checkbox], input[type=radio]').length === 1 ? parent : null;
+      const candidates: (Element | null | undefined)[] = [input.labels?.[0], original.closest('label'), ownWrapper];
+      const proxy = candidates.find((c) => {
+        if (!c) return false;
+        const pb = c.getBoundingClientRect();
+        return pb.width >= 8 && pb.height >= 8;
+      });
+      if (proxy) {
+        el = proxy;
+        if (scroll) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
+      }
+    }
+  }
   // Offset of the element's frame in the top viewport (same-origin iframes).
   let dx = 0;
   let dy = 0;
@@ -260,6 +288,202 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
     if (results.length >= max) break;
   }
   return results;
+}
+
+/**
+ * Atomically verifies the element's actual frame origin, visibility (not covered by another element /
+ * clickjacking overlay) and password-field requirement, then sets the value directly on the target
+ * element's DOM property (avoiding focus-hijack or TOCTOU via mouseClick + insertText).
+ */
+export function fillSavedDirect(
+  ref: number,
+  value: string,
+  requirePassword: boolean,
+  allowedOrigins: string[],
+): { ok: boolean; error?: string; target?: ElementMeta } {
+  const W = window as any;
+  const el: Element | undefined = W.__bp?.refs?.[ref - 1]?.deref();
+  if (!el || !el.isConnected) {
+    return { ok: false, error: `ref ${ref} not found on the current page. Call get_page to get fresh refs.` };
+  }
+  let origin = '';
+  try {
+    const raw = el.ownerDocument.location?.origin;
+    origin = typeof raw === 'string' && /^https?:\/\//i.test(raw) ? raw.toLowerCase() : '';
+  } catch {
+    origin = '';
+  }
+  const normalizedAllowed = allowedOrigins.map((o) => o.toLowerCase());
+  if (!origin || !normalizedAllowed.includes(origin)) {
+    return { ok: false, error: 'origin_mismatch' };
+  }
+  const tag = el.tagName.toLowerCase();
+  const inputType = tag === 'input' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : undefined;
+  if (requirePassword && (tag !== 'input' || inputType !== 'password')) {
+    return { ok: false, error: `Target is not a password field (<${tag}${inputType ? ` type="${inputType}"` : ''}>).` };
+  }
+  if (tag !== 'input' && tag !== 'textarea' && !(el as HTMLElement).isContentEditable) {
+    return { ok: false, error: `[${ref}] is not an editable field (<${tag}>).` };
+  }
+  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
+  // Check whether an overlay / cross-origin iframe covers the element (clickjacking guard).
+  let dx = 0;
+  let dy = 0;
+  for (let doc = el.ownerDocument; doc !== document; ) {
+    const fe = doc.defaultView?.frameElement as HTMLElement | null;
+    if (!fe) break;
+    const fr = fe.getBoundingClientRect();
+    dx += fr.left + fe.clientLeft;
+    dy += fr.top + fe.clientTop;
+    doc = fe.ownerDocument;
+  }
+  const r = el.getBoundingClientRect();
+  const x = Math.round(r.left + dx + r.width / 2);
+  const y = Math.round(r.top + dy + Math.min(r.height / 2, 20));
+  let top: Element | null = document.elementFromPoint(x, y);
+  let px = x;
+  let py = y;
+  for (let i = 0; top && i < 12; i++) {
+    if (top.shadowRoot) {
+      const inner = top.shadowRoot.elementFromPoint(px, py);
+      if (!inner || inner === top) break;
+      top = inner;
+      continue;
+    }
+    if (top.tagName === 'IFRAME' || top.tagName === 'FRAME') {
+      let d: Document | null = null;
+      try {
+        d = (top as HTMLIFrameElement).contentDocument;
+      } catch {
+        d = null;
+      }
+      if (!d) break;
+      const fr = top.getBoundingClientRect();
+      px -= fr.left + (top as HTMLElement).clientLeft;
+      py -= fr.top + (top as HTMLElement).clientTop;
+      const inner = d.elementFromPoint(px, py);
+      if (!inner) break;
+      top = inner;
+      continue;
+    }
+    break;
+  }
+  if (top && top !== el && !el.contains(top) && !top.contains(el)) {
+    return { ok: false, error: `Refused: [${ref}] is covered by another element (${top.tagName.toLowerCase()}).` };
+  }
+  const win = el.ownerDocument.defaultView ?? window;
+  if (tag === 'input' || tag === 'textarea') {
+    const proto = tag === 'textarea' ? (win as any).HTMLTextAreaElement?.prototype : (win as any).HTMLInputElement?.prototype;
+    const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, value);
+    else (el as HTMLInputElement).value = value;
+  } else {
+    (el as HTMLElement).textContent = value;
+  }
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  (el as HTMLElement).focus?.();
+  return { ok: true, target: W.__bp?.meta?.[ref - 1] };
+}
+
+/**
+ * Returns the actual frame origin (`ownerDocument.location.origin`) and input type of [ref],
+ * used by fill_saved to enforce origin matching and password-only secret entry.
+ */
+export function refOriginInfo(ref: number): { ok: boolean; origin?: string; inputType?: string; tag?: string; error?: string } {
+  const W = window as any;
+  const el: Element | undefined = W.__bp?.refs?.[ref - 1]?.deref();
+  if (!el || !el.isConnected) {
+    return { ok: false, error: `ref ${ref} not found on the current page. Call get_page to get fresh refs.` };
+  }
+  let origin = '';
+  try {
+    const raw = el.ownerDocument.location?.origin;
+    origin = typeof raw === 'string' && /^https?:\/\//i.test(raw) ? raw : '';
+  } catch {
+    origin = '';
+  }
+  const tag = el.tagName.toLowerCase();
+  const inputType = tag === 'input' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : undefined;
+  return { ok: true, origin, inputType, tag };
+}
+
+/** Temporarily hides active secret strings in DOM text, Shadow DOM, and visible inputs before taking a vision screenshot. */
+export function maskDomSecrets(secrets: string[]): number {
+  const list = [...new Set(secrets.filter((s) => s.length >= 3))].sort((a, b) => b.length - a.length);
+  if (!list.length) return 0;
+  const W = window as any;
+  const saved: { kind: 'text' | 'input'; node: any; prev: string }[] = [];
+  const maskText = (s: string) => {
+    let out = s;
+    for (const v of list) if (out.includes(v)) out = out.split(v).join('••••');
+    return out;
+  };
+  const seenRoots = new Set<Node>();
+  const walk = (node: Node) => {
+    if (node.nodeType === 3) {
+      const cur = node.nodeValue ?? '';
+      const masked = maskText(cur);
+      if (masked !== cur) {
+        saved.push({ kind: 'text', node, prev: cur });
+        node.nodeValue = masked;
+      }
+      return;
+    }
+    if (node.nodeType === 1) {
+      const el = node as HTMLElement;
+      const tag = el.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        const inp = el as HTMLInputElement | HTMLTextAreaElement;
+        if (!(tag === 'INPUT' && (inp as HTMLInputElement).type === 'password')) {
+          const cur = inp.value;
+          const masked = maskText(cur);
+          if (masked !== cur) {
+            saved.push({ kind: 'input', node: inp, prev: cur });
+            inp.value = masked;
+          }
+        }
+      }
+      if (el.shadowRoot && !seenRoots.has(el.shadowRoot)) {
+        seenRoots.add(el.shadowRoot);
+        walk(el.shadowRoot);
+      }
+      if (tag === 'IFRAME' || tag === 'FRAME') {
+        try {
+          const d = (el as HTMLIFrameElement).contentDocument;
+          if (d?.body && !seenRoots.has(d.body)) {
+            seenRoots.add(d.body);
+            walk(d.body);
+          }
+        } catch {
+          /* cross-origin */
+        }
+      }
+    }
+    for (let c = node.firstChild; c; c = c.nextSibling) walk(c);
+  };
+  if (document.body) {
+    seenRoots.add(document.body);
+    walk(document.body);
+  }
+  W.__bpRedacted = saved;
+  return saved.length;
+}
+
+/** Restores DOM nodes temporarily masked by maskDomSecrets. */
+export function restoreDomSecrets(): void {
+  const W = window as any;
+  const saved: { kind: 'text' | 'input'; node: any; prev: string }[] | undefined = W.__bpRedacted;
+  delete W.__bpRedacted;
+  if (!saved) return;
+  for (const entry of saved) {
+    try {
+      if (entry.kind === 'input') entry.node.value = entry.prev;
+      else entry.node.nodeValue = entry.prev;
+    } catch {
+      /* node removed */
+    }
+  }
 }
 
 /**
