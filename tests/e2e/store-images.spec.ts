@@ -230,7 +230,7 @@ test('store screenshots', async ({ context, openPanel }) => {
     ],
     activeProviderId: 'ollama',
     language: 'en',
-    maxSteps: 10,
+    stepLimit: 10,
     autoAttachPage: true,
     confirmRisky: false,
     translate: { target: 'en' },

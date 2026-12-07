@@ -7,7 +7,7 @@ import { effectiveQuickPrompts, type Settings } from '../../lib/settings';
 import type { BridgeState } from '../bridge';
 import { BackupButtons } from './settings/BackupButtons';
 import { BridgeSection } from './settings/BridgeSection';
-import { Check, NumberField } from './settings/fields';
+import { Check, LimitField } from './settings/fields';
 import { ProviderForm } from './settings/ProviderForm';
 import { QuickPromptsEditor } from './settings/QuickPromptsEditor';
 import { SiteLimitSection } from './settings/SiteLimitSection';
@@ -198,9 +198,15 @@ export function SettingsView({ settings, save, bridge }: { settings: Settings; s
       <section id="set-agent">
         <h3>{t('에이전트', 'Agent')}</h3>
         <label className="field">
-          <span>{t('최대 단계 (한 번의 요청에서 AI가 할 수 있는 행동 수)', 'Max steps (actions the AI may take for one request)')}</span>
-          <NumberField min={1} max={100} value={settings.maxSteps} onCommit={(n) => save({ ...settings, maxSteps: n })} data-testid="max-steps" />
+          <span>{t('최대 단계 (한 번의 요청에서 AI가 할 수 있는 행동 수, 비워 두면 제한 없음)', 'Max steps (actions the AI may take for one request; empty: no limit)')}</span>
+          <LimitField min={1} value={settings.stepLimit} onCommit={(n) => save({ ...settings, stepLimit: n })} data-testid="max-steps" />
         </label>
+        <p className="hint small">
+          {t(
+            'AI가 같은 동작을 해서 같은 결과를 계속 얻으면 한 번 다른 방법을 쓰라고 알려 주고, 그래도 반복하면 멈춥니다.',
+            'If the AI keeps doing the same thing with the same result, it is told once to try something else, and stopped if it repeats again.',
+          )}
+        </p>
         <Check checked={settings.autoAttachPage} onChange={(on) => save({ ...settings, autoAttachPage: on })} label={t('메시지마다 현재 페이지 내용을 자동 첨부', 'Attach the current page to every message')} />
         <Check
           testId="confirm-risky"

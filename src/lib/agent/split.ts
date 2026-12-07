@@ -228,9 +228,10 @@ async function runSteps(opts: TaskOptions, plan: string[]) {
       end = done;
       break;
     }
-    if (done.reason === 'max-steps') {
-      set(i, 'failed', `reached the maximum of ${opts.maxSteps} actions`);
-      stopped = `step ${i + 1} reached the maximum number of actions`;
+    if (done.reason === 'max-steps' || done.reason === 'repeating') {
+      const why = done.reason === 'max-steps' ? `reached the limit of ${opts.maxSteps} actions` : 'kept repeating the same action with the same result';
+      set(i, 'failed', why);
+      stopped = `step ${i + 1} ${why}`;
       end = done;
       break;
     }

@@ -96,7 +96,8 @@ export interface TranslateSettings {
 export interface Settings {
   providers: ProviderConfig[];
   activeProviderId?: string;
-  maxSteps: number;
+  /** Actions the AI may take for one request; none: no limit (a run going in circles still stops). */
+  stepLimit?: number;
   /** Attach the current page snapshot to every user message. */
   autoAttachPage: boolean;
   /** One-click prompts shown above the chat composer. */
@@ -185,7 +186,6 @@ export function effectiveQuickPrompts(s: Settings): string[] {
 
 export const DEFAULT_SETTINGS: Settings = {
   providers: [],
-  maxSteps: 25,
   autoAttachPage: true,
   quickPrompts: DEFAULT_QUICK_PROMPTS,
   language: 'auto',
@@ -289,11 +289,12 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
   const providers = Array.isArray(v.providers) ? v.providers.map(normalizeProvider).filter((p): p is ProviderConfig => !!p) : [];
   const ids = new Set<string>();
   const unique = providers.filter((p) => !ids.has(p.id) && !!ids.add(p.id));
-  const maxSteps = num(v.maxSteps);
+  // The old `maxSteps` (a 25-step cap by default) is not read: runs now go on until done unless the user sets a limit.
+  const stepLimit = num(v.stepLimit);
   return compact({
     providers: unique,
     activeProviderId: str(v.activeProviderId),
-    maxSteps: maxSteps != null && maxSteps >= 1 ? Math.round(maxSteps) : undefined,
+    stepLimit: stepLimit != null && stepLimit >= 1 ? Math.round(stepLimit) : undefined,
     autoAttachPage: bool(v.autoAttachPage),
     quickPrompts: Array.isArray(v.quickPrompts) ? v.quickPrompts.filter((p): p is string => typeof p === 'string') : undefined,
     language: oneOf(v.language, ['auto', 'ko', 'en'] as const),

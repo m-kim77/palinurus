@@ -41,7 +41,7 @@ const settings = {
   ],
   activeProviderId: 'p',
   language: 'ko',
-  maxSteps: 12,
+  stepLimit: 12,
   autoAttachPage: true,
   confirmRisky: false,
   // The test "news site" is served from this machine under news.test.

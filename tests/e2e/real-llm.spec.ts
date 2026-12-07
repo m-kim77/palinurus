@@ -35,7 +35,7 @@ const settings = {
     },
   ],
   activeProviderId: 'p',
-  maxSteps: 15,
+  stepLimit: 15,
   autoAttachPage: true,
   confirmRisky: false, // unattended: nobody is there to press Allow
 };

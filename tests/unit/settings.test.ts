@@ -6,7 +6,7 @@ describe('normalizeSettings', () => {
     const s = normalizeSettings({
       providers: [{ id: 'a', name: 'A', kind: 'openai', baseUrl: 'http://x/v1', model: 'm', numCtx: 'big' }, { id: 'b', kind: 'nope' }, 'junk', { id: 'a', kind: 'ollama' }],
       quickPrompts: 'not a list',
-      maxSteps: '25',
+      stepLimit: '25',
       autoAttachPage: 'yes',
       language: 'fr',
       translate: { mode: 'sideways', sites: { 'x.com': { text: true, images: 'no' }, 'y.com': 3 }, glossary: 5 },
@@ -14,7 +14,7 @@ describe('normalizeSettings', () => {
     });
     expect(s.providers).toEqual([{ id: 'a', name: 'A', kind: 'openai', baseUrl: 'http://x/v1', model: 'm' }]);
     expect(s.quickPrompts).toEqual(DEFAULT_SETTINGS.quickPrompts);
-    expect(s.maxSteps).toBe(DEFAULT_SETTINGS.maxSteps);
+    expect(s.stepLimit).toBeUndefined();
     expect(s.autoAttachPage).toBe(true);
     expect(s.language).toBe('auto');
     expect(s.translate).toEqual({ sites: { 'x.com': { text: true } } });
@@ -30,6 +30,12 @@ describe('normalizeSettings', () => {
   });
 
   it('reports only the fields a backup gave, so the others keep their current value', () => {
-    expect(validSettingsFields({ providers: [], quickPrompts: 7, maxSteps: 40 })).toEqual({ providers: [], maxSteps: 40 });
+    expect(validSettingsFields({ providers: [], quickPrompts: 7, stepLimit: 40 })).toEqual({ providers: [], stepLimit: 40 });
+  });
+
+  it('runs without a step limit unless the user set one; the old 25-step cap is not carried over', () => {
+    expect(DEFAULT_SETTINGS.stepLimit).toBeUndefined();
+    expect(normalizeSettings({ providers: [], maxSteps: 25 }).stepLimit).toBeUndefined();
+    expect(validSettingsFields({ providers: [], stepLimit: 0 })).toEqual({ providers: [] });
   });
 });

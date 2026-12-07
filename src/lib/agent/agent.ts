@@ -1,6 +1,7 @@
 import { LLMError, type ChatMessage, type LLMClient, type ToolCall, type ToolDef } from '../providers/types';
 import { sleep } from '../timers';
 import { announcesAction, delegatesAction, pruneHistory } from './history';
+import { REPEAT_WARNING, isRepeating, rememberStep, stepSignature } from './repeat';
 import { executeTool, getToolDefs, type ToolContext, type ToolOutput } from './tools';
 import { sitePolicyLines } from './sites';
 
@@ -58,8 +59,9 @@ export type AgentEvent =
   | { type: 'context-full'; used: number; limit: number }
   | { type: 'tool-start'; call: ToolCall }
   | { type: 'tool-end'; call: ToolCall; output: ToolOutput }
-  /** declined: the user said no to an action; the run ends without asking the model again. */
-  | { type: 'done'; reason: 'answer' | 'max-steps' | 'aborted' | 'error' | 'declined'; error?: string };
+  /** declined: the user said no to an action; the run ends without asking the model again.
+   *  repeating: the model kept doing the same thing with the same result, even after a warning. */
+  | { type: 'done'; reason: 'answer' | 'max-steps' | 'repeating' | 'aborted' | 'error' | 'declined'; error?: string };
 
 export interface RunOptions {
   client: LLMClient;
@@ -68,7 +70,8 @@ export interface RunOptions {
   ctx: ToolContext;
   /** Full conversation including the new user message; mutated in place. */
   history: ChatMessage[];
-  maxSteps: number;
+  /** Stop after this many model turns; none: no limit (a run going in circles still stops, see repeat.ts). */
+  maxSteps?: number;
   signal: AbortSignal;
   onEvent: (e: AgentEvent) => void;
 }
@@ -87,13 +90,22 @@ export async function chatWithRetry(client: LLMClient, messages: ChatMessage[], 
   }
 }
 
+/** Adds the repeat warning to the step's last tool result, so every provider gets it in a valid place. */
+function warnRepeat(history: ChatMessage[]) {
+  const last = history[history.length - 1];
+  if (last?.role === 'tool') history[history.length - 1] = { ...last, content: `${last.content}\n\n${REPEAT_WARNING}` };
+}
+
 export async function runAgent({ client, contextLimit, ctx, history, maxSteps, signal, onEvent }: RunOptions) {
   let warned = false;
   let nudged = false;
+  let repeatWarned = false;
+  let seen: readonly string[] = [];
+  const hasStepLeft = (step: number) => maxSteps == null || step < maxSteps;
   const tools = getToolDefs(ctx);
   const system: ChatMessage = { role: 'system', content: buildSystemPrompt(ctx) };
   try {
-    for (let step = 0; step < maxSteps; step++) {
+    for (let step = 0; hasStepLeft(step); step++) {
       if (signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
       onEvent({ type: 'thinking' });
       const t0 = Date.now();
@@ -116,7 +128,7 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         // the page attached to a new request) it is an element. Whichever came last decides.
         const latest = history.findLast((m) => (m.role === 'tool' && m.name === 'web_search') || /<page_snapshot>|<page_changes>|^Current page:/m.test(m.content));
         const delegates = delegatesAction(res.content) && !(latest?.role === 'tool' && latest.name === 'web_search');
-        if (!nudged && step < maxSteps - 1 && (empty || announcesAction(res.content) || delegates)) {
+        if (!nudged && hasStepLeft(step + 1) && (empty || announcesAction(res.content) || delegates)) {
           nudged = true;
           history.push({
             role: 'user',
@@ -131,6 +143,7 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         return onEvent({ type: 'done', reason: 'answer' });
       }
       let declined = false;
+      const results: string[] = [];
       for (const call of calls) {
         if (signal.aborted || declined) {
           history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: 'Cancelled by user.' });
@@ -138,6 +151,7 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         }
         onEvent({ type: 'tool-start', call });
         const output = await executeTool(call.name, call.arguments, ctx);
+        results.push(output.text + (output.images ?? []).join(''));
         history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: output.text, images: output.images });
         onEvent({ type: 'tool-end', call, output });
         if (output.fatal) return onEvent({ type: 'done', reason: 'error', error: output.text.replace(/^Error: /, '') });
@@ -145,6 +159,13 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
       }
       // A "no" from the user ends the run here; it is not left to the model to stop.
       if (declined) return onEvent({ type: 'done', reason: 'declined' });
+      seen = rememberStep(seen, stepSignature(calls, results));
+      if (isRepeating(seen)) {
+        // One warning first: a model that gets the hint changes course; one that repeats again is stuck.
+        if (repeatWarned) return onEvent({ type: 'done', reason: 'repeating' });
+        repeatWarned = true;
+        warnRepeat(history);
+      }
     }
     onEvent({ type: 'done', reason: 'max-steps' });
   } catch (e) {

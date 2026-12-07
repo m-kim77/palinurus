@@ -224,7 +224,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
         provider: model,
         tabId: tab.id,
         folders,
-        maxSteps: settings.maxSteps,
+        maxSteps: settings.stepLimit,
         attachPage: settings.autoAttachPage,
         startUrl: url || undefined,
         stopOnFail,

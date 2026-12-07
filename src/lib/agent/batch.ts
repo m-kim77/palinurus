@@ -169,7 +169,8 @@ export interface BatchOptions {
   provider: ProviderConfig;
   tabId: number;
   folders: FolderSource[];
-  maxSteps: number;
+  /** None: no limit. */
+  maxSteps?: number;
   attachPage: boolean;
   /** Navigate here before every case (empty: start each case where the previous one ended). */
   startUrl?: string;
@@ -300,7 +301,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             }
           }
         }
-        if (directives.checks.length && !runError && (reason === 'answer' || reason === 'max-steps')) {
+        if (directives.checks.length && !runError && (reason === 'answer' || reason === 'max-steps' || reason === 'repeating')) {
           const failed: number[] = [];
           for (const [index, check] of directives.checks.entries()) {
             if (await browser.checkCase(check) === false) failed.push(index + 1);
@@ -346,6 +347,9 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         } else if (reason === 'max-steps' && v.status === 'unknown') {
           r.status = 'error';
           r.error = t(`최대 단계(${opts.maxSteps})에 도달해 판정하지 못했습니다.`, `Reached the maximum of ${opts.maxSteps} steps without a verdict.`);
+        } else if (reason === 'repeating' && v.status === 'unknown') {
+          r.status = 'error';
+          r.error = t('AI가 같은 동작을 같은 결과로 반복해서 멈췄고, 판정하지 못했습니다.', 'Stopped without a verdict: the AI kept doing the same thing with the same result.');
         } else r.status = v.status;
       } catch (e) {
         r.status = opts.signal.aborted ? 'stopped' : 'error';

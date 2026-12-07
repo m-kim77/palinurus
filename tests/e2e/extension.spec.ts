@@ -374,7 +374,7 @@ test('settings backup exports providers and quick prompts and imports them again
   // A fresh panel with no settings imports the file.
   const fresh = await context.newPage();
   await fresh.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-  await fresh.evaluate(() => chrome.storage.local.set({ settings: { providers: [], maxSteps: 25, autoAttachPage: true, quickPrompts: ['x'], language: 'ko' } }));
+  await fresh.evaluate(() => chrome.storage.local.set({ settings: { providers: [], stepLimit: 25, autoAttachPage: true, quickPrompts: ['x'], language: 'ko' } }));
   await fresh.reload();
   await fresh.getByTestId('tab-settings').click();
   await expect(fresh.getByTestId('provider-card')).toHaveCount(0);
@@ -385,7 +385,7 @@ test('settings backup exports providers and quick prompts and imports them again
 
   // A backup with fields of the wrong type keeps the current values for those and the panel keeps working.
   const bad = path + '.bad.json';
-  await fs.writeFile(bad, JSON.stringify({ ...data, settings: { ...data.settings, quickPrompts: 'oops', maxSteps: 'many', web: 1 }, automation: { text: 42 } }));
+  await fs.writeFile(bad, JSON.stringify({ ...data, settings: { ...data.settings, quickPrompts: 'oops', stepLimit: 'many', web: 1 }, automation: { text: 42 } }));
   await fresh.getByTestId('backup-import').setInputFiles(bad);
   await expect(fresh.getByText(/불러왔습니다: 모델 연결 1개$/)).toBeVisible();
   await fresh.reload();

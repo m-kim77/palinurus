@@ -28,7 +28,7 @@ const settings = {
     },
   ],
   activeProviderId: 'p',
-  maxSteps: 20,
+  stepLimit: 20,
   autoAttachPage: true,
   translate: { target: 'ko', ...(process.env.BOX_FORMAT ? { boxFormat: process.env.BOX_FORMAT } : {}) },
 };

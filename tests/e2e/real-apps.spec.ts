@@ -26,7 +26,7 @@ const settings = {
   ],
   activeProviderId: 'p',
   language: 'ko',
-  maxSteps: 25,
+  stepLimit: 25,
   autoAttachPage: true,
   confirmRisky: false, // unattended: nobody is there to press Allow
 };

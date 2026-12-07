@@ -220,7 +220,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
             });
           }
           if (e.reason === 'error') push({ kind: 'error', text: e.error ?? t('알 수 없는 오류', 'Unknown error') });
-          if (e.reason === 'max-steps') push({ kind: 'info', text: t(`최대 단계(${settings.maxSteps})에 도달해 멈췄습니다. 계속하려면 "계속"이라고 보내세요.`, `Stopped after the maximum of ${settings.maxSteps} steps. Send "continue" to go on.`) });
+          if (e.reason === 'max-steps') push({ kind: 'info', text: t(`설정한 최대 단계(${settings.stepLimit})에 도달해 멈췄습니다. 계속하려면 "계속"이라고 보내세요.`, `Stopped after the ${settings.stepLimit}-step limit you set. Send "continue" to go on.`) });
+          if (e.reason === 'repeating') push({ kind: 'info', text: t('AI가 같은 동작을 같은 결과로 계속 반복해서 멈췄습니다. 방법을 바꿔 다시 요청해 보세요.', 'Stopped: the AI kept doing the same thing with the same result. Try asking another way.') });
           if (e.reason === 'aborted') push({ kind: 'info', text: t('중단했습니다.', 'Stopped.') });
           if (e.reason === 'declined') push({ kind: 'info', text: t('거부하셔서 그 동작을 하지 않고 멈췄습니다.', 'You declined, so that action was not done and the run stopped.') });
           break;
@@ -239,7 +240,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         contextLimit: provider.numCtx || (provider.kind === 'ollama' ? 16384 : undefined),
         ctx,
         history: history.current,
-        maxSteps: settings.maxSteps,
+        maxSteps: settings.stepLimit,
         signal: ctrl.signal,
         onEvent,
       });

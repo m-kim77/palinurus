@@ -60,7 +60,7 @@ export function mockSettings(llmUrl: string, extra: object = {}) {
     providers: [{ id: 'mock', name: 'Mock', kind: 'openai', baseUrl: llmUrl, model: 'mock-model', ...extra }],
     activeProviderId: 'mock',
     language: 'ko',
-    maxSteps: 10,
+    stepLimit: 10,
     autoAttachPage: true,
   };
 }

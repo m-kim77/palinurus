@@ -27,6 +27,33 @@ export function NumberField({ value, min, max, onCommit, ...rest }: { value: num
   );
 }
 
+/** A number input for a limit the user may leave empty: empty means no limit. */
+export function LimitField({ value, min, onCommit, ...rest }: { value?: number; min: number; onCommit: (n: number | undefined) => void } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'min'>) {
+  const shown = value == null ? '' : String(value);
+  const [text, setText] = useState(shown);
+  useEffect(() => setText(shown), [shown]);
+  const commit = () => {
+    const n = Math.round(Number(text));
+    const next = text.trim() === '' ? undefined : Number.isFinite(n) ? Math.max(min, n) : value;
+    setText(next == null ? '' : String(next));
+    if (next !== value) onCommit(next);
+  };
+  return (
+    <input
+      {...rest}
+      type="number"
+      min={min}
+      value={text}
+      placeholder={t('제한 없음', 'No limit')}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit();
+      }}
+    />
+  );
+}
+
 /** A text field (or textarea) that saves when it loses focus, not on every keystroke. */
 export function CommitText({
   value,
