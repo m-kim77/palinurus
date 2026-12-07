@@ -4,14 +4,50 @@ import { t } from '../../lib/i18n';
 import { downloadText, type Source, type UIItem } from './chatItems';
 import { Markdown } from './ChatMarkdown';
 
-export function Item({ item, showReasoning = true }: { item: UIItem; showReasoning?: boolean }) {
+export function Item({
+  item,
+  showReasoning = true,
+  canEdit = false,
+  onRetry,
+  onEdit,
+}: {
+  item: UIItem;
+  showReasoning?: boolean;
+  canEdit?: boolean;
+  onRetry?: (id: number) => void;
+  onEdit?: (id: number) => void;
+}) {
   const [open, setOpen] = useState(false);
   switch (item.kind) {
     case 'user':
       return (
         <div className="msg user" data-testid="msg-user">
-          {item.text}
+          <div>{item.text}</div>
           {item.attachments.length > 0 && <div className="msg-attach">📎 {item.attachments.join(', ')}</div>}
+          {canEdit && (onRetry || onEdit) && (
+            <div className="msg-actions">
+              {onRetry && (
+                <button
+                  className="icon-btn"
+                  data-testid="msg-retry"
+                  title={t('이 메시지부터 다시 보내기 (브라우저 상태는 되돌리지 않습니다)', 'Retry from this message (browser state is not reverted)')}
+                  onClick={() => onRetry(item.id)}
+                >
+                  ↻
+                </button>
+              )}
+              {onEdit && (
+                <button
+                  className="icon-btn"
+                  data-testid="msg-edit"
+                  title={t('이 메시지 수정해서 다시 보내기 (브라우저 상태는 되돌리지 않습니다)', 'Edit and resend from this message (browser state is not reverted)')}
+                  onClick={() => onEdit(item.id)}
+                >
+                  ✎
+                </button>
+              )}
+            </div>
+          )}
         </div>
       );
     case 'assistant':

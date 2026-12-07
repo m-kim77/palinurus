@@ -39,6 +39,8 @@ export function Chat({
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [attachError, setAttachError] = useState('');
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [editingNote, setEditingNote] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const provider = activeProvider(settings);
@@ -86,6 +88,8 @@ export function Chat({
     chat.send(text, attachments);
     setInput('');
     setAttachments([]);
+    setEditingNote(false);
+    setHistoryOpen(false);
   };
 
   // The tab the next request starts in: where the AI last worked, else the first picked, else the viewed one.
@@ -150,10 +154,62 @@ export function Chat({
         >
           Playwright
         </button>
-        <button className="ghost" onClick={chat.reset} title={t('새 대화', 'New chat')} data-testid="new-chat" disabled={chat.running}>
+        <button
+          className="ghost"
+          title={t('최근 대화 목록 (최대 50개)', 'Recent chats (up to 50)')}
+          data-testid="chat-history-btn"
+          disabled={chat.running}
+          onClick={() => setHistoryOpen((v) => !v)}
+        >
+          {t('기록', 'History')}
+          {chat.sessions.length > 0 ? ` (${chat.sessions.length})` : ''}
+        </button>
+        <button className="ghost" onClick={() => { setHistoryOpen(false); setEditingNote(false); chat.reset(); }} title={t('새 대화', 'New chat')} data-testid="new-chat" disabled={chat.running}>
           {t('새 대화', 'New chat')}
         </button>
       </div>
+      {historyOpen && (
+        <div className="history-drawer" data-testid="chat-history-drawer">
+          <div className="history-head">
+            <b>{t('최근 대화', 'Recent chats')}</b>
+            <span className="spacer" />
+            <button className="ghost small-btn" onClick={() => setHistoryOpen(false)}>
+              ✕
+            </button>
+          </div>
+          {!chat.sessions.length ? (
+            <div className="hint small">{t('저장된 대화가 없습니다.', 'No saved chats yet.')}</div>
+          ) : (
+            <div className="history-list">
+              {chat.sessions.map((s) => (
+                <div key={s.id} className={`history-row${chat.currentSessionId === s.id ? ' active' : ''}`} data-testid="chat-history-item">
+                  <button
+                    className="history-open"
+                    title={s.title}
+                    onClick={() => {
+                      chat.openSession(s.id);
+                      setHistoryOpen(false);
+                      setEditingNote(false);
+                    }}
+                  >
+                    <span className="history-title">{s.title}</span>
+                    <small className="muted">{new Date(s.updatedAt).toLocaleDateString()}</small>
+                  </button>
+                  <button
+                    className="ghost small-btn"
+                    data-testid="chat-history-delete"
+                    aria-label={t('삭제', 'Delete')}
+                    disabled={chat.running}
+                    onClick={() => chat.removeSession(s.id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       <div className={`target ${controllable ? '' : 'warn'}`}>
         <span className={`target-label${scope.length ? ' scoped' : ''}`} data-testid="target">
           {scope.length ? (
@@ -252,7 +308,24 @@ export function Chat({
           </div>
         )}
         {chat.items.map((it) => (
-          <Item key={it.id} item={it} showReasoning={settings.showReasoning !== false} />
+          <Item
+            key={it.id}
+            item={it}
+            showReasoning={settings.showReasoning !== false}
+            canEdit={!chat.running && chat.ready && !chat.locked}
+            onRetry={(id) => {
+              setEditingNote(false);
+              chat.retryItem(id);
+            }}
+            onEdit={(id) => {
+              const prev = chat.editItem(id);
+              if (prev != null) {
+                setInput(prev);
+                setEditingNote(true);
+                (document.querySelector('[data-testid=chat-input]') as HTMLTextAreaElement | null)?.focus();
+              }
+            }}
+          />
         ))}
         {chat.thinking && (
           <div className="msg thinking" data-testid="thinking">
@@ -291,6 +364,11 @@ export function Chat({
               {p.length > 26 ? p.slice(0, 25) + '…' : p}
             </button>
           ))}
+        </div>
+      )}
+      {editingNote && (
+        <div className="target-note" data-testid="edit-note">
+          {t('메시지 수정 중 — 브라우저 상태는 되돌리지 않습니다.', 'Editing message — browser state is not reverted.')}
         </div>
       )}
       <div className="composer">

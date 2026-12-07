@@ -36,6 +36,9 @@ export interface ChatSnapshot {
   secrets: string[];
   /** Set while a request runs: the history's length when it started. */
   runFrom?: number;
+  /** Persistent local session id/timestamp so reopening the panel updates the same saved chat. */
+  sessionId?: string;
+  sessionCreatedAt?: number;
 }
 
 export interface SavedChat extends ChatSnapshot {
@@ -71,6 +74,8 @@ function pack(chat: ChatSnapshot, detailChars: number, dropImages: boolean): Sav
     scope: chat.scope,
     secrets: chat.secrets,
     ...(chat.runFrom != null ? { runFrom: chat.runFrom } : {}),
+    ...(chat.sessionId ? { sessionId: chat.sessionId } : {}),
+    ...(chat.sessionCreatedAt ? { sessionCreatedAt: chat.sessionCreatedAt } : {}),
   };
 }
 
@@ -94,7 +99,7 @@ const isPair = (v: unknown) => Array.isArray(v) && v.length === 2 && v.every(isI
 /** A saved chat read back from storage, or null for anything that is not one (a fresh chat then starts). */
 export function parseSavedChat(raw: unknown): SavedChat | null {
   if (!isRecord(raw) || raw.version !== CHAT_VERSION) return null;
-  const { items, history, lastTabId, aliases, scope, secrets, runFrom } = raw;
+  const { items, history, lastTabId, aliases, scope, secrets, runFrom, sessionId, sessionCreatedAt } = raw;
   if (!Array.isArray(items) || !items.every(isItem)) return null;
   if (!Array.isArray(history) || !history.every(isMessage)) return null;
   if (lastTabId !== null && !isInt(lastTabId)) return null;
@@ -111,6 +116,8 @@ export function parseSavedChat(raw: unknown): SavedChat | null {
     scope: { ids: scope.ids as number[], by: scope.by },
     secrets: secrets as string[],
     ...(runFrom !== undefined ? { runFrom } : {}),
+    ...(typeof sessionId === 'string' && sessionId ? { sessionId } : {}),
+    ...(typeof sessionCreatedAt === 'number' && Number.isFinite(sessionCreatedAt) ? { sessionCreatedAt } : {}),
   };
 }
 

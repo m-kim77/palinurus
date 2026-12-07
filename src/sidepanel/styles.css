@@ -115,6 +115,18 @@ pre { font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; word-b
 .msg { padding: 7px 10px; border-radius: 10px; max-width: 100%; white-space: pre-wrap; word-break: break-word; }
 .msg.user { background: var(--user); align-self: flex-end; max-width: 88%; }
 .msg-attach { font-size: 11px; color: var(--muted); margin-top: 3px; }
+.msg-actions { display: flex; gap: 4px; justify-content: flex-end; margin-top: 4px; opacity: 0.65; }
+.msg.user:hover .msg-actions { opacity: 1; }
+.icon-btn { background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; font-size: 11px; line-height: 1.5; }
+.icon-btn:hover { color: var(--fg); background: var(--bg); }
+.history-drawer { margin: 4px 10px 6px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); max-height: 220px; display: flex; flex-direction: column; gap: 4px; }
+.history-head { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.history-list { overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+.history-row { display: flex; align-items: center; gap: 4px; }
+.history-row.active .history-open { border-color: var(--accent); }
+.history-open { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 6px; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 7px; text-align: left; }
+.history-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.small-btn { padding: 1px 6px; font-size: 11px; }
 .msg.assistant { background: var(--bg2); }
 .msg.thinking, .msg.info { color: var(--muted); font-size: 12px; padding: 2px 4px; }
 .msg.error { background: color-mix(in srgb, var(--bad) 12%, transparent); color: var(--bad); }

@@ -11,6 +11,7 @@ import type { FolderSource } from '../../lib/files/store';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import { servedNote, syncServedModel } from '../../lib/providers/served';
 import { t } from '../../lib/i18n';
+import { deleteChatSession, listChatSessions, loadChatSession, saveChatSession, truncateChatAtUserItem, type ChatSessionMeta } from '../../lib/chats/store';
 import { activeProvider, sitePolicy, webToolOptions, type Settings } from '../../lib/settings';
 import type { TargetTab } from '../hooks';
 import type { UIItem } from './chatItems';
@@ -22,12 +23,33 @@ let uid = 1;
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 export function useChat(settings: Settings | null, target: TargetTab, folders: FolderSource[]) {
-  const [items, setItems] = useState<UIItem[]>([]);
+  const [items, setItemsState] = useState<UIItem[]>([]);
+  const itemsRef = useRef<UIItem[]>([]);
+  const setItems = (next: UIItem[] | ((prev: UIItem[]) => UIItem[])) => {
+    const resolved = typeof next === 'function' ? next(itemsRef.current) : next;
+    itemsRef.current = resolved;
+    setItemsState(resolved);
+  };
+  const [sessions, setSessions] = useState<ChatSessionMeta[]>([]);
+  const sessionId = useRef<string | null>(null);
+  const sessionCreatedAt = useRef<number>(0);
+  /** Bumped on reset/openSession to ignore stale async saves or loads. */
+  const chatGen = useRef(0);
   const [pending, setPending] = useState<{ what: string; kind: ConfirmKind; answer: (ok: boolean) => void } | null>(null);
-  const [running, setRunning] = useState(false);
+  const [running, setRunningState] = useState(false);
+  const runningRef = useRef(false);
+  const setRunning = (v: boolean) => {
+    runningRef.current = v;
+    setRunningState(v);
+  };
   const [thinking, setThinking] = useState(false);
   const [locked, setLocked] = useState(runLock.busy);
   useEffect(() => runLock.subscribe(setLocked), []);
+  useEffect(() => {
+    listChatSessions()
+      .then(setSessions)
+      .catch(() => {});
+  }, []);
   const history = useRef<ChatMessage[]>([]);
   const memo = useRef<SnapshotMemo>({});
   const abort = useRef<AbortController | null>(null);
@@ -60,6 +82,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     scope: { ids: target.scopeIds, by: target.scopeBy },
     secrets: [...secrets.current],
     ...(runFrom.current != null ? { runFrom: runFrom.current } : {}),
+    ...(sessionId.current ? { sessionId: sessionId.current } : {}),
+    ...(sessionCreatedAt.current ? { sessionCreatedAt: sessionCreatedAt.current } : {}),
   });
 
   const restore = (chat: RestoredChat) => {
@@ -68,6 +92,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     setCurrentTab(chat.lastTabId);
     aliases.current = new Map(chat.aliases);
     secrets.current = new Set(chat.secrets);
+    sessionId.current = chat.sessionId ?? null;
+    sessionCreatedAt.current = chat.sessionCreatedAt ?? 0;
     uid = Math.max(uid, ...chat.items.map((x) => x.id + 1));
     setItems(chat.items);
     // A tab picked as the panel opened (?tabId=) wins over the saved ones.
@@ -84,9 +110,12 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const ready = useSavedChat({ snapshot, restore, onUnsaved }, [items, running, currentTab, target.scopeIds.join(','), target.scopeBy]);
 
   const reset = () => {
+    chatGen.current += 1;
     abort.current?.abort();
     runFrom.current = null;
     unsavedWarned.current = false;
+    sessionId.current = null;
+    sessionCreatedAt.current = 0;
     history.current = [];
     memo.current = {};
     lastTabId.current = null;
@@ -96,6 +125,60 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     // A tab the chat took by itself is let go; tabs the user picked stay picked.
     if (target.scopeBy === 'chat') target.setScope([], 'chat');
     setItems([]);
+  };
+
+  const openSession = async (id: string) => {
+    if (runningRef.current) return;
+    const gen = ++chatGen.current;
+    const loaded = await loadChatSession(id).catch(() => null);
+    if (!loaded || chatGen.current !== gen || runningRef.current) return;
+    sessionId.current = loaded.id;
+    sessionCreatedAt.current = loaded.createdAt;
+    history.current = loaded.history;
+    // Start fresh with page snapshot & tab selection on continue.
+    memo.current = {};
+    lastTabId.current = null;
+    setCurrentTab(null);
+    aliases.current = new Map();
+    secrets.current = new Set();
+    if (target.scopeBy === 'chat') target.setScope([], 'chat');
+    uid = Math.max(uid, ...loaded.items.map((x) => x.id + 1));
+    setItems(loaded.items);
+  };
+
+  const removeSession = async (id: string) => {
+    try {
+      const next = await deleteChatSession(id);
+      setSessions(next);
+      if (sessionId.current === id) {
+        chatGen.current += 1;
+        sessionId.current = null;
+        sessionCreatedAt.current = 0;
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+  };
+
+  const persistCurrent = (modelLabel?: string, gen = chatGen.current) => {
+    if (!itemsRef.current.some((it) => it.kind === 'user')) return;
+    saveChatSession({
+      id: sessionId.current ?? undefined,
+      createdAt: sessionCreatedAt.current || undefined,
+      model: modelLabel,
+      items: itemsRef.current,
+      history: history.current,
+      secrets: secrets.current,
+    })
+      .then((saved) => {
+        if (chatGen.current === gen) {
+          sessionId.current = saved.id;
+          sessionCreatedAt.current = saved.createdAt;
+        }
+        return listChatSessions();
+      })
+      .then(setSessions)
+      .catch(() => {});
   };
 
   const alias = (id: number) => aliasFor(aliases.current, id);
@@ -132,10 +215,12 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     }
     lastTabId.current = startId;
     setCurrentTab(startId);
-    push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: start?.url, tab: alias(startId) });
+    const sendGen = chatGen.current;
+    const historyIndex = history.current.length;
+    push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: start?.url, tab: alias(startId), historyIndex });
     setRunning(true);
     runLock.set(true);
-    runFrom.current = history.current.length;
+    runFrom.current = historyIndex;
     const ctrl = new AbortController();
     abort.current = ctrl;
     // A local server answers with the model loaded in its own app; use that one, and say so.
@@ -355,6 +440,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           if (e.reason === 'repeating') push({ kind: 'info', text: t('AI가 같은 동작을 같은 결과로 계속 반복해서 멈췄습니다. 방법을 바꿔 다시 요청해 보세요.', 'Stopped: the AI kept doing the same thing with the same result. Try asking another way.') });
           if (e.reason === 'aborted') push({ kind: 'info', text: t('중단했습니다.', 'Stopped.') });
           if (e.reason === 'declined') push({ kind: 'info', text: t('거부하셔서 그 동작을 하지 않고 멈췄습니다.', 'You declined, so that action was not done and the run stopped.') });
+          persistCurrent(`${provider.name} · ${provider.model}`, sendGen);
           break;
         }
       }
@@ -390,7 +476,52 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     }
   };
 
-  return { items, running, thinking, locked, ready, send, stop, reset, pending, alias, currentTab, secrets: secrets.current };
+  const rewindToUserItem = (itemId: number): string | null => {
+    if (running) return null;
+    const cut = truncateChatAtUserItem(itemsRef.current, history.current, itemId);
+    if (!cut) return null;
+    history.current = cut.history;
+    memo.current = {};
+    setItems(cut.items);
+    return cut.text;
+  };
+
+  const retryItem = (itemId: number) => {
+    if (!settings || runningRef.current || !ready || runLock.busy) return;
+    if (!activeProvider(settings)) return;
+    if (!target.scopeIds.length && !target.viewing?.id) return;
+    const text = rewindToUserItem(itemId);
+    if (text == null) return;
+    const note = t('브라우저 상태는 되돌리지 않습니다. 현재 페이지에서 다시 실행합니다.', 'Browser state is not reverted; re-running on the current page.');
+    const last = itemsRef.current.at(-1);
+    if (!(last?.kind === 'info' && last.text === note)) push({ kind: 'info', text: note });
+    void send(text, []);
+  };
+
+  const editItem = (itemId: number): string | null => {
+    return rewindToUserItem(itemId);
+  };
+
+  return {
+    items,
+    sessions,
+    currentSessionId: sessionId.current,
+    running,
+    thinking,
+    locked,
+    ready,
+    send,
+    stop,
+    reset,
+    openSession,
+    removeSession,
+    retryItem,
+    editItem,
+    pending,
+    alias,
+    currentTab,
+    secrets: secrets.current,
+  };
 }
 
 export type ChatState = ReturnType<typeof useChat>;
