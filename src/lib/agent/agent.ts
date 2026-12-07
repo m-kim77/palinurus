@@ -1,4 +1,4 @@
-import { LLMError, type ChatMessage, type LLMClient, type ToolCall, type ToolDef } from '../providers/types';
+import { LLMError, type ChatDelta, type ChatMessage, type LLMClient, type ToolCall, type ToolDef } from '../providers/types';
 import { sleep } from '../timers';
 import { announcesAction, delegatesAction, pruneHistory } from './history';
 import { REPEAT_WARNING, isRepeating, rememberStep, stepSignature } from './repeat';
@@ -51,8 +51,10 @@ export type StepStatus = 'pending' | 'running' | 'done' | 'failed';
 
 export type AgentEvent =
   | { type: 'thinking' }
+  /** Live preview delta while the model streams a reply. */
+  | { type: 'delta'; text?: string; reasoning?: string; step?: number }
   /** step: set while a long request runs step by step (split.ts); the step's closing reply is its note. */
-  | { type: 'assistant'; content: string; reasoning?: string; toolCalls: ToolCall[]; ms: number; promptTokens?: number; step?: number }
+  | { type: 'assistant'; content: string; reasoning?: string; toolCalls: ToolCall[]; ms: number; promptTokens?: number; outputTokens?: number; ttftMs?: number; evalMs?: number; step?: number }
   /** A long request was planned as these steps (none: it runs as one task). */
   | { type: 'plan'; steps: string[]; ms: number }
   | { type: 'step'; index: number; status: StepStatus; note?: string }
@@ -72,21 +74,31 @@ export interface RunOptions {
   history: ChatMessage[];
   /** Stop after this many model turns; none: no limit (a run going in circles still stops, see repeat.ts). */
   maxSteps?: number;
+  /** Stream partial text/reasoning deltas to onEvent (default true). */
+  stream?: boolean;
   signal: AbortSignal;
   onEvent: (e: AgentEvent) => void;
 }
 
 /** A dropped connection or a 5xx/429 from the server gets one retry; an unattended run shouldn't die on a hiccup. */
-export async function chatWithRetry(client: LLMClient, messages: ChatMessage[], tools: ToolDef[], signal: AbortSignal) {
+export async function chatWithRetry(
+  client: LLMClient,
+  messages: ChatMessage[],
+  tools: ToolDef[],
+  signal: AbortSignal,
+  onDelta?: (delta: ChatDelta) => void,
+  onRetry?: () => void,
+) {
   try {
-    return await client.chat(messages, tools, signal);
+    return await client.chat(messages, tools, signal, onDelta);
   } catch (e) {
     const status = e instanceof LLMError ? e.status : undefined;
     const transient = status === 429 || (status != null && status >= 500) || /연결 실패|Connection failed/.test((e as Error).message);
     if (signal.aborted || !transient) throw e;
     await sleep(2000, signal);
     if (signal.aborted) throw e;
-    return client.chat(messages, tools, signal);
+    onRetry?.();
+    return client.chat(messages, tools, signal, onDelta);
   }
 }
 
@@ -96,7 +108,7 @@ function warnRepeat(history: ChatMessage[]) {
   if (last?.role === 'tool') history[history.length - 1] = { ...last, content: `${last.content}\n\n${REPEAT_WARNING}` };
 }
 
-export async function runAgent({ client, contextLimit, ctx, history, maxSteps, signal, onEvent }: RunOptions) {
+export async function runAgent({ client, contextLimit, ctx, history, maxSteps, stream = true, signal, onEvent }: RunOptions) {
   let warned = false;
   let nudged = false;
   let repeatWarned = false;
@@ -104,12 +116,13 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
   const hasStepLeft = (step: number) => maxSteps == null || step < maxSteps;
   const tools = getToolDefs(ctx);
   const system: ChatMessage = { role: 'system', content: buildSystemPrompt(ctx) };
+  const onDelta = stream ? (d: ChatDelta) => onEvent({ type: 'delta', ...d }) : undefined;
   try {
     for (let step = 0; hasStepLeft(step); step++) {
       if (signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
       onEvent({ type: 'thinking' });
       const t0 = Date.now();
-      const res = await chatWithRetry(client, [system, ...pruneHistory(history)], tools, signal);
+      const res = await chatWithRetry(client, [system, ...pruneHistory(history)], tools, signal, onDelta, () => onEvent({ type: 'thinking' }));
       const ms = Date.now() - t0;
       if (signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
       if (contextLimit && res.promptTokens && res.promptTokens >= contextLimit * 0.95 && !warned) {
@@ -118,7 +131,17 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
       }
       const calls = res.toolCalls.filter((c) => c.name);
       history.push({ role: 'assistant', content: res.content, reasoning: res.reasoning, toolCalls: calls.length ? calls : undefined });
-      onEvent({ type: 'assistant', content: res.content, reasoning: res.reasoning, toolCalls: calls, ms, promptTokens: res.promptTokens });
+      onEvent({
+        type: 'assistant',
+        content: res.content,
+        reasoning: res.reasoning,
+        toolCalls: calls,
+        ms,
+        promptTokens: res.promptTokens,
+        outputTokens: res.outputTokens,
+        ttftMs: res.ttftMs,
+        evalMs: res.evalMs,
+      });
       if (!calls.length) {
         // Small models often announce the next step ("I'll go to…"), tell the user to
         // click an element themselves, or run out of tokens while thinking and return

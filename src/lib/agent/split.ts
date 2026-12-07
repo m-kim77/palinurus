@@ -210,7 +210,7 @@ async function runSteps(opts: TaskOptions, plan: string[]) {
         history: stepHistory,
         onEvent: (e) => {
           if (e.type === 'done') done = e;
-          else onEvent(e.type === 'assistant' ? { ...e, step: i } : e);
+          else onEvent(e.type === 'assistant' || e.type === 'delta' ? { ...e, step: i } : e);
         },
       });
     } catch (e) {
@@ -255,10 +255,28 @@ async function runSteps(opts: TaskOptions, plan: string[]) {
   onEvent({ type: 'thinking' });
   const t0 = Date.now();
   try {
-    const res = await chatWithRetry(client, [{ role: 'system', content: buildSystemPrompt(ctx) }, { role: 'user', content: finalRequest(text, steps, stopped) }], [], signal);
+    const onDelta = opts.stream !== false ? (d: { text?: string; reasoning?: string }) => onEvent({ type: 'delta', ...d }) : undefined;
+    const res = await chatWithRetry(
+      client,
+      [{ role: 'system', content: buildSystemPrompt(ctx) }, { role: 'user', content: finalRequest(text, steps, stopped) }],
+      [],
+      signal,
+      onDelta,
+      () => onEvent({ type: 'thinking' }),
+    );
     const content = res.content.trim() || results(steps);
     history.push({ role: 'assistant', content });
-    onEvent({ type: 'assistant', content, reasoning: res.reasoning, toolCalls: [], ms: Date.now() - t0, promptTokens: res.promptTokens });
+    onEvent({
+      type: 'assistant',
+      content,
+      reasoning: res.reasoning,
+      toolCalls: [],
+      ms: Date.now() - t0,
+      promptTokens: res.promptTokens,
+      outputTokens: res.outputTokens,
+      ttftMs: res.ttftMs,
+      evalMs: res.evalMs,
+    });
   } catch (e) {
     if (signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
     return onEvent({ type: 'done', reason: 'error', error: (e as Error).message });

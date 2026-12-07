@@ -196,22 +196,94 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     let llmTotal = 0;
     let toolTotal = 0;
     let llmCalls = 0;
+    let promptTokensTotal = 0;
+    let outputTokensTotal = 0;
+    let outputEstimated = false;
+    let firstTtftMs: number | undefined;
+    let evalMsTotal = 0;
+    let streamId = 0;
+    let streamText = '';
+    let streamReasoning = '';
+    let streamTimer: ReturnType<typeof setTimeout> | undefined;
+    const showReasoning = settings.showReasoning !== false;
+    const showSpeed = settings.showSpeed !== false;
+    const flushStream = () => {
+      clearTimeout(streamTimer);
+      streamTimer = undefined;
+      if (!streamText && !(showReasoning && streamReasoning)) return;
+      if (streamId) {
+        patch(streamId, { text: streamText, reasoning: streamReasoning || undefined });
+      } else {
+        streamId = push({ kind: 'assistant', text: streamText, reasoning: streamReasoning || undefined, streaming: true });
+      }
+    };
+    const clearStream = (removeItem: boolean) => {
+      clearTimeout(streamTimer);
+      streamTimer = undefined;
+      if (removeItem && streamId) {
+        const dropId = streamId;
+        setItems((xs) => xs.filter((x) => x.id !== dropId));
+      }
+      streamId = 0;
+      streamText = '';
+      streamReasoning = '';
+    };
     const t0 = Date.now();
     const onEvent = (e: AgentEvent) => {
       switch (e.type) {
         case 'thinking':
+          clearStream(true);
           setThinking(true);
           break;
-        case 'assistant':
+        case 'delta': {
+          if (e.text) streamText += e.text;
+          if (e.reasoning) streamReasoning += e.reasoning;
+          if (!streamText && !(showReasoning && streamReasoning)) break;
+          setThinking(false);
+          if (streamTimer === undefined) streamTimer = setTimeout(flushStream, 50);
+          break;
+        }
+        case 'assistant': {
+          clearTimeout(streamTimer);
+          streamTimer = undefined;
           setThinking(false);
           lastLlmMs = e.ms;
           llmTotal += e.ms;
           llmCalls += 1;
+          if (e.promptTokens != null) promptTokensTotal += e.promptTokens;
+          if (e.outputTokens != null) {
+            outputTokensTotal += e.outputTokens;
+          } else {
+            const chars = e.content.length + (e.reasoning?.length ?? 0) + (e.toolCalls.length ? JSON.stringify(e.toolCalls).length : 0);
+            if (chars > 0) {
+              outputTokensTotal += Math.max(1, Math.round(chars / 4));
+              outputEstimated = true;
+            }
+          }
+          if (e.ttftMs != null && firstTtftMs == null) firstTtftMs = e.ttftMs;
+          evalMsTotal += e.evalMs ?? (e.ttftMs != null ? Math.max(1, e.ms - e.ttftMs) : e.ms);
           // A step's closing reply is its note, shown in the plan.
-          if (e.step != null && !e.toolCalls.length) break;
-          if (e.content || (!e.toolCalls.length && e.reasoning)) push({ kind: 'assistant', text: e.content || t('(빈 응답)', '(empty reply)'), reasoning: e.reasoning });
+          const hide = e.step != null && !e.toolCalls.length;
+          const show = !hide && (e.content || (!e.toolCalls.length && e.reasoning));
+          if (show) {
+            const finalText = e.content || t('(빈 응답)', '(empty reply)');
+            if (streamId) {
+              patch(streamId, { text: finalText, reasoning: e.reasoning, streaming: undefined });
+              streamId = 0;
+            } else {
+              push({ kind: 'assistant', text: finalText, reasoning: e.reasoning });
+            }
+          } else if (streamId) {
+            const dropId = streamId;
+            setItems((xs) => xs.filter((x) => x.id !== dropId));
+            streamId = 0;
+          }
+          streamText = '';
+          streamReasoning = '';
           break;
+        }
         case 'plan':
+          clearStream(true);
           setThinking(false);
           llmTotal += e.ms;
           llmCalls += 1;
@@ -248,17 +320,35 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           if (e.output.table) push({ kind: 'table', ...e.output.table });
           break;
         }
-        case 'done':
+        case 'done': {
+          clearStream(true);
           setThinking(false);
-          if (llmCalls > 1 || toolTotal > 0) {
+          const hasSpeedStats = showSpeed && (promptTokensTotal > 0 || outputTokensTotal > 0 || firstTtftMs != null);
+          if (llmCalls > 1 || toolTotal > 0 || (llmCalls >= 1 && hasSpeedStats)) {
             const total = Date.now() - t0;
-            push({
-              kind: 'info',
-              text: t(
-                `⏱ ${(total / 1000).toFixed(1)}s · 모델 ${llmCalls}회 ${(llmTotal / 1000).toFixed(1)}s · 브라우저 동작 ${(toolTotal / 1000).toFixed(1)}s`,
-                `⏱ ${(total / 1000).toFixed(1)}s · model ${llmCalls}× ${(llmTotal / 1000).toFixed(1)}s · browser actions ${(toolTotal / 1000).toFixed(1)}s`,
-              ),
-            });
+            const parts = [
+              `⏱ ${(total / 1000).toFixed(1)}s`,
+              t(`모델 ${llmCalls}회 ${(llmTotal / 1000).toFixed(1)}s`, `model ${llmCalls}× ${(llmTotal / 1000).toFixed(1)}s`),
+            ];
+            if (toolTotal > 0) parts.push(t(`브라우저 동작 ${(toolTotal / 1000).toFixed(1)}s`, `browser actions ${(toolTotal / 1000).toFixed(1)}s`));
+            if (hasSpeedStats) {
+              const approx = outputEstimated ? '≈' : '';
+              if (promptTokensTotal > 0 && outputTokensTotal > 0) {
+                parts.push(t(`토큰 ${promptTokensTotal.toLocaleString()}→${approx}${outputTokensTotal.toLocaleString()}`, `${promptTokensTotal.toLocaleString()}→${approx}${outputTokensTotal.toLocaleString()} tok`));
+              } else if (outputTokensTotal > 0) {
+                parts.push(t(`출력 ${approx}${outputTokensTotal.toLocaleString()} tok`, `out ${approx}${outputTokensTotal.toLocaleString()} tok`));
+              } else if (promptTokensTotal > 0) {
+                parts.push(t(`입력 ${promptTokensTotal.toLocaleString()} tok`, `in ${promptTokensTotal.toLocaleString()} tok`));
+              }
+              if (outputTokensTotal > 0 && evalMsTotal > 0) {
+                const tps = outputTokensTotal / (evalMsTotal / 1000);
+                parts.push(`${approx}${tps.toFixed(1)} tok/s`);
+              }
+              if (firstTtftMs != null) {
+                parts.push(t(`첫 토큰 ${(firstTtftMs / 1000).toFixed(2)}s`, `TTFT ${(firstTtftMs / 1000).toFixed(2)}s`));
+              }
+            }
+            push({ kind: 'info', text: parts.join(' · ') });
           }
           if (e.reason === 'error') push({ kind: 'error', text: e.error ?? t('알 수 없는 오류', 'Unknown error') });
           if (e.reason === 'max-steps') push({ kind: 'info', text: t(`설정한 최대 단계(${settings.stepLimit})에 도달해 멈췄습니다. 계속하려면 "계속"이라고 보내세요.`, `Stopped after the ${settings.stepLimit}-step limit you set. Send "continue" to go on.`) });
@@ -266,6 +356,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           if (e.reason === 'aborted') push({ kind: 'info', text: t('중단했습니다.', 'Stopped.') });
           if (e.reason === 'declined') push({ kind: 'info', text: t('거부하셔서 그 동작을 하지 않고 멈췄습니다.', 'You declined, so that action was not done and the run stopped.') });
           break;
+        }
       }
     };
     // Exposed for debugging from DevTools / tests: the raw conversation sent to the model.
@@ -276,6 +367,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         text,
         turn,
         split: settings.splitTasks !== false,
+        stream: settings.stream !== false,
         page: { url: start?.url, title: start?.title },
         client: createClient(provider),
         contextLimit: provider.numCtx || (provider.kind === 'ollama' ? 16384 : undefined),
@@ -286,6 +378,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         onEvent,
       });
     } finally {
+      clearStream(true);
       scope.end();
       lastTabId.current = scope.current;
       setCurrentTab(scope.current);

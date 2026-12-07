@@ -1,7 +1,7 @@
-import type { ChatMessage, ChatResult, LLMClient, ModelStatus, ProviderConfig, ToolDef } from './types';
+import type { ChatDelta, ChatMessage, ChatResult, LLMClient, ModelStatus, ProviderConfig, ToolCall, ToolDef } from './types';
 import { LLMError } from './types';
 import { depth, THINKING_BUDGET, thinkingOf } from './thinking';
-import { CHAT_TIMEOUT_MS, extractTextToolCalls, fetchJson, genId, isLocalUrl, MAX_OUTPUT_TOKENS, parseArgs, stripThink, trimSlash } from './util';
+import { CHAT_TIMEOUT_MS, errorText, extractTextToolCalls, fetchJson, genId, isLocalUrl, iterStreamLines, MAX_OUTPUT_TOKENS, parseArgs, stripThink, ThinkStreamSplitter, trimSlash, withIdleFetch } from './util';
 import { t } from '../i18n';
 
 /** Converts our messages to the OpenAI chat-completions format. */
@@ -85,6 +85,99 @@ export function parseOpenAIResponse(body: any): ChatResult {
     toolCalls,
     reasoning: msg.reasoning_content || msg.reasoning || stripped.reasoning,
     promptTokens: body?.usage?.prompt_tokens,
+    outputTokens: body?.usage?.completion_tokens,
+  };
+}
+
+/** Parses an OpenAI-compatible SSE stream into the same ChatResult as parseOpenAIResponse. */
+export async function parseOpenAIStream(
+  body: ReadableStream<Uint8Array>,
+  onDelta?: (delta: ChatDelta) => void,
+  startMs = Date.now(),
+  onActivity?: () => void,
+): Promise<{ result: ChatResult; model?: string }> {
+  let rawContent = '';
+  let rawReasoning = '';
+  let promptTokens: number | undefined;
+  let outputTokens: number | undefined;
+  let model: string | undefined;
+  let firstTokenAt: number | undefined;
+  const markFirst = () => {
+    if (firstTokenAt == null) firstTokenAt = Date.now();
+  };
+  const tools = new Map<number, { id: string; name: string; args: string }>();
+  const splitter = new ThinkStreamSplitter((d) => {
+    markFirst();
+    onDelta?.(d);
+  });
+
+  for await (const line of iterStreamLines(body, onActivity)) {
+    if (!line || line.startsWith(':')) continue;
+    if (!line.startsWith('data:')) continue;
+    const payload = line.slice(5).trim();
+    if (!payload) continue;
+    if (payload === '[DONE]') break;
+    let chunk: any;
+    try {
+      chunk = JSON.parse(payload);
+    } catch {
+      continue;
+    }
+    if (chunk?.error) throw new LLMError(errorText(chunk) || 'Stream error');
+    if (typeof chunk?.model === 'string' && chunk.model) model = chunk.model;
+    if (chunk?.usage) {
+      if (typeof chunk.usage.prompt_tokens === 'number') promptTokens = chunk.usage.prompt_tokens;
+      if (typeof chunk.usage.completion_tokens === 'number') outputTokens = chunk.usage.completion_tokens;
+    }
+    const delta = chunk?.choices?.[0]?.delta;
+    if (!delta) continue;
+    const reasoning = delta.reasoning_content || delta.reasoning;
+    if (typeof reasoning === 'string' && reasoning) {
+      markFirst();
+      rawReasoning += reasoning;
+      onDelta?.({ reasoning });
+    }
+    if (typeof delta.content === 'string' && delta.content) {
+      rawContent += delta.content;
+      splitter.push(delta.content);
+    }
+    if (Array.isArray(delta.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        markFirst();
+        const idx = typeof tc.index === 'number' ? tc.index : tools.size;
+        let cur = tools.get(idx);
+        if (!cur) {
+          cur = { id: '', name: '', args: '' };
+          tools.set(idx, cur);
+        }
+        if (typeof tc.id === 'string' && tc.id) cur.id = tc.id;
+        if (typeof tc.function?.name === 'string' && tc.function.name) cur.name += tc.function.name;
+        if (typeof tc.function?.arguments === 'string') cur.args += tc.function.arguments;
+      }
+    }
+  }
+  splitter.flush();
+
+  const stripped = stripThink(rawContent);
+  const text = extractTextToolCalls(stripped.content);
+  const toolCalls: ToolCall[] = [...tools.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, c]) => ({ id: c.id || genId(), name: c.name, arguments: parseArgs(c.args) }));
+  if (!toolCalls.length) for (const c of text.calls) toolCalls.push({ id: genId(), ...c });
+  const now = Date.now();
+  const ttftMs = firstTokenAt != null ? Math.max(0, firstTokenAt - startMs) : undefined;
+  const evalMs = firstTokenAt != null ? Math.max(1, now - firstTokenAt) : undefined;
+  return {
+    model,
+    result: {
+      content: text.content,
+      toolCalls,
+      reasoning: rawReasoning || stripped.reasoning,
+      promptTokens,
+      outputTokens,
+      ttftMs,
+      evalMs,
+    },
   };
 }
 
@@ -190,6 +283,8 @@ const refusedThinking = new Set<string>();
 
 /** "baseUrl|model" pairs the server refused to switch to; later calls go straight to its loaded model. */
 const servedByLoaded = new Set<string>();
+const refusedStream = new Set<string>();
+const refusedStreamOptions = new Set<string>();
 
 /**
  * Unsloth Studio's answer when the request names a model it hasn't loaded and "Switch model by
@@ -212,41 +307,57 @@ export class OpenAIClient implements LLMClient {
     return h;
   }
 
-  async chat(messages: ChatMessage[], tools: ToolDef[], signal?: AbortSignal): Promise<ChatResult> {
+  async chat(messages: ChatMessage[], tools: ToolDef[], signal?: AbortSignal, onDelta?: (delta: ChatDelta) => void): Promise<ChatResult> {
     const local = isLocalUrl(this.cfg.baseUrl);
+    const fallbackKey = `${trimSlash(this.cfg.baseUrl)}|${this.cfg.model}`;
+    const wantStream = !!onDelta && !refusedStream.has(fallbackKey);
     const body: any = {
       model: this.cfg.model,
       // Local servers' templates may want the thinking of earlier turns back; cloud APIs would reject the field.
       messages: toOpenAIMessages(messages, { reasoning: local }),
-      stream: false,
+      stream: wantStream,
     };
+    if (wantStream && !refusedStreamOptions.has(fallbackKey)) body.stream_options = { include_usage: true };
     if (tools.length) body.tools = toOpenAITools(tools);
     if (this.cfg.temperature != null) body.temperature = this.cfg.temperature;
     Object.assign(body, thinkingFields(this.cfg, local));
-    const fallbackKey = `${trimSlash(this.cfg.baseUrl)}|${this.cfg.model}`;
     const refusalKey = (field: string) => `${fallbackKey}|${field}|${JSON.stringify(body[field])}`;
     for (const [field] of THINKING_FIELDS) if (field in body && refusedThinking.has(refusalKey(field))) delete body[field];
     if (local) body.max_tokens = MAX_OUTPUT_TOKENS;
-    const post = () =>
-      fetchJson(`${trimSlash(this.cfg.baseUrl)}/chat/completions`, {
-        method: 'POST',
-        headers: this.headers(),
-        body: JSON.stringify(body),
-        signal,
-        timeoutMs: CHAT_TIMEOUT_MS,
-      });
+    const post = () => {
+      const startMs = Date.now();
+      return withIdleFetch(
+        `${trimSlash(this.cfg.baseUrl)}/chat/completions`,
+        {
+          method: 'POST',
+          headers: this.headers(),
+          body: JSON.stringify(body),
+          signal,
+          timeoutMs: CHAT_TIMEOUT_MS,
+        },
+        async (res, touch) => {
+          const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+          if (body.stream && res.body && !ct.includes('application/json')) {
+            return parseOpenAIStream(res.body, onDelta, startMs, touch);
+          }
+          const text = await res.text();
+          const json = text ? JSON.parse(text) : undefined;
+          return { result: parseOpenAIResponse(json), model: typeof json?.model === 'string' ? json.model : undefined };
+        },
+      );
+    };
     let fellBack = false;
     if (local && body.model && servedByLoaded.has(fallbackKey)) {
       delete body.model;
       fellBack = true;
     }
-    let res;
+    let out: { result: ChatResult; model?: string };
     for (let attempt = 0; ; attempt++) {
       try {
-        res = await post();
+        out = await post();
         break;
       } catch (e) {
-        if (!(e instanceof LLMError) || attempt >= 4) throw e;
+        if (!(e instanceof LLMError) || attempt >= 6) throw e;
         const refused = e.status === 400 ? THINKING_FIELDS.find(([f, re]) => f in body && re.test(e.message)) : undefined;
         if (refused) {
           // Servers that only know low/medium/high (vLLM) reject "none", models without reasoning
@@ -254,6 +365,13 @@ export class OpenAIClient implements LLMClient {
           // that field, and remember (per value: a server that refused "none" may take "high").
           refusedThinking.add(refusalKey(refused[0]));
           delete body[refused[0]];
+        } else if (e.status === 400 && 'stream_options' in body && /stream_options|include_usage/i.test(e.message)) {
+          refusedStreamOptions.add(fallbackKey);
+          delete body.stream_options;
+        } else if (e.status === 400 && body.stream && /stream/i.test(e.message)) {
+          refusedStream.add(fallbackKey);
+          body.stream = false;
+          delete body.stream_options;
         } else if (local && body.model && isModelNotLoaded(e)) {
           // Unsloth Studio serves only its loaded model unless "Switch model by request" is on;
           // with no model named it uses the loaded one. Remember, so the next call skips the 404.
@@ -270,8 +388,8 @@ export class OpenAIClient implements LLMClient {
       }
     }
     if (fellBack) servedByLoaded.add(fallbackKey);
-    const result = parseOpenAIResponse(res);
-    if (fellBack) result.servedModel = typeof res?.model === 'string' && res.model ? res.model : t('서버에 올라간 모델', 'the loaded model');
+    const { result } = out;
+    if (fellBack) result.servedModel = out.model || t('서버에 올라간 모델', 'the loaded model');
     return result;
   }
 

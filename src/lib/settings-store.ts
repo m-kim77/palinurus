@@ -111,6 +111,12 @@ export interface Settings {
   splitTasks?: boolean;
   /** Chat: show the AI's tabs as a "🤖 Pilot" tab group; dragging a tab in or out adds or removes it (default on). */
   groupTabs?: boolean;
+  /** Chat: stream model output as it arrives (default on). */
+  stream?: boolean;
+  /** Chat: show the model's reasoning/thinking block when present (default on). */
+  showReasoning?: boolean;
+  /** Chat: show token counts, tok/s and time to first token in the run summary (default on). */
+  showSpeed?: boolean;
   translate?: TranslateSettings;
   web?: WebSettings;
   /** Keep the AI on listed sites: navigate, open_tab and link clicks elsewhere are refused, and a run stops if a page leaves them. */
@@ -302,6 +308,9 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     confirmRisky: bool(v.confirmRisky),
     splitTasks: bool(v.splitTasks),
     groupTabs: bool(v.groupTabs),
+    stream: bool(v.stream),
+    showReasoning: bool(v.showReasoning),
+    showSpeed: bool(v.showSpeed),
     translate: normalizeTranslate(v.translate),
     web: normalizeWeb(v.web),
     siteLimit: normalizeSiteLimit(v.siteLimit),

@@ -64,7 +64,7 @@ function pack(chat: ChatSnapshot, detailChars: number, dropImages: boolean): Sav
   const history = pruneHistory(chat.history);
   return {
     version: CHAT_VERSION,
-    items: chat.items.map((it) => clipDetail(it, detailChars)),
+    items: chat.items.filter((it) => !(it.kind === 'assistant' && it.streaming)).map((it) => clipDetail(it, detailChars)),
     history: dropImages ? history.map(withoutImages) : history,
     lastTabId: chat.lastTabId,
     aliases: chat.aliases,

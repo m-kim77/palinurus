@@ -4,7 +4,7 @@ import { t } from '../../lib/i18n';
 import { downloadText, type Source, type UIItem } from './chatItems';
 import { Markdown } from './ChatMarkdown';
 
-export function Item({ item }: { item: UIItem }) {
+export function Item({ item, showReasoning = true }: { item: UIItem; showReasoning?: boolean }) {
   const [open, setOpen] = useState(false);
   switch (item.kind) {
     case 'user':
@@ -16,16 +16,18 @@ export function Item({ item }: { item: UIItem }) {
       );
     case 'assistant':
       return (
-        <div className="msg assistant" data-testid="msg-assistant">
-          {item.reasoning && (
-            <details className="reasoning">
+        <div className={`msg assistant${item.streaming ? ' streaming' : ''}`} data-testid={item.streaming ? 'msg-streaming' : 'msg-assistant'}>
+          {showReasoning && item.reasoning && (
+            <details className="reasoning" open={item.streaming && !item.text ? true : undefined}>
               <summary>{t('생각 과정', 'Reasoning')}</summary>
               <pre>{item.reasoning}</pre>
             </details>
           )}
-          <div className="text md">
-            <Markdown text={item.text} />
-          </div>
+          {(item.text || !item.streaming) && (
+            <div className="text md">
+              <Markdown text={item.text} />
+            </div>
+          )}
         </div>
       );
     case 'tool':

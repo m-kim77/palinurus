@@ -1,7 +1,7 @@
-import type { ChatMessage, ChatResult, LLMClient, ProviderConfig, ToolDef } from './types';
+import type { ChatDelta, ChatMessage, ChatResult, LLMClient, ProviderConfig, ToolCall, ToolDef } from './types';
 import { LLMError } from './types';
 import { depth, thinkingOf } from './thinking';
-import { CHAT_TIMEOUT_MS, fetchJson, parseDataUrl, trimSlash } from './util';
+import { CHAT_TIMEOUT_MS, errorText, fetchJson, genId, iterStreamLines, parseArgs, parseDataUrl, trimSlash, withIdleFetch } from './util';
 import { t } from '../i18n';
 
 function imageBlock(dataUrl: string) {
@@ -40,12 +40,133 @@ export function toAnthropicMessages(messages: ChatMessage[]) {
   return { system, messages: out };
 }
 
+function anthropicInputTokens(usage: any): number | undefined {
+  if (!usage || typeof usage !== 'object') return undefined;
+  const parts = [usage.input_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens].filter((n): n is number => typeof n === 'number');
+  return parts.length ? parts.reduce((a, b) => a + b, 0) : undefined;
+}
+
 export function parseAnthropicResponse(body: any): ChatResult {
   const blocks: any[] = body?.content ?? [];
   return {
     content: blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim(),
     reasoning: blocks.filter((b) => b.type === 'thinking').map((b) => b.thinking).join('\n') || undefined,
     toolCalls: blocks.filter((b) => b.type === 'tool_use').map((b) => ({ id: b.id, name: b.name, arguments: b.input ?? {} })),
+    promptTokens: anthropicInputTokens(body?.usage),
+    outputTokens: typeof body?.usage?.output_tokens === 'number' ? body.usage.output_tokens : undefined,
+  };
+}
+
+/** Parses an Anthropic Messages SSE stream into the same ChatResult as parseAnthropicResponse. */
+export async function parseAnthropicStream(
+  body: ReadableStream<Uint8Array>,
+  onDelta?: (delta: ChatDelta) => void,
+  startMs = Date.now(),
+  onActivity?: () => void,
+): Promise<ChatResult> {
+  type Block = { type: string; text: string; thinking: string; id?: string; name?: string; inputJson: string; input?: Record<string, unknown> };
+  const blocks = new Map<number, Block>();
+  let eventName = '';
+  let promptTokens: number | undefined;
+  let outputTokens: number | undefined;
+  let stopReason: string | undefined;
+  let stopDetails: unknown;
+  let firstTokenAt: number | undefined;
+  const markFirst = () => {
+    if (firstTokenAt == null) firstTokenAt = Date.now();
+  };
+
+  for await (const line of iterStreamLines(body, onActivity)) {
+    if (!line) {
+      eventName = '';
+      continue;
+    }
+    if (line.startsWith(':')) continue;
+    if (line.startsWith('event:')) {
+      eventName = line.slice(6).trim();
+      continue;
+    }
+    if (!line.startsWith('data:')) continue;
+    const payload = line.slice(5).trim();
+    if (!payload) continue;
+    let ev: any;
+    try {
+      ev = JSON.parse(payload);
+    } catch {
+      continue;
+    }
+    const type = ev?.type || eventName;
+    if (type === 'error') throw new LLMError(errorText(ev) || 'Anthropic stream error');
+    if (type === 'message_start') {
+      promptTokens = anthropicInputTokens(ev?.message?.usage) ?? promptTokens;
+    } else if (type === 'content_block_start') {
+      const idx = typeof ev.index === 'number' ? ev.index : blocks.size;
+      const b = ev.content_block ?? {};
+      const entry: Block = {
+        type: String(b.type ?? ''),
+        text: typeof b.text === 'string' ? b.text : '',
+        thinking: typeof b.thinking === 'string' ? b.thinking : '',
+        id: typeof b.id === 'string' ? b.id : undefined,
+        name: typeof b.name === 'string' ? b.name : undefined,
+        inputJson: '',
+        input: b.input && typeof b.input === 'object' ? b.input : undefined,
+      };
+      blocks.set(idx, entry);
+      if (entry.type === 'text' && entry.text) {
+        markFirst();
+        onDelta?.({ text: entry.text });
+      } else if (entry.type === 'thinking' && entry.thinking) {
+        markFirst();
+        onDelta?.({ reasoning: entry.thinking });
+      } else if (entry.type === 'tool_use') {
+        markFirst();
+      }
+    } else if (type === 'content_block_delta') {
+      const idx = typeof ev.index === 'number' ? ev.index : blocks.size - 1;
+      const entry = blocks.get(idx);
+      const d = ev.delta ?? {};
+      if (!entry) continue;
+      if (d.type === 'text_delta' && typeof d.text === 'string' && d.text) {
+        markFirst();
+        entry.text += d.text;
+        onDelta?.({ text: d.text });
+      } else if (d.type === 'thinking_delta' && typeof d.thinking === 'string' && d.thinking) {
+        markFirst();
+        entry.thinking += d.thinking;
+        onDelta?.({ reasoning: d.thinking });
+      } else if (d.type === 'input_json_delta' && typeof d.partial_json === 'string') {
+        markFirst();
+        entry.inputJson += d.partial_json;
+      }
+    } else if (type === 'message_delta') {
+      if (typeof ev.delta?.stop_reason === 'string') stopReason = ev.delta.stop_reason;
+      if (ev.delta?.stop_details) stopDetails = ev.delta.stop_details;
+      if (typeof ev.usage?.output_tokens === 'number') outputTokens = ev.usage.output_tokens;
+    }
+  }
+
+  const refusal = refusalError({ stop_reason: stopReason, stop_details: stopDetails });
+  if (refusal) throw refusal;
+
+  const ordered = [...blocks.entries()].sort((a, b) => a[0] - b[0]).map(([, b]) => b);
+  const toolCalls: ToolCall[] = ordered
+    .filter((b) => b.type === 'tool_use')
+    .map((b) => ({
+      id: b.id || genId(),
+      name: b.name ?? '',
+      arguments: b.inputJson.trim() ? parseArgs(b.inputJson) : (b.input ?? {}),
+    }));
+  const now = Date.now();
+  const ttftMs = firstTokenAt != null ? Math.max(0, firstTokenAt - startMs) : undefined;
+  const evalMs = firstTokenAt != null ? Math.max(1, now - firstTokenAt) : undefined;
+  return {
+    content: ordered.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim(),
+    reasoning: ordered.filter((b) => b.type === 'thinking').map((b) => b.thinking).join('\n') || undefined,
+    toolCalls,
+    promptTokens,
+    outputTokens,
+    ttftMs,
+    evalMs,
   };
 }
 
@@ -90,7 +211,7 @@ export class AnthropicClient implements LLMClient {
     };
   }
 
-  async chat(messages: ChatMessage[], tools: ToolDef[], signal?: AbortSignal): Promise<ChatResult> {
+  async chat(messages: ChatMessage[], tools: ToolDef[], signal?: AbortSignal, onDelta?: (delta: ChatDelta) => void): Promise<ChatResult> {
     const { system, messages: msgs } = toAnthropicMessages(messages);
     const body: any = {
       model: this.cfg.model,
@@ -100,6 +221,7 @@ export class AnthropicClient implements LLMClient {
       system,
       messages: msgs,
     };
+    if (onDelta) body.stream = true;
     if (tools.length) body.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
     if (this.cfg.temperature != null) body.temperature = this.cfg.temperature;
     // Thinking depth. Current models think adaptively and effort sets how much; unset or "on"
@@ -110,27 +232,43 @@ export class AnthropicClient implements LLMClient {
     if (effort) body.output_config = { effort };
     const key = `${trimSlash(this.cfg.baseUrl)}|${this.cfg.model}|`;
     for (const [field] of OPTIONAL_FIELDS) if (refusedFields.has(key + field)) delete body[field];
-    let res;
+    if (body.stream && refusedFields.has(key + 'stream')) delete body.stream;
     for (let attempt = 0; ; attempt++) {
       try {
-        res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/v1/messages`, {
-          method: 'POST',
-          headers: this.headers(),
-          body: JSON.stringify(body),
-          signal,
-          timeoutMs: CHAT_TIMEOUT_MS,
-        });
-        break;
+        const startMs = Date.now();
+        return await withIdleFetch(
+          `${trimSlash(this.cfg.baseUrl)}/v1/messages`,
+          {
+            method: 'POST',
+            headers: this.headers(),
+            body: JSON.stringify(body),
+            signal,
+            timeoutMs: CHAT_TIMEOUT_MS,
+          },
+          async (res, touch) => {
+            const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+            if (body.stream && res.body && !ct.includes('application/json')) {
+              return parseAnthropicStream(res.body, onDelta, startMs, touch);
+            }
+            const text = await res.text();
+            const json = text ? JSON.parse(text) : undefined;
+            const refusal = refusalError(json);
+            if (refusal) throw refusal;
+            return parseAnthropicResponse(json);
+          },
+        );
       } catch (e) {
-        const refused = e instanceof LLMError && e.status === 400 && attempt < OPTIONAL_FIELDS.length ? OPTIONAL_FIELDS.find(([f, re]) => f in body && re.test(e.message)) : undefined;
+        if (e instanceof LLMError && e.status === 400 && body.stream && /stream/i.test(e.message)) {
+          delete body.stream;
+          refusedFields.add(key + 'stream');
+          continue;
+        }
+        const refused = e instanceof LLMError && e.status === 400 && attempt < OPTIONAL_FIELDS.length + 1 ? OPTIONAL_FIELDS.find(([f, re]) => f in body && re.test(e.message)) : undefined;
         if (!refused) throw e;
         delete body[refused[0]];
         refusedFields.add(key + refused[0]);
       }
     }
-    const refusal = refusalError(res);
-    if (refusal) throw refusal;
-    return parseAnthropicResponse(res);
   }
 
   async listModels(signal?: AbortSignal): Promise<string[]> {

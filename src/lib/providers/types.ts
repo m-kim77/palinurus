@@ -64,12 +64,25 @@ export interface ToolDef {
   parameters: JSONSchema;
 }
 
+export interface ChatDelta {
+  /** Incremental answer text. */
+  text?: string;
+  /** Incremental reasoning / thinking text. */
+  reasoning?: string;
+}
+
 export interface ChatResult {
   content: string;
   toolCalls: ToolCall[];
   reasoning?: string;
   /** Prompt tokens actually processed, when the server reports it. */
   promptTokens?: number;
+  /** Completion / output tokens generated, when the server reports it. */
+  outputTokens?: number;
+  /** Time from request start to first content/reasoning/tool delta, in milliseconds. */
+  ttftMs?: number;
+  /** Generation time in milliseconds (e.g. Ollama eval_duration), for tok/s. */
+  evalMs?: number;
   /** Set when the server answered with its loaded model instead of the configured one. */
   servedModel?: string;
 }
@@ -82,7 +95,7 @@ export interface ModelStatus {
 }
 
 export interface LLMClient {
-  chat(messages: ChatMessage[], tools: ToolDef[], signal?: AbortSignal): Promise<ChatResult>;
+  chat(messages: ChatMessage[], tools: ToolDef[], signal?: AbortSignal, onDelta?: (delta: ChatDelta) => void): Promise<ChatResult>;
   listModels(signal?: AbortSignal): Promise<string[]>;
   modelStatus?(signal?: AbortSignal): Promise<ModelStatus>;
 }

@@ -5,7 +5,7 @@ import { t } from '../../lib/i18n';
 
 export type UIItem =
   | { id: number; kind: 'user'; text: string; attachments: string[]; url?: string; tab?: string }
-  | { id: number; kind: 'assistant'; text: string; reasoning?: string }
+  | { id: number; kind: 'assistant'; text: string; reasoning?: string; streaming?: boolean }
   | { id: number; kind: 'tool'; label: string; status: 'running' | 'ok' | 'error'; detail?: string; ms?: number; llmMs?: number; step?: Step; sources?: Source[] }
   | { id: number; kind: 'error'; text: string }
   | { id: number; kind: 'info'; text: string }
@@ -42,7 +42,7 @@ export function chatToMarkdown(items: UIItem[], model?: string, secrets: Iterabl
         out.push(`**${t('사용자', 'User')}:** ${it.text}${it.attachments.length ? ` (${t('첨부', 'attachments')}: ${it.attachments.join(', ')})` : ''}`, '');
         break;
       case 'assistant':
-        out.push(`**AI:** ${it.text}`, '');
+        if (!it.streaming) out.push(`**AI:** ${it.text}`, '');
         break;
       case 'tool':
         out.push(`- ${it.status === 'error' ? '✕' : '✓'} ${it.label}${it.ms != null ? ` (${(it.ms / 1000).toFixed(1)}s)` : ''}`);

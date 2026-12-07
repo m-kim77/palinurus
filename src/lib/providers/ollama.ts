@@ -1,7 +1,7 @@
-import type { ChatMessage, ChatResult, LLMClient, ModelStatus, ProviderConfig, ToolDef } from './types';
+import type { ChatDelta, ChatMessage, ChatResult, LLMClient, ModelStatus, ProviderConfig, ToolCall, ToolDef } from './types';
 import { LLMError, type Effort, type Thinking } from './types';
 import { depth, thinkingOf } from './thinking';
-import { CHAT_TIMEOUT_MS, extractTextToolCalls, fetchJson, genId, MAX_OUTPUT_TOKENS, parseArgs, parseDataUrl, stripThink, trimSlash } from './util';
+import { CHAT_TIMEOUT_MS, extractTextToolCalls, fetchJson, genId, iterStreamLines, MAX_OUTPUT_TOKENS, parseArgs, parseDataUrl, stripThink, ThinkStreamSplitter, trimSlash, withIdleFetch } from './util';
 import { t } from '../i18n';
 
 /**
@@ -48,7 +48,81 @@ export function parseOllamaResponse(body: any): ChatResult {
   return {
     content: text.content,
     promptTokens: body?.prompt_eval_count,
+    outputTokens: body?.eval_count,
+    evalMs: typeof body?.eval_duration === 'number' && body.eval_duration > 0 ? body.eval_duration / 1e6 : undefined,
     reasoning: msg.thinking || stripped.reasoning,
+    toolCalls,
+  };
+}
+
+/** Parses an Ollama /api/chat NDJSON stream into the same ChatResult as parseOllamaResponse. */
+export async function parseOllamaStream(
+  body: ReadableStream<Uint8Array>,
+  onDelta?: (delta: ChatDelta) => void,
+  startMs = Date.now(),
+  onActivity?: () => void,
+): Promise<ChatResult> {
+  let rawContent = '';
+  let rawReasoning = '';
+  const toolCalls: ToolCall[] = [];
+  let promptTokens: number | undefined;
+  let outputTokens: number | undefined;
+  let evalMs: number | undefined;
+  let firstTokenAt: number | undefined;
+  const markFirst = () => {
+    if (firstTokenAt == null) firstTokenAt = Date.now();
+  };
+  const splitter = new ThinkStreamSplitter((d) => {
+    markFirst();
+    onDelta?.(d);
+  });
+
+  for await (const line of iterStreamLines(body, onActivity)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let chunk: any;
+    try {
+      chunk = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (chunk?.error) throw new LLMError(String(chunk.error));
+    const msg = chunk?.message ?? {};
+    if (typeof msg.thinking === 'string' && msg.thinking) {
+      markFirst();
+      rawReasoning += msg.thinking;
+      onDelta?.({ reasoning: msg.thinking });
+    }
+    if (typeof msg.content === 'string' && msg.content) {
+      rawContent += msg.content;
+      splitter.push(msg.content);
+    }
+    if (Array.isArray(msg.tool_calls)) {
+      for (const c of msg.tool_calls) {
+        markFirst();
+        toolCalls.push({ id: genId(), name: c.function?.name ?? '', arguments: parseArgs(c.function?.arguments) });
+      }
+    }
+    if (chunk?.done) {
+      if (typeof chunk.prompt_eval_count === 'number') promptTokens = chunk.prompt_eval_count;
+      if (typeof chunk.eval_count === 'number') outputTokens = chunk.eval_count;
+      if (typeof chunk.eval_duration === 'number' && chunk.eval_duration > 0) evalMs = chunk.eval_duration / 1e6;
+    }
+  }
+  splitter.flush();
+
+  const stripped = stripThink(rawContent);
+  const text = extractTextToolCalls(stripped.content);
+  if (!toolCalls.length) for (const c of text.calls) toolCalls.push({ id: genId(), ...c });
+  const ttftMs = firstTokenAt != null ? Math.max(0, firstTokenAt - startMs) : undefined;
+  const fallbackEvalMs = firstTokenAt != null ? Math.max(1, Date.now() - firstTokenAt) : undefined;
+  return {
+    content: text.content,
+    promptTokens,
+    outputTokens,
+    ttftMs,
+    evalMs: evalMs ?? fallbackEvalMs,
+    reasoning: rawReasoning || stripped.reasoning,
     toolCalls,
   };
 }
@@ -65,41 +139,64 @@ export function ollamaThink(thinking: Thinking | undefined): boolean | Effort {
 export class OllamaClient implements LLMClient {
   constructor(private cfg: ProviderConfig) {}
 
-  async chat(messages: ChatMessage[], tools: ToolDef[], signal?: AbortSignal): Promise<ChatResult> {
+  async chat(messages: ChatMessage[], tools: ToolDef[], signal?: AbortSignal, onDelta?: (delta: ChatDelta) => void): Promise<ChatResult> {
     const body: any = {
       model: this.cfg.model,
       messages: toOllamaMessages(messages),
-      stream: false,
+      stream: !!onDelta,
       options: { num_ctx: this.cfg.numCtx || 16384, num_predict: MAX_OUTPUT_TOKENS, ...(this.cfg.temperature != null ? { temperature: this.cfg.temperature } : {}) },
       think: ollamaThink(thinkingOf(this.cfg)),
     };
     if (tools.length) body.tools = tools.map((t) => ({ type: 'function', function: t }));
     const url = `${trimSlash(this.cfg.baseUrl)}/api/chat`;
-    const post = (b: any) =>
-      fetchJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), signal, timeoutMs: CHAT_TIMEOUT_MS });
-    let res;
-    try {
-      res = await post(body);
-    } catch (e) {
-      if (e instanceof LLMError && /think/i.test(e.message)) {
-        // Only some models (gpt-oss) take a level; the rest only on/off, and models without
-        // thinking reject the field.
-        if (typeof body.think === 'string') {
-          body.think = true;
-          res = await post(body).catch((e2) => {
-            if (!(e2 instanceof LLMError && /think/i.test(e2.message))) throw e2;
-            delete body.think;
-            return post(body);
-          });
-        } else {
-          delete body.think;
-          res = await post(body);
-        }
-      } else if (e instanceof LLMError && /does not support tools/i.test(e.message)) {
-        throw new LLMError(t(`${this.cfg.model} 모델은 도구 호출(tool calling)을 지원하지 않습니다. qwen3, llama3.1, mistral 계열 등을 사용하세요.`, `${this.cfg.model} does not support tool calling. Use a qwen3, llama3.1 or mistral family model.`));
-      } else throw e;
+    const post = (b: any) => {
+      const startMs = Date.now();
+      return withIdleFetch(
+        url,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), signal, timeoutMs: CHAT_TIMEOUT_MS },
+        async (res, touch) => {
+          const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+          if (b.stream && res.body && !ct.includes('application/json')) {
+            return parseOllamaStream(res.body, onDelta, startMs, touch);
+          }
+          const text = await res.text();
+          // Try single JSON object first (servers ignoring stream:true, pretty-printed JSON, or trailing \n);
+          // if that fails while streaming, parse as NDJSON sent under application/json.
+          try {
+            const json = text ? JSON.parse(text) : undefined;
+            return parseOllamaResponse(json);
+          } catch (e) {
+            if (b.stream && text.includes('\n')) {
+              const stream = new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode(text));
+                  controller.close();
+                },
+              });
+              return parseOllamaStream(stream, onDelta, startMs, touch);
+            }
+            throw e;
+          }
+        },
+      );
+    };
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await post(body);
+      } catch (e) {
+        if (!(e instanceof LLMError) || attempt >= 4) throw e;
+        if (/think/i.test(e.message) && 'think' in body) {
+          // Only some models (gpt-oss) take a level; the rest only on/off, and models without
+          // thinking reject the field.
+          if (typeof body.think === 'string') body.think = true;
+          else delete body.think;
+        } else if (body.stream && /stream/i.test(e.message)) {
+          body.stream = false;
+        } else if (/does not support tools/i.test(e.message)) {
+          throw new LLMError(t(`${this.cfg.model} 모델은 도구 호출(tool calling)을 지원하지 않습니다. qwen3, llama3.1, mistral 계열 등을 사용하세요.`, `${this.cfg.model} does not support tool calling. Use a qwen3, llama3.1 or mistral family model.`));
+        } else throw e;
+      }
     }
-    return parseOllamaResponse(res);
   }
 
   async listModels(signal?: AbortSignal): Promise<string[]> {

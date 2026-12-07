@@ -229,6 +229,27 @@ export function SettingsView({ settings, save, bridge }: { settings: Settings; s
           label={t('AI가 쓰는 탭을 "🤖 Pilot" 탭 그룹으로 묶기', 'Show the AI\'s tabs as a "🤖 Pilot" tab group')}
           desc={t('그룹에 탭을 끌어 넣거나 빼면 AI 탭에 더하거나 뺍니다.', 'Drag a tab in or out of the group to add or remove it.')}
         />
+        <Check
+          testId="stream-toggle"
+          checked={settings.stream !== false}
+          onChange={(on) => save({ ...settings, stream: on })}
+          label={t('응답 스트리밍', 'Stream replies')}
+          desc={t('모델이 생성하는 글과 생각을 실시간으로 보여줍니다.', 'Show the reply and thinking as the model generates them.')}
+        />
+        <Check
+          testId="show-reasoning"
+          checked={settings.showReasoning !== false}
+          onChange={(on) => save({ ...settings, showReasoning: on })}
+          label={t('생각 과정 표시', 'Show reasoning')}
+          desc={t('추론 모델이 보낸 생각 과정을 접이식으로 보여줍니다.', 'Show the collapsible reasoning block from thinking models.')}
+        />
+        <Check
+          testId="show-speed"
+          checked={settings.showSpeed !== false}
+          onChange={(on) => save({ ...settings, showSpeed: on })}
+          label={t('토큰·속도 표시', 'Show tokens and speed')}
+          desc={t('실행 요약에 입·출력 토큰, 초당 토큰(tok/s), 첫 토큰 시간을 표시합니다.', 'Include input/output tokens, tok/s and time to first token in the run summary.')}
+        />
       </section>
 
       <SiteLimitSection settings={settings} save={save} />

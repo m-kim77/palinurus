@@ -252,7 +252,7 @@ export function Chat({
           </div>
         )}
         {chat.items.map((it) => (
-          <Item key={it.id} item={it} />
+          <Item key={it.id} item={it} showReasoning={settings.showReasoning !== false} />
         ))}
         {chat.thinking && (
           <div className="msg thinking" data-testid="thinking">

@@ -1,4 +1,4 @@
-import { LLMError } from './types';
+import { LLMError, type ChatDelta } from './types';
 import { t } from '../i18n';
 
 export function trimSlash(url: string) {
@@ -6,10 +6,10 @@ export function trimSlash(url: string) {
 }
 
 /**
- * One model call may legitimately take minutes (big model, thinking on), but a
- * server that stopped answering must not hang an unattended run forever.
+ * Idle timeout for model requests: a request is aborted if no bytes arrive for this long.
+ * Keeps long streaming generations alive while catching stalled servers.
  */
-export const CHAT_TIMEOUT_MS = 15 * 60_000;
+export const CHAT_TIMEOUT_MS = 120_000;
 
 /**
  * Cap on generated tokens per call for local servers. Thinking models occasionally
@@ -143,39 +143,179 @@ export function errorText(body: unknown): string | undefined {
   return undefined;
 }
 
-export async function fetchJson(url: string, init: RequestInit & { timeoutMs?: number } = {}) {
+function partialTagSuffix(s: string, tag: string): number {
+  const max = Math.min(s.length, tag.length - 1);
+  for (let len = max; len >= 1; len--) {
+    if (s.endsWith(tag.slice(0, len))) return len;
+  }
+  return 0;
+}
+
+/**
+ * Splits streamed content into answer text and <think>…</think> reasoning deltas,
+ * even when opening or closing tags span chunk boundaries.
+ */
+export class ThinkStreamSplitter {
+  private inThink = false;
+  private pending = '';
+  constructor(private emit: (d: ChatDelta) => void) {}
+
+  push(chunk: string) {
+    if (!chunk) return;
+    this.pending += chunk;
+    for (;;) {
+      if (!this.inThink) {
+        const open = this.pending.indexOf('<think>');
+        const close = this.pending.indexOf('</think>');
+        if (close >= 0 && (open < 0 || close < open)) {
+          // Template opened <think> in prompt: drop the stray closing tag from preview.
+          if (close > 0) this.emit({ reasoning: this.pending.slice(0, close) });
+          this.pending = this.pending.slice(close + '</think>'.length);
+          continue;
+        }
+        if (open >= 0) {
+          if (open > 0) this.emit({ text: this.pending.slice(0, open) });
+          this.pending = this.pending.slice(open + '<think>'.length);
+          this.inThink = true;
+          continue;
+        }
+        const keep = Math.max(partialTagSuffix(this.pending, '<think>'), partialTagSuffix(this.pending, '</think>'));
+        const safe = this.pending.length - keep;
+        if (safe > 0) {
+          this.emit({ text: this.pending.slice(0, safe) });
+          this.pending = this.pending.slice(safe);
+        }
+        break;
+      } else {
+        const close = this.pending.indexOf('</think>');
+        if (close >= 0) {
+          if (close > 0) this.emit({ reasoning: this.pending.slice(0, close) });
+          this.pending = this.pending.slice(close + '</think>'.length);
+          this.inThink = false;
+          continue;
+        }
+        const keep = partialTagSuffix(this.pending, '</think>');
+        const safe = this.pending.length - keep;
+        if (safe > 0) {
+          this.emit({ reasoning: this.pending.slice(0, safe) });
+          this.pending = this.pending.slice(safe);
+        }
+        break;
+      }
+    }
+  }
+
+  flush() {
+    if (!this.pending) return;
+    this.emit(this.inThink ? { reasoning: this.pending } : { text: this.pending });
+    this.pending = '';
+  }
+}
+
+/** Yields decoded UTF-8 lines from a ReadableStream regardless of chunk boundaries. */
+export async function* iterStreamLines(body: ReadableStream<Uint8Array>, onActivity?: () => void): AsyncGenerator<string> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  let finished = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (value?.byteLength) {
+        onActivity?.();
+        buf += decoder.decode(value, { stream: true });
+        for (;;) {
+          const nl = buf.indexOf('\n');
+          if (nl < 0) break;
+          let line = buf.slice(0, nl);
+          if (line.endsWith('\r')) line = line.slice(0, -1);
+          buf = buf.slice(nl + 1);
+          yield line;
+        }
+      }
+      if (done) {
+        finished = true;
+        break;
+      }
+    }
+    buf += decoder.decode();
+    if (buf.length) {
+      yield buf.endsWith('\r') ? buf.slice(0, -1) : buf;
+    }
+  } finally {
+    if (!finished) await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+function buildHttpError(status: number, statusText: string, text: string): LLMError {
+  let body: unknown = undefined;
+  try {
+    body = text ? JSON.parse(text) : undefined;
+  } catch {
+    body = text;
+  }
+  const err = (body as { error?: { code?: unknown; param?: unknown } } | undefined)?.error;
+  const field = (v: unknown) => (typeof v === 'string' ? v : undefined);
+  return new LLMError(
+    `HTTP ${status}: ${errorText(body) || text.slice(0, 300) || statusText}`,
+    status,
+    err && typeof err === 'object' ? field(err.code) : undefined,
+    err && typeof err === 'object' ? field(err.param) : undefined,
+  );
+}
+
+/**
+ * Performs a fetch whose timeout resets whenever bytes arrive (idle timeout), and passes the
+ * live Response to `consume` before cleaning up the timer and abort listener.
+ */
+export async function withIdleFetch<T>(
+  url: string,
+  init: RequestInit & { timeoutMs?: number },
+  consume: (res: Response, touch: () => void) => Promise<T>,
+): Promise<T> {
   const { timeoutMs, signal, ...rest } = init;
   const ctrl = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = () => {
+    if (!timeoutMs) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort(new Error('timeout'));
+    }, timeoutMs);
+  };
   const onAbort = () => ctrl.abort(signal?.reason);
   signal?.addEventListener('abort', onAbort);
-  const timer = timeoutMs ? setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs) : undefined;
+  if (signal?.aborted) ctrl.abort(signal.reason);
+  arm();
   try {
     const res = await fetch(url, { ...rest, signal: ctrl.signal });
-    const text = await res.text();
-    let body: unknown = undefined;
-    try {
-      body = text ? JSON.parse(text) : undefined;
-    } catch {
-      body = text;
-    }
+    arm();
     if (!res.ok) {
-      const err = (body as { error?: { code?: unknown; param?: unknown } } | undefined)?.error;
-      const field = (v: unknown) => (typeof v === 'string' ? v : undefined);
-      throw new LLMError(
-        `HTTP ${res.status}: ${errorText(body) || text.slice(0, 300) || res.statusText}`,
-        res.status,
-        err && typeof err === 'object' ? field(err.code) : undefined,
-        err && typeof err === 'object' ? field(err.param) : undefined,
-      );
+      const text = await res.text();
+      throw buildHttpError(res.status, res.statusText, text);
     }
-    return body as any;
+    return await consume(res, arm);
   } catch (e) {
     if (e instanceof LLMError) throw e;
     if (signal?.aborted) throw new LLMError(t('중단됨', 'Aborted'));
-    if (ctrl.signal.aborted) throw new LLMError(t(`시간 초과: ${url}`, `Timed out: ${url}`));
+    if (timedOut || ctrl.signal.aborted) throw new LLMError(t(`시간 초과: ${url}`, `Timed out: ${url}`));
     throw new LLMError(t(`연결 실패: ${url} (${(e as Error).message}). 서버가 켜져 있는지 확인하세요.`, `Connection failed: ${url} (${(e as Error).message}). Check that the server is running.`));
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
   }
+}
+
+export async function fetchJson(url: string, init: RequestInit & { timeoutMs?: number } = {}) {
+  return withIdleFetch(url, init, async (res) => {
+    const text = await res.text();
+    try {
+      return text ? JSON.parse(text) : undefined;
+    } catch {
+      return text;
+    }
+  });
 }
