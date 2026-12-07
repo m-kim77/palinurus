@@ -281,9 +281,14 @@ function normalizeBridge(v: unknown): BridgeSettings | undefined {
 
 function normalizeWeb(v: unknown): WebSettings | undefined {
   if (!isObj(v)) return undefined;
+  const rawEngine = v.engine;
+  // Migrate removed HTML-scraper engines cleanly to 'auto'.
+  const engine =
+    oneOf(rawEngine, ['auto', 'google', 'searxng', 'brave'] as const) ??
+    (rawEngine === 'duckduckgo' || rawEngine === 'bing' || rawEngine === 'wikipedia' ? 'auto' : undefined);
   return compact({
     enabled: bool(v.enabled),
-    engine: oneOf(v.engine, ['auto', 'duckduckgo', 'bing', 'google', 'wikipedia', 'searxng', 'brave'] as const),
+    engine,
     region: oneOf(v.region, ['auto', 'kr', 'us', 'jp', 'global'] as const),
     searxngUrl: str(v.searxngUrl),
     braveKey: str(v.braveKey),

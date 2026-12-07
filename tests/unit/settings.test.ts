@@ -24,7 +24,7 @@ describe('normalizeSettings', () => {
   });
 
   it('keeps valid settings as they are', () => {
-    const good = { ...DEFAULT_SETTINGS, providers: [{ id: 'o', name: 'Ollama', kind: 'ollama' as const, baseUrl: 'http://localhost:11434', model: 'qwen', vision: true, numCtx: 16384 }], activeProviderId: 'o', web: { enabled: false, engine: 'bing' as const, blocked: 'a.com' }, splitTasks: false };
+    const good = { ...DEFAULT_SETTINGS, providers: [{ id: 'o', name: 'Ollama', kind: 'ollama' as const, baseUrl: 'http://localhost:11434', model: 'qwen', vision: true, numCtx: 16384 }], activeProviderId: 'o', web: { enabled: false, engine: 'google' as const, blocked: 'a.com' }, splitTasks: false };
     expect(normalizeSettings(good)).toEqual(good);
     expect(normalizeSettings(undefined)).toEqual(DEFAULT_SETTINGS);
   });

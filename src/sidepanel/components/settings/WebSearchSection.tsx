@@ -23,11 +23,8 @@ export function WebSearchSection({ settings, save }: { settings: Settings; save:
           <label className="field">
             <span>{t('검색 엔진', 'Search engine')}</span>
             <select data-testid="web-engine" value={engine} onChange={(e) => set({ engine: e.target.value as WebSettings['engine'] })}>
-              <option value="auto">{t('자동 (DuckDuckGo → Bing → Google → Wikipedia)', 'Auto (DuckDuckGo → Bing → Google → Wikipedia)')}</option>
-              <option value="duckduckgo">DuckDuckGo</option>
-              <option value="bing">Bing</option>
+              <option value="auto">{t('자동 (설정한 API 우선 → Google 백그라운드 탭)', 'Auto (configured API first → Google background tab)')}</option>
               <option value="google">{t('Google (백그라운드 탭)', 'Google (background tab)')}</option>
-              <option value="wikipedia">{t('Wikipedia만', 'Wikipedia only')}</option>
               <option value="searxng">{t('SearXNG (내 검색 서버)', 'SearXNG (your own search server)')}</option>
               <option value="brave">{t('Brave Search API (키 필요)', 'Brave Search API (needs a key)')}</option>
             </select>
@@ -69,10 +66,10 @@ export function WebSearchSection({ settings, save }: { settings: Settings; save:
             testId="web-tabs"
             checked={w.useTabs !== false}
             onChange={(v) => set({ useTabs: v })}
-            label={t('다른 엔진이 막히면 백그라운드 탭으로 Google 검색', 'Fall back to Google in a background tab')}
+            label={t('백그라운드 탭으로 Google 검색 허용', 'Allow Google search in a background tab')}
             desc={t(
-              '다른 엔진이 막히거나 엉뚱한 결과를 줄 때 탭을 잠깐 열었다 닫습니다. Google에 로그인돼 있으면 검색 기록에 남을 수 있습니다.',
-              'Used when the other engines block or return unrelated results; the tab opens for a moment and closes. If you are signed in to Google, the search may appear in your history.',
+              'API 키나 SearXNG가 없을 때 백그라운드 탭에서 검색 결과를 추출한 뒤 닫습니다. Google 계정에 로그인돼 있으면 검색 기록에 남을 수 있습니다.',
+              'Opens a background tab to read search results when no API/SearXNG is configured, then closes it. If signed in to Google, queries may appear in your search history.',
             )}
           />
           <label className="field">
@@ -85,8 +82,8 @@ export function WebSearchSection({ settings, save }: { settings: Settings; save:
           </label>
           <More>
             {t(
-              '모델은 로컬이어도 검색어는 검색 엔진으로 전송됩니다. 고른 엔진이 막히거나, 결과가 없거나, 검색어와 상관없는 결과를 주면 다른 엔진(DuckDuckGo, Bing, 위 설정을 켰다면 Google, 마지막으로 Wikipedia)에도 보냅니다. "Wikipedia만"은 Wikipedia에만 보냅니다. 페이지는 로그인 정보(쿠키) 없이 읽고, 내 컴퓨터·사내망 주소(localhost, 192.168.x, 그런 주소로 이어지는 이름과 리다이렉트)는 위에 적은 곳이 아니면 읽지 않습니다. 프록시를 쓰면 이름을 DNS-over-HTTPS(Cloudflare)로 조회해 확인합니다. 자동화 탭의 테스트 실행에는 쓰지 않습니다.',
-              'Even with a local model, search queries go to a search engine. When the chosen engine blocks, finds nothing or returns unrelated results, they also go to the others (DuckDuckGo, Bing, Google if allowed above, and finally Wikipedia); "Wikipedia only" sends them to Wikipedia alone. Pages are read without your login (no cookies), and local or private addresses (localhost, 192.168.x, names and redirects that lead there) are not read unless listed above; behind a proxy, names are checked with a DNS-over-HTTPS lookup (Cloudflare). Automation runs do not use web search.',
+              '모델은 로컬이어도 검색어는 검색 엔진으로 전송됩니다. SearXNG나 Brave Search API를 설정하면 백그라운드 탭 없이 바로 검색합니다. 봇 확인(CAPTCHA)이 뜨면 우회하지 않고 다른 엔진을 쓰거나 사용자에게 안내합니다. 페이지는 로그인 정보(쿠키) 없이 읽고, 내 컴퓨터·사내망 주소(localhost, 192.168.x, 그런 주소로 이어지는 이름과 리다이렉트)는 위에 적은 곳이 아니면 읽지 않습니다.',
+              'Even with a local model, search queries go to a search engine. Configuring SearXNG or Brave Search API searches without opening a background tab. Bot checks (CAPTCHA) are never bypassed—another engine is tried or the user is informed. Pages are read without your cookies, and local/private addresses are blocked unless explicitly listed above.',
             )}
           </More>
         </>

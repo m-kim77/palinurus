@@ -1,23 +1,13 @@
-// web_search: one query through the chosen engine, falling back to the others when an
-// engine blocks or fails, and reading a page as text.
+// web_search: search via configured API (SearXNG / Brave) or Google in a background tab,
+// with rate limiting, in-memory result caching, and SSRF-safe page reading.
 import {
-  bingUrl,
   braveUrl,
-  duckduckgoUrl,
   ENGINE_LABEL,
   googleUrl,
-  looksUnrelated,
-  parseBing,
   parseBrave,
-  parseDuckDuckGo,
-  parseGoogle,
   parseSearxngHtml,
   parseSearxngJson,
-  parseWikipedia,
-  relevance,
   searxngUrl,
-  wikipediaLang,
-  wikipediaUrl,
   type EngineId,
   type Region,
   type SearchResult,
@@ -25,7 +15,7 @@ import {
 import { ANSI, assertPublic, fetchPage, isAllowedHost, isPrivateIp, normalizeUrl, parseHtml, WebError, type FetchedPage } from './fetch';
 import { knownProxy, netWatchAvailable, proxyAddress, resolvesPrivate, waitForRecord, watchNetwork } from './netwatch';
 import { extractReadable } from './readable';
-import { renderInTab } from './tab';
+import { searchInTab } from './tab';
 
 export type EngineSetting = 'auto' | EngineId;
 export type RegionSetting = 'auto' | Region;
@@ -39,12 +29,14 @@ export interface WebOptions {
   results?: number;
   /** Sites never shown or read, one domain per entry ("example.com" also covers its subdomains). */
   blocked?: string[];
-  /** May search Google in a background tab when the other engines fail (default true). */
+  /** May search Google in a background tab when no API is configured or API fails (default true). */
   useTabs?: boolean;
   /** Google's address (default https://www.google.com); tests point it at a local page. */
   googleUrl?: string;
   /** Local or intranet hosts the user lets web_search read anyway (an internal wiki). */
   allowHosts?: string[];
+  /** Override minimum interval between non-cached searches (ms); default 1200ms. */
+  minIntervalMs?: number;
   signal?: AbortSignal;
 }
 
@@ -55,28 +47,46 @@ export interface SearchOutcome {
   results: SearchResult[];
   /** Engines tried before the one that answered, with why they did not. */
   skipped: { engine: EngineId; reason: string }[];
-  /** Results came from Wikipedia because every web engine failed. */
-  wikipediaOnly: boolean;
   /** Results hidden by the blocked-sites list. */
   hidden: number;
-  /** No engine gave results that matched the query well; these are the closest. */
-  weak?: boolean;
+  /** True when served from the in-memory query cache. */
+  cached?: boolean;
 }
 
 const ENGINE_TIMEOUT_MS = 9000;
 const TAB_TIMEOUT_MS = 15000;
+const DEFAULT_MIN_INTERVAL_MS = 1200;
+const SEARCH_CACHE_MS = 5 * 60 * 1000;
+const SEARCH_CACHE_MAX = 30;
 /**
- * An engine that blocked us is skipped for a while (unless nothing else is left): two
- * minutes, doubling while it keeps blocking, up to half an hour. DuckDuckGo shows its bot
- * check to an address for a good while after a burst of searches.
+ * An engine that blocked us (CAPTCHA / 429) is held for 2 minutes, doubling while it keeps
+ * blocking, up to 30 minutes, so we don't hammer a bot-checked endpoint.
  */
 const HOLD_MS = 2 * 60 * 1000;
 const MAX_HOLD_MS = 30 * 60 * 1000;
-const failures = new Map<EngineId, { at: number; count: number }>();
+const failures = new Map<EngineId, { at: number; count: number; kind: 'blocked' | 'transient' }>();
+const searchCache = new Map<string, { outcome: SearchOutcome; at: number }>();
+let nextSearchAt = 0;
 
 function heldUntil(engine: EngineId): number {
   const f = failures.get(engine);
   return f ? f.at + Math.min(MAX_HOLD_MS, HOLD_MS * 2 ** (f.count - 1)) : 0;
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) return Promise.reject(new WebError('Cancelled.', 'aborted'));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new WebError('Cancelled.', 'aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export function resolveRegion(setting: RegionSetting | undefined, query: string): Region {
@@ -106,28 +116,31 @@ export function isBlockedHost(hostname: string, blocked: string[] | undefined): 
 }
 
 /**
- * The engines to try for a setting, in order: the chosen one, then DuckDuckGo and Bing
- * (plain requests), then Google in a background tab. Wikipedia comes after all of them.
+ * Engines to try in order:
+ * - Explicit engine ('searxng' | 'brave' | 'google') goes first.
+ * - Configured APIs (SearXNG, Brave) go before background tab search in 'auto'.
+ * - Background tab search (Google) runs when useTabs !== false.
  */
 export function engineOrder(setting: EngineSetting | undefined, opts: Pick<WebOptions, 'searxngUrl' | 'braveKey' | 'useTabs'>): EngineId[] {
-  // "Wikipedia only" means it: the query goes nowhere else.
-  if (setting === 'wikipedia') return ['wikipedia'];
-  const chosen = !setting || setting === 'auto' ? [] : [setting];
-  // A configured SearXNG or Brave key is the user's preferred engine even in auto.
-  const preferred: EngineId[] = [...(opts.searxngUrl ? (['searxng'] as const) : []), ...(opts.braveKey ? (['brave'] as const) : [])];
-  const fallback: EngineId[] = ['duckduckgo', 'bing', ...(opts.useTabs === false ? [] : (['google'] as const))];
-  const order = [...chosen, ...(setting === 'auto' || !setting ? preferred : []), ...fallback];
-  return [...new Set(order)].filter((e) => e !== 'wikipedia');
+  const chosen: EngineId[] = !setting || setting === 'auto' ? [] : [setting];
+  const configured: EngineId[] = [...(opts.searxngUrl ? (['searxng'] as const) : []), ...(opts.braveKey ? (['brave'] as const) : [])];
+  const fallback: EngineId[] = opts.useTabs === false ? [] : ['google'];
+  return [...new Set([...chosen, ...configured, ...fallback])];
 }
 
 function reasonOf(e: unknown): string {
   if (e instanceof WebError) {
-    if (e.kind === 'blocked') return 'blocked automated searches (bot check)';
+    if (e.kind === 'blocked') return e.message || 'blocked automated searches (bot check)';
     if (e.kind === 'timeout') return 'timed out';
     if (e.kind === 'http') return e.status ? `HTTP ${e.status}` : e.message;
     return e.message;
   }
   return (e as Error)?.message ?? String(e);
+}
+
+function checkStatus(page: FetchedPage) {
+  if (page.status === 429 || page.status === 403 || page.status === 202) throw new WebError(`HTTP ${page.status}`, 'blocked', page.status);
+  if (page.status >= 400) throw new WebError(`HTTP ${page.status}`, 'http', page.status);
 }
 
 async function getJson(url: string, opts: WebOptions, headers?: Record<string, string>): Promise<any> {
@@ -140,38 +153,15 @@ async function getJson(url: string, opts: WebOptions, headers?: Record<string, s
   }
 }
 
-function checkStatus(page: FetchedPage) {
-  if (page.status === 429 || page.status === 403 || page.status === 202) throw new WebError(`HTTP ${page.status}`, 'blocked', page.status);
-  if (page.status >= 400) throw new WebError(`HTTP ${page.status}`, 'http', page.status);
-}
-
 async function runEngine(engine: EngineId, query: string, region: Region, want: number, opts: WebOptions): Promise<SearchResult[]> {
   switch (engine) {
-    case 'duckduckgo': {
-      const page = await fetchPage(duckduckgoUrl(query, region), { signal: opts.signal, timeoutMs: ENGINE_TIMEOUT_MS });
-      // DuckDuckGo answers its bot check with 202.
-      checkStatus(page);
-      return parseDuckDuckGo(parseHtml(page.text));
-    }
-    case 'bing': {
-      const page = await fetchPage(bingUrl(query, region), { signal: opts.signal, timeoutMs: ENGINE_TIMEOUT_MS });
-      checkStatus(page);
-      return parseBing(parseHtml(page.text));
-    }
-    case 'google': {
-      const page = await renderInTab(googleUrl(query, region, opts.googleUrl), { signal: opts.signal, timeoutMs: TAB_TIMEOUT_MS });
-      return parseGoogle(parseHtml(page.html), page.url);
-    }
-    case 'wikipedia': {
-      const lang = wikipediaLang(query, region);
-      return parseWikipedia(await getJson(wikipediaUrl(query, lang, want), opts), lang);
-    }
+    case 'google':
+      return searchInTab(googleUrl(query, region, opts.googleUrl), { signal: opts.signal, timeoutMs: TAB_TIMEOUT_MS });
     case 'searxng': {
       if (!opts.searxngUrl) throw new WebError('No SearXNG address is set in Settings.', 'unsupported');
       try {
         return parseSearxngJson(await getJson(searxngUrl(opts.searxngUrl, query, region, true), opts));
       } catch (e) {
-        // format=json is off by default in SearXNG (403); its HTML page works everywhere.
         if (e instanceof WebError && (e.kind === 'aborted' || e.kind === 'timeout' || e.kind === 'network')) throw e;
         const page = await fetchPage(searxngUrl(opts.searxngUrl, query, region, false), { signal: opts.signal, timeoutMs: ENGINE_TIMEOUT_MS });
         checkStatus(page);
@@ -194,20 +184,53 @@ function dedupeKey(url: string) {
   }
 }
 
+function cacheKeyFor(q: string, region: Region, want: number, order: EngineId[], opts: WebOptions): string {
+  const blocked = (opts.blocked ?? []).map(normalizeDomain).filter(Boolean).sort().join(',');
+  return JSON.stringify([q.toLowerCase(), region, want, order, opts.searxngUrl ?? '', !!opts.braveKey, opts.googleUrl ?? '', blocked]);
+}
+
+function rememberSearch(key: string, outcome: SearchOutcome) {
+  searchCache.delete(key);
+  searchCache.set(key, { outcome, at: Date.now() });
+  while (searchCache.size > SEARCH_CACHE_MAX) searchCache.delete(searchCache.keys().next().value!);
+}
+
 export async function webSearch(query: string, opts: WebOptions = {}): Promise<SearchOutcome> {
+  if (opts.signal?.aborted) throw new WebError('Cancelled.', 'aborted');
   const q = query.trim();
   const want = Math.min(10, Math.max(1, opts.results ?? 5));
   const region = resolveRegion(opts.region, q);
-  const skipped: SearchOutcome['skipped'] = [];
   const order = engineOrder(opts.engine, opts);
+  if (!order.length) {
+    throw new WebError('No search engine is available: enable background tab search or configure SearXNG / Brave Search API in Settings.', 'unsupported');
+  }
+
+  const key = cacheKeyFor(q, region, want, order, opts);
+  const hit = searchCache.get(key);
+  if (hit && Date.now() - hit.at < SEARCH_CACHE_MS) {
+    return { ...hit.outcome, query: q, cached: true };
+  }
+
+  // Reserve a rate-limit slot atomically before awaiting so concurrent searches serialize cleanly.
+  const minInterval = opts.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
+  if (minInterval > 0) {
+    const now0 = Date.now();
+    // Guard against backward system clock jumps.
+    if (nextSearchAt - now0 > minInterval * 10) nextSearchAt = now0;
+    const slot = Math.max(now0, nextSearchAt);
+    nextSearchAt = slot + minInterval;
+    const wait = slot - now0;
+    if (wait > 0) await sleepAbortable(wait, opts.signal);
+  }
+
+  const skipped: SearchOutcome['skipped'] = [];
   const now = Date.now();
   const fresh = order.filter((e) => now >= heldUntil(e));
   const held = order.filter((e) => !fresh.includes(e));
-  for (const e of held) skipped.push({ engine: e, reason: 'skipped: it blocked us a moment ago' });
-  /** Distinct pages the blocked list hid from engines that found nothing else. */
+  for (const e of held) skipped.push({ engine: e, reason: 'skipped: it showed a bot check a moment ago' });
+
   const hiddenWhenEmpty = new Set<string>();
-  const finish = (engine: EngineId, list: SearchResult[], wikipediaOnly: boolean): SearchOutcome & { hiddenKeys: string[] } => {
-    // Counted per engine: the note is about the results the model is shown.
+  const finish = (engine: EngineId, list: SearchResult[]): SearchOutcome & { hiddenKeys: string[] } => {
     const hiddenKeys: string[] = [];
     const seen = new Set<string>();
     const results: SearchResult[] = [];
@@ -222,77 +245,69 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
         if (!hiddenKeys.includes(dedupeKey(r.url))) hiddenKeys.push(dedupeKey(r.url));
         continue;
       }
-      const key = dedupeKey(r.url);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const k = dedupeKey(r.url);
+      if (seen.has(k)) continue;
+      seen.add(k);
       results.push(r);
       if (results.length >= want) break;
     }
-    return { query: q, engine, region, results, skipped, wikipediaOnly, hidden: hiddenKeys.length, hiddenKeys };
+    return { query: q, engine, region, results, skipped, hidden: hiddenKeys.length, hiddenKeys };
   };
+
   const note = (engine: EngineId, reason: string) => {
     const i = skipped.findIndex((s) => s.engine === engine);
     if (i >= 0) skipped.splice(i, 1);
     skipped.push({ engine, reason });
   };
-  /** An engine that worked but found nothing (or only blocked sites). */
+
+  // Do not hammer an engine currently held due to a bot check/CAPTCHA; transient holds may still be retried if nothing else is fresh.
+  const retryableHeld = held.filter((e) => failures.get(e)?.kind !== 'blocked');
   let answered: EngineId | undefined;
-  /** The best of the result lists that did not look like an answer to this query. */
-  let unrelated: { out: SearchOutcome; score: number } | undefined;
-  const attempt = async (engine: EngineId, wikipediaOnly: boolean): Promise<SearchOutcome | undefined> => {
+  for (const engine of [...fresh, ...retryableHeld]) {
     if (opts.signal?.aborted) throw new WebError('Cancelled.', 'aborted');
     try {
       const list = await runEngine(engine, q, region, want, opts);
       failures.delete(engine);
       const i = skipped.findIndex((s) => s.engine === engine);
       if (i >= 0) skipped.splice(i, 1);
-      const out = finish(engine, list, wikipediaOnly);
-      if (out.results.length && looksUnrelated(q, out.results)) {
-        // Bing answers some anonymous requests with results for a single word of the query.
-        const score = relevance(q, out.results);
-        if (!unrelated || score > unrelated.score) unrelated = { out, score };
-        note(engine, 'results did not match the query');
-        return;
+      const out = finish(engine, list);
+      if (out.results.length) {
+        const cleanOut: SearchOutcome = { query: out.query, engine: out.engine, region: out.region, results: out.results, skipped: out.skipped, hidden: out.hidden };
+        // Only cache clean answers (not degraded fallbacks after a higher-priority engine errored).
+        if (!cleanOut.skipped.length) rememberSearch(key, cleanOut);
+        return cleanOut;
       }
-      if (out.results.length) return out;
-      // Engines differ a lot on rarer (and non-English) queries: let the next one try.
       answered ??= engine;
       for (const k of out.hiddenKeys) hiddenWhenEmpty.add(k);
       note(engine, list.length ? 'all results were on blocked sites' : 'no results');
     } catch (e) {
       if (e instanceof WebError && e.kind === 'aborted') throw e;
       if (e instanceof WebError && (e.kind === 'blocked' || e.kind === 'timeout' || e.kind === 'network')) {
-        failures.set(engine, { at: Date.now(), count: (failures.get(engine)?.count ?? 0) + 1 });
+        failures.set(engine, {
+          at: Date.now(),
+          count: (failures.get(engine)?.count ?? 0) + 1,
+          kind: e.kind === 'blocked' ? 'blocked' : 'transient',
+        });
       }
       note(engine, reasonOf(e));
     }
-  };
-  // Held engines go last: better a second try than no answer.
-  for (const engine of [...fresh, ...held]) {
-    const out = await attempt(engine, false);
-    if (out) return out;
   }
-  // Last resort, like Unsloth Studio: an encyclopedia search still answers many questions.
-  if (!order.includes('wikipedia')) {
-    const out = await attempt('wikipedia', true);
-    if (out) return out;
+
+  if (answered) {
+    const emptyOut = finish(answered, []);
+    return { query: emptyOut.query, engine: emptyOut.engine, region: emptyOut.region, results: [], skipped: emptyOut.skipped, hidden: hiddenWhenEmpty.size };
   }
-  if (unrelated) {
-    // Better weak results, marked as such, than none.
-    const best = unrelated.out;
-    return { ...best, skipped: skipped.filter((s) => s.engine !== best.engine), weak: true };
-  }
-  // Nothing found: the blocked list may be why, and the model should be able to say so.
-  if (answered) return { ...finish(answered, [], false), hidden: hiddenWhenEmpty.size };
   throw new WebError(`Web search failed: ${skipped.map((s) => `${ENGINE_LABEL[s.engine]} ${s.reason}`).join('; ')}.`, 'network');
 }
 
-/** For tests: forget which engines failed recently. */
+/** For tests: clear recent engine holds, query cache, and rate-limit timestamp. */
 export function resetEngineHolds() {
   failures.clear();
+  searchCache.clear();
+  nextSearchAt = 0;
 }
 
-// ---- Reading a page ----
+// ---- Reading a page (SSRF / DNS-rebinding protected via netwatch) ----
 
 export interface ReadPage {
   url: string;
@@ -305,32 +320,23 @@ export interface ReadPage {
 }
 
 const PAGE_TIMEOUT_MS = 15000;
-/** hops: every address the page's text came through; allowedHops: those read only because Settings allowed the host. */
 interface Cached {
   page: ReadPage;
   at: number;
   hops: string[];
   allowedHops: string[];
 }
-const cache = new Map<string, Cached>();
+const pageCache = new Map<string, Cached>();
 const CACHE_MS = 10 * 60 * 1000;
 
 function remember(key: string, page: ReadPage, via: Pick<Cached, 'hops' | 'allowedHops'>) {
-  cache.delete(key);
-  cache.set(key, { page, at: Date.now(), ...via });
-  while (cache.size > 12) cache.delete(cache.keys().next().value!);
+  pageCache.delete(key);
+  pageCache.set(key, { page, at: Date.now(), ...via });
+  while (pageCache.size > 12) pageCache.delete(pageCache.keys().next().value!);
 }
 
 const MAX_REDIRECTS = 6;
 
-/**
- * Downloads a public page, following redirects one hop at a time. Every hop is checked by name
- * before the request goes out, and by the address Chrome actually connected to afterwards
- * (webRequest), so neither a redirect nor a public name that resolves to a local address
- * (127.0.0.1.nip.io, DNS rebinding) reaches the user's network. A refusal after connecting
- * reads exactly like a failed connection, so the answers don't map which local ports are open.
- */
-/** Whether a cached page may still be used with today's settings: it is not if any address it came through is now refused. */
 function stillAllowed(hit: Cached, opts: Pick<WebOptions, 'blocked' | 'allowHosts'>): boolean {
   try {
     for (const h of hit.hops) {
@@ -341,7 +347,6 @@ function stillAllowed(hit: Cached, opts: Pick<WebOptions, 'blocked' | 'allowHost
   } catch {
     return false;
   }
-  // A host may have been read only because it was allowed then (a public name pointing into the network).
   return hit.allowedHops.every((h) => isAllowedHost(new URL(h), opts.allowHosts));
 }
 
@@ -352,13 +357,7 @@ async function fetchPublic(
 ): Promise<FetchedPage & { finalUrl: URL }> {
   const watch = netWatchAvailable();
   const refused = (u: URL) => new WebError(`Could not connect to ${u.host}.`, 'network');
-  /**
-   * Through a proxy the connected address is the proxy's, so the name is looked up over
-   * DNS-over-HTTPS: only a name that resolves to public addresses there is read. A failed or
-   * empty lookup (an intranet-only name, NXDOMAIN) is refused.
-   */
   const checkName = async (u: URL) => {
-    // An IP literal already passed assertPublic; there is no name to look up.
     if (/^[\d.]+$|^\[.*\]$/.test(u.hostname)) return;
     if ((await resolvesPrivate(u.hostname, opts.signal)) !== false) throw refused(u);
   };
@@ -372,7 +371,6 @@ async function fetchPublic(
     via.hops.push(url.href);
     if (allowed) via.allowedHops.push(url.href);
     if (!watch) {
-      // Without webRequest (tests): redirects are followed by fetch; check where they ended.
       const res = await fetchPage(url.href, { signal: opts.signal, timeoutMs: PAGE_TIMEOUT_MS });
       const final = normalizeUrl(res.url);
       assertPublic(final, opts.allowHosts);
@@ -384,17 +382,11 @@ async function fetchPublic(
     if (!allowed && knownProxy()) await checkName(url);
     const mark = watchNetwork();
     const res = await fetchPage(url.href, { signal: opts.signal, timeoutMs: PAGE_TIMEOUT_MS, redirect: 'manual' });
-    // This request's own record (a redirect to the same URL is a new request with a new record).
     const rec = await waitForRecord(url.href, mark);
     const ip = rec && rec.kind !== 'error' ? rec.ip : undefined;
-    // Chrome's own redirects (HSTS upgrading http:// to https://) connect nowhere and report no
-    // address; the next hop is checked as usual. Anything else without an address is refused.
     const internalRedirect = res.type === 'opaqueredirect' && rec?.kind === 'redirect' && !ip;
     if (!ip && !allowed && !internalRedirect) throw refused(url);
     if (ip && isPrivateIp(ip) && !allowed) {
-      // A private address is either the user's proxy (then check the name) or their network.
-      // Offices spread a proxy over several addresses (PAC, round robin, IPv4 and IPv6): an
-      // address other than the last probe's asks again; behind a proxy the name decides.
       let proxy = await proxyAddress(opts.signal);
       if (ip !== proxy) proxy = await proxyAddress(opts.signal, true);
       if (!proxy) throw refused(url);
@@ -410,13 +402,11 @@ async function fetchPublic(
   }
 }
 
-/** A MIME type safe to repeat to the model (the header is the server's text). */
 function mimeOf(contentType: string): string {
   const m = contentType.split(';')[0].trim().toLowerCase();
   return /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(m) ? m : '';
 }
 
-/** One downloaded document as text, or the frame/redirect it points to. */
 function toPage(res: FetchedPage & { finalUrl: URL }): { page: ReadPage; follow?: string } {
   const final = res.finalUrl;
   if (res.status >= 400) {
@@ -446,21 +436,14 @@ function toPage(res: FetchedPage & { finalUrl: URL }): { page: ReadPage; follow?
   return { page: { url: final.href, title: '', text: res.text.replace(ANSI, '').trim(), kind: type || 'text', truncated: res.truncated } };
 }
 
-/**
- * A public web page as text. A near-empty page that only holds a frame or a meta refresh
- * (old framesets, Naver blog) is followed up to twice; the result is whichever page of the
- * chain has the most text.
- */
 export async function readPage(input: string, opts: Pick<WebOptions, 'signal' | 'blocked' | 'allowHosts'> = {}): Promise<ReadPage> {
   const start = normalizeUrl(input);
   assertPublic(start, opts.allowHosts);
   if (isBlockedHost(start.hostname, opts.blocked)) throw new WebError(`${start.hostname} is on the blocked sites list in Settings.`, 'unsupported');
-  const hit = cache.get(start.href);
+  const hit = pageCache.get(start.href);
   if (hit && Date.now() - hit.at < CACHE_MS && stillAllowed(hit, opts)) return hit.page;
   const via = { hops: [] as string[], allowedHops: [] as string[] };
   const first = toPage(await fetchPublic(start, opts, via));
-  // Follow the chain (meta refresh → frameset → frame) and keep the page with the most text:
-  // the pages in between are near-empty by definition.
   let page = first.page;
   let at = first;
   const seen = new Set([page.url]);
@@ -474,7 +457,6 @@ export async function readPage(input: string, opts: Pick<WebOptions, 'signal' | 
     seen.add(at.page.url);
     if (at.page.text.length > page.text.length) page = at.page;
   }
-  // Under both addresses: the model continues with the URL the result names (after redirects).
   remember(start.href, page, via);
   if (page.url !== start.href) remember(page.url, page, via);
   return page;

@@ -31,24 +31,14 @@ async function webTool(page: Page, args: object): Promise<string> {
 
 const resultUrls = (text: string) => [...text.matchAll(/^ {3}(https?:\/\/\S+)$/gm)].map((m) => m[1]);
 
-for (const [engine, label] of [
-  ['duckduckgo', 'DuckDuckGo'],
-  ['bing', 'Bing'],
-  ['google', 'Google'],
-  ['wikipedia', 'Wikipedia'],
-] as const) {
+for (const [engine, label] of [['google', 'Google']] as const) {
   test(`${label} answers in English and Korean`, async ({ openPanel }) => {
     const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), web: { engine } });
-    const en = await webTool(page, { query: engine === 'wikipedia' ? 'Google Chrome' : 'chrome extension side panel api' });
-    // DuckDuckGo starts showing its bot check to an address after a burst of searches; the
-    // tool then answers from the next engine. That fallback is tested in the unit tests.
-    test.skip(new RegExp(`Not used: ${label} \\(blocked`).test(en), `${label} is rate-limiting this address right now`);
+    const en = await webTool(page, { query: 'chrome extension side panel api' });
+    test.skip(new RegExp(`Not used: ${label} \\(blocked|CAPTCHA`, 'i').test(en), `${label} is rate-limiting this address right now`);
     expect(en).toContain(`— ${label},`);
     expect(resultUrls(en).length).toBeGreaterThanOrEqual(3);
-    const ko = await webTool(page, { query: engine === 'wikipedia' ? '구글 크롬' : '크롬 확장 프로그램 사이드 패널 만들기' });
-    // Anonymous Bing often answers longer Korean queries with results for one word; the tool
-    // then moves on to the next engine, which is what it should do.
-    test.skip(new RegExp(`Not used: ${label} \\(results did not match`).test(ko), `${label} gave unrelated results for the Korean query`);
+    const ko = await webTool(page, { query: '크롬 확장 프로그램 사이드 패널 만들기' });
     expect(ko).toContain(`— ${label},`);
     expect(resultUrls(ko).length).toBeGreaterThanOrEqual(3);
     expect(ko).toMatch(/[가-힣]{4}/);
