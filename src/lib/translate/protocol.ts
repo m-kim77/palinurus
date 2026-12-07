@@ -21,6 +21,8 @@ export interface TranslateView {
   mode?: TranslateMode;
   style?: TranslateStyle;
   engine?: TranslateEngine;
+  /** Per-hostname engine overrides (nothing secret). */
+  siteEngines?: Record<string, TranslateEngine>;
   imageMinSize?: number;
   imageMaxSide?: number;
 }
@@ -39,7 +41,7 @@ export type ImageSource =
 
 /** Content script → service worker, over the port. */
 export type PortRequest =
-  | { kind: 'text'; id: number; texts: string[]; target: string; markers: boolean; context?: string }
+  | { kind: 'text'; id: number; texts: string[]; target: string; markers: boolean; context?: string; bypassCache?: boolean }
   | { kind: 'image'; id: number; source: ImageSource; region: Region; target: string; cacheKey?: string }
   /** Screenshot of the visible tab cut to rect (CSS px of the viewport); answered right away, not queued behind the model. */
   | { kind: 'capture'; id: number; rect: { x: number; y: number; width: number; height: number }; viewportWidth: number }
@@ -83,7 +85,7 @@ export interface TranslateStatus {
   images: { on: boolean; found: number; done: number; working: number; failed: number };
   /** Last error worth showing (model unreachable, not a vision model…). */
   error?: string;
-  engine?: 'llm' | 'chrome';
+  engine?: TranslateEngine;
 }
 
 export interface StatusMessage {

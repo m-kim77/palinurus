@@ -38,7 +38,7 @@ async function command(panel: Page, tabId: number, msg: object) {
 }
 
 test('page text: translations appear under each paragraph, nearest first, and go away again', async ({ openPanel }) => {
-  const { page, target } = await openPanel(site.url + '/translate.html', mockSettings(llm.url));
+  const { page, target } = await openPanel(site.url + '/translate.html', { ...mockSettings(llm.url), translate: { engine: 'llm' } });
   const before = await target.locator('body').innerHTML();
   await page.getByTestId('tab-settings').click();
   await page.getByTestId('settings-nav-translate').click();
@@ -90,7 +90,7 @@ test('page text: translations appear under each paragraph, nearest first, and go
 });
 
 test('page text: translation-only mode keeps links and restores the original', async ({ openPanel }) => {
-  const { page, target } = await openPanel(site.url + '/translate.html', { ...mockSettings(llm.url), translate: { mode: 'replace' } });
+  const { page, target } = await openPanel(site.url + '/translate.html', { ...mockSettings(llm.url), translate: { mode: 'replace', engine: 'llm' } });
   await page.getByTestId('tab-settings').click();
   await page.getByTestId('settings-nav-translate').click();
   await page.getByTestId('tr-text').click();
@@ -107,7 +107,7 @@ test('page text: translation-only mode keeps links and restores the original', a
 });
 
 test('page text: stays on for the next page of the same site, and sites can be always on', async ({ openPanel }) => {
-  const { page, target } = await openPanel(site.url + '/translate.html', mockSettings(llm.url));
+  const { page, target } = await openPanel(site.url + '/translate.html', { ...mockSettings(llm.url), translate: { engine: 'llm' } });
   await page.getByTestId('tab-settings').click();
   await page.getByTestId('settings-nav-translate').click();
   await page.getByTestId('tr-text').click();
@@ -125,7 +125,7 @@ test('page text: stays on for the next page of the same site, and sites can be a
 });
 
 test('page text: a dead model shows the error and the retry button', async ({ openPanel }) => {
-  const { page } = await openPanel(site.url + '/translate.html', mockSettings('http://127.0.0.1:9/v1'));
+  const { page } = await openPanel(site.url + '/translate.html', { ...mockSettings('http://127.0.0.1:9/v1'), translate: { engine: 'llm' } });
   await page.getByTestId('tab-settings').click();
   await page.getByTestId('settings-nav-translate').click();
   await page.getByTestId('tr-text').click();

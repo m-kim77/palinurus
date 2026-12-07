@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { translateView } from '../../src/lib/translate/control';
+import { DEFAULT_SETTINGS, normalizeSettings } from '../../src/lib/settings-store';
+import { chromeTranslate, isMixedOrUncertain, resetChromeTranslators, resolveEngineForHost } from '../../src/translate/chrome-ai';
 import { defaultTarget, findLanguage, looksLikeTarget } from '../../src/lib/translate/languages';
 import {
   extractJson,
@@ -267,5 +270,89 @@ describe('tiles', () => {
   it('scales down only', () => {
     expect(fitScale(2560, 1440, 1280)).toBe(0.5);
     expect(fitScale(640, 480, 1280)).toBe(1);
+  });
+});
+
+describe('Chrome-first auto translation routing & per-site overrides', () => {
+  afterEach(() => {
+    resetChromeTranslators();
+    delete (globalThis as any).Translator;
+    vi.unstubAllGlobals();
+  });
+
+  it('defaults to auto and honors per-site LLM override in TranslateView', () => {
+    expect(resolveEngineForHost(undefined, undefined, 'example.com')).toBe('auto');
+    expect(resolveEngineForHost('auto', { 'manga.example': 'llm' }, 'manga.example')).toBe('llm');
+    expect(resolveEngineForHost('auto', { 'manga.example': 'llm' }, 'news.example')).toBe('auto');
+
+    const normalized = normalizeSettings({
+      ...DEFAULT_SETTINGS,
+      translate: { engine: 'auto', sites: { 'manga.example': { text: true, engine: 'llm' } } },
+    });
+    expect(normalized.translate?.engine).toBe('auto');
+    expect(normalized.translate?.sites?.['manga.example']?.engine).toBe('llm');
+    expect(translateView(normalized).siteEngines).toEqual({ 'manga.example': 'llm' });
+  });
+
+  it('flags mixed-language or low-confidence paragraphs for LLM routing', () => {
+    expect(isMixedOrUncertain([{ language: 'en', percentage: 98 }], true)).toBe(false);
+    expect(isMixedOrUncertain([{ language: 'en', percentage: 65 }, { language: 'ja', percentage: 35 }], true)).toBe(true);
+    // Unreliable guess even at 100% byte share must route to LLM.
+    expect(isMixedOrUncertain([{ language: 'en', percentage: 100 }], false)).toBe(true);
+    // Low top share (60% en + 40% und) must route to LLM.
+    expect(isMixedOrUncertain([{ language: 'en', percentage: 60 }, { language: 'und', percentage: 40 }], true)).toBe(true);
+    expect(isMixedOrUncertain([{ language: 'und', percentage: 100 }], false)).toBe(true);
+  });
+
+  it('uses Chrome 138+ LanguageDetector confidence scores when available', async () => {
+    (globalThis as any).LanguageDetector = {
+      availability: async () => 'available',
+      create: async () => ({
+        detect: async (s: string) =>
+          s.includes('mixed')
+            ? [
+                { detectedLanguage: 'en', confidence: 0.65 },
+                { detectedLanguage: 'ja', confidence: 0.3 },
+              ]
+            : [{ detectedLanguage: 'en', confidence: 0.95 }],
+      }),
+    };
+    (globalThis as any).Translator = {
+      availability: async () => 'available',
+      create: async () => ({ translate: async (s: string) => `[CHROME-KO] ${s}` }),
+    };
+    try {
+      const res = await chromeTranslate(['Pure English sentence', 'mixed English 日本語'], 'ko', { strictMixed: true });
+      expect(res).toEqual(['[CHROME-KO] Pure English sentence', undefined]);
+    } finally {
+      delete (globalThis as any).LanguageDetector;
+    }
+  });
+
+  it('routes supported single-language paragraphs to Chrome and unsupported/mixed ones to LLM (undefined)', async () => {
+    const detectMap: Record<string, { isReliable: boolean; languages: { language: string; percentage: number }[] }> = {
+      'Hello world': { isReliable: true, languages: [{ language: 'en', percentage: 100 }] },
+      'Hello こんにちは mixed text': {
+        isReliable: true,
+        languages: [
+          { language: 'en', percentage: 55 },
+          { language: 'ja', percentage: 45 },
+        ],
+      },
+      'Bonjour le monde': { isReliable: true, languages: [{ language: 'fr', percentage: 100 }] },
+    };
+    vi.stubGlobal('chrome', {
+      i18n: {
+        detectLanguage: (text: string, cb: (r: any) => void) => cb(detectMap[text] ?? { isReliable: false, languages: [] }),
+      },
+    });
+    (globalThis as any).Translator = {
+      availability: async ({ sourceLanguage, targetLanguage }: { sourceLanguage: string; targetLanguage: string }) =>
+        sourceLanguage === 'en' && targetLanguage === 'ko' ? 'available' : 'downloadable',
+      create: async () => ({ translate: async (s: string) => `[CHROME-KO] ${s}` }),
+    };
+
+    const res = await chromeTranslate(['Hello world', 'Hello こんにちは mixed text', 'Bonjour le monde'], 'ko', { strictMixed: true });
+    expect(res).toEqual(['[CHROME-KO] Hello world', undefined, undefined]);
   });
 });

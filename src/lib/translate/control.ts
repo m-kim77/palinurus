@@ -32,7 +32,22 @@ export async function translateStatus(tabId: number): Promise<TranslateStatus | 
 /** What the content script is told of the settings: language and display options, nothing secret. */
 export function translateView(s: Settings): TranslateView {
   const tr = s.translate ?? {};
-  return { language: s.language, target: tr.target, mode: tr.mode, style: tr.style, engine: tr.engine, imageMinSize: tr.imageMinSize, imageMaxSide: tr.imageMaxSide };
+  const siteEngines: Record<string, NonNullable<typeof tr.engine>> = {};
+  if (tr.sites) {
+    for (const [host, rule] of Object.entries(tr.sites)) {
+      if (rule?.engine) siteEngines[host] = rule.engine;
+    }
+  }
+  return {
+    language: s.language,
+    target: tr.target,
+    mode: tr.mode,
+    style: tr.style,
+    engine: tr.engine,
+    ...(Object.keys(siteEngines).length ? { siteEngines } : {}),
+    imageMinSize: tr.imageMinSize,
+    imageMaxSide: tr.imageMaxSide,
+  };
 }
 
 /** Tells every tab's content script (where one is running) about changed settings. */

@@ -61,7 +61,7 @@ export function bridgePort(s: Settings): number {
 
 export type TranslateMode = 'dual' | 'replace';
 export type TranslateStyle = 'plain' | 'dim' | 'underline' | 'highlight';
-export type TranslateEngine = 'llm' | 'chrome';
+export type TranslateEngine = 'auto' | 'llm' | 'chrome';
 /** How the model writes image text boxes: auto-detect, 0–1000 of the image size, or pixels of the sent image. */
 export type BoxFormat = 'auto' | 'norm1000' | 'pixel';
 
@@ -70,6 +70,8 @@ export interface SiteRule {
   text?: boolean;
   /** Translate the text in images (comics, screenshots) whenever a page of this site loads. */
   images?: boolean;
+  /** Per-site engine override (e.g. 'llm' to always use the connected model on this site). */
+  engine?: TranslateEngine;
 }
 
 export interface TranslateSettings {
@@ -78,7 +80,7 @@ export interface TranslateSettings {
   /** dual = original with the translation under it, replace = translation only. */
   mode?: TranslateMode;
   style?: TranslateStyle;
-  /** 'llm' = the connected model; 'chrome' = Chrome's on-device translator when it has the language pair. */
+  /** 'auto' (default) = Chrome built-in first, LLM for unsupported/mixed/images; 'llm' = connected model; 'chrome' = Chrome built-in. */
   engine?: TranslateEngine;
   /** Model connection for page text; unset = the chat's model. */
   textProviderId?: string;
@@ -237,12 +239,22 @@ function normalizeProvider(v: unknown): ProviderConfig | undefined {
 function normalizeTranslate(v: unknown): TranslateSettings | undefined {
   if (!isObj(v)) return undefined;
   const sites: Record<string, SiteRule> = {};
-  if (isObj(v.sites)) for (const [host, rule] of Object.entries(v.sites)) if (isObj(rule)) sites[host] = compact({ text: bool(rule.text), images: bool(rule.images) });
+  if (isObj(v.sites)) {
+    for (const [host, rule] of Object.entries(v.sites)) {
+      if (isObj(rule)) {
+        sites[host] = compact({
+          text: bool(rule.text),
+          images: bool(rule.images),
+          engine: oneOf(rule.engine, ['auto', 'llm', 'chrome'] as const),
+        });
+      }
+    }
+  }
   return compact({
     target: str(v.target),
     mode: oneOf(v.mode, ['dual', 'replace'] as const),
     style: oneOf(v.style, ['plain', 'dim', 'underline', 'highlight'] as const),
-    engine: oneOf(v.engine, ['llm', 'chrome'] as const),
+    engine: oneOf(v.engine, ['auto', 'llm', 'chrome'] as const),
     textProviderId: str(v.textProviderId),
     imageProviderId: str(v.imageProviderId),
     glossary: str(v.glossary),

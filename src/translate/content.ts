@@ -5,9 +5,10 @@ import { getLang, setLang } from '../lib/i18n';
 import { defaultTarget } from '../lib/translate/languages';
 import { CMD, STATUS, VIEW, type CommandMessage, type StatusMessage, type TranslateStatus, type TranslateView, type ViewRequest } from '../lib/translate/protocol';
 import { Bridge } from './bridge';
+import { resolveEngineForHost } from './chrome-ai';
 import { ImageTranslator } from './images';
 import { SelectionPopup } from './popup';
-import { TextTranslator, TR_TAG } from './text';
+import { TextTranslator, TR_BTN_TAG, TR_TAG } from './text';
 
 const KEY = '__palinurusTranslate';
 
@@ -19,6 +20,8 @@ interface Instance {
 const TEXT_CSS = `
 ${TR_TAG} { display: block; margin: 0.25em 0 0.15em; font-style: normal; }
 ${TR_TAG}.bp-i { display: inline; margin: 0 0 0 0.4em; }
+${TR_BTN_TAG}.bp-re { display: inline-block; margin-left: 0.4em; padding: 0 5px; font-size: 11px; line-height: 1.5; border: 1px solid rgba(127, 127, 127, 0.45); border-radius: 4px; color: inherit; opacity: 0.6; cursor: pointer; user-select: none; vertical-align: baseline; }
+${TR_BTN_TAG}.bp-re:hover { opacity: 1; }
 html[data-bp-tr-style="dim"] ${TR_TAG} { opacity: 0.7; }
 html[data-bp-tr-style="underline"] ${TR_TAG} { text-decoration: underline dashed rgba(127, 127, 127, 0.7); text-underline-offset: 0.22em; }
 html[data-bp-tr-style="highlight"] ${TR_TAG} { background: rgba(255, 210, 90, 0.3); border-radius: 3px; padding: 0 0.15em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
@@ -47,7 +50,11 @@ function init(): Instance {
   const isTop = window === window.top;
 
   const target = () => view.target || defaultTarget(getLang(), navigator.language);
-  const textOpts = () => ({ target: target(), mode: view.mode ?? 'dual', engine: view.engine ?? 'llm' });
+  const textOpts = () => ({
+    target: target(),
+    mode: view.mode ?? 'dual',
+    engine: resolveEngineForHost(view.engine, view.siteEngines, location.hostname),
+  });
   const imageOpts = () => ({ target: target(), minSize: view.imageMinSize ?? 150, maxSide: view.imageMaxSide ?? 1280 });
 
   const status = (): TranslateStatus => ({
@@ -207,6 +214,6 @@ const prev = w[KEY];
 if (!prev?.alive()) {
   // An older copy from before an extension reload can't talk to us any more; clear its leftovers.
   prev?.destroy();
-  document.querySelectorAll(`${TR_TAG}, bp-root, bp-pop`).forEach((n) => n.remove());
+  document.querySelectorAll(`${TR_TAG}, ${TR_BTN_TAG}, bp-root, bp-pop`).forEach((n) => n.remove());
   w[KEY] = init();
 }

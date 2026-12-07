@@ -3,6 +3,7 @@
 // sent, a few at a time in document order, so long pages start showing
 // translations at once and the rest follows as you scroll. Pages that change
 // (infinite scroll, SPAs) are followed with a MutationObserver.
+import { t } from '../lib/i18n';
 import { looksLikeTarget } from '../lib/translate/languages';
 import { markSegments, unmarkSegments } from '../lib/translate/prompt';
 import type { TranslateEngine, TranslateMode } from '../lib/settings-store';
@@ -10,6 +11,7 @@ import { type Bridge, ContextGone } from './bridge';
 import { chromeTranslate } from './chrome-ai';
 
 export const TR_TAG = 'bp-tr';
+export const TR_BTN_TAG = 'bp-tr-btn';
 
 const SKIP_SELECTOR = [
   'script',
@@ -39,6 +41,7 @@ const SKIP_SELECTOR = [
   '[translate="no"]',
   '.notranslate',
   TR_TAG,
+  TR_BTN_TAG,
   'bp-root',
   'bp-pop',
 ].join(',');
@@ -63,6 +66,9 @@ interface Unit {
   visible: boolean;
   tr?: string;
   trEl?: HTMLElement;
+  btnEl?: HTMLElement;
+  usedEngine?: 'chrome' | 'llm';
+  retranslating?: boolean;
   replaced?: boolean;
 }
 
@@ -80,7 +86,7 @@ const RTL = /^(ar|he|fa|ur)\b/;
 export class TextTranslator {
   on = false;
   error?: string;
-  private opts: TextOptions = { target: 'ko', mode: 'dual', engine: 'llm' };
+  private opts: TextOptions = { target: 'ko', mode: 'dual', engine: 'auto' };
   private units = new Map<Element, Unit>();
   private nodeUnit = new WeakMap<Text, Unit>();
   /** Values this script wrote into text nodes (translation-only mode), so our own edits aren't taken for page changes. */
@@ -324,31 +330,45 @@ export class TextTranslator {
     const marked = batch.map((u) => markers && u.nodes.length > 1);
     const texts = batch.map((u, i) => (marked[i] ? markSegments(u.originals.map(collapse)) : u.source));
     const signal = this.ctrl.signal;
-    try {
-      const out: (string | undefined)[] = engine === 'chrome' ? await chromeTranslate(batch.map((u) => u.source), target) : batch.map(() => undefined);
-      // The on-device translator has no tags; those paragraphs fall back to whole-text replacement.
-      out.forEach((v, i) => v !== undefined && (marked[i] = false));
-      const missing = out.flatMap((v, i) => (v === undefined ? [i] : []));
-      if (missing.length) {
-        const res = await this.bridge.request<'text'>(
-          { kind: 'text', texts: missing.map((i) => texts[i]), target, markers, context: document.title },
-          signal,
-        );
-        if (!res.ok) throw new Error(res.error);
-        missing.forEach((i, j) => (out[i] = res.texts![j]));
+    const useChrome = engine === 'chrome' || engine === 'auto';
+    const chromeOut: (string | undefined)[] = useChrome
+      ? await chromeTranslate(batch.map((u) => u.source), target, { strictMixed: engine === 'auto' })
+      : batch.map(() => undefined);
+    if (signal.aborted) return;
+
+    // Apply Chrome results immediately so they survive even if the LLM portion fails or has no model.
+    const missing: number[] = [];
+    for (let i = 0; i < batch.length; i++) {
+      if (chromeOut[i] !== undefined) {
+        this.apply(batch[i], chromeOut[i]!, false, 'chrome');
+      } else {
+        missing.push(i);
       }
+    }
+    if (!missing.length) {
+      this.errors = 0;
+      this.error = undefined;
+      return;
+    }
+    try {
+      const res = await this.bridge.request<'text'>(
+        { kind: 'text', texts: missing.map((i) => texts[i]), target, markers, context: document.title },
+        signal,
+      );
+      if (!res.ok) throw new Error(res.error);
       if (signal.aborted) return;
       this.errors = 0;
       this.error = undefined;
-      batch.forEach((u, i) => this.apply(u, out[i] ?? '', marked[i]));
+      missing.forEach((i, j) => this.apply(batch[i], res.texts![j] ?? '', marked[i], 'llm'));
     } catch (e) {
       if (signal.aborted) return;
       if (e instanceof ContextGone) return this.gone();
       this.errors++;
       this.error = (e as Error).message;
-      // Back off while the model is unreachable, then try those paragraphs again (twice at most).
+      // Back off while the model is unreachable, then retry ONLY the missing (LLM) paragraphs.
       this.pausedUntil = Date.now() + Math.min(30_000, 1500 * 2 ** this.errors);
-      for (const u of batch) {
+      for (const i of missing) {
+        const u = batch[i];
         u.tries++;
         u.state = u.tries < 3 ? 'new' : 'failed';
       }
@@ -357,23 +377,119 @@ export class TextTranslator {
 
   // ---------- showing ----------
 
-  private apply(u: Unit, tr: string, marked: boolean) {
+  private apply(u: Unit, tr: string, marked: boolean, usedEngine: 'chrome' | 'llm' = 'llm') {
     if (!this.on || !u.el.isConnected || this.units.get(u.el) !== u) return;
-    if (u.nodes.some((n, i) => n.nodeValue !== u.originals[i])) return this.reset(u);
+    const expected = (n: Text, i: number) => (u.replaced ? this.written.get(n) : u.originals[i]);
+    if (u.nodes.some((n, i) => n.nodeValue !== expected(n, i))) return this.reset(u);
     const clean = collapse(stripTags(tr)).trim();
     if (!clean || norm(clean) === norm(u.source)) {
+      u.trEl?.remove();
+      u.trEl = undefined;
+      u.btnEl?.remove();
+      u.btnEl = undefined;
+      if (u.replaced) {
+        u.nodes.forEach((n, i) => {
+          if (n.nodeValue === this.written.get(n)) n.nodeValue = u.originals[i];
+          this.written.delete(n);
+        });
+        u.replaced = false;
+      }
+      u.usedEngine = usedEngine;
       u.state = 'same';
       return;
     }
     u.tr = clean;
+    u.usedEngine = usedEngine;
     u.state = 'done';
     if (this.opts.mode === 'dual') this.insert(u);
     else this.replace(u, tr, marked);
   }
 
-  private insert(u: Unit) {
+  /** Re-translates a Chrome-translated paragraph with the connected LLM, bypassing & replacing the cache entry. */
+  async retranslateWithLlm(u: Unit) {
+    if (!this.on || u.retranslating || !u.el.isConnected || this.units.get(u.el) !== u) return;
+    u.retranslating = true;
+    const btn = u.btnEl;
+    if (btn) {
+      btn.setAttribute('aria-busy', 'true');
+      btn.textContent = '…';
+    }
+    const signal = this.ctrl.signal;
+    const markers = this.opts.mode === 'replace';
+    const marked = markers && u.nodes.length > 1;
+    const reqText = marked ? markSegments(u.originals.map(collapse)) : u.source;
+    try {
+      const res = await this.bridge.request<'text'>(
+        { kind: 'text', texts: [reqText], target: this.opts.target, markers, context: document.title, bypassCache: true },
+        signal,
+      );
+      if (signal.aborted || this.units.get(u.el) !== u) return;
+      if (!res.ok) throw new Error(res.error);
+      this.error = undefined;
+      const next = res.texts?.[0] ?? '';
+      if (!next.trim()) {
+        // Restore button if LLM returned empty text instead of leaving '…' stuck.
+        if (btn && btn.isConnected) {
+          btn.removeAttribute('aria-busy');
+          btn.textContent = '↻ LLM';
+        }
+        return;
+      }
+      u.btnEl?.remove();
+      u.btnEl = undefined;
+      this.apply(u, next, marked, 'llm');
+      this.changed();
+    } catch (e) {
+      if (signal.aborted || this.units.get(u.el) !== u) return;
+      if (e instanceof ContextGone) return this.gone();
+      this.error = (e as Error).message;
+      if (btn && btn.isConnected) {
+        btn.removeAttribute('aria-busy');
+        btn.textContent = '↻ LLM';
+      }
+      this.changed();
+    } finally {
+      u.retranslating = false;
+    }
+  }
+
+  private anchorOf(u: Unit): Node | null {
     let anchor: Node | null = u.nodes[u.nodes.length - 1];
     while (anchor && anchor.parentNode !== u.el) anchor = anchor.parentNode;
+    return anchor;
+  }
+
+  private attachRetranslateBtn(u: Unit, afterNode: Node) {
+    if (u.usedEngine !== 'chrome') {
+      u.btnEl?.remove();
+      u.btnEl = undefined;
+      return;
+    }
+    const btn = (u.btnEl ??= document.createElement(TR_BTN_TAG));
+    btn.className = 'bp-re';
+    btn.setAttribute('role', 'button');
+    btn.setAttribute('tabindex', '0');
+    btn.setAttribute('title', t('LLM으로 다시 번역', 'Re-translate with LLM'));
+    btn.textContent = u.retranslating ? '…' : '↻ LLM';
+    if (u.retranslating) btn.setAttribute('aria-busy', 'true');
+    else btn.removeAttribute('aria-busy');
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.retranslateWithLlm(u);
+    };
+    btn.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.retranslateWithLlm(u);
+      }
+    };
+    u.el.insertBefore(btn, afterNode.nextSibling);
+  }
+
+  private insert(u: Unit) {
+    const anchor = this.anchorOf(u);
     if (!anchor) return;
     const el = (u.trEl ??= document.createElement(TR_TAG));
     el.className = u.inline ? 'bp-i' : 'bp-b';
@@ -381,6 +497,8 @@ export class TextTranslator {
     if (RTL.test(this.opts.target)) el.setAttribute('dir', 'rtl');
     el.textContent = u.tr!;
     u.el.insertBefore(el, anchor.nextSibling);
+    // Offer a one-click LLM re-translate sibling button for Chrome-translated paragraphs (outside bp-tr text).
+    this.attachRetranslateBtn(u, el);
   }
 
   private replace(u: Unit, tr: string, marked: boolean) {
@@ -395,11 +513,15 @@ export class TextTranslator {
       this.written.set(n, v);
     });
     u.replaced = true;
+    const anchor = this.anchorOf(u);
+    if (anchor) this.attachRetranslateBtn(u, anchor);
   }
 
   private restore(u: Unit) {
     u.trEl?.remove();
     u.trEl = undefined;
+    u.btnEl?.remove();
+    u.btnEl = undefined;
     if (u.replaced) {
       u.nodes.forEach((n, i) => {
         if (n.nodeValue === this.written.get(n)) n.nodeValue = u.originals[i];
@@ -422,7 +544,7 @@ export class TextTranslator {
 
   private ours(n: Node): boolean {
     const el = n.nodeType === Node.ELEMENT_NODE ? (n as Element) : n.parentElement;
-    return !!el && (el.tagName === 'BP-TR' || el.tagName === 'BP-ROOT' || el.tagName === 'BP-POP' || !!el.closest('bp-tr,bp-root,bp-pop'));
+    return !!el && (el.tagName === 'BP-TR' || el.tagName === 'BP-TR-BTN' || el.tagName === 'BP-ROOT' || el.tagName === 'BP-POP' || !!el.closest('bp-tr,bp-tr-btn,bp-root,bp-pop'));
   }
 
   private onMutations(recs: MutationRecord[]) {
@@ -451,7 +573,11 @@ export class TextTranslator {
         this.io?.unobserve(u.el);
         this.units.delete(u.el);
       } else if (u.nodes.some((n) => !n.isConnected)) this.reset(u);
-      else if (u.state === 'done' && this.opts.mode === 'dual' && u.trEl && !u.trEl.isConnected) this.insert(u);
+      else if (u.state === 'done' && this.opts.mode === 'dual' && ((u.trEl && !u.trEl.isConnected) || (u.usedEngine === 'chrome' && u.btnEl && !u.btnEl.isConnected))) this.insert(u);
+      else if (u.state === 'done' && this.opts.mode === 'replace' && u.usedEngine === 'chrome' && u.btnEl && !u.btnEl.isConnected) {
+        const anchor = this.anchorOf(u);
+        if (anchor) this.attachRetranslateBtn(u, anchor);
+      }
     }
     this.pump();
     this.changed();

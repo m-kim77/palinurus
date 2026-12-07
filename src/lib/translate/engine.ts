@@ -85,7 +85,7 @@ async function handleText(req: Extract<PortRequest, { kind: 'text' }>, signal: A
   const cfg = (await syncServedModel(picked)).provider;
   const glossary = s.translate?.glossary ?? '';
   const keys = await Promise.all(req.texts.map((text) => hashKey(['t1', cfg.baseUrl, cfg.model, req.target, req.markers, glossary, text])));
-  const hits = await cacheGetMany<string>('text', keys);
+  const hits: (string | undefined)[] = req.bypassCache ? keys.map(() => undefined) : await cacheGetMany<string>('text', keys);
   const missing = hits.flatMap((h, i) => (h === undefined ? [i] : []));
   if (!missing.length) return { id: req.id, ok: true, texts: hits as string[], cached: true };
   const system = textSystemPrompt({ target: req.target, glossary, markers: req.markers });

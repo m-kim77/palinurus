@@ -85,10 +85,11 @@ export function Translate({ settings, save, target }: { settings: Settings; save
   const textModel = settings.providers.find((p) => p.id === tr.textProviderId) ?? activeProvider(settings);
   const imageModel = settings.providers.find((p) => p.id === tr.imageProviderId) ?? settings.providers.find((p) => p.vision) ?? activeProvider(settings);
   const site = tr.sites?.[host] ?? {};
-  const setSite = (patch: { text?: boolean; images?: boolean }) => {
+  const setSite = (patch: { text?: boolean; images?: boolean; engine?: TranslateSettings['engine'] }) => {
     const sites = { ...(tr.sites ?? {}) };
     const next = { ...site, ...patch };
-    if (!next.text && !next.images) delete sites[host];
+    if (!next.engine) delete next.engine;
+    if (!next.text && !next.images && !next.engine) delete sites[host];
     else sites[host] = next;
     set({ sites });
   };
@@ -107,8 +108,16 @@ export function Translate({ settings, save, target }: { settings: Settings; save
         </select>
       </label>
 
-      {!settings.providers.length && tr.engine !== 'chrome' && (
-        <div className="status bad">{t('먼저 설정 탭에서 모델을 연결하세요.', 'Connect a model in the Settings tab first.')}</div>
+      {!settings.providers.length && (site.engine ?? tr.engine ?? 'auto') === 'llm' && (
+        <div className="status bad">{t('먼저 위 "모델 연결"에서 모델을 연결하세요.', 'Connect a model under "Model connections" above first.')}</div>
+      )}
+      {!settings.providers.length && (site.engine ?? tr.engine ?? 'auto') === 'auto' && (
+        <div className="hint small">
+          {t(
+            '모델이 연결되어 있지 않아 Chrome 내장 번역만 동작합니다. 미지원 언어·혼합 언어·이미지 번역에는 위에서 모델을 연결하세요.',
+            'No model connected: only Chrome built-in pairs will translate. Connect a model above for unsupported languages, mixed text, and images.',
+          )}
+        </div>
       )}
       {!controllable && <div className="hint">{t('이 페이지(chrome://, 웹스토어, PDF 뷰어 등)는 번역할 수 없습니다.', 'This page (chrome://, the Web Store, the PDF viewer, …) cannot be translated.')}</div>}
 
@@ -177,6 +186,15 @@ export function Translate({ settings, save, target }: { settings: Settings; save
             <input type="checkbox" data-testid="tr-site-images" checked={!!site.images} onChange={(e) => setSite({ images: e.target.checked })} />
             {t('이미지 번역 (만화·웹툰 사이트에 좋습니다)', 'Translate images (good for comic sites)')}
           </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              data-testid="tr-site-llm"
+              checked={site.engine === 'llm'}
+              onChange={(e) => setSite({ engine: e.target.checked ? 'llm' : undefined })}
+            />
+            {t('이 사이트는 계속 LLM으로 번역 (Chrome 내장 건너뜀)', 'Always use LLM on this site (skip Chrome built-in)')}
+          </label>
         </div>
       )}
 
@@ -202,16 +220,17 @@ export function Translate({ settings, save, target }: { settings: Settings; save
       </label>
       <label className="field">
         <span>{t('번역 엔진', 'Engine')}</span>
-        <select data-testid="tr-engine" value={tr.engine ?? 'llm'} onChange={(e) => set({ engine: e.target.value as TranslateSettings['engine'] })}>
+        <select data-testid="tr-engine" value={tr.engine ?? 'auto'} onChange={(e) => set({ engine: e.target.value as TranslateSettings['engine'] })}>
+          <option value="auto">{t('자동 (Chrome 내장 우선, 미지원·혼합 언어·이미지는 LLM)', 'Auto (Chrome built-in first; LLM for unsupported/mixed/images)')}</option>
           <option value="llm">{t('연결한 모델 (문맥을 살린 번역)', 'Connected model (context-aware)')}</option>
           <option value="chrome">{t('Chrome 내장 번역 (아주 빠름, 기기 안에서 동작)', 'Chrome built-in (very fast, on device)')}</option>
         </select>
       </label>
-      {tr.engine === 'chrome' && (
+      {(tr.engine ?? 'auto') !== 'llm' && (
         <p className="hint small">
           {t(
-            'Chrome 138 이상에서 이미 내려받은 언어 쌍만 씁니다. 없는 언어는 연결한 모델로 번역합니다. "번역만" 모드에서는 링크 안 글자를 따로 맞추지 않습니다.',
-            'Uses language pairs Chrome 138+ already downloaded; others go to the connected model. In translation-only mode link text is not kept separately.',
+            'Chrome 138 이상에서 이미 내려받은 언어 쌍을 먼저 씁니다. 미지원 언어·여러 언어가 섞인 문단·이미지는 연결한 LLM으로 자동 번역되며, Chrome이 번역한 문단은 "↻ LLM" 버튼으로 다시 번역할 수 있습니다. "번역만" 모드에서는 Chrome 번역 시 링크 안 글자를 따로 맞추지 않습니다.',
+            'Uses downloaded Chrome 138+ language pairs first. Unsupported pairs, mixed-language paragraphs and images fall back to the connected LLM, and any Chrome-translated paragraph has a "↻ LLM" re-translate button. In translation-only mode Chrome translation does not preserve separate link segments.',
           )}
         </p>
       )}
