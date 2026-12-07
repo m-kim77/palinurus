@@ -1,10 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import { runAgent } from '../../lib/agent/agent';
-import { parseCases, runBatch, shownText, statusLabel, summarize, toHTML, toJSON, toMarkdown, type CaseResult } from '../../lib/agent/batch';
+import { parseCases, runBatch, shownText, statusLabel, substituteVars, summarize, toHTML, toJSON, toMarkdown, type CaseResult } from '../../lib/agent/batch';
 import { toPlaywright } from '../../lib/agent/steps';
 import { readCaseDirectives } from '../../lib/agent/case-checks';
 import { buildUserTurn } from '../../lib/agent/prompt';
 import { runLock } from '../../lib/agent/runlock';
+import {
+  createSuite,
+  deleteSuite,
+  duplicateSuite,
+  getActiveSuite,
+  migrateAutomationStore,
+  renameSuite,
+  selectSuite,
+  suiteDefinitionsSignature,
+  updateSuite,
+  type AutomationStore,
+  type AutomationSuite,
+  type SuiteRun,
+} from '../../lib/agent/suites';
 import { BrowserController, isControllableUrl } from '../../lib/browser/actions';
 import { redactUrl } from '../../lib/browser/network';
 import { createClient, type ChatMessage } from '../../lib/providers';
@@ -15,31 +29,9 @@ import { syncServedModel } from '../../lib/providers/served';
 import { loadVaultEntries } from '../../lib/vault/store';
 import type { TargetTab } from '../hooks';
 import { suggestPrompt, templates } from './automationTemplates';
+import { SuiteManager } from './SuiteManager';
 
 const STORE_KEY = 'automation';
-
-interface Meta {
-  model: string;
-  url?: string;
-  startedAt: number;
-}
-
-interface Run {
-  meta: Meta;
-  results: CaseResult[];
-}
-
-interface Stored {
-  text: string;
-  startUrl: string;
-  useStartUrl: boolean;
-  stopOnFail?: boolean;
-  results?: CaseResult[];
-  meta?: Meta;
-  /** Finished runs, newest first (for regression checks and looking back). */
-  history?: Run[];
-}
-
 const MAX_HISTORY = 20;
 /** Runs that keep their failure screenshots (older ones keep only text). */
 const KEEP_SHOTS = 3;
@@ -57,7 +49,7 @@ function openImage(dataUrl: string) {
 }
 
 /** Status of the same case (same text) in an earlier run, when it differs. */
-function previousStatus(r: CaseResult, prev?: Run): CaseResult['status'] | undefined {
+function previousStatus(r: CaseResult, prev?: SuiteRun): CaseResult['status'] | undefined {
   const p = prev?.results.find((x) => x.text === r.text);
   if (!p || p.status === r.status || !['pass', 'fail'].includes(p.status) || !['pass', 'fail'].includes(r.status)) return undefined;
   return p.status;
@@ -94,16 +86,10 @@ function download(name: string, data: string, type: string) {
 }
 
 export function Automation({ settings, target, folders }: { settings: Settings; target: TargetTab; folders: FolderSource[] }) {
-  const [text, setText] = useState('');
-  const [startUrl, setStartUrl] = useState('');
-  const [useStartUrl, setUseStartUrl] = useState(false);
-  const [stopOnFail, setStopOnFail] = useState(false);
-  const [results, setResults] = useState<CaseResult[]>([]);
-  const [meta, setMeta] = useState<Meta>();
-  const [history, setHistory] = useState<Run[]>([]);
-  /** Index into history being viewed, or null for the live results. */
+  const [store, setStore] = useState<AutomationStore>(() => migrateAutomationStore(undefined));
+  /** Index into active suite's history being viewed, or null for the live results. */
   const [viewing, setViewing] = useState<number | null>(null);
-  const [previous, setPrevious] = useState<Run | undefined>();
+  const [previous, setPrevious] = useState<SuiteRun | undefined>();
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(runLock.busy);
   const [error, setError] = useState('');
@@ -111,27 +97,36 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
   const [copied, setCopied] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
+  const runningRef = useRef(false);
   const abort = useRef<AbortController | null>(null);
   const caseFileRef = useRef<HTMLInputElement>(null);
   const provider = activeProvider(settings);
   const tab = target.tab;
 
+  const active = getActiveSuite(store);
+  const text = active.text;
+  const startUrl = active.startUrl;
+  const useStartUrl = active.useStartUrl;
+  const stopOnFail = active.stopOnFail;
+  const results = active.results ?? [];
+  const meta = active.meta;
+  const history = active.history ?? [];
+
+  /** What is not saved yet; written at once when the panel closes so the last keystrokes are kept. */
+  const unsaved = useRef<AutomationStore | null>(null);
+  /** The editable fields this view last wrote, to tell its own writes from someone else's (a settings import). */
+  const written = useRef('');
+  const save = (v: AutomationStore) => {
+    written.current = suiteDefinitionsSignature(v);
+    chrome.storage.local.set({ [STORE_KEY]: v });
+  };
+
   useEffect(() => {
     chrome.storage.local.get(STORE_KEY).then((r) => {
-      const s = r[STORE_KEY] as Stored | undefined;
-      written.current = caseFields(s);
-      if (s) {
-        setText(typeof s.text === 'string' ? s.text : '');
-        setStartUrl(typeof s.startUrl === 'string' ? s.startUrl : '');
-        setUseStartUrl(!!s.useStartUrl);
-        setStopOnFail(!!s.stopOnFail);
-        if (s.results) setResults(s.results);
-        if (s.meta) setMeta(s.meta);
-        if (s.history) {
-          setHistory(s.history);
-          setPrevious(s.history[0]);
-        }
-      }
+      const migrated = migrateAutomationStore(r[STORE_KEY]);
+      written.current = suiteDefinitionsSignature(migrated);
+      setStore(migrated);
+      setPrevious(getActiveSuite(migrated).history?.[0]);
       setLoaded(true);
     });
     // The badge set by a finished run is cleared once the user looks at this tab.
@@ -146,39 +141,54 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
       unsubscribe();
     };
   }, []);
-  /** What is not saved yet; written at once when the panel closes so the last keystrokes are kept. */
-  const unsaved = useRef<Stored | null>(null);
-  /** The case fields this view last wrote, to tell its own writes from someone else's (a settings import). */
-  const written = useRef('');
-  const caseFields = (v: Partial<Stored> | undefined) => JSON.stringify([v?.text ?? '', v?.startUrl ?? '', !!v?.useStartUrl, !!v?.stopOnFail]);
-  const save = (v: Stored) => {
-    written.current = caseFields(v);
-    chrome.storage.local.set({ [STORE_KEY]: v });
-  };
+
   useEffect(() => {
     if (!loaded) return;
-    unsaved.current = { text, startUrl, useStartUrl, stopOnFail, results, meta, history };
-    const t = setTimeout(() => {
+    unsaved.current = store;
+    const timer = setTimeout(() => {
       if (unsaved.current) save(unsaved.current);
       unsaved.current = null;
     }, 300);
-    return () => clearTimeout(t);
-  }, [text, startUrl, useStartUrl, stopOnFail, results, meta, history, loaded]);
-  // The view stays open while other tabs are used: cases imported from a backup show up here at once.
+    return () => clearTimeout(timer);
+  }, [store, loaded]);
+
+  // The view stays open while other tabs are used: cases/suites imported from a backup show up here at once,
+  // while preserving in-memory run results/history and never switching the active suite mid-run.
   useEffect(() => {
     const onChange = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      const next = changes[STORE_KEY]?.newValue as Stored | undefined;
-      if (area !== 'local' || !next || caseFields(next) === written.current) return;
-      written.current = caseFields(next);
+      const nextRaw = changes[STORE_KEY]?.newValue;
+      if (area !== 'local' || !nextRaw) return;
+      const next = migrateAutomationStore(nextRaw);
+      const sig = suiteDefinitionsSignature(next);
+      if (sig === written.current) return;
+      written.current = sig;
       unsaved.current = null;
-      setText(typeof next.text === 'string' ? next.text : '');
-      setStartUrl(typeof next.startUrl === 'string' ? next.startUrl : '');
-      setUseStartUrl(!!next.useStartUrl);
-      setStopOnFail(!!next.stopOnFail);
+      setStore((cur) => {
+        const mergedSuites = next.suites.map((ns) => {
+          const prev = cur.suites.find((x) => x.id === ns.id);
+          return prev
+            ? {
+                ...ns,
+                results: prev.results ?? ns.results,
+                meta: prev.meta ?? ns.meta,
+                history: prev.history ?? ns.history,
+              }
+            : ns;
+        });
+        const keepActive = runningRef.current && mergedSuites.some((s) => s.id === cur.activeSuiteId);
+        const activeSuiteId = keepActive ? cur.activeSuiteId : next.activeSuiteId;
+        const merged = { ...next, suites: mergedSuites, activeSuiteId };
+        if (!runningRef.current) {
+          setViewing(null);
+          setPrevious(getActiveSuite(merged).history?.[0]);
+        }
+        return merged;
+      });
     };
     chrome.storage.onChanged.addListener(onChange);
     return () => chrome.storage.onChanged.removeListener(onChange);
   }, []);
+
   useEffect(() => {
     const flush = () => {
       if (unsaved.current) save(unsaved.current);
@@ -190,6 +200,21 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
       flush();
     };
   }, []);
+
+  const patchActive = (patch: Partial<AutomationSuite>) => {
+    setStore((cur) => updateSuite(cur, getActiveSuite(cur).id, patch));
+  };
+
+  const handleSelectSuite = (id: string) => {
+    setStore((cur) => {
+      const next = selectSuite(cur, id);
+      setPrevious(getActiveSuite(next).history?.[0]);
+      return next;
+    });
+    setViewing(null);
+    setOpen(null);
+    setError('');
+  };
 
   const cases = parseCases(text);
 
@@ -203,19 +228,34 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
     const directives = toRun.map((c) => readCaseDirectives(c.text));
     const invalid = directives.findIndex((c) => c.error);
     if (invalid >= 0) return setError(`${toRun[invalid].title} — ${directives[invalid].error}`);
+    const runSetupOnce = !only && active.resetMode === 'setup-once' && !!active.setupCase.trim();
+    const expandedSetup = runSetupOnce ? substituteVars(active.setupCase.trim(), active.text) : '';
+    const setupDirectives = runSetupOnce ? readCaseDirectives(expandedSetup) : undefined;
+    if (setupDirectives?.error) return setError(`${t('준비 케이스', 'Setup case')} — ${setupDirectives.error}`);
     const url = useStartUrl ? startUrl.trim() : '';
-    if (!url && !directives[0].startUrl && !isControllableUrl(tab.url)) return setError(t('현재 탭은 제어할 수 없는 페이지입니다. 시작 URL을 지정하거나 일반 웹페이지로 이동하세요.', 'The current tab cannot be controlled. Set a start URL or go to a normal web page.'));
+    const firstStartUrl = runSetupOnce ? setupDirectives?.startUrl : directives[0].startUrl;
+    if (!url && !firstStartUrl && !isControllableUrl(tab.url)) {
+      return setError(t('현재 탭은 제어할 수 없는 페이지입니다. 시작 URL을 지정하거나 일반 웹페이지로 이동하세요.', 'The current tab cannot be controlled. Set a start URL or go to a normal web page.'));
+    }
     if (runLock.busy) return setError(t('채팅에서 AI가 실행 중입니다. 끝난 뒤 다시 시도하세요.', 'The AI is busy in the Chat tab. Try again when it has finished.'));
+
+    if (unsaved.current) {
+      save(unsaved.current);
+      unsaved.current = null;
+    }
+    const suiteId = active.id;
+    const suiteResetMode = active.resetMode;
     const ctrl = new AbortController();
     abort.current = ctrl;
     runLock.set(true);
+    runningRef.current = true;
     setRunning(true);
     setOpen(null);
     // A local server answers with the model loaded in its own app; run (and label the report) with that one.
     const model = (await syncServedModel(provider)).provider;
     const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
     const m = only && meta ? meta : { model: `${model.name} · ${model.model}`, url: url || tab.url, startedAt: Date.now() };
-    setMeta(m);
+    setStore((cur) => updateSuite(cur, suiteId, { meta: m }));
     setViewing(null);
     // The last finished full run is what a new run is compared against.
     if (!only) setPrevious(history[0]);
@@ -233,17 +273,33 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
         sites: sitePolicy(settings),
         toolGroups: { qa: true, dev: false },
         vault,
+        // Skip suite-level setup-once when rerunning a single case.
+        resetMode: only && suiteResetMode === 'setup-once' ? 'none' : suiteResetMode,
+        setupCase: expandedSetup,
         signal: ctrl.signal,
-        onUpdate: (rs) => (only ? setResults((prev) => prev.map((p) => rs.find((r) => r.id === p.id) ?? p)) : setResults(rs)),
+        onUpdate: (rs) =>
+          setStore((cur) => {
+            const targetSuite = cur.suites.find((s) => s.id === suiteId);
+            if (!targetSuite) return cur;
+            const nextResults = only ? (targetSuite.results ?? []).map((p) => rs.find((r) => r.id === p.id) ?? p) : rs;
+            return updateSuite(cur, suiteId, { results: nextResults });
+          }),
       });
-      if (!only && finalResults.some((r) => r.status !== 'pending'))
-        setHistory((h) =>
-          [{ meta: m, results: finalResults }, ...h].slice(0, MAX_HISTORY).map((run, i) => (i < KEEP_SHOTS ? run : { ...run, results: run.results.map((r) => ({ ...r, screenshot: undefined })) })),
-        );
+      if (!only && finalResults.some((r) => r.status !== 'pending')) {
+        setStore((cur) => {
+          const targetSuite = cur.suites.find((s) => s.id === suiteId);
+          if (!targetSuite) return cur;
+          const nextHistory = [{ meta: m, results: finalResults }, ...(targetSuite.history ?? [])]
+            .slice(0, MAX_HISTORY)
+            .map((run, i) => (i < KEEP_SHOTS ? run : { ...run, results: run.results.map((r) => ({ ...r, screenshot: undefined })) }));
+          return updateSuite(cur, suiteId, { history: nextHistory });
+        });
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
       runLock.set(false);
+      runningRef.current = false;
       setRunning(false);
       abort.current = null;
     }
@@ -255,6 +311,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
     if (!provider) return setError(t('설정 탭에서 먼저 모델을 연결하세요.', 'Connect a model in the Settings tab first.'));
     if (!tab?.id || !isControllableUrl(tab.url)) return setError(t('일반 웹페이지 탭을 대상으로 선택하세요.', 'Pick a normal web page tab as the target.'));
     if (runLock.busy) return setError(t('다른 실행이 끝난 뒤 다시 시도하세요.', 'Try again when the other run has finished.'));
+    const suiteId = active.id;
     const ctrl = new AbortController();
     abort.current = ctrl;
     runLock.set(true);
@@ -264,14 +321,14 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
       const browser = new BrowserController(tab.id, ctrl.signal);
       const memo = {};
       const turn = await buildUserTurn({ browser, tabUrl: tab.url, attachPage: true, vision: !!model.vision, attachments: [], text: suggestPrompt(), memo });
-      const history: ChatMessage[] = [{ role: 'user', content: turn.content, images: turn.images.length ? turn.images : undefined }];
+      const hist: ChatMessage[] = [{ role: 'user', content: turn.content, images: turn.images.length ? turn.images : undefined }];
       let answer = '';
       let err = '';
       await runAgent({
         client: createClient(model),
         // Suggesting cases only looks at the site: nothing is clicked, typed or submitted on the real page.
         ctx: { browser, folders: [], vision: !!model.vision, signal: ctrl.signal, memo, readOnly: true, sites: sitePolicy(settings), toolGroups: { qa: true, dev: false } },
-        history,
+        history: hist,
         maxSteps: 10,
         signal: ctrl.signal,
         onEvent: (e) => {
@@ -281,8 +338,13 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
       });
       if (err) setError(err);
       const body = answer.trim();
-      if (body) setText((x) => (x.trim() ? `${x.trimEnd()}\n\n${body}` : body));
-      else if (!err) setError(t('제안을 받지 못했습니다. 다시 시도하세요.', 'No suggestions came back. Try again.'));
+      if (body) {
+        setStore((cur) => {
+          const s = cur.suites.find((x) => x.id === suiteId);
+          if (!s) return cur;
+          return updateSuite(cur, suiteId, { text: s.text.trim() ? `${s.text.trimEnd()}\n\n${body}` : body });
+        });
+      } else if (!err) setError(t('제안을 받지 못했습니다. 다시 시도하세요.', 'No suggestions came back. Try again.'));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -299,9 +361,9 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
   const playwright = () =>
     toPlaywright(
       shownResults.map((r) => {
-        const text = shownText(r);
-        const { startUrl, checks } = readCaseDirectives(text);
-        return { title: r.title, text, status: statusLabel(r.status), verdict: r.verdict, startUrl: startUrl ? redactUrl(startUrl) : r.startUrl, steps: r.script ?? [], checks };
+        const tx = shownText(r);
+        const { startUrl: caseStartUrl, checks } = readCaseDirectives(tx);
+        return { title: r.title, text: tx, status: statusLabel(r.status), verdict: r.verdict, startUrl: caseStartUrl ? redactUrl(caseStartUrl) : r.startUrl, steps: r.script ?? [], checks };
       }),
       shown.meta ?? { model: provider?.model ?? '', startedAt: Date.now() },
     );
@@ -309,6 +371,40 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
 
   return (
     <div className="automation">
+      <SuiteManager
+        suites={store.suites}
+        active={active}
+        disabled={running || suggesting}
+        onSelect={handleSelectSuite}
+        onCreate={() => {
+          setStore((cur) => createSuite(cur));
+          setViewing(null);
+          setOpen(null);
+          setError('');
+          setPrevious(undefined);
+        }}
+        onRename={(name) => setStore((cur) => renameSuite(cur, getActiveSuite(cur).id, name))}
+        onDuplicate={() => {
+          setStore((cur) => duplicateSuite(cur, getActiveSuite(cur).id));
+          setViewing(null);
+          setOpen(null);
+          setError('');
+          setPrevious(undefined);
+        }}
+        onDelete={() => {
+          setStore((cur) => {
+            const next = deleteSuite(cur, getActiveSuite(cur).id);
+            setPrevious(getActiveSuite(next).history?.[0]);
+            return next;
+          });
+          setViewing(null);
+          setOpen(null);
+          setError('');
+        }}
+        onResetModeChange={(resetMode) => patchActive({ resetMode })}
+        onSetupCaseChange={(setupCase) => patchActive({ setupCase })}
+      />
+
       <p className="hint small">
         {t(
           '테스트 케이스를 빈 줄로 구분해 적으면 AI가 대상 탭에서 하나씩 수행하고 PASS/FAIL을 판정합니다. 수행 중 생긴 오류 응답(4xx/5xx)과 페이지 JavaScript 오류, 실패 시점의 화면도 함께 기록됩니다. "@이름 = 값" 줄로 변수를 정의하고 {{이름}}으로 쓸 수 있습니다.',
@@ -318,7 +414,17 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
       <div className="row tight">
         <span className="muted small">{t('예시:', 'Examples:')}</span>
         {templates().map((tpl) => (
-          <button key={tpl.label} className="chip-btn" onClick={() => setText((x) => (x.trim() ? `${x.trimEnd()}\n\n${tpl.text}` : tpl.text))} disabled={running || suggesting}>
+          <button
+            key={tpl.label}
+            className="chip-btn"
+            onClick={() =>
+              setStore((cur) => {
+                const s = getActiveSuite(cur);
+                return updateSuite(cur, s.id, { text: s.text.trim() ? `${s.text.trimEnd()}\n\n${tpl.text}` : tpl.text });
+              })
+            }
+            disabled={running || suggesting}
+          >
             {tpl.label}
           </button>
         ))}
@@ -332,7 +438,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
           </button>
         )}
         <span className="spacer" />
-        <button className="ghost" data-testid="cases-export" onClick={() => download(`palinurus-cases-${Date.now()}.txt`, text, 'text/plain')} disabled={!text.trim()} title={t('케이스를 텍스트 파일로 저장 (API 키 없음, 공유용)', 'Save the cases as a text file (no API keys; for sharing)')}>
+        <button className="ghost" data-testid="cases-export" onClick={() => download(`palinurus-${active.name.replace(/[^\w가-힣-]+/g, '_')}-${Date.now()}.txt`, text, 'text/plain')} disabled={!text.trim()} title={t('현재 스위트 케이스를 텍스트 파일로 저장 (API 키 없음, 공유용)', 'Save current suite cases as a text file (no API keys; for sharing)')}>
           {t('케이스 .txt', 'Cases .txt')}
         </button>
         <button className="ghost" onClick={() => caseFileRef.current?.click()} disabled={running || suggesting}>
@@ -346,18 +452,25 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
           data-testid="cases-import"
           onChange={async (e) => {
             const f = e.target.files?.[0];
+            const targetSuiteId = active.id;
+            e.target.value = '';
             if (f) {
               const body = (await f.text()).trim();
-              if (body) setText((x) => (x.trim() ? `${x.trimEnd()}\n\n${body}` : body));
+              if (body) {
+                setStore((cur) => {
+                  const s = cur.suites.find((x) => x.id === targetSuiteId);
+                  if (!s) return cur;
+                  return updateSuite(cur, s.id, { text: s.text.trim() ? `${s.text.trimEnd()}\n\n${body}` : body });
+                });
+              }
             }
-            e.target.value = '';
           }}
         />
       </div>
       <textarea
         data-testid="auto-cases"
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => patchActive({ text: e.target.value })}
         placeholder={t(
           '로그인 폼에 test@example.com / 1234 를 입력하고 로그인 버튼을 눌러줘.\n기대 결과: 환영 메시지가 보인다.\n\n(빈 줄)\n\n다음 테스트 케이스…',
           'Enter test@example.com / 1234 in the login form and press the login button.\nExpected: a welcome message appears.\n\n(blank line)\n\nNext test case…',
@@ -366,19 +479,19 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
         disabled={running || suggesting}
       />
       <label className="check">
-        <input type="checkbox" checked={useStartUrl} onChange={(e) => setUseStartUrl(e.target.checked)} disabled={running} data-testid="auto-use-url" />
+        <input type="checkbox" checked={useStartUrl} onChange={(e) => patchActive({ useStartUrl: e.target.checked })} disabled={running} data-testid="auto-use-url" />
         {t('케이스마다 이 URL에서 시작', 'Start every case from this URL')}
       </label>
       {useStartUrl && (
         <div className="row tight">
-          <input data-testid="auto-url" value={startUrl} onChange={(e) => setStartUrl(e.target.value)} placeholder="https://…" disabled={running} />
-          <button className="ghost" onClick={() => tab?.url && setStartUrl(tab.url)} disabled={running || !isControllableUrl(tab?.url)} title={t('현재 탭 주소 넣기', 'Use the current tab URL')}>
+          <input data-testid="auto-url" value={startUrl} onChange={(e) => patchActive({ startUrl: e.target.value })} placeholder="https://…" disabled={running} />
+          <button className="ghost" onClick={() => tab?.url && patchActive({ startUrl: tab.url })} disabled={running || !isControllableUrl(tab?.url)} title={t('현재 탭 주소 넣기', 'Use the current tab URL')}>
             {t('현재 탭', 'Current tab')}
           </button>
         </div>
       )}
       <label className="check">
-        <input type="checkbox" checked={stopOnFail} onChange={(e) => setStopOnFail(e.target.checked)} disabled={running} data-testid="auto-stop-on-fail" />
+        <input type="checkbox" checked={stopOnFail} onChange={(e) => patchActive({ stopOnFail: e.target.checked })} disabled={running} data-testid="auto-stop-on-fail" />
         {t('실패하면 나머지 케이스는 실행하지 않기', 'Stop at the first failure')}
       </label>
       <div className="row">

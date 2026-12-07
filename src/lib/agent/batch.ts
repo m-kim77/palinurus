@@ -4,7 +4,7 @@
  * model's answer and the page's own evidence (failed requests, JavaScript
  * errors) collected alongside, so a bug the model missed still shows up.
  */
-import { BrowserController } from '../browser/actions';
+import { BrowserController, isControllableUrl, webUrl } from '../browser/actions';
 import { consoleLog } from '../browser/console';
 import { debuggerManager } from '../browser/debugger';
 import type { SnapshotMemo } from '../browser/delta';
@@ -23,6 +23,7 @@ import type { ToolGroupFlags } from './tool-defs';
 import { rewriteVaultRefsForPrompt, type VaultEntry } from '../vault/store';
 import { siteRefusal, type SitePolicy } from './sites';
 import { readCaseDirectives } from './case-checks';
+import type { ResetMode } from './suites';
 
 export { shownText, statusLabel, summarize, toHTML, toJSON, toMarkdown } from './batch-report';
 
@@ -63,6 +64,17 @@ export interface CaseResult {
 }
 
 const VAR_LINE = /^\s*@([\w.-]+)\s*=\s*(.*)$/;
+
+export function substituteVars(text: string, varsSource = ''): string {
+  const vars = new Map<string, string>();
+  for (const src of [varsSource, text]) {
+    for (const line of src.split(/\r\n?|\n/)) {
+      const m = VAR_LINE.exec(line);
+      if (m) vars.set(m[1], m[2].trim());
+    }
+  }
+  return text.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (all, name: string) => vars.get(name) ?? all);
+}
 
 /**
  * Cases are separated by blank lines. "# …" lines are comments. A leading
@@ -186,8 +198,39 @@ export interface BatchOptions {
   linkCheck?: boolean;
   /** Unlocked vault entries (available via fill_saved and {{vault:key}} references). */
   vault?: VaultEntry[];
+  /** Optional pre-case reset strategy for this suite. */
+  resetMode?: ResetMode;
+  /** Setup instruction run once before all cases when resetMode === 'setup-once'. */
+  setupCase?: string;
+  /** Override for clearing site data in unit tests. */
+  clearSiteData?: (origin: string) => Promise<void>;
   signal: AbortSignal;
   onUpdate: (results: CaseResult[]) => void;
+}
+
+const CLEAR_STORAGE_TYPES = 'cookies,local_storage,session_storage,indexeddb,cache_storage';
+
+/** Clears cookies and web storage for an http(s) origin via CDP (reuses existing debugger permission). */
+export async function clearOriginData(
+  tabId: number,
+  url: string | undefined,
+  clearFn?: (origin: string) => Promise<void>,
+): Promise<boolean> {
+  if (!url) return false;
+  let origin: string;
+  try {
+    const u = new URL(webUrl(url));
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    origin = u.origin;
+  } catch {
+    return false;
+  }
+  if (clearFn) {
+    await clearFn(origin);
+    return true;
+  }
+  await debuggerManager.send(tabId, 'Storage.clearDataForOrigin', { origin, storageTypes: CLEAR_STORAGE_TYPES });
+  return true;
 }
 
 /** Chrome can observe the document response even when the previous tab could not be debugged. */
@@ -223,18 +266,128 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
     jsErrors: [],
   }));
   const emit = () => opts.onUpdate(results.map((r) => ({ ...r })));
-  emit();
   const client = createClient(opts.provider);
   const vision = !!opts.provider.vision;
   const browser = new BrowserController(opts.tabId, opts.signal);
   dialogs.begin(opts.tabId);
   newTabs.begin(opts.tabId);
   try {
+    if (opts.resetMode === 'setup-once' && opts.setupCase?.trim() && opts.cases.length > 0 && !opts.signal.aborted) {
+      const setupRaw = opts.setupCase.trim();
+      const rawSetupDir = readCaseDirectives(setupRaw);
+      if (rawSetupDir.error) throw new Error(`${t('준비 케이스 오류', 'Setup case error')}: ${rawSetupDir.error}`);
+      const setupStart = rawSetupDir.startUrl ?? opts.startUrl;
+      await debuggerManager.attach(opts.tabId).catch(() => {});
+      if (setupStart) {
+        const why = opts.sites && siteRefusal(setupStart, opts.sites);
+        if (why) throw new Error(`${t('준비 케이스 시작 주소가 사이트 제한 밖입니다', 'Setup start URL is outside the site limit')}: ${why}`);
+        try {
+          await loadStartPage(browser, setupStart);
+        } catch (e) {
+          if (opts.signal.aborted) {
+            for (const r of results) r.status = 'stopped';
+            emit();
+            return results;
+          }
+          throw e;
+        }
+      }
+      const setupUrl = (await browser.tab()).url;
+      const landedSetupWhy = opts.sites && setupUrl ? siteRefusal(setupUrl, opts.sites) : undefined;
+      if (landedSetupWhy) throw new Error(`${t('준비 케이스 주소가 사이트 제한 밖입니다', 'Setup URL is outside the site limit')}: ${landedSetupWhy}`);
+      await debuggerManager.attach(opts.tabId).catch(() => {});
+      await debuggerManager.setFocusEmulation(opts.tabId, true);
+      const setupSecrets = new Set<string>();
+      const safeSetup = rewriteVaultRefsForPrompt(setupRaw, opts.vault, setupUrl);
+      const setupDir = readCaseDirectives(safeSetup);
+      const setupMemo: SnapshotMemo = {};
+      const setupCaseObj: BatchCase = { id: 'setup', title: 'Setup', text: safeSetup };
+      const setupTurn = await buildUserTurn({
+        browser,
+        tabUrl: setupUrl,
+        attachPage: opts.attachPage,
+        vision,
+        attachments: [],
+        text: casePrompt(setupCaseObj, setupDir),
+        memo: setupMemo,
+        vault: opts.vault,
+        activeSecrets: setupSecrets,
+      }).catch((e) => {
+        if (opts.signal.aborted) return null;
+        throw e;
+      });
+      if (!setupTurn || opts.signal.aborted) {
+        for (const r of results) r.status = 'stopped';
+        emit();
+        return results;
+      }
+      const setupHistory: ChatMessage[] = [{ role: 'user', content: setupTurn.content, images: setupTurn.images.length ? setupTurn.images : undefined }];
+      let setupAnswer = '';
+      let setupError: string | undefined;
+      let setupReason = '';
+      await runAgent({
+        client,
+        contextLimit: opts.provider.numCtx || (opts.provider.kind === 'ollama' ? 16384 : undefined),
+        ctx: {
+          browser,
+          folders: opts.folders,
+          vision,
+          signal: opts.signal,
+          memo: setupMemo,
+          sites: opts.sites,
+          toolGroups: { qa: opts.toolGroups?.qa ?? (opts.linkCheck !== false), dev: false },
+          vault: opts.vault,
+          activeSecrets: setupSecrets,
+        },
+        history: setupHistory,
+        maxSteps: opts.maxSteps,
+        signal: opts.signal,
+        onEvent: (e) => {
+          if (e.type === 'assistant' && e.content) setupAnswer = e.content;
+          if (e.type === 'tool-end' && e.output.secretValue) setupSecrets.add(e.output.secretValue);
+          if (e.type === 'done') {
+            setupReason = e.reason;
+            if (e.reason === 'error') setupError = e.error || t('알 수 없는 오류', 'Unknown error');
+          }
+        },
+      });
+      if (opts.signal.aborted || setupReason === 'aborted' || setupReason === 'declined') {
+        for (const r of results) r.status = 'stopped';
+        emit();
+        return results;
+      }
+      if (setupError) throw new Error(`${t('준비 케이스 실패', 'Setup case failed')}: ${maskSecrets(setupError, setupSecrets)}`);
+      if (setupReason === 'max-steps') throw new Error(t('준비 케이스가 최대 단계에 도달해 완료되지 않았습니다.', 'Setup case reached the step limit without finishing.'));
+      if (setupReason === 'repeating') throw new Error(t('준비 케이스가 같은 동작을 반복해 중단되었습니다.', 'Setup case stopped because it kept repeating the same action.'));
+      const setupVerdict = parseVerdict(setupAnswer);
+      if (setupVerdict.status === 'fail') {
+        throw new Error(`${t('준비 케이스 실패', 'Setup case failed')}: ${maskSecrets(setupVerdict.line, setupSecrets)}`);
+      }
+      for (const check of setupDir.checks) {
+        const ok = await browser.checkCase(check).catch((e) => {
+          if (opts.signal.aborted) return undefined;
+          throw e;
+        });
+        if (opts.signal.aborted) {
+          for (const r of results) r.status = 'stopped';
+          emit();
+          return results;
+        }
+        if (ok === false) {
+          throw new Error(t('준비 케이스의 검증 조건이 실패했습니다.', 'A verification check in the setup case failed.'));
+        }
+      }
+      if (setupVerdict.status === 'unknown' && setupDir.checks.length === 0) {
+        throw new Error(t('준비 케이스에서 완료 판정(PASS)을 받지 못했습니다.', 'Setup case did not return a PASS verdict.'));
+      }
+    }
+    emit();
     for (let i = 0; i < opts.cases.length; i++) {
       const c = opts.cases[i];
       const r = results[i];
       if (opts.signal.aborted) {
         r.status = 'stopped';
+        emit();
         continue;
       }
       r.status = 'running';
@@ -251,9 +404,32 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           const why = opts.sites && siteRefusal(startUrl, opts.sites);
           if (why) throw new Error(`${t('시작 주소가 사이트 제한 밖입니다', 'The start URL is outside the site limit')}: ${why}`);
         }
-        const startResponse = startUrl ? await loadStartPage(browser, startUrl) : undefined;
+        let startResponse: { url: string; status: number } | undefined;
+        if (opts.resetMode === 'clear-site-data') {
+          const currentUrl = (await browser.tab().catch(() => ({ url: undefined }))).url;
+          const resetTarget = startUrl ?? currentUrl;
+          const resetWhy = opts.sites && resetTarget ? siteRefusal(resetTarget, opts.sites) : undefined;
+          if (resetWhy) throw new Error(`${t('현재 주소가 사이트 제한 밖입니다', 'The target URL is outside the site limit')}: ${resetWhy}`);
+          const canAttachNow = !startUrl || isControllableUrl(currentUrl) || !!opts.clearSiteData;
+          if (canAttachNow) {
+            const cleared = await clearOriginData(opts.tabId, resetTarget, opts.clearSiteData);
+            if (startUrl) {
+              startResponse = await loadStartPage(browser, startUrl);
+            } else if (cleared) {
+              await browser.reload();
+              await browser.settle();
+            }
+          } else if (startUrl) {
+            // Current tab is non-debuggable (e.g. chrome://newtab): navigate first, then clear origin and reload cleanly.
+            await loadStartPage(browser, startUrl);
+            await clearOriginData(opts.tabId, startUrl, opts.clearSiteData);
+            startResponse = await loadStartPage(browser, startUrl);
+          }
+        } else {
+          startResponse = startUrl ? await loadStartPage(browser, startUrl) : undefined;
+        }
         r.startUrl = (await browser.tab()).url;
-        const landedWhy = startUrl && opts.sites && r.startUrl ? siteRefusal(r.startUrl, opts.sites) : undefined;
+        const landedWhy = opts.sites && r.startUrl ? siteRefusal(r.startUrl, opts.sites) : undefined;
         if (landedWhy) throw new Error(`${t('시작 주소가 사이트 제한 밖으로 이동했습니다', 'The start URL went outside the site limit')}: ${landedWhy}`);
         // A page that could not be attached to before (new tab page) can be now.
         await debuggerManager.attach(opts.tabId).catch(() => {});

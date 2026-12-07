@@ -333,3 +333,10 @@ button.rec.on { background: var(--bad); color: #fff; }
 /* Config snippets keep their lines: a broken line pastes fine but reads as a different file. */
 .copy-block pre { background: var(--bg2); border-radius: 6px; padding: 6px 8px; padding-right: 56px; white-space: pre; word-break: normal; overflow-x: auto; }
 .copy-block button { position: absolute; top: 4px; right: 4px; padding: 2px 8px; font-size: 11px; }
+
+/* automation suites */
+.suite-bar { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); }
+.suite-select { flex: 1; min-width: 0; font-weight: 600; }
+.suite-reset-row { gap: 6px; }
+.suite-reset-row select { flex: 1; min-width: 0; }
+.suite-setup-input { width: 100%; resize: vertical; }

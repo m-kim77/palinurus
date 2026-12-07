@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { mergeImportedSuites, migrateAutomationStore, sanitizeSuitesForBackup } from '../../../lib/agent/suites';
 import { t } from '../../../lib/i18n';
 import { mergeImportedSettings, prepareBackupSettings } from '../../../lib/settings-backup';
 import type { Settings } from '../../../lib/settings';
@@ -9,7 +10,8 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
   const [includeSecrets, setIncludeSecrets] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const exportAll = async () => {
-    const automation = (await chrome.storage.local.get('automation')).automation as { text?: string; startUrl?: string; useStartUrl?: boolean; suites?: unknown[] } | undefined;
+    const rawAuto = (await chrome.storage.local.get('automation')).automation;
+    const autoStore = rawAuto ? migrateAutomationStore(rawAuto) : undefined;
     const exportedSettings = prepareBackupSettings(settings, includeSecrets);
     const data = {
       app: 'palinurus',
@@ -17,7 +19,15 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
       exportedAt: new Date().toISOString(),
       includesSecrets: includeSecrets,
       settings: exportedSettings,
-      automation: automation ? { text: automation.text, startUrl: automation.startUrl, useStartUrl: automation.useStartUrl, ...(automation.suites ? { suites: automation.suites } : {}) } : undefined,
+      automation: autoStore
+        ? {
+            text: autoStore.text,
+            startUrl: autoStore.startUrl,
+            useStartUrl: autoStore.useStartUrl,
+            activeSuiteId: autoStore.activeSuiteId,
+            suites: sanitizeSuitesForBackup(autoStore.suites),
+          }
+        : undefined,
     };
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
@@ -35,24 +45,16 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
       await save(merged);
       const cases = typeof data.automation?.text === 'string' ? data.automation.text : '';
       const rawSuites = Array.isArray(data.automation?.suites) ? data.automation.suites : [];
-      const suites = rawSuites.filter((s: unknown) => s && typeof s === 'object' && (typeof (s as { name?: unknown }).name === 'string' || typeof (s as { text?: unknown }).text === 'string'));
-      if (cases || suites.length) {
+      const hasValidSuites = rawSuites.some((s: unknown) => s && typeof s === 'object' && (typeof (s as { name?: unknown }).name === 'string' || typeof (s as { text?: unknown }).text === 'string'));
+      if (cases || hasValidSuites) {
         const { automation } = await chrome.storage.local.get('automation');
-        const a = data.automation;
-        await chrome.storage.local.set({
-          automation: {
-            ...(automation ?? {}),
-            ...(cases ? { text: cases } : {}),
-            ...(suites.length ? { suites } : {}),
-            ...(typeof a.startUrl === 'string' ? { startUrl: a.startUrl } : {}),
-            ...(typeof a.useStartUrl === 'boolean' ? { useStartUrl: a.useStartUrl } : {}),
-          },
-        });
+        const mergedAuto = mergeImportedSuites(migrateAutomationStore(automation), data.automation);
+        await chrome.storage.local.set({ automation: mergedAuto });
       }
       setStatus(
         t(
-          `불러왔습니다: 모델 연결 ${importedProviders}개${cases || suites.length ? ', 자동화 케이스' : ''}`,
-          `Imported: ${importedProviders} model connection${importedProviders === 1 ? '' : 's'}${cases || suites.length ? ', automation cases' : ''}`,
+          `불러왔습니다: 모델 연결 ${importedProviders}개${cases || hasValidSuites ? ', 자동화 케이스' : ''}`,
+          `Imported: ${importedProviders} model connection${importedProviders === 1 ? '' : 's'}${cases || hasValidSuites ? ', automation cases' : ''}`,
         ),
       );
     } catch (e) {
@@ -78,7 +80,18 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
         <button className="ghost" onClick={() => fileRef.current?.click()}>
           {t('불러오기', 'Import')}
         </button>
-        <input ref={fileRef} type="file" accept="application/json,.json" hidden data-testid="backup-import" onChange={(e) => e.target.files?.[0] && importAll(e.target.files[0])} />
+        <input
+          ref={fileRef}
+          type="file"
+          accept="application/json,.json"
+          hidden
+          data-testid="backup-import"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) importAll(f);
+            e.target.value = '';
+          }}
+        />
         {status && <small className={status.startsWith(t('불러오기 실패', 'Import failed')) ? 'status bad' : 'status ok'}>{status}</small>}
       </div>
     </>
