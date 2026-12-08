@@ -24,7 +24,9 @@ import {
   type VaultEntry,
 } from '../../src/lib/vault/store';
 import { fillSavedDirect, maskDomSecrets, refOriginInfo, restoreDomSecrets } from '../../src/lib/browser/injected';
-import { stepToCode } from '../../src/lib/agent/steps';
+import { domSnapshot } from '../../src/lib/browser/injected-snapshot';
+import { formatSnapshot } from '../../src/lib/browser/format';
+import { maskSecrets, stepToCode } from '../../src/lib/agent/steps';
 
 const localMem = new Map<string, unknown>();
 const sessionMem = new Map<string, unknown>();
@@ -437,6 +439,53 @@ describe('secret variant expansion and mask-before-truncate (1-2)', () => {
     expect(textOut.text).not.toContain('Bound');
     expect(textOut.text).not.toContain(secret);
     expect(textOut.text).toContain('••••');
+  });
+
+  it('masks a 72-char secret in a type=text input after fill_saved toggle and via truncated/whitespace-collapsed variants', () => {
+    const secret72 = 'Token_0123456789_abcdefghij_ABCDEFGHIJ_klmnopqrst_UVWXYZ_9876543210_end!';
+    expect(secret72.length).toBe(72);
+    const spacedSecret = 'PartA   PartB\tPartC_0123456789_abcdefghij_ABCDEFGHIJ_klmnopqrst_UVWXYZ_end';
+
+    (window as any).happyDOM?.setURL?.('https://app.example.com/login');
+    document.body.innerHTML = `
+      <form action="/login">
+        <input id="pw" type="password" aria-label="Password" style="opacity: 1" />
+        <input id="tok" type="text" aria-label="API Token" style="opacity: 1" />
+        <input id="ws" type="text" aria-label="Spaced Token" style="opacity: 1" />
+      </form>
+    `;
+    const pw = document.getElementById('pw') as HTMLInputElement;
+    const tok = document.getElementById('tok') as HTMLInputElement;
+    const ws = document.getElementById('ws') as HTMLInputElement;
+    tok.value = secret72;
+    ws.value = spacedSecret;
+
+    for (const el of [pw, tok, ws]) {
+      el.scrollIntoView = () => {};
+      el.getBoundingClientRect = () => ({ left: 10, top: 10, width: 100, height: 24, right: 110, bottom: 34, x: 10, y: 10, toJSON: () => ({}) } as DOMRect);
+    }
+    document.elementFromPoint = () => pw;
+
+    // Initial snapshot registers refs
+    domSnapshot({ maxElements: 50, maxOffscreen: 10, maxText: 1000 });
+    // Fill pw via fillSavedDirect, then simulate a "Show password" toggle to type="text"
+    const filled = fillSavedDirect(1, secret72, true, ['https://app.example.com']);
+    expect(filled.ok).toBe(true);
+    pw.type = 'text';
+
+    // Subsequent snapshot must mask the fill_saved-marked input directly as "••••" even as type="text"
+    const snap = domSnapshot({ maxElements: 50, maxOffscreen: 10, maxText: 1000 });
+    const pwEntry = snap.elements.find((e) => e.name === 'Password');
+    expect(pwEntry?.value).toBe('••••');
+
+    // And for readable type="text" fields NOT filled by fill_saved, expandSecretVariants + maskSecrets
+    // must still catch the 59-char + "…" truncated and whitespace-collapsed values.
+    const formatted = formatSnapshot(snap);
+    const variants = expandSecretVariants([secret72, spacedSecret]);
+    const masked = maskSecrets(formatted, variants);
+    expect(masked).not.toContain(secret72.slice(0, 20));
+    expect(masked).not.toContain('PartA PartB PartC');
+    expect(masked).toContain('value="••••"');
   });
 });
 

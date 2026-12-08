@@ -58,16 +58,30 @@ export const sessionActiveSecrets = new Set<string>();
 
 export const MIN_SECRET_LENGTH = 3;
 
-/** Expands secret strings with URL-, form-, JSON-, and HTML-entity-escaped variants so encoded payloads are masked too. */
+/** Expands secret strings with URL-, form-, JSON-, HTML-entity-, whitespace-collapsed, and snapshot-truncated variants so encoded or truncated payloads are masked too. */
 export function expandSecretVariants(secrets: Iterable<string>): string[] {
   const out = new Set<string>();
   const add = (v: string) => {
     if (v.length >= MIN_SECRET_LENGTH) out.add(v);
   };
+  const addSnapshotForms = (v: string) => {
+    add(v);
+    // domSnapshot clean(value, max) truncates to (max - 1) + '…' (60 for inputs/names, 50 for hrefs, 40 for options);
+    // type action log truncates at 60 + '…'.
+    for (const max of [60, 50, 40]) {
+      if (v.length > max) add(`${v.slice(0, max - 1)}…`);
+    }
+    if (v.length > 60) add(`${v.slice(0, 60)}…`);
+  };
   const escapeHtmlBasic = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   for (const s of secrets) {
     if (!s || s.length < MIN_SECRET_LENGTH) continue;
-    add(s);
+    addSnapshotForms(s);
+    const collapsed = s.replace(/\s+/g, ' ').trim();
+    if (collapsed !== s) addSnapshotForms(collapsed);
+    // formatSnapshot replaces double quotes with single quotes inside quoted attributes.
+    if (s.includes('"')) addSnapshotForms(s.replace(/"/g, "'"));
+    if (collapsed.includes('"')) addSnapshotForms(collapsed.replace(/"/g, "'"));
     const enc = encodeURIComponent(s);
     add(enc);
     add(enc.replace(/%20/g, '+'));

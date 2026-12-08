@@ -417,6 +417,10 @@ export function fillSavedDirect(
   } else {
     (el as HTMLElement).textContent = value;
   }
+  if (requirePassword) {
+    const secretEls: WeakSet<Element> = W.__bpSecretEls ?? (W.__bpSecretEls = new WeakSet<Element>());
+    secretEls.add(el);
+  }
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
   (el as HTMLElement).focus?.();
