@@ -27,10 +27,19 @@ describe('matchMetaIndex element locator resolution', () => {
     expect(idx).toBe(1);
   });
 
-  it('matches by stable id and by role+name+nth', () => {
+  it('matches a stable id and refuses to choose among duplicate buttons by snapshot order', () => {
     expect(matchMetaIndex(metas, { role: 'textbox', name: 'Changed label', tag: 'input', hint: 'email-field', hintAttr: 'id' })).toBe(2);
-    expect(matchMetaIndex(metas, { role: 'button', name: 'Add to cart', tag: 'button', nth: 0 })).toBe(0);
-    expect(matchMetaIndex(metas, { role: 'button', name: 'Add to cart', tag: 'button', nth: 1 })).toBe(1);
+    expect(matchMetaIndex(metas, { role: 'button', name: 'Add to cart', tag: 'button', nth: 0 })).toBe(-1);
+    expect(matchMetaIndex(metas.toReversed(), { role: 'button', name: 'Add to cart', tag: 'button', nth: 1 })).toBe(-1);
+  });
+
+  it.each(['data-testid', 'id'] as const)('requires a recorded %s even when role and name still match', (hintAttr) => {
+    expect(matchMetaIndex(metas, { role: 'button', name: 'Submit', tag: 'button', hint: 'missing', hintAttr })).toBe(-1);
+  });
+
+  it('refuses duplicate hints with identical role and name even if the hint ordinal matches', () => {
+    const edit = { role: 'button', name: 'Edit', tag: 'button', hint: 'row-edit', hintAttr: 'data-testid' } as const;
+    expect(matchMetaIndex([{ ...edit, hintNth: 0 }, { ...edit, hintNth: 1 }], { ...edit, hintNth: 1 })).toBe(-1);
   });
 
   it('scopes matches strictly to matching iframe chains', () => {
@@ -45,14 +54,15 @@ describe('matchMetaIndex element locator resolution', () => {
     expect(matchMetaIndex(metas, { role: 'button', name: 'Add to cart', tag: 'button', nth: 5 })).toBe(-1);
   });
 
-  it('uses recorded meta.nth accurately when unnamed inputs share role across input types', () => {
+  it('resolves an unnamed input only when its type identifies a unique candidate', () => {
     const mixed: ElementMeta[] = [
       { role: 'textbox', name: '', tag: 'input', inputType: 'text', nth: 0 },
       { role: 'textbox', name: '', tag: 'input', inputType: 'password', nth: 1 },
       { role: 'textbox', name: '', tag: 'input', inputType: 'password', nth: 2 },
     ];
-    expect(matchMetaIndex(mixed, { role: 'textbox', name: '', tag: 'input', inputType: 'password', nth: 1 })).toBe(1);
-    expect(matchMetaIndex(mixed, { role: 'textbox', name: '', tag: 'input', inputType: 'password', nth: 2 })).toBe(2);
+    expect(matchMetaIndex(mixed, mixed[0])).toBe(0);
+    expect(matchMetaIndex(mixed, mixed[1])).toBe(-1);
+    expect(matchMetaIndex(mixed, mixed[2])).toBe(-1);
   });
 
   it('returns -1 when 3 buttons share the same name and target has no nth, and never substitutes matches[wanted]', () => {
@@ -70,7 +80,7 @@ describe('matchMetaIndex element locator resolution', () => {
     ];
     expect(matchMetaIndex(shifted, { role: 'button', name: 'Add', tag: 'button', nth: 0 })).toBe(-1);
     expect(matchMetaIndex(shifted, { role: 'button', name: 'Add', tag: 'button', nth: 1 })).toBe(-1);
-    expect(matchMetaIndex(shifted, { role: 'button', name: 'Add', tag: 'button', nth: 2 })).toBe(0);
+    expect(matchMetaIndex(shifted, { role: 'button', name: 'Add', tag: 'button', nth: 2 })).toBe(-1);
   });
 });
 
