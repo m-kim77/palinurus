@@ -99,7 +99,7 @@ export function evaluateDetectorResults(results: { detectedLanguage?: string; co
 
 function getLanguageDetector(): Promise<ChromeLanguageDetector | null> {
   if (!detectorPromise) {
-    detectorPromise = (async () => {
+    const created = (async () => {
       const D = detectorApi();
       if (!D) return null;
       try {
@@ -110,6 +110,10 @@ function getLanguageDetector(): Promise<ChromeLanguageDetector | null> {
         return null;
       }
     })();
+    detectorPromise = created;
+    void created.then((det) => {
+      if (!det && detectorPromise === created) detectorPromise = undefined;
+    });
   }
   return detectorPromise;
 }
@@ -151,7 +155,7 @@ function translatorFor(source: string, target: string): Promise<ChromeTranslator
   const key = `${source}>${target}`;
   let p = translators.get(key);
   if (!p) {
-    p = (async () => {
+    const created = (async () => {
       const T = api();
       if (!T) return null;
       try {
@@ -162,7 +166,11 @@ function translatorFor(source: string, target: string): Promise<ChromeTranslator
         return null;
       }
     })();
+    p = created;
     translators.set(key, p);
+    void created.then((tr) => {
+      if (!tr && translators.get(key) === created) translators.delete(key);
+    });
   }
   return p;
 }
@@ -181,6 +189,7 @@ export async function chromeTranslate(
   if (!api()) return texts.map(() => undefined);
   const to = toApiLang(target);
   const pageLang = typeof document !== 'undefined' && document.documentElement.lang ? toApiLang(document.documentElement.lang) : undefined;
+  const unavailableInBatch = new Set<string>();
   const out: (string | undefined)[] = [];
   for (const text of texts) {
     const info = await detectInfo(text);
@@ -197,9 +206,19 @@ export async function chromeTranslate(
       out.push(text);
       continue;
     }
+    const pairKey = `${from}>${to}`;
+    if (unavailableInBatch.has(pairKey)) {
+      out.push(undefined);
+      continue;
+    }
     const tr = await translatorFor(from, to);
+    if (!tr) {
+      unavailableInBatch.add(pairKey);
+      out.push(undefined);
+      continue;
+    }
     try {
-      out.push(tr ? await tr.translate(text) : undefined);
+      out.push(await tr.translate(text));
     } catch {
       out.push(undefined);
     }

@@ -58,16 +58,30 @@ export const sessionActiveSecrets = new Set<string>();
 
 export const MIN_SECRET_LENGTH = 3;
 
-/** Expands secret strings with URL-, form-, JSON-, and HTML-entity-escaped variants so encoded payloads are masked too. */
+/** Expands secret strings with URL-, form-, JSON-, HTML-entity-, whitespace-collapsed, and snapshot-truncated variants so encoded or truncated payloads are masked too. */
 export function expandSecretVariants(secrets: Iterable<string>): string[] {
   const out = new Set<string>();
   const add = (v: string) => {
     if (v.length >= MIN_SECRET_LENGTH) out.add(v);
   };
+  const addSnapshotForms = (v: string) => {
+    add(v);
+    // domSnapshot clean(value, max) truncates to (max - 1) + '…' (60 for inputs/names, 50 for hrefs, 40 for options);
+    // type action log truncates at 60 + '…'.
+    for (const max of [60, 50, 40]) {
+      if (v.length > max) add(`${v.slice(0, max - 1)}…`);
+    }
+    if (v.length > 60) add(`${v.slice(0, 60)}…`);
+  };
   const escapeHtmlBasic = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   for (const s of secrets) {
     if (!s || s.length < MIN_SECRET_LENGTH) continue;
-    add(s);
+    addSnapshotForms(s);
+    const collapsed = s.replace(/\s+/g, ' ').trim();
+    if (collapsed !== s) addSnapshotForms(collapsed);
+    // formatSnapshot replaces double quotes with single quotes inside quoted attributes.
+    if (s.includes('"')) addSnapshotForms(s.replace(/"/g, "'"));
+    if (collapsed.includes('"')) addSnapshotForms(collapsed.replace(/"/g, "'"));
     const enc = encodeURIComponent(s);
     add(enc);
     add(enc.replace(/%20/g, '+'));
@@ -87,6 +101,14 @@ export function expandSecretVariants(secrets: Iterable<string>): string[] {
     add(htmlQuot.replace(/'/g, '&apos;'));
   }
   return [...out].sort((a, b) => b.length - a.length);
+}
+
+/** Collects all active secret values (session-wide, per-run, and unlocked vault secrets) expanded into masking variants. */
+export function collectMaskSecrets(ctx: { activeSecrets?: Iterable<string>; vault?: readonly VaultEntry[] }): string[] {
+  const all = new Set<string>(sessionActiveSecrets);
+  if (ctx.activeSecrets) for (const s of ctx.activeSecrets) all.add(s);
+  if (ctx.vault) for (const e of ctx.vault) if (e.kind === 'secret' && e.value) all.add(e.value);
+  return expandSecretVariants(all);
 }
 
 /** Normalizes a URL or origin string into canonical scheme://host[:port], or empty string if invalid. */
@@ -115,6 +137,34 @@ export function parseOrigins(raw: string | string[]): string[] {
   return [...set];
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+/** Returns true when `raw` is an origin allowed for secrets: https://, or http:// on loopback only. */
+export function isAllowedSecretOrigin(raw: string): boolean {
+  const norm = normalizeOrigin(raw);
+  if (!norm) return false;
+  try {
+    const u = new URL(norm);
+    if (u.protocol === 'https:') return true;
+    if (u.protocol === 'http:') return LOOPBACK_HOSTS.has(u.hostname.toLowerCase());
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function assertValidVaultEntries(entries: readonly VaultEntry[]): void {
+  for (const e of entries) {
+    if (e.kind !== 'secret') continue;
+    const bad = e.origins.find((o) => !isAllowedSecretOrigin(o));
+    if (bad !== undefined) {
+      throw new Error(
+        `Secret "${e.key}" requires an https:// origin (http:// is only allowed for localhost, 127.0.0.1, or [::1]); rejected "${bad}".`,
+      );
+    }
+  }
+}
+
 /** Strict origin comparison: frameOrigin must have an explicit http:// or https:// scheme (rejects opaque "null"). */
 export function originMatches(frameOrigin: string | undefined, allowedOrigins: string[]): boolean {
   if (!frameOrigin || !/^https?:\/\//i.test(frameOrigin.trim())) return false;
@@ -139,7 +189,7 @@ export function vaultHintsForUrl(entries: readonly VaultEntry[] | undefined, url
   if (!entries?.length || !urlOrOrigin) return '';
   const origin = normalizeOrigin(urlOrOrigin);
   if (!origin) return '';
-  const matched = entries.filter((e) => originMatches(origin, e.origins));
+  const matched = entries.filter((e) => originMatches(origin, e.origins) && (e.kind !== 'secret' || isAllowedSecretOrigin(origin)));
   if (!matched.length) return '';
   const list = matched.map((e) => `${e.key}${e.label && e.label !== e.key ? ` ("${e.label}")` : ''} [${e.kind}]`).join(', ');
   return `Saved values available for this site (use fill_saved {ref, key}; secret values stay hidden from you): ${list}`;
@@ -237,7 +287,7 @@ async function readLastActiveAt(): Promise<number | null> {
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
 }
 
-async function touchVaultActivity(now = Date.now()): Promise<void> {
+export async function touchVaultActivity(now = Date.now()): Promise<void> {
   await chrome.storage.session.set({ [VAULT_LAST_ACTIVE_KEY]: now }).catch(() => {});
 }
 
@@ -330,7 +380,7 @@ export async function resetVault(): Promise<void> {
   await lockVault();
 }
 
-export async function loadVaultEntries(now = Date.now()): Promise<VaultEntry[] | null> {
+export async function loadVaultEntries(now = Date.now(), opts?: { touch?: boolean }): Promise<VaultEntry[] | null> {
   const blob = await readBlob();
   if (!blob) return null;
   const rawKey = await readSessionKey();
@@ -339,7 +389,7 @@ export async function loadVaultEntries(now = Date.now()): Promise<VaultEntry[] |
   try {
     const key = await importRawAesKey(rawKey);
     const entries = await decryptVaultData(blob, key);
-    await touchVaultActivity(now);
+    if (opts?.touch) await touchVaultActivity(now);
     return entries;
   } catch {
     await lockVault();
@@ -347,14 +397,61 @@ export async function loadVaultEntries(now = Date.now()): Promise<VaultEntry[] |
   }
 }
 
+const VAULT_LOCK_NAME = 'palinurus:vault';
+
+let vaultWriteQueue: Promise<void> = Promise.resolve();
+function withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (locks && typeof locks.request === 'function') {
+    return locks.request(VAULT_LOCK_NAME, () => fn());
+  }
+  const next = vaultWriteQueue.then(fn, fn);
+  vaultWriteQueue = next.then(
+    () => {},
+    () => {},
+  );
+  return next;
+}
+
 export async function saveVaultEntries(entries: VaultEntry[], now = Date.now()): Promise<void> {
-  const blob = await readBlob();
-  if (!blob) throw new Error('Vault has not been set up yet.');
-  const rawKey = await readSessionKey();
-  if (!rawKey) throw new Error('Vault is locked.');
-  if (await expireIfIdle(now)) throw new Error('Vault is locked.');
-  const key = await importRawAesKey(rawKey);
-  const next = await encryptVaultData(entries, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS);
-  await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: next });
-  await touchVaultActivity(now);
+  assertValidVaultEntries(entries);
+  return withVaultLock(async () => {
+    const blob = await readBlob();
+    if (!blob) throw new Error('Vault has not been set up yet.');
+    const rawKey = await readSessionKey();
+    if (!rawKey) throw new Error('Vault is locked.');
+    if (await expireIfIdle(now)) throw new Error('Vault is locked.');
+    const key = await importRawAesKey(rawKey);
+    const next = await encryptVaultData(entries, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS);
+    await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: next });
+    await touchVaultActivity(now);
+  });
+}
+
+/** Re-reads the latest vault entries, applies `updater`, and saves under a cross-window lock. */
+export async function updateVaultEntries(
+  updater: (entries: VaultEntry[]) => VaultEntry[],
+  now = Date.now(),
+): Promise<VaultEntry[]> {
+  return withVaultLock(async () => {
+    const blob = await readBlob();
+    if (!blob) throw new Error('Vault has not been set up yet.');
+    const rawKey = await readSessionKey();
+    if (!rawKey) throw new Error('Vault is locked.');
+    if (await expireIfIdle(now)) throw new Error('Vault is locked.');
+    const key = await importRawAesKey(rawKey);
+    let current: VaultEntry[];
+    try {
+      current = await decryptVaultData(blob, key);
+    } catch {
+      await lockVault();
+      throw new Error('Vault is locked.');
+    }
+    const next = updater(current);
+    assertValidVaultEntries(next);
+    const encrypted = await encryptVaultData(next, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS);
+    await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: encrypted });
+    await touchVaultActivity(now);
+    return next;
+  });
 }

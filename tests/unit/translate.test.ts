@@ -355,4 +355,37 @@ describe('Chrome-first auto translation routing & per-site overrides', () => {
     const res = await chromeTranslate(['Hello world', 'Hello こんにちは mixed text', 'Bonjour le monde'], 'ko', { strictMixed: true });
     expect(res).toEqual(['[CHROME-KO] Hello world', undefined, undefined]);
   });
+
+  it('evicts null/failed Translator and LanguageDetector cache entries so packs downloaded later are used (M5)', async () => {
+    let detectorReady = false;
+    let frReady = false;
+
+    (globalThis as any).LanguageDetector = {
+      availability: async () => (detectorReady ? 'available' : 'downloadable'),
+      create: async () => ({
+        detect: async () => [{ detectedLanguage: 'fr', confidence: 0.99 }],
+      }),
+    };
+    (globalThis as any).Translator = {
+      availability: async ({ sourceLanguage, targetLanguage }: { sourceLanguage: string; targetLanguage: string }) =>
+        sourceLanguage === 'fr' && targetLanguage === 'ko' && frReady ? 'available' : 'downloadable',
+      create: async () => ({ translate: async (s: string) => `[CHROME-FR-KO] ${s}` }),
+    };
+    vi.stubGlobal('chrome', {
+      i18n: {
+        detectLanguage: (_text: string, cb: (r: any) => void) => cb({ isReliable: false, languages: [] }),
+      },
+    });
+
+    // First attempt while both LanguageDetector and fr->ko Translator are still downloadable
+    const first = await chromeTranslate(['Bonjour le monde'], 'ko', { strictMixed: true });
+    expect(first).toEqual([undefined]);
+
+    // Later the user finishes downloading both models; without calling resetChromeTranslators(), the next call must succeed
+    detectorReady = true;
+    frReady = true;
+    const second = await chromeTranslate(['Bonjour le monde'], 'ko', { strictMixed: true });
+    expect(second).toEqual(['[CHROME-FR-KO] Bonjour le monde']);
+    delete (globalThis as any).LanguageDetector;
+  });
 });

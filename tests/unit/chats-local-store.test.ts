@@ -281,4 +281,112 @@ describe('persistent chat store (src/lib/chats/store.ts)', () => {
     expect(await loadChatSession('bad1')).toBeNull();
     expect(await loadChatSession('bad2')).toBeNull();
   });
+
+  it('does not resurrect a deleted chat when saving an existing session (id + createdAt) and uses navigator.locks when available', async () => {
+    const lockNames: string[] = [];
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: vi.fn(async (name: string, cb: () => Promise<unknown>) => {
+          lockNames.push(name);
+          return await cb();
+        }),
+      },
+    });
+    try {
+      const saved = await saveChatSession(
+        {
+          items: [{ id: 1, kind: 'user', text: 'hello', attachments: [], historyIndex: 0 }],
+          history: [{ role: 'user', content: 'hello' }],
+        },
+        1000,
+      );
+      await deleteChatSession(saved.id);
+      expect(await listChatSessions()).toEqual([]);
+
+      await expect(
+        saveChatSession(
+          {
+            id: saved.id,
+            createdAt: saved.createdAt,
+            items: [
+              { id: 1, kind: 'user', text: 'hello', attachments: [], historyIndex: 0 },
+              { id: 2, kind: 'assistant', text: 'late reply' },
+            ],
+            history: [
+              { role: 'user', content: 'hello' },
+              { role: 'assistant', content: 'late reply' },
+            ],
+          },
+          2000,
+        ),
+      ).rejects.toThrow(/deleted/i);
+
+      expect(await listChatSessions()).toEqual([]);
+      expect(await loadChatSession(saved.id)).toBeNull();
+      expect(lockNames.length).toBeGreaterThanOrEqual(3);
+      expect(new Set(lockNames).size).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('enforces maxBytes by dropping oldest whole turns while preserving tool_use/tool_result pairs, and throws when a single turn still exceeds the cap (A2)', async () => {
+    const items: UIItem[] = [
+      { id: 1, kind: 'user', text: `TURN1_${'a'.repeat(1200)}`, attachments: [], historyIndex: 0 },
+      { id: 2, kind: 'assistant', text: `REPLY1_${'b'.repeat(1200)}` },
+      { id: 3, kind: 'user', text: `TURN2_${'c'.repeat(1200)}`, attachments: [], historyIndex: 4 },
+      { id: 4, kind: 'assistant', text: `REPLY2_${'d'.repeat(1200)}` },
+      { id: 5, kind: 'user', text: 'TURN3_SHORT', attachments: [], historyIndex: 8 },
+      { id: 6, kind: 'assistant', text: 'REPLY3_SHORT' },
+    ];
+    const history: ChatMessage[] = [
+      { role: 'user', content: `TURN1_${'a'.repeat(1200)}` },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'tc1', name: 'click', arguments: { ref: 1 } }] },
+      { role: 'tool', toolCallId: 'tc1', name: 'click', content: 'ok1' },
+      { role: 'assistant', content: `REPLY1_${'b'.repeat(1200)}` },
+      { role: 'user', content: `TURN2_${'c'.repeat(1200)}` },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'tc2', name: 'click', arguments: { ref: 2 } }] },
+      { role: 'tool', toolCallId: 'tc2', name: 'click', content: 'ok2' },
+      { role: 'assistant', content: `REPLY2_${'d'.repeat(1200)}` },
+      { role: 'user', content: 'TURN3_SHORT' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'tc3', name: 'click', arguments: { ref: 3 } }] },
+      { role: 'tool', toolCallId: 'tc3', name: 'click', content: 'ok3' },
+      { role: 'assistant', content: 'REPLY3_SHORT' },
+    ];
+
+    const limit = 2500;
+    const prepared = prepareSessionForSave({ items, history }, 7000, limit);
+    const size = new TextEncoder().encode(JSON.stringify(prepared)).length;
+    expect(size).toBeLessThanOrEqual(limit);
+    // Latest turn kept, oldest turn dropped (title still keeps the original conversation title)
+    expect(JSON.stringify(prepared.items)).toContain('TURN3_SHORT');
+    expect(JSON.stringify(prepared.items)).not.toContain('TURN1_');
+    expect(JSON.stringify(prepared.history)).not.toContain('TURN1_');
+    // No orphaned tool results and every toolCall has its matching tool result
+    expect(prepared.history[0]?.role).toBe('user');
+    for (let i = 0; i < prepared.history.length; i++) {
+      const m = prepared.history[i];
+      if (m.role === 'tool') {
+        expect(i).toBeGreaterThan(0);
+      }
+      if (m.role === 'assistant' && m.toolCalls?.length) {
+        const next = prepared.history[i + 1];
+        expect(next?.role).toBe('tool');
+        if (next?.role === 'tool') expect(next.toolCallId).toBe(m.toolCalls[0].id);
+      }
+    }
+    const firstUserItem = prepared.items.find((it) => it.kind === 'user');
+    expect(firstUserItem?.kind === 'user' ? firstUserItem.historyIndex : -1).toBe(0);
+
+    // Single turn that cannot fit within maxBytes must throw a clear size-limit error
+    const giantItems: UIItem[] = [
+      { id: 1, kind: 'user', text: 'x'.repeat(5000), attachments: [], historyIndex: 0 },
+      { id: 2, kind: 'assistant', text: 'y'.repeat(5000) },
+    ];
+    const giantHistory: ChatMessage[] = [
+      { role: 'user', content: 'x'.repeat(5000) },
+      { role: 'assistant', content: 'y'.repeat(5000) },
+    ];
+    expect(() => prepareSessionForSave({ items: giantItems, history: giantHistory }, 7001, 1000)).toThrow(/size|limit/i);
+  });
 });

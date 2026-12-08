@@ -2,7 +2,7 @@ import { isControllableUrl, type BrowserController } from '../browser/actions';
 import type { SnapshotMemo } from '../browser/delta';
 import { TabScope } from '../browser/tabscope';
 import { maskSecrets } from './steps';
-import { vaultHintsForUrl, type VaultEntry } from '../vault/store';
+import { collectMaskSecrets, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 
 export interface Attachment {
   name: string;
@@ -44,14 +44,16 @@ export async function buildUserTurn(opts: {
   if (opts.attachPage) {
     if (isControllableUrl(opts.tabUrl)) {
       try {
-        let snap = await opts.browser.snapshotText();
-        if (opts.activeSecrets?.size) snap = maskSecrets(snap, opts.activeSecrets);
-        parts.push(`Current page:\n${snap}`);
+        const snap = await opts.browser.snapshotText();
+        const maskList = collectMaskSecrets(opts);
+        const shown = maskList.length ? maskSecrets(snap, maskList) : snap;
+        parts.push(`Current page:\n${shown}`);
         if (opts.memo) {
+          // Store raw unmasked snapshot in memo so future diff baselines stay accurate; mask only what goes to the model.
           opts.memo.tabId = opts.browser.tabId;
           opts.memo.text = snap;
         }
-        if (opts.vision) images.push(await opts.browser.screenshot(opts.activeSecrets));
+        if (opts.vision) images.push(await opts.browser.screenshot(maskList));
       } catch (e) {
         parts.push(`(Could not read the current page: ${(e as Error).message})`);
       }

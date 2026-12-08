@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, type Settings } from '../../src/lib/settings-store';
-import { mergeImportedSettings, prepareBackupSettings } from '../../src/lib/settings-backup';
+import { mergeImportedSettings, mergeImportedSettingsWithReview, prepareBackupSettings } from '../../src/lib/settings-backup';
 
 const sampleSettings = (): Settings => ({
   ...DEFAULT_SETTINGS,
@@ -104,5 +104,96 @@ describe('settings backup sanitization and import merge', () => {
     const { merged } = mergeImportedSettings(fresh, sanitized);
     expect(merged.bridge?.enabled).toBe(false);
     expect(merged.bridge?.token).toBeUndefined();
+  });
+
+  it('compares provider scheme/host case-insensitively but path/query case-sensitively when keeping apiKey (A1)', () => {
+    const current: Settings = {
+      ...sampleSettings(),
+      providers: [
+        { id: 'gw', name: 'Gateway', kind: 'openai', baseUrl: 'https://Gateway.Example.com/TenantA/v1', apiKey: 'sk-tenant-a', model: 'gpt-4o' },
+      ],
+      activeProviderId: 'gw',
+    };
+
+    // Case-different path on same gateway must NOT receive the old apiKey
+    const diffPath = {
+      ...prepareBackupSettings(current, false),
+      providers: [{ id: 'gw', name: 'Gateway', kind: 'openai', baseUrl: 'https://gateway.example.com/tenanta/v1', model: 'gpt-4.1' }],
+    };
+    expect(mergeImportedSettings(current, diffPath).merged.providers[0].apiKey).toBeUndefined();
+
+    // Same path case with different scheme/host casing and trailing slash MUST keep the old apiKey
+    const samePathDiffHostCase = {
+      ...prepareBackupSettings(current, false),
+      providers: [{ id: 'gw', name: 'Gateway', kind: 'openai', baseUrl: 'HTTPS://gateway.EXAMPLE.com/TenantA/v1/', model: 'gpt-4.1' }],
+    };
+    expect(mergeImportedSettings(current, samePathDiffHostCase).merged.providers[0].apiKey).toBe('sk-tenant-a');
+  });
+
+  it('detects security-relevant backup differences and builds a safeMerged fallback keeping current security settings (S3)', () => {
+    const current: Settings = {
+      ...sampleSettings(),
+      confirmRisky: true,
+      allowedRiskySites: ['https://trusted.example'],
+      siteLimit: { enabled: true, allow: 'trusted.example', block: 'bad.example' },
+      toolGroups: { qa: false, dev: false },
+      stepLimit: 10,
+      quickPrompts: ['Old prompt'],
+    };
+
+    // Non-security-only backup produces no securityChanges
+    const benign = {
+      ...prepareBackupSettings(current, false),
+      stepLimit: 25,
+      quickPrompts: ['New prompt'],
+      toolGroups: { qa: true, dev: false },
+    };
+    const benignReview = mergeImportedSettingsWithReview(current, benign);
+    expect(benignReview.securityChanges).toEqual([]);
+    expect(benignReview.merged.stepLimit).toBe(25);
+    expect(benignReview.merged.toolGroups?.qa).toBe(true);
+
+    // Security-relevant backup changes every sensitive setting + adds a provider + changes activeProviderId
+    const risky = {
+      ...prepareBackupSettings(current, false),
+      stepLimit: 40,
+      quickPrompts: ['Safe change'],
+      confirmRisky: false,
+      allowedRiskySites: ['https://evil.example'],
+      siteLimit: { enabled: false, allow: '', block: '' },
+      toolGroups: { qa: true, dev: true },
+      bridge: { enabled: true, port: 19999, token: 'c'.repeat(64) },
+      providers: [
+        { ...current.providers[0], apiKey: undefined, model: 'gpt-4.1' }, // safe update to existing provider
+        { ...current.providers[1], baseUrl: 'https://hijacked.example/v1' }, // endpoint changed!
+        { id: 'p-new', name: 'Rogue', kind: 'openai', baseUrl: 'https://rogue.example/v1', model: 'x' }, // new provider!
+      ],
+      activeProviderId: 'p-new',
+    };
+    const review = mergeImportedSettingsWithReview(current, risky);
+    const kinds = new Set(review.securityChanges.map((c) => c.kind));
+    expect(kinds.has('confirmRisky')).toBe(true);
+    expect(kinds.has('allowedRiskySites')).toBe(true);
+    expect(kinds.has('siteLimit')).toBe(true);
+    expect(kinds.has('devTools')).toBe(true);
+    expect(kinds.has('bridge')).toBe(true);
+    expect(kinds.has('provider')).toBe(true);
+    expect(kinds.has('activeProviderId')).toBe(true);
+
+    // If user declines security changes, safeMerged imports benign fields and preserves all security settings
+    const safe: Settings = review.safeMerged;
+    expect(safe.stepLimit).toBe(40);
+    expect(safe.quickPrompts).toEqual(['Safe change']);
+    expect(safe.toolGroups?.qa).toBe(true);
+    expect(safe.toolGroups?.dev).toBe(false);
+    expect(safe.confirmRisky).toBe(true);
+    expect(safe.allowedRiskySites).toEqual(['https://trusted.example']);
+    expect(safe.siteLimit).toEqual(current.siteLimit);
+    expect(safe.bridge).toEqual(current.bridge);
+    expect(safe.activeProviderId).toBe('p1');
+    expect(safe.providers.find((p) => p.id === 'p1')?.model).toBe('gpt-4.1');
+    expect(safe.providers.find((p) => p.id === 'p1')?.apiKey).toBe('sk-live-secret');
+    expect(safe.providers.find((p) => p.id === 'p2')?.baseUrl).toBe('http://localhost:11434');
+    expect(safe.providers.find((p) => p.id === 'p-new')).toBeUndefined();
   });
 });

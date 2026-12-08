@@ -17,6 +17,7 @@ import {
   setVaultAutoLockMinutes,
   setupVault,
   unlockVault,
+  updateVaultEntries,
   VAULT_SESSION_KEY,
   VAULT_STORAGE_KEY,
   vaultHintsForUrl,
@@ -24,7 +25,9 @@ import {
   type VaultEntry,
 } from '../../src/lib/vault/store';
 import { fillSavedDirect, maskDomSecrets, refOriginInfo, restoreDomSecrets } from '../../src/lib/browser/injected';
-import { stepToCode } from '../../src/lib/agent/steps';
+import { domSnapshot } from '../../src/lib/browser/injected-snapshot';
+import { formatSnapshot } from '../../src/lib/browser/format';
+import { maskSecrets, stepToCode } from '../../src/lib/agent/steps';
 
 const localMem = new Map<string, unknown>();
 const sessionMem = new Map<string, unknown>();
@@ -57,6 +60,7 @@ vi.stubGlobal('chrome', {
 });
 
 const { executeTool } = await import('../../src/lib/agent/tools');
+const { buildUserTurn } = await import('../../src/lib/agent/prompt');
 const { consoleLog } = await import('../../src/lib/browser/console');
 const { networkLog } = await import('../../src/lib/browser/network');
 
@@ -185,6 +189,9 @@ describe('fill_saved tool enforcement and downstream secret masking', () => {
     expect(locked.error).toBe(true);
     expect(locked.text).toMatch(/locked|empty/i);
 
+    await setupVault('my-strong-passphrase');
+    await saveVaultEntries(vault);
+
     const wrongOrigin = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, vault });
     expect(wrongOrigin.error).toBe(true);
     expect(wrongOrigin.text).toMatch(/not available for origin/i);
@@ -198,6 +205,8 @@ describe('fill_saved tool enforcement and downstream secret masking', () => {
   });
 
   it('fills secret into password field on matching origin and masks it across snapshots, page text, console and network', async () => {
+    await setupVault('my-strong-passphrase');
+    await saveVaultEntries(vault);
     const { b, typed } = makeBrowser('https://app.example.com', 'password', true);
     const activeSecrets = new Set<string>();
     const ctx = { browser: b, folders: [], vision: false, vault, activeSecrets, toolGroups: { qa: true } };
@@ -339,6 +348,8 @@ describe('fill_saved form action origin validation (1-1)', () => {
     const vault: VaultEntry[] = [
       { key: 'app_pw', label: 'App PW', value: 'MyUltraSecret77', kind: 'secret', origins: ['https://app.example.com'] },
     ];
+    await setupVault('my-strong-passphrase');
+    await saveVaultEntries(vault);
     const res = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, vault });
     expect(res.error).toBe(true);
     expect(res.text).toMatch(/another origin|form/i);
@@ -431,6 +442,96 @@ describe('secret variant expansion and mask-before-truncate (1-2)', () => {
     expect(textOut.text).not.toContain(secret);
     expect(textOut.text).toContain('••••');
   });
+
+  it('masks a 72-char secret in a type=text input after fill_saved toggle and via truncated/whitespace-collapsed variants', () => {
+    const secret72 = 'Token_0123456789_abcdefghij_ABCDEFGHIJ_klmnopqrst_UVWXYZ_9876543210_end!';
+    expect(secret72.length).toBe(72);
+    const spacedSecret = 'PartA   PartB\tPartC_0123456789_abcdefghij_ABCDEFGHIJ_klmnopqrst_UVWXYZ_end';
+
+    (window as any).happyDOM?.setURL?.('https://app.example.com/login');
+    document.body.innerHTML = `
+      <form action="/login">
+        <input id="pw" type="password" aria-label="Password" style="opacity: 1" />
+        <input id="tok" type="text" aria-label="API Token" style="opacity: 1" />
+        <input id="ws" type="text" aria-label="Spaced Token" style="opacity: 1" />
+      </form>
+    `;
+    const pw = document.getElementById('pw') as HTMLInputElement;
+    const tok = document.getElementById('tok') as HTMLInputElement;
+    const ws = document.getElementById('ws') as HTMLInputElement;
+    tok.value = secret72;
+    ws.value = spacedSecret;
+
+    for (const el of [pw, tok, ws]) {
+      el.scrollIntoView = () => {};
+      el.getBoundingClientRect = () => ({ left: 10, top: 10, width: 100, height: 24, right: 110, bottom: 34, x: 10, y: 10, toJSON: () => ({}) } as DOMRect);
+    }
+    document.elementFromPoint = () => pw;
+
+    // Initial snapshot registers refs
+    domSnapshot({ maxElements: 50, maxOffscreen: 10, maxText: 1000 });
+    // Fill pw via fillSavedDirect, then simulate a "Show password" toggle to type="text"
+    const filled = fillSavedDirect(1, secret72, true, ['https://app.example.com']);
+    expect(filled.ok).toBe(true);
+    pw.type = 'text';
+
+    // Subsequent snapshot must mask the fill_saved-marked input directly as "••••" even as type="text"
+    const snap = domSnapshot({ maxElements: 50, maxOffscreen: 10, maxText: 1000 });
+    const pwEntry = snap.elements.find((e) => e.name === 'Password');
+    expect(pwEntry?.value).toBe('••••');
+
+    // And for readable type="text" fields NOT filled by fill_saved, expandSecretVariants + maskSecrets
+    // must still catch the 59-char + "…" truncated and whitespace-collapsed values.
+    const formatted = formatSnapshot(snap);
+    const variants = expandSecretVariants([secret72, spacedSecret]);
+    const masked = maskSecrets(formatted, variants);
+    expect(masked).not.toContain(secret72.slice(0, 20));
+    expect(masked).not.toContain('PartA PartB PartC');
+    expect(masked).toContain('value="••••"');
+  });
+
+  it('buildUserTurn masks initial snapshot and screenshot with vault secrets, sessionActiveSecrets, and expanded variants while keeping raw memo baseline', async () => {
+    const vaultSecret = 'VaultPass&123!';
+    const sessionSecret = 'SessionTok987';
+    sessionActiveSecrets.add(sessionSecret);
+    const vault: VaultEntry[] = [
+      { key: 'app_pw', label: 'App PW', value: vaultSecret, kind: 'secret', origins: ['https://app.example.com'] },
+    ];
+    const rawSnap = `<page_snapshot>\nURL: https://app.example.com/login\nVisible: ${vaultSecret} and ${encodeURIComponent(vaultSecret)} and ${sessionSecret}\n</page_snapshot>`;
+    let receivedScreenshotSecrets: string[] = [];
+    const browser = {
+      tabId: 11,
+      snapshotText: async () => rawSnap,
+      screenshot: async (secrets?: Iterable<string>) => {
+        receivedScreenshotSecrets = secrets ? [...secrets] : [];
+        return 'data:image/jpeg;base64,IMG';
+      },
+    } as any;
+    const memo: { tabId?: number; text?: string } = {};
+
+    const turn = await buildUserTurn({
+      browser,
+      tabUrl: 'https://app.example.com/login',
+      attachPage: true,
+      vision: true,
+      attachments: [],
+      text: 'Check the login page',
+      memo,
+      vault,
+      activeSecrets: new Set(), // empty per-case secrets as in batch.ts
+    });
+
+    expect(turn.content).not.toContain(vaultSecret);
+    expect(turn.content).not.toContain(encodeURIComponent(vaultSecret));
+    expect(turn.content).not.toContain(sessionSecret);
+    expect(turn.content).toContain('••••');
+    expect(receivedScreenshotSecrets).toContain(vaultSecret);
+    expect(receivedScreenshotSecrets).toContain(encodeURIComponent(vaultSecret));
+    expect(receivedScreenshotSecrets).toContain(sessionSecret);
+    // memo.text keeps raw unmasked snapshot for accurate diffSnapshot baselines (matching tools.ts withPage)
+    expect(memo.tabId).toBe(11);
+    expect(memo.text).toBe(rawSnap);
+  });
 });
 
 describe('vault hardening: PBKDF2 600k+, min 8-char passphrase, legacy re-encrypt, auto-lock', () => {
@@ -492,5 +593,199 @@ describe('vault hardening: PBKDF2 600k+, min 8-char passphrase, legacy re-encryp
     await setVaultAutoLockMinutes(0);
     await unlockVault('my-strong-passphrase', t0);
     expect(await getVaultStatus(t0 + 999 * 60_000)).toBe('unlocked');
+  });
+
+  it('does not extend the idle timer on passive loadVaultEntries calls, only on unlock/save/fill_saved', async () => {
+    const t0 = 2_000_000;
+    await setVaultAutoLockMinutes(10);
+    await setupVault('my-strong-passphrase', t0);
+    const sample: VaultEntry[] = [
+      { key: 'app_pw', label: 'App PW', value: 'MyUltraSecret77', kind: 'secret', origins: ['https://app.example.com'] },
+    ];
+    await saveVaultEntries(sample, t0);
+
+    // Passive loads (e.g. MCP/bridge or chat start) at +6m and +9m must NOT extend the 10-min idle timer
+    expect(await loadVaultEntries(t0 + 6 * 60_000)).toEqual(sample);
+    expect(await loadVaultEntries(t0 + 9 * 60_000)).toEqual(sample);
+    // At +10m from t0, vault must auto-lock despite the passive loads at +6m and +9m
+    expect(await getVaultStatus(t0 + 10 * 60_000)).toBe('locked');
+    expect(await loadVaultEntries(t0 + 10 * 60_000)).toBeNull();
+
+    // Real vault use (fill_saved) DOES extend the idle timer
+    const unlockedAt = Date.now() - 8 * 60_000;
+    await unlockVault('my-strong-passphrase', unlockedAt);
+    const b = {
+      tabId: 5,
+      lastTarget: { role: 'textbox', name: 'Password', tag: 'input', inputType: 'password' },
+      tab: async () => ({ id: 5, url: 'https://app.example.com/login' }),
+      refOriginInfo: async () => ({ ok: true, origin: 'https://app.example.com', inputType: 'password', tag: 'input' }),
+      type: async () => 'Typed',
+      settle: async () => {},
+      submitLabel: async () => '',
+      snapshot: async () => ({ url: 'https://app.example.com/login', title: 'Login', scrollY: 0, scrollHeight: 600, viewportHeight: 600, viewportWidth: 800, elements: [], omitted: 0, text: '', textTruncated: false }),
+    } as any;
+    const filled = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, vault: sample });
+    expect(filled.error).toBeFalsy();
+    // 3 minutes after fill_saved (11 min after initial unlock), still unlocked because fill_saved touched activity
+    expect(await getVaultStatus(Date.now() + 3 * 60_000)).toBe('unlocked');
+  });
+
+  it('rejects in-flight fill_saved after vault lock or idle expiry even when ctx.vault holds a stale copy, while keeping sessionActiveSecrets', async () => {
+    const sample: VaultEntry[] = [
+      { key: 'app_pw', label: 'App PW', value: 'MyUltraSecret77', kind: 'secret', origins: ['https://app.example.com'] },
+    ];
+    await setupVault('my-strong-passphrase');
+    await saveVaultEntries(sample);
+
+    const typed: string[] = [];
+    const b = {
+      tabId: 5,
+      lastTarget: { role: 'textbox', name: 'Password', tag: 'input', inputType: 'password' },
+      tab: async () => ({ id: 5, url: 'https://app.example.com/login' }),
+      refOriginInfo: async () => ({ ok: true, origin: 'https://app.example.com', inputType: 'password', tag: 'input' }),
+      type: async (_ref: number, text: string) => {
+        typed.push(text);
+        return `Typed "${text}"`;
+      },
+      settle: async () => {},
+      submitLabel: async () => '',
+      snapshot: async () => ({ url: 'https://app.example.com/login', title: 'Login', scrollY: 0, scrollHeight: 600, viewportHeight: 600, viewportWidth: 800, elements: [], omitted: 0, text: '', textTruncated: false }),
+      fullText: async () => ({ text: 'Echo MyUltraSecret77', total: 20 }),
+    } as any;
+
+    // Seed sessionActiveSecrets as if a secret was already filled earlier
+    sessionActiveSecrets.add('MyUltraSecret77');
+
+    // Lock the vault while ctx.vault still holds the stale unlocked array
+    await lockVault();
+    expect(sessionActiveSecrets.has('MyUltraSecret77')).toBe(true);
+
+    const afterLock = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, vault: sample });
+    expect(afterLock.error).toBe(true);
+    expect(afterLock.text).toMatch(/vault is locked/i);
+    expect(typed).toEqual([]);
+
+    // Unlock, then simulate idle expiry while ctx.vault still holds the stale array
+    const past = Date.now() - 31 * 60_000;
+    await setVaultAutoLockMinutes(30);
+    await unlockVault('my-strong-passphrase', past);
+
+    const afterExpiry = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, vault: sample });
+    expect(afterExpiry.error).toBe(true);
+    expect(afterExpiry.text).toMatch(/vault is locked/i);
+    expect(typed).toEqual([]);
+  });
+
+  it('updateVaultEntries re-reads and updates under navigator.locks without clobbering concurrent changes', async () => {
+    await setupVault('my-strong-passphrase');
+    const a: VaultEntry = { key: 'a', label: 'A', value: 'SecretAAA', kind: 'secret', origins: ['https://a.example'] };
+    const b: VaultEntry = { key: 'b', label: 'B', value: 'SecretBBB', kind: 'secret', origins: ['https://b.example'] };
+    const c: VaultEntry = { key: 'c', label: 'C', value: 'SecretCCC', kind: 'secret', origins: ['https://c.example'] };
+    await saveVaultEntries([a]);
+
+    const lockNames: string[] = [];
+    const origNav = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        locks: {
+          request: vi.fn(async (name: string, cb: () => Promise<unknown>) => {
+            lockNames.push(name);
+            return await cb();
+          }),
+        },
+      },
+    });
+    try {
+      // Simulate another window adding `b` before our window runs updateVaultEntries to add `c`
+      await saveVaultEntries([a, b]);
+      const updated = await updateVaultEntries((cur) => [...cur.filter((e) => e.key !== 'c'), c]);
+      expect(updated.map((e) => e.key)).toEqual(['a', 'b', 'c']);
+      expect((await loadVaultEntries())?.map((e) => e.key)).toEqual(['a', 'b', 'c']);
+      expect(lockNames.length).toBeGreaterThanOrEqual(2);
+      expect(new Set(lockNames).size).toBe(1);
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    }
+  });
+
+  it('requires https or loopback http for secret entries at save and fill time while allowing http for snippets', async () => {
+    await setupVault('my-strong-passphrase');
+
+    // Snippets may still use non-loopback http: (intranet pages)
+    const intranetSnippet: VaultEntry = {
+      key: 'intra_user',
+      label: 'Intranet User',
+      value: 'alice',
+      kind: 'snippet',
+      origins: ['http://intranet.corp'],
+    };
+    await expect(saveVaultEntries([intranetSnippet])).resolves.toBeUndefined();
+
+    // Secrets on loopback http (localhost, 127.0.0.1, [::1]) and https are allowed
+    const loopbackSecrets: VaultEntry[] = [
+      { key: 'local_pw', label: 'Local', value: 'LocalPass123', kind: 'secret', origins: ['http://localhost:3000', 'http://127.0.0.1:8080', 'http://[::1]:5173', 'https://app.example.com'] },
+    ];
+    await expect(saveVaultEntries([intranetSnippet, ...loopbackSecrets])).resolves.toBeUndefined();
+
+    // Secrets on non-loopback http must be rejected at save time (saveVaultEntries and updateVaultEntries)
+    const badSecret: VaultEntry = {
+      key: 'plain_http_pw',
+      label: 'Insecure PW',
+      value: 'PlainPass123',
+      kind: 'secret',
+      origins: ['http://example.com'],
+    };
+    await expect(saveVaultEntries([badSecret])).rejects.toThrow(/https/i);
+    await expect(updateVaultEntries((cur) => [...cur, badSecret])).rejects.toThrow(/https/i);
+    await expect(
+      saveVaultEntries([{ ...badSecret, origins: ['http://localhost.evil.com'] }]),
+    ).rejects.toThrow(/https/i);
+
+    // Older stored secret with non-loopback http: (bypassing save validation by encrypting directly)
+    // must STILL be refused at fill_saved time AND in fillSavedDirect
+    const { encryptVaultData } = await import('../../src/lib/vault/store');
+    const rawKeyB64 = sessionMem.get(VAULT_SESSION_KEY) as string;
+    const rawBin = atob(rawKeyB64);
+    const rawBytes = new Uint8Array(rawBin.length);
+    for (let i = 0; i < rawBin.length; i++) rawBytes[i] = rawBin.charCodeAt(i);
+    const aesKey = await crypto.subtle.importKey('raw', rawBytes, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+    const existingBlob = localMem.get(VAULT_STORAGE_KEY) as any;
+    const legacyBlob = await encryptVaultData([badSecret], aesKey, existingBlob.salt, existingBlob.iterations);
+    localMem.set(VAULT_STORAGE_KEY, legacyBlob);
+
+    // Hints must not expose insecure http secret
+    expect(vaultHintsForUrl([badSecret], 'http://example.com/login')).toBe('');
+
+    const typed: string[] = [];
+    const b = {
+      tabId: 5,
+      lastTarget: { role: 'textbox', name: 'Password', tag: 'input', inputType: 'password' },
+      tab: async () => ({ id: 5, url: 'http://example.com/login' }),
+      refOriginInfo: async () => ({ ok: true, origin: 'http://example.com', inputType: 'password', tag: 'input' }),
+      type: async (_ref: number, text: string) => {
+        typed.push(text);
+        return 'Typed';
+      },
+      settle: async () => {},
+      submitLabel: async () => '',
+      snapshot: async () => ({ url: 'http://example.com/login', title: 'Login', scrollY: 0, scrollHeight: 600, viewportHeight: 600, viewportWidth: 800, elements: [], omitted: 0, text: '', textTruncated: false }),
+    } as any;
+    const fillRes = await executeTool('fill_saved', { ref: 1, key: 'plain_http_pw' }, { browser: b, folders: [], vision: false, vault: [badSecret] });
+    expect(fillRes.error).toBe(true);
+    expect(fillRes.text).toMatch(/https|http/i);
+    expect(typed).toEqual([]);
+
+    // fillSavedDirect also refuses non-loopback http for requirePassword=true
+    (window as any).happyDOM?.setURL?.('http://example.com/login');
+    document.body.innerHTML = '<form action="/login"><input type="password" /></form>';
+    const input = document.querySelector('input[type=password]') as HTMLInputElement;
+    input.scrollIntoView = () => {};
+    input.getBoundingClientRect = () => ({ left: 10, top: 10, width: 100, height: 24, right: 110, bottom: 34, x: 10, y: 10, toJSON: () => ({}) } as DOMRect);
+    document.elementFromPoint = () => input;
+    (window as any).__bp = { refs: [new WeakRef(input)], meta: [{ role: 'textbox', name: 'Password', tag: 'input', inputType: 'password' }] };
+    const directRes = fillSavedDirect(1, 'PlainPass123', true, ['http://example.com']);
+    expect(directRes.ok).toBe(false);
+    expect(input.value).toBe('');
   });
 });

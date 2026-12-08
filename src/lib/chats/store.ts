@@ -188,6 +188,23 @@ export function deriveTitle(items: UIItem[]): string {
   return raw.length > 60 ? `${raw.slice(0, 59)}…` : raw;
 }
 
+export class ChatSizeLimitError extends Error {
+  constructor(bytes: number, limit: number) {
+    super(`Chat exceeds storage size limit (${Math.ceil(bytes / 1024)} KiB > ${Math.floor(limit / 1024)} KiB).`);
+    this.name = 'ChatSizeLimitError';
+  }
+}
+
+function firstTwoIndices<T>(list: readonly T[], pred: (item: T) => boolean): [number, number] {
+  let first = -1;
+  for (let i = 0; i < list.length; i++) {
+    if (!pred(list[i])) continue;
+    if (first < 0) first = i;
+    else return [first, i];
+  }
+  return [first, -1];
+}
+
 function fitSessionBytes(session: StoredChatSession, maxBytes: number): StoredChatSession {
   if (byteSize(session) <= maxBytes) return session;
   const items = session.items.map((it) => ({ ...it }));
@@ -236,6 +253,33 @@ function fitSessionBytes(session: StoredChatSession, maxBytes: number): StoredCh
     }
   }
 
+  // Pass 3: drop the oldest whole user turns (never splitting assistant toolCalls from their tool results).
+  while (byteSize(out) > maxBytes) {
+    const [, nextUiTurn] = firstTwoIndices(out.items, (it) => it.kind === 'user');
+    const [firstHistTurn, nextHistTurn] = firstTwoIndices(out.history, (m) => m.role === 'user');
+    if (nextUiTurn < 0 && nextHistTurn < 0) break;
+    let droppedHist = 0;
+    if (nextHistTurn >= 0) {
+      droppedHist = nextHistTurn - firstHistTurn;
+      out.history = [...out.history.slice(0, firstHistTurn), ...out.history.slice(nextHistTurn)];
+    }
+    if (nextUiTurn >= 0) {
+      out.items = out.items.slice(nextUiTurn);
+    }
+    if (droppedHist > 0) {
+      out.items = out.items.map((it) =>
+        it.kind === 'user' && typeof it.historyIndex === 'number'
+          ? { ...it, historyIndex: Math.max(0, it.historyIndex - droppedHist) }
+          : it,
+      );
+    }
+    out.messageCount = out.items.filter((it) => it.kind === 'user').length;
+  }
+
+  const finalSize = byteSize(out);
+  if (finalSize > maxBytes) {
+    throw new ChatSizeLimitError(finalSize, maxBytes);
+  }
   return out;
 }
 
@@ -305,9 +349,22 @@ export function isValidStoredMessage(v: unknown): v is ChatMessage {
   return true;
 }
 
-/** Module-level queue serializing save/delete read-modify-write on CHATS_INDEX_KEY so concurrent calls never clobber each other. */
+export class ChatSessionDeletedError extends Error {
+  constructor(id: string) {
+    super(`Chat session "${id}" was deleted.`);
+    this.name = 'ChatSessionDeletedError';
+  }
+}
+
+const CHATS_LOCK_NAME = 'palinurus:chats';
+
+/** Serializes save/delete read-modify-write across side-panel windows via Web Locks, falling back to an in-module queue. */
 let chatWriteQueue: Promise<void> = Promise.resolve();
 function enqueueChatWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (locks && typeof locks.request === 'function') {
+    return locks.request(CHATS_LOCK_NAME, () => fn());
+  }
   const next = chatWriteQueue.then(fn, fn);
   chatWriteQueue = next.then(
     () => {},
@@ -333,6 +390,7 @@ export async function loadChatSession(id: string): Promise<StoredChatSession | n
 }
 
 export async function saveChatSession(input: SaveSessionInput, now = Date.now()): Promise<StoredChatSession> {
+  const isExisting = Boolean(input.id && input.createdAt);
   const session = prepareSessionForSave(input, now);
   const meta: ChatSessionMeta = {
     id: session.id,
@@ -344,6 +402,9 @@ export async function saveChatSession(input: SaveSessionInput, now = Date.now())
   };
   return enqueueChatWrite(async () => {
     const prev = await listChatSessions();
+    if (isExisting && !prev.some((x) => x.id === session.id)) {
+      throw new ChatSessionDeletedError(session.id);
+    }
     const next = [meta, ...prev.filter((x) => x.id !== session.id)];
     const kept = next.slice(0, MAX_SAVED_CHATS);
     const evicted = next.slice(MAX_SAVED_CHATS);

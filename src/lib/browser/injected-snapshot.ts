@@ -50,6 +50,7 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
   const W = window as any;
   const refs: WeakRef<Element>[] = [];
   const meta: ElementMeta[] = [];
+  const secretEls: WeakSet<Element> | undefined = W.__bpSecretEls;
   W.__bp = { refs, meta };
 
   const SELECTOR = [
@@ -311,14 +312,16 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
       if (tag === 'input' && !['text', 'search', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image'].includes(t)) entry.inputType = t;
       if (input.type === 'checkbox' || input.type === 'radio') entry.checked = input.checked;
       else if (!['button', 'submit', 'reset', 'image', 'file'].includes(input.type)) {
-        entry.value = input.type === 'password' ? (input.value ? '••••' : '') : clean(input.value, 60);
+        const isSecretEl = input.type === 'password' || !!secretEls?.has(el);
+        entry.value = isSecretEl ? (input.value ? '••••' : '') : clean(input.value, 60);
       }
     } else if (tag === 'select') {
       const sel = el as HTMLSelectElement;
       entry.value = clean(sel.selectedOptions[0]?.text ?? '', 60);
       entry.options = Array.from(sel.options).slice(0, 15).map((o) => clean(o.text, 40));
     } else if ((el as HTMLElement).isContentEditable) {
-      entry.value = clean((el as HTMLElement).innerText, 60);
+      const raw = (el as HTMLElement).innerText;
+      entry.value = secretEls?.has(el) ? (raw ? '••••' : '') : clean(raw, 60);
     }
     const ariaChecked = el.getAttribute('aria-checked');
     if (ariaChecked) entry.checked = ariaChecked === 'true';

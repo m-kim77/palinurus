@@ -319,6 +319,19 @@ export function fillSavedDirect(
   if (!origin || !normalizedAllowed.includes(origin)) {
     return { ok: false, error: 'origin_mismatch' };
   }
+  if (requirePassword && !origin.startsWith('https://')) {
+    let isLoopback = false;
+    try {
+      const u = new URL(origin);
+      const h = u.hostname.toLowerCase();
+      isLoopback = u.protocol === 'http:' && (h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1');
+    } catch {
+      isLoopback = false;
+    }
+    if (!isLoopback) {
+      return { ok: false, error: `Refused: secrets require HTTPS (or loopback HTTP), not ${origin}.` };
+    }
+  }
   const tag = el.tagName.toLowerCase();
   const inputType = tag === 'input' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : undefined;
   if (requirePassword && (tag !== 'input' || inputType !== 'password')) {
@@ -418,6 +431,10 @@ export function fillSavedDirect(
     else (el as HTMLInputElement).value = value;
   } else {
     (el as HTMLElement).textContent = value;
+  }
+  if (requirePassword) {
+    const secretEls: WeakSet<Element> = W.__bpSecretEls ?? (W.__bpSecretEls = new WeakSet<Element>());
+    secretEls.add(el);
   }
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
