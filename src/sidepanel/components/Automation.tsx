@@ -88,7 +88,15 @@ function download(name: string, data: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
-export function Automation({ settings, target, folders }: { settings: Settings; target: TargetTab; folders: FolderSource[] }) {
+interface AutomationProps {
+  /** Whether the automation tab is the one shown. */
+  tabVisible: boolean;
+  settings: Settings;
+  target: TargetTab;
+  folders: FolderSource[];
+}
+
+export function Automation({ tabVisible, settings, target, folders }: AutomationProps) {
   const [store, setStore] = useState<AutomationStore>(() => migrateAutomationStore(undefined));
   /** Index into active suite's history being viewed, or null for the live results. */
   const [viewing, setViewing] = useState<number | null>(null);
@@ -191,6 +199,14 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
       flush();
     };
   }, []);
+
+  // Leaving the tab saves what was typed at once: a backup imported in Settings right after must
+  // replace these cases, not be overwritten by them as a pending edit a moment later.
+  useEffect(() => {
+    if (tabVisible || !unsaved.current) return;
+    save(unsaved.current);
+    unsaved.current = null;
+  }, [tabVisible]);
 
   const patchActive = (patch: Partial<AutomationSuite>) => {
     setStore((cur) => updateSuite(cur, getActiveSuite(cur).id, patch));

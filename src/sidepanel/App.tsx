@@ -104,7 +104,7 @@ export function App() {
           />
         </div>
         <div className="panel" style={{ display: tab === 'auto' ? 'contents' : 'none' }}>
-          <Automation settings={settings} target={target} folders={folders} />
+          <Automation tabVisible={tab === 'auto'} settings={settings} target={target} folders={folders} />
         </div>
         {tab === 'network' && <Network target={target.tab} />}
         {tab === 'settings' && (
