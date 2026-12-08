@@ -172,22 +172,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const limit = Number(args.limit) || 30;
       return { text: consoleLog.formatQuery(b.tabId, { level, query, limit }) };
     }
-    if (name === 'evaluate_js') {
-      const expression = String(args.expression ?? '').trim();
-      if (!expression) return { text: 'evaluate_js needs a JavaScript expression.', error: true };
-      if (ctx.sites) {
-        const refused = await siteLimitRefusal('evaluate_js', args, b, ctx.sites);
-        if (refused) return { text: refused, error: true };
-      }
-      const ask = ctx.confirmEval ?? (ctx.confirm ? (expr: string) => ctx.confirm!(expr, 'eval') : undefined);
-      if (!ask) return { text: 'evaluate_js requires interactive user confirmation and cannot run unattended.', error: true };
-      if (!(await ask(expression))) {
-        return { text: 'The user declined running this JavaScript expression. The run was stopped; nothing was run.', error: true, declined: true };
-      }
-      await debuggerManager.attach(b.tabId);
-      const result = await b.evaluateJs(expression, 4000, makeMaskFn(ctx));
-      return { text: `Result:\n${result}` };
-    }
+    if (name === 'evaluate_js') return await evaluateJs(args, ctx);
     if (name === 'screenshot') return { text: 'Screenshot attached.', images: [await b.screenshot(collectMaskSecrets(ctx))] };
     if (name === 'present_table') {
       const table = normalizeTable(args);
@@ -434,10 +419,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       consoleLog.setAction(undefined);
       dialogs.setAccept(b.tabId, false);
     }
-    if (ctx.sites) {
-      const left = await leftSites(b, ctx.sites, name === 'go_back');
-      if (left) return { text: left, error: true, fatal: true, step };
-    }
+    const stop = await siteLimitStop(b, ctx, name === 'go_back');
+    if (stop) return { ...stop, step };
     const notes = dialogs.takeNotes(b.tabId);
     const net = networkLog.summarizeAction(actionId, b.tabId);
     const js = consoleLog.summarize(b.tabId, startedAt);
@@ -486,22 +469,62 @@ async function siteLimitRefusal(name: string, args: Record<string, unknown>, b: 
   return undefined;
 }
 
+/** The tab's address and why the site limit refuses it, when it is outside the allowed sites. */
+async function offSite(b: BrowserController, sites: SitePolicy): Promise<{ url: string; why: string } | undefined> {
+  const tab = await b.tab().catch(() => null);
+  const url = tab?.pendingUrl || tab?.url || '';
+  const why = url ? siteRefusal(url, sites) : undefined;
+  return why ? { url, why: why.replace(/\.$/, '') } : undefined;
+}
+
 /**
  * After an action: a redirect, a script or a form can still take the page off the allowed sites.
  * The page is sent back once and the run stops, so the AI does not keep working there.
  */
 async function leftSites(b: BrowserController, sites: SitePolicy, wentBack: boolean): Promise<string | undefined> {
-  const tab = await b.tab().catch(() => null);
-  const url = tab?.pendingUrl || tab?.url || '';
-  const why = url && siteRefusal(url, sites);
-  if (!why) return undefined;
+  const off = await offSite(b, sites);
+  if (!off) return undefined;
   // go_back that left the sites is undone by going forward, anything else by going back.
   const undo = wentBack ? chrome.tabs.goForward(b.tabId).then(() => b.settle()) : b.back();
   const back = await undo.then(
     () => (wentBack ? ' and went forward again' : ' and went back'),
     () => '',
   );
-  return `Stopped: the page went to ${url}, outside the allowed sites (${why.replace(/\.$/, '')})${back}. The run ends here; tell the user what happened.`;
+  return `Stopped: the page went to ${off.url}, outside the allowed sites (${off.why})${back}. The run ends here; tell the user what happened.`;
+}
+
+/** The result that ends the run when an action (or evaluate_js) took the page off the allowed sites, or undefined. */
+async function siteLimitStop(b: BrowserController, ctx: ToolContext, wentBack = false): Promise<ToolOutput | undefined> {
+  if (!ctx.sites) return undefined;
+  const left = await leftSites(b, ctx.sites, wentBack);
+  return left ? { text: left, error: true, fatal: true } : undefined;
+}
+
+/**
+ * evaluate_js: always asked about first. Afterwards, failed or not, the page is checked against the
+ * site limit like after any action: a script can navigate, also when it throws or times out.
+ */
+async function evaluateJs(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  const b = ctx.browser;
+  const expression = String(args.expression ?? '').trim();
+  if (!expression) return { text: 'evaluate_js needs a JavaScript expression.', error: true };
+  if (ctx.sites) {
+    const refused = await siteLimitRefusal('evaluate_js', args, b, ctx.sites);
+    if (refused) return { text: refused, error: true };
+  }
+  const ask = ctx.confirmEval ?? (ctx.confirm ? (expr: string) => ctx.confirm!(expr, 'eval') : undefined);
+  if (!ask) return { text: 'evaluate_js requires interactive user confirmation and cannot run unattended.', error: true };
+  if (!(await ask(expression))) {
+    return { text: 'The user declined running this JavaScript expression. The run was stopped; nothing was run.', error: true, declined: true };
+  }
+  let out: ToolOutput;
+  try {
+    await debuggerManager.attach(b.tabId);
+    out = { text: `Result:\n${await b.evaluateJs(expression, 4000, makeMaskFn(ctx))}` };
+  } catch (e) {
+    out = { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
+  }
+  return (await siteLimitStop(b, ctx)) ?? out;
 }
 
 function safeOrigin(url?: string) {
@@ -590,7 +613,11 @@ async function tabTool(name: string, args: Record<string, unknown>, ctx: ToolCon
       if (!url) return { text: 'open_tab needs a url.', error: true };
       const why = ctx.sites && siteRefusal(url, ctx.sites);
       if (why) return { text: `Not opened: ${why} Only the allowed sites can be opened.`, error: true };
+      const before = scope.current;
       const id = await scope.open(url);
+      // An allowed address can redirect elsewhere: the new tab is checked like a page after navigate.
+      const off = ctx.sites && (await offSite(scope.browser(id), ctx.sites));
+      if (off) return await closeOffSiteTab(ctx, scope, id, before, off);
       step = { action: 'tab', value: scope.alias(id), url: (await chrome.tabs.get(id).catch(() => null))?.url ?? url, opened: true };
       prefix = `Opened ${scope.alias(id)} and working in it now.`;
     }
@@ -601,6 +628,21 @@ async function tabTool(name: string, args: Record<string, unknown>, ctx: ToolCon
   } catch (e) {
     return { text: `Error: ${(e as Error).message}`, error: true };
   }
+}
+
+/** open_tab landed outside the allowed sites: the tab is closed, work goes back to the tab before it, and the run stops. */
+async function closeOffSiteTab(ctx: ToolContext, scope: TabScope, id: number, before: number, off: { url: string; why: string }): Promise<ToolOutput> {
+  const closed = await scope.close(id).then(
+    () => ' and was closed',
+    () => '',
+  );
+  if (scope.has(before)) scope.switchTo(before);
+  ctx.browser = scope.browser();
+  return {
+    text: `Stopped: the new tab went to ${off.url}, outside the allowed sites (${off.why})${closed}. The run ends here; tell the user what happened.`,
+    error: true,
+    fatal: true,
+  };
 }
 
 /** The page after a tool call: a full snapshot, or (after an action, when allowed) only the lines that changed since the last full one. */

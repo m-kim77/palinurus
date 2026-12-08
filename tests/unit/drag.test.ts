@@ -108,3 +108,11 @@ describe('drag always lets go of the mouse after pressing (M9)', () => {
     expect(mouse().at(-1)).toBe('mouseReleased');
   });
 });
+
+describe('evaluate_js timeout (S5b)', () => {
+  it('says the script may still be running when the wait for its result times out', async () => {
+    evaluateNever = true;
+    const b = new BrowserController(1);
+    await expect(b.evaluateJs('new Promise(() => {})', 4000, undefined, 30)).rejects.toThrow(/may still be running/);
+  });
+});

@@ -1,4 +1,4 @@
-import { debuggerManager } from './debugger';
+import { CommandTimeoutError, debuggerManager } from './debugger';
 import { formatSnapshot } from './format';
 import {
   type ElementMeta,
@@ -518,20 +518,32 @@ export class BrowserController {
   }
 
   async evaluateJs(expression: string, maxChars = 4000, mask?: (s: string) => string, timeoutMs = 10_000): Promise<string> {
-    const res = await debuggerManager.send<{
-      result?: { type?: string; value?: unknown; description?: string; unserializableValue?: string };
-      exceptionDetails?: { text?: string; exception?: { description?: string } };
-    }>(
-      this.tabId,
-      'Runtime.evaluate',
-      {
-        expression,
-        awaitPromise: true,
-        returnByValue: true,
-        timeout: 5000,
-      },
-      timeoutMs,
-    );
+    const res = await debuggerManager
+      .send<{
+        result?: { type?: string; value?: unknown; description?: string; unserializableValue?: string };
+        exceptionDetails?: { text?: string; exception?: { description?: string } };
+      }>(
+        this.tabId,
+        'Runtime.evaluate',
+        {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+          timeout: 5000,
+        },
+        timeoutMs,
+      )
+      .catch((e: unknown) => {
+        // Giving up the wait does not stop the page's async work: nothing may be assumed undone.
+        if (!(e instanceof CommandTimeoutError)) throw e;
+        const s = timeoutMs / 1000;
+        throw new Error(
+          t(
+            `시간 초과: ${s}초 안에 결과가 오지 않았습니다. 스크립트가 페이지에서 아직 실행 중이거나 일부만 실행되었을 수 있으니, 아무 일도 없었다고 여기기 전에 페이지를 확인하세요.`,
+            `Timed out after ${s} s waiting for the result. The script may still be running in the page, or may have partly run: check the page before assuming nothing happened.`,
+          ),
+        );
+      });
     if (res.exceptionDetails) {
       const rawMsg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation threw an exception';
       const msg = mask ? mask(rawMsg) : rawMsg;
