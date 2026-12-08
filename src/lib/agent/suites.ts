@@ -208,6 +208,10 @@ export function sanitizeSuitesForBackup(suites: AutomationSuite[]): Omit<Automat
   return suites.map(({ results: _r, meta: _m, history: _h, ...def }) => def);
 }
 
+function definitionFields(s: AutomationSuite) {
+  return [s.id, s.name, s.text, s.startUrl, s.useStartUrl, s.stopOnFail, s.resetMode, s.setupCase];
+}
+
 /** Merges imported backup automation data (suites[] or legacy text) into an existing store. */
 export function mergeImportedSuites(current: AutomationStore, rawAutomation: unknown): AutomationStore {
   if (!rawAutomation || typeof rawAutomation !== 'object') return current;
@@ -228,35 +232,20 @@ export function mergeImportedSuites(current: AutomationStore, rawAutomation: unk
     }
     if (!incoming.length) return current;
     const suites = [...current.suites];
-    for (const s of incoming) {
-      const idx = suites.findIndex((x) => x.id === s.id);
-      if (idx >= 0) {
-        // Keep existing run results/history while updating suite definition.
-        suites[idx] = {
-          ...suites[idx],
-          name: s.name,
-          text: s.text,
-          startUrl: s.startUrl,
-          useStartUrl: s.useStartUrl,
-          stopOnFail: s.stopOnFail,
-          resetMode: s.resetMode,
-          setupCase: s.setupCase,
-        };
+    let requestedActiveId = a.activeSuiteId;
+    for (const s of sanitizeSuitesForBackup(incoming)) {
+      const local = current.suites.find((x) => x.id === s.id);
+      if (local) {
+        if (JSON.stringify(definitionFields(local)) === JSON.stringify(definitionFields(s))) continue;
+        const id = makeId();
+        suites.push({ ...s, id, name: `${s.name} (imported)` });
+        if (s.id === a.activeSuiteId) requestedActiveId = id;
       } else {
-        suites.push({
-          id: s.id,
-          name: s.name,
-          text: s.text,
-          startUrl: s.startUrl,
-          useStartUrl: s.useStartUrl,
-          stopOnFail: s.stopOnFail,
-          resetMode: s.resetMode,
-          setupCase: s.setupCase,
-        });
+        suites.push(s);
       }
     }
-    const activeSuiteId = typeof a.activeSuiteId === 'string' && suites.some((s) => s.id === a.activeSuiteId)
-      ? a.activeSuiteId
+    const activeSuiteId = typeof requestedActiveId === 'string' && suites.some((s) => s.id === requestedActiveId)
+      ? requestedActiveId
       : current.activeSuiteId;
     return withMirrors({ suites, activeSuiteId });
   }
@@ -274,7 +263,7 @@ export function mergeImportedSuites(current: AutomationStore, rawAutomation: unk
 export function suiteDefinitionsSignature(store: AutomationStore): string {
   return JSON.stringify({
     activeSuiteId: store.activeSuiteId,
-    suites: store.suites.map((s) => [s.id, s.name, s.text, s.startUrl, s.useStartUrl, s.stopOnFail, s.resetMode, s.setupCase]),
+    suites: store.suites.map(definitionFields),
   });
 }
 

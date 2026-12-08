@@ -75,20 +75,25 @@ describe('automation suites migration & CRUD', () => {
     expect((backup[0] as any).history).toBeUndefined();
     expect((backup[0] as any).results).toBeUndefined();
 
+    const identical = mergeImportedSuites(store, { suites: backup });
+    expect(identical.suites).toEqual(store.suites);
+
     const imported = {
+      activeSuiteId: 'default',
       suites: [
         { id: 'default', name: 'Updated Default', text: 'Updated case', startUrl: 'https://a.test/', useStartUrl: true, stopOnFail: false, resetMode: 'clear-site-data', setupCase: '' },
         { id: 's2', name: 'Smoke', text: 'Smoke case', startUrl: '', useStartUrl: false, stopOnFail: false, resetMode: 'setup-once', setupCase: 'Login first' },
       ],
     };
     store = mergeImportedSuites(store, imported);
-    expect(store.suites).toHaveLength(2);
-    expect(store.suites[0].name).toBe('Updated Default');
-    expect(store.suites[0].text).toBe('Updated case');
-    expect(store.suites[0].history).toHaveLength(1); // preserved!
-    expect(store.suites[1].name).toBe('Smoke');
-    expect(store.suites[1].resetMode).toBe('setup-once');
-    expect(store.suites[1].setupCase).toBe('Login first');
+    // Independent installations both use "default". Its history belongs to the local case.
+    expect(store.suites).toHaveLength(3);
+    expect(store.suites[0]).toMatchObject({ id: 'default', text: 'Old case' });
+    expect(store.suites[0].history).toHaveLength(1);
+    expect(getActiveSuite(store)).toMatchObject({ name: 'Updated Default (imported)', text: 'Updated case' });
+    expect(store.activeSuiteId).not.toBe('default');
+    expect(getActiveSuite(store).history).toBeUndefined();
+    expect(store.suites[2]).toMatchObject({ name: 'Smoke', resetMode: 'setup-once', setupCase: 'Login first' });
   });
 
   it('schedules runtime-only writes and clears a pending edit when the text is reverted', () => {
