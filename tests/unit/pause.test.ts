@@ -62,7 +62,7 @@ describe('pause/resume at turn boundaries and request_user_action', () => {
         expect(last.role).toBe('tool');
         expect(last.content).toContain('[User paused and resumed]');
         expect(last.content).toContain('User note: 로그인 완료');
-        expect(last.content).toContain('Step 2');
+        expect(last.content).toContain('Step 1');
         return { content: '이어서 완료했습니다.', toolCalls: [] };
       },
     };
@@ -88,17 +88,15 @@ describe('pause/resume at turn boundaries and request_user_action', () => {
       onEvent: () => {},
     });
 
-    // Wait until pause boundary is reached
+    // Wait until pause boundary is reached (right before executing tool #1)
     await vi.waitFor(() => expect(order).toEqual(['llm:1', 'paused']));
-    // History already has assistant(toolCalls) and tool(result), and LLM #2 has NOT started yet.
-    expect(history.map((m) => m.role)).toEqual(['user', 'assistant', 'tool']);
     expect(callNum).toBe(1);
 
     releasePause('로그인 완료');
     await runPromise;
 
     expect(order).toEqual(['llm:1', 'paused', 'resumed', 'llm:2']);
-    expect(memo.text).toContain('Step 2');
+    expect(memo.text).toContain('Step 1');
 
     // Provider message conversions must all remain structurally valid after resume.
     const openai = toOpenAIMessages(history);
@@ -251,5 +249,168 @@ describe('pause/resume at turn boundaries and request_user_action', () => {
     });
     expect(calls2).toBe(1);
     expect(events2.at(-1)).toEqual({ type: 'done', reason: 'aborted' });
+  });
+
+  it('pauses mid-turn after call 1 of 3, skips calls 2 and 3 with "Not run" results, and keeps OpenAI/Anthropic history valid', async () => {
+    const executed: string[] = [];
+    let pauseRequested = false;
+    let releasePause!: (note?: string) => void;
+
+    const browser = {
+      tabId: 1,
+      async snapshot() {
+        executed.push('get_page');
+        // User clicks Pause while tool #1 is executing.
+        pauseRequested = true;
+        return {
+          url: 'https://example.com/step1',
+          title: 'Step 1',
+          scrollY: 0,
+          scrollHeight: 600,
+          viewportHeight: 600,
+          viewportWidth: 800,
+          elements: [],
+          omitted: 0,
+          text: 'Step 1',
+          textTruncated: false,
+        };
+      },
+      async fullText() {
+        executed.push('get_page_text');
+        return { text: 'body', total: 4 };
+      },
+      async find() {
+        executed.push('find');
+        return [];
+      },
+      async snapshotText() {
+        return '<page_snapshot>\nURL: https://example.com/resumed\nTitle: Resumed\n</page_snapshot>';
+      },
+    } as any;
+
+    let llmCalls = 0;
+    const client: LLMClient = {
+      async listModels() {
+        return [];
+      },
+      async chat(): Promise<ChatResult> {
+        llmCalls += 1;
+        if (llmCalls === 1) {
+          return {
+            content: '',
+            toolCalls: [
+              { id: 'c1', name: 'get_page', arguments: {} },
+              { id: 'c2', name: 'get_page_text', arguments: {} },
+              { id: 'c3', name: 'find', arguments: { query: 'btn' } },
+            ],
+          };
+        }
+        return { content: 'done', toolCalls: [] };
+      },
+    };
+
+    const history: ChatMessage[] = [{ role: 'user', content: 'do 3 tools' }];
+    const runPromise = runAgent({
+      client,
+      ctx: { browser, folders: [], vision: false },
+      history,
+      waitIfPaused: async () => {
+        if (!pauseRequested) return null;
+        pauseRequested = false;
+        return new Promise((resolve) => {
+          releasePause = (note) => resolve({ resumed: true, note });
+        });
+      },
+      signal: new AbortController().signal,
+      onEvent: () => {},
+    });
+
+    await vi.waitFor(() => expect(releasePause).toBeTypeOf('function'));
+    // Only tool #1 ran; tools #2 and #3 must NOT have run.
+    expect(executed).toEqual(['get_page']);
+    releasePause('continued');
+    await runPromise;
+
+    expect(executed).toEqual(['get_page']);
+    const toolMsgs = history.filter((m): m is Extract<ChatMessage, { role: 'tool' }> => m.role === 'tool');
+    expect(toolMsgs.map((m) => m.toolCallId)).toEqual(['c1', 'c2', 'c3']);
+    expect(toolMsgs[1].content).toBe('Not run: the user paused before this action; the page may have changed.');
+    expect(toolMsgs[2].content).toContain('Not run: the user paused before this action; the page may have changed.');
+    expect(toolMsgs[2].content).toContain('[User paused and resumed]');
+    expect(toolMsgs[2].content).toContain('https://example.com/resumed');
+
+    // OpenAI conversion: every tool_call id has exactly one tool message
+    const openai = toOpenAIMessages(history);
+    const oaToolIds = openai.filter((m) => m.role === 'tool').map((m) => m.tool_call_id);
+    expect(oaToolIds).toEqual(['c1', 'c2', 'c3']);
+
+    // Anthropic conversion: all 3 tool_results are grouped in one user message matching tool_use ids
+    const anthropic = toAnthropicMessages(history);
+    const anToolResults = anthropic.messages[2].content;
+    expect(anToolResults.map((b: any) => b.tool_use_id)).toEqual(['c1', 'c2', 'c3']);
+  });
+
+  it('strips previous snapshot from last tool message on resume and keeps raw unmasked snapshot in memo', async () => {
+    let pauseRequested = false;
+    const secret = 'SuperSecret99';
+    const memo: { tabId?: number; text?: string } = {};
+
+    const browser = {
+      tabId: 1,
+      async snapshot() {
+        pauseRequested = true;
+        return {
+          url: 'https://example.com/before',
+          title: 'Before',
+          scrollY: 0,
+          scrollHeight: 600,
+          viewportHeight: 600,
+          viewportWidth: 800,
+          elements: [],
+          omitted: 0,
+          text: `Before ${secret}`,
+          textTruncated: false,
+        };
+      },
+      async snapshotText() {
+        return `<page_snapshot>\nURL: https://example.com/after\nTitle: After\nText: ${secret}\n</page_snapshot>`;
+      },
+    } as any;
+
+    let llmCalls = 0;
+    const client: LLMClient = {
+      async listModels() {
+        return [];
+      },
+      async chat(): Promise<ChatResult> {
+        llmCalls += 1;
+        if (llmCalls === 1) return { content: '', toolCalls: [{ id: 'c1', name: 'get_page', arguments: {} }] };
+        return { content: 'done', toolCalls: [] };
+      },
+    };
+
+    const history: ChatMessage[] = [{ role: 'user', content: 'go' }];
+    await runAgent({
+      client,
+      ctx: { browser, folders: [], vision: false, memo, activeSecrets: new Set([secret]) },
+      history,
+      waitIfPaused: async () => {
+        if (!pauseRequested) return null;
+        pauseRequested = false;
+        return { resumed: true, note: 'ok' };
+      },
+      signal: new AbortController().signal,
+      onEvent: () => {},
+    });
+
+    const toolMsg = history.find((m) => m.role === 'tool')!;
+    // Must contain only 1 snapshot (the new one), not 2
+    const snapMatches = toolMsg.content.match(/<page_snapshot>/g) ?? [];
+    expect(snapMatches).toHaveLength(1);
+    expect(toolMsg.content).toContain('https://example.com/after');
+    expect(toolMsg.content).not.toContain(secret);
+    expect(toolMsg.content).toContain('••••');
+    // memo holds raw unmasked snapshot so future diff baselines do not drift
+    expect(memo.text).toContain(secret);
   });
 });

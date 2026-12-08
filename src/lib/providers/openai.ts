@@ -1,7 +1,7 @@
 import type { ChatDelta, ChatMessage, ChatResult, LLMClient, ModelStatus, ProviderConfig, ToolCall, ToolDef } from './types';
 import { LLMError } from './types';
 import { depth, THINKING_BUDGET, thinkingOf } from './thinking';
-import { CHAT_TIMEOUT_MS, errorText, extractTextToolCalls, fetchJson, genId, isLocalUrl, iterStreamLines, MAX_OUTPUT_TOKENS, parseArgs, stripThink, ThinkStreamSplitter, trimSlash, withIdleFetch } from './util';
+import { CHAT_TIMEOUT_MS, errorText, extractTextToolCalls, fetchJson, genId, isLocalUrl, iterSseEvents, MAX_OUTPUT_TOKENS, parseArgs, STREAM_IDLE_TIMEOUT_MS, stripThink, ThinkStreamSplitter, trimSlash, withIdleFetch } from './util';
 import { t } from '../i18n';
 
 /** Converts our messages to the OpenAI chat-completions format. */
@@ -106,17 +106,20 @@ export async function parseOpenAIStream(
     if (firstTokenAt == null) firstTokenAt = Date.now();
   };
   const tools = new Map<number, { id: string; name: string; args: string }>();
+  let lastToolIdx: number | undefined;
+  let sawDone = false;
   const splitter = new ThinkStreamSplitter((d) => {
     markFirst();
     onDelta?.(d);
   });
 
-  for await (const line of iterStreamLines(body, onActivity)) {
-    if (!line || line.startsWith(':')) continue;
-    if (!line.startsWith('data:')) continue;
-    const payload = line.slice(5).trim();
+  for await (const ev of iterSseEvents(body, onActivity)) {
+    const payload = ev.data.trim();
     if (!payload) continue;
-    if (payload === '[DONE]') break;
+    if (payload === '[DONE]') {
+      sawDone = true;
+      break;
+    }
     let chunk: any;
     try {
       chunk = JSON.parse(payload);
@@ -129,7 +132,9 @@ export async function parseOpenAIStream(
       if (typeof chunk.usage.prompt_tokens === 'number') promptTokens = chunk.usage.prompt_tokens;
       if (typeof chunk.usage.completion_tokens === 'number') outputTokens = chunk.usage.completion_tokens;
     }
-    const delta = chunk?.choices?.[0]?.delta;
+    const choice = chunk?.choices?.[0];
+    if (choice && typeof choice.finish_reason === 'string' && choice.finish_reason) sawDone = true;
+    const delta = choice?.delta;
     if (!delta) continue;
     const reasoning = delta.reasoning_content || delta.reasoning;
     if (typeof reasoning === 'string' && reasoning) {
@@ -138,18 +143,30 @@ export async function parseOpenAIStream(
       onDelta?.({ reasoning });
     }
     if (typeof delta.content === 'string' && delta.content) {
+      markFirst();
       rawContent += delta.content;
       splitter.push(delta.content);
     }
     if (Array.isArray(delta.tool_calls)) {
       for (const tc of delta.tool_calls) {
         markFirst();
-        const idx = typeof tc.index === 'number' ? tc.index : tools.size;
+        let idx: number;
+        if (typeof tc.index === 'number') {
+          idx = tc.index;
+        } else if (typeof tc.id === 'string' && tc.id) {
+          const existing = [...tools.entries()].find(([, v]) => v.id === tc.id);
+          idx = existing ? existing[0] : tools.size;
+        } else if (lastToolIdx != null && tools.has(lastToolIdx)) {
+          idx = lastToolIdx;
+        } else {
+          idx = tools.size;
+        }
         let cur = tools.get(idx);
         if (!cur) {
           cur = { id: '', name: '', args: '' };
           tools.set(idx, cur);
         }
+        lastToolIdx = idx;
         if (typeof tc.id === 'string' && tc.id) cur.id = tc.id;
         if (typeof tc.function?.name === 'string' && tc.function.name) cur.name += tc.function.name;
         if (typeof tc.function?.arguments === 'string') cur.args += tc.function.arguments;
@@ -157,6 +174,7 @@ export async function parseOpenAIStream(
     }
   }
   splitter.flush();
+  if (!sawDone) throw new LLMError('stream ended early');
 
   const stripped = stripThink(rawContent);
   const text = extractTextToolCalls(stripped.content);
@@ -334,6 +352,7 @@ export class OpenAIClient implements LLMClient {
           body: JSON.stringify(body),
           signal,
           timeoutMs: CHAT_TIMEOUT_MS,
+          idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
         },
         async (res, touch) => {
           const ct = (res.headers.get('content-type') ?? '').toLowerCase();

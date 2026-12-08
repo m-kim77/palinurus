@@ -1,7 +1,7 @@
 import type { ChatDelta, ChatMessage, ChatResult, LLMClient, ModelStatus, ProviderConfig, ToolCall, ToolDef } from './types';
 import { LLMError, type Effort, type Thinking } from './types';
 import { depth, thinkingOf } from './thinking';
-import { CHAT_TIMEOUT_MS, extractTextToolCalls, fetchJson, genId, iterStreamLines, MAX_OUTPUT_TOKENS, parseArgs, parseDataUrl, stripThink, ThinkStreamSplitter, trimSlash, withIdleFetch } from './util';
+import { CHAT_TIMEOUT_MS, extractTextToolCalls, fetchJson, genId, iterStreamLines, MAX_OUTPUT_TOKENS, parseArgs, parseDataUrl, STREAM_IDLE_TIMEOUT_MS, stripThink, ThinkStreamSplitter, trimSlash, withIdleFetch } from './util';
 import { t } from '../i18n';
 
 /**
@@ -69,6 +69,7 @@ export async function parseOllamaStream(
   let outputTokens: number | undefined;
   let evalMs: number | undefined;
   let firstTokenAt: number | undefined;
+  let sawDone = false;
   const markFirst = () => {
     if (firstTokenAt == null) firstTokenAt = Date.now();
   };
@@ -103,13 +104,15 @@ export async function parseOllamaStream(
         toolCalls.push({ id: genId(), name: c.function?.name ?? '', arguments: parseArgs(c.function?.arguments) });
       }
     }
-    if (chunk?.done) {
+    if (chunk?.done === true) {
+      sawDone = true;
       if (typeof chunk.prompt_eval_count === 'number') promptTokens = chunk.prompt_eval_count;
       if (typeof chunk.eval_count === 'number') outputTokens = chunk.eval_count;
       if (typeof chunk.eval_duration === 'number' && chunk.eval_duration > 0) evalMs = chunk.eval_duration / 1e6;
     }
   }
   splitter.flush();
+  if (!sawDone) throw new LLMError('stream ended early');
 
   const stripped = stripThink(rawContent);
   const text = extractTextToolCalls(stripped.content);
@@ -153,7 +156,7 @@ export class OllamaClient implements LLMClient {
       const startMs = Date.now();
       return withIdleFetch(
         url,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), signal, timeoutMs: CHAT_TIMEOUT_MS },
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), signal, timeoutMs: CHAT_TIMEOUT_MS, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS },
         async (res, touch) => {
           const ct = (res.headers.get('content-type') ?? '').toLowerCase();
           if (b.stream && res.body && !ct.includes('application/json')) {

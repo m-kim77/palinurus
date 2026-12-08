@@ -847,7 +847,7 @@ export function setFileInput(ref: number, name: string, type: string, base64: st
       tag: 'input',
       inputType: 'file',
       ...(hintAttr ? { hint: input.getAttribute(hintAttr)!, hintAttr } : {}),
-      nth: all.length > 1 ? all.indexOf(input) : undefined,
+      nth: all.indexOf(input),
       ...(own?.frames ? { frames: own.frames } : {}),
     };
   }

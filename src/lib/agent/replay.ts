@@ -10,9 +10,11 @@
 import { FatalPageError, type BrowserController } from '../browser/actions';
 import { dialogs } from '../browser/dialogs';
 import type { ElementMeta } from '../browser/injected';
+import { isEnterCombo } from '../browser/keys';
 import { t } from '../i18n';
 import { expandSecretVariants, originMatches, sessionActiveSecrets, type VaultEntry } from '../vault/store';
 import type { CaseResult } from './batch';
+import { isRiskyLabel } from './risky';
 import { siteRefusal, type SitePolicy } from './sites';
 import type { Step } from './steps';
 import type { SuiteRun } from './suites';
@@ -43,11 +45,9 @@ export function matchMetaIndex(metas: (ElementMeta | undefined)[], target: Eleme
     if (!matches.length) return -1;
     if (wanted != null) {
       const exactNth = matches.find((i) => metas[i]![field] === wanted);
-      if (exactNth != null) return exactNth;
-      if (wanted >= matches.length) return -1;
-      return matches[wanted];
+      return exactNth != null ? exactNth : -1;
     }
-    return matches[0];
+    return matches.length === 1 ? matches[0] : -1;
   };
 
   // 1. data-testid / data-test / data-cy / data-qa
@@ -173,8 +173,12 @@ export interface ReplayOutcome {
   aborted?: boolean;
   /** True when a SitePolicy restriction was violated (must NOT fall back to LLM on a forbidden page). */
   siteViolation?: boolean;
-  /** Non-empty when replay failed mechanically and should fall back to the LLM. */
+  /** True when a click/Enter/submit matched isRiskyLabel during unattended replay (must stop without clicking or falling back). */
+  riskyBlocked?: boolean;
+  /** Non-empty when replay failed mechanically or was blocked. */
   fallbackReason?: string;
+  /** Number of steps that completed before stopping/failing. */
+  completedSteps: number;
   tools: string[];
   secrets: Set<string>;
 }
@@ -200,21 +204,20 @@ export async function replaySteps(opts: {
   const secrets = new Set<string>();
 
   if (!steps.length) {
-    return { ok: false, fallbackReason: t('저장된 실행 단계가 없습니다.', 'No recorded steps available.'), tools, secrets };
+    return { ok: false, fallbackReason: t('저장된 실행 단계가 없습니다.', 'No recorded steps available.'), completedSteps: 0, tools, secrets };
   }
 
   /** Resolves one or more targets from a single snapshot so window.__bp.refs stays consistent for multi-ref actions like drag. */
-  const resolveRefs = async (targets: ElementMeta[]): Promise<number[] | null> => {
+  const resolveTargets = async (targets: ElementMeta[]): Promise<{ refs: number[]; metas: (ElementMeta | undefined)[] } | null> => {
     const deadline = Date.now() + locateTimeoutMs;
     while (!signal.aborted) {
       const snap = await browser.snapshot({ maxElements: 300, maxOffscreen: 120, maxText: 0, includeMeta: true });
       if (signal.aborted) return null;
       if (snap.meta) {
-        const refs = targets.map((tgt) => {
-          const idx = matchMetaIndex(snap.meta!, tgt);
-          return idx >= 0 ? idx + 1 : -1;
-        });
-        if (refs.every((r) => r > 0)) return refs;
+        const indices = targets.map((tgt) => matchMetaIndex(snap.meta!, tgt));
+        if (indices.every((idx) => idx >= 0)) {
+          return { refs: indices.map((idx) => idx + 1), metas: indices.map((idx) => snap.meta![idx]) };
+        }
       }
       if (Date.now() >= deadline) return null;
       await waitMs(Math.min(pollIntervalMs, Math.max(20, deadline - Date.now())), signal);
@@ -222,14 +225,33 @@ export async function replaySteps(opts: {
     return null;
   };
 
-  const resolveRef = async (target: ElementMeta | undefined): Promise<number | null> => {
-    if (!target) return null;
-    const refs = await resolveRefs([target]);
-    return refs ? refs[0] : null;
+  const resolveRefs = async (targets: ElementMeta[]): Promise<number[] | null> => {
+    const r = await resolveTargets(targets);
+    return r ? r.refs : null;
   };
 
+  const resolveRefWithMeta = async (target: ElementMeta | undefined): Promise<{ ref: number; meta?: ElementMeta } | null> => {
+    if (!target) return null;
+    const r = await resolveTargets([target]);
+    return r ? { ref: r.refs[0], meta: r.metas[0] } : null;
+  };
+
+  const resolveRef = async (target: ElementMeta | undefined): Promise<number | null> => {
+    const r = await resolveRefWithMeta(target);
+    return r ? r.ref : null;
+  };
+
+  const riskyResult = (what: string, completedSteps: number): ReplayOutcome => ({
+    ok: false,
+    riskyBlocked: true,
+    fallbackReason: t(`위험 동작이라 재생 안 함: ${what}`, `Skipped replay for risky action: ${what}`),
+    completedSteps,
+    tools,
+    secrets,
+  });
+
   for (let i = 0; i < steps.length; i++) {
-    if (signal.aborted) return { ok: false, aborted: true, tools, secrets };
+    if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
     const s = steps[i];
     const label = describeStep(s);
     tools.push(label);
@@ -241,9 +263,9 @@ export async function replaySteps(opts: {
       switch (s.action) {
         case 'goto': {
           const targetUrl = s.value ?? s.url;
-          if (!targetUrl) return { ok: false, fallbackReason: 'Missing URL in goto step', tools, secrets };
+          if (!targetUrl) return { ok: false, fallbackReason: 'Missing URL in goto step', completedSteps: i, tools, secrets };
           const why = sites && siteRefusal(targetUrl, sites);
-          if (why) return { ok: false, siteViolation: true, fallbackReason: `Site limit refused ${targetUrl}: ${why}`, tools, secrets };
+          if (why) return { ok: false, siteViolation: true, fallbackReason: `Site limit refused ${targetUrl}: ${why}`, completedSteps: i, tools, secrets };
           await browser.navigate(targetUrl);
           await browser.settle();
           break;
@@ -264,9 +286,9 @@ export async function replaySteps(opts: {
           const secs = Math.min(30, Math.max(0.1, s.seconds ?? (s.value ? 10 : 1)));
           if (s.value) {
             const waited = await browser.waitForText(s.value, secs * 1000);
-            if (signal.aborted) return { ok: false, aborted: true, tools, secrets };
+            if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
             if (waited == null) {
-              return { ok: false, fallbackReason: t(`"${s.value}" 텍스트가 ${secs}초 안에 나타나지 않았습니다.`, `Text "${s.value}" did not appear within ${secs}s.`), tools, secrets };
+              return { ok: false, fallbackReason: t(`"${s.value}" 텍스트가 ${secs}초 안에 나타나지 않았습니다.`, `Text "${s.value}" did not appear within ${secs}s.`), completedSteps: i, tools, secrets };
             }
           } else {
             await waitMs(secs * 1000, signal);
@@ -278,9 +300,9 @@ export async function replaySteps(opts: {
           let ref: number | undefined;
           if (s.target) {
             const resolved = await resolveRef(s.target);
-            if (signal.aborted) return { ok: false, aborted: true, tools, secrets };
+            if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
             if (resolved == null) {
-              return { ok: false, fallbackReason: `Scroll target not found: ${s.target.name || s.target.hint || ''}`, tools, secrets };
+              return { ok: false, fallbackReason: `Scroll target not found: ${s.target.name || s.target.hint || ''}`, completedSteps: i, tools, secrets };
             }
             ref = resolved;
           }
@@ -288,27 +310,40 @@ export async function replaySteps(opts: {
           await browser.settle();
           break;
         }
-        case 'press':
-          if (!s.value) return { ok: false, fallbackReason: 'Missing key in press step', tools, secrets };
+        case 'press': {
+          if (!s.value) return { ok: false, fallbackReason: 'Missing key in press step', completedSteps: i, tools, secrets };
+          if (isEnterCombo(s.value) && typeof browser.submitLabel === 'function') {
+            const submitLbl = await browser.submitLabel(0).catch(() => '');
+            if (submitLbl && isRiskyLabel(submitLbl)) {
+              return riskyResult(`${submitLbl.split(' · ')[0]} (Enter)`, i);
+            }
+          }
           await browser.pressKey(s.value);
           await browser.settle();
           break;
+        }
         case 'click': {
-          const ref = await resolveRef(s.target);
-          if (signal.aborted) return { ok: false, aborted: true, tools, secrets };
-          if (ref == null) {
+          const resolved = await resolveRefWithMeta(s.target);
+          if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
+          if (!resolved) {
             return {
               ok: false,
               fallbackReason: t(`요소를 찾지 못했습니다: ${s.target?.name || s.target?.hint || s.target?.role || 'target'}`, `Element not found: ${s.target?.name || s.target?.hint || s.target?.role || 'target'}`),
+              completedSteps: i,
               tools,
               secrets,
             };
+          }
+          const { ref, meta: liveMeta } = resolved;
+          if (isRiskyLabel(liveMeta?.name ?? '', liveMeta?.hint) || isRiskyLabel(s.target?.name ?? '', s.target?.hint)) {
+            const what = liveMeta?.name || s.target?.name || liveMeta?.hint || s.target?.hint || `[${ref}]`;
+            return riskyResult(what, i);
           }
           if (sites) {
             const nav = await browser.navTarget(ref);
             if (nav && /^https?:/i.test(nav)) {
               const why = siteRefusal(nav, sites);
-              if (why) return { ok: false, siteViolation: true, fallbackReason: `Site limit refused click target: ${why}`, tools, secrets };
+              if (why) return { ok: false, siteViolation: true, fallbackReason: `Site limit refused click target: ${why}`, completedSteps: i, tools, secrets };
             }
           }
           await browser.click(ref, !!s.double);
@@ -317,9 +352,9 @@ export async function replaySteps(opts: {
         }
         case 'hover': {
           const ref = await resolveRef(s.target);
-          if (signal.aborted) return { ok: false, aborted: true, tools, secrets };
+          if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
           if (ref == null) {
-            return { ok: false, fallbackReason: `Element not found for hover: ${s.target?.name || s.target?.hint || ''}`, tools, secrets };
+            return { ok: false, fallbackReason: `Element not found for hover: ${s.target?.name || s.target?.hint || ''}`, completedSteps: i, tools, secrets };
           }
           await browser.hover(ref);
           await browser.settle();
@@ -327,20 +362,27 @@ export async function replaySteps(opts: {
         }
         case 'type': {
           const ref = await resolveRef(s.target);
-          if (signal.aborted) return { ok: false, aborted: true, tools, secrets };
+          if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
           if (ref == null) {
-            return { ok: false, fallbackReason: `Element not found for type: ${s.target?.name || s.target?.hint || ''}`, tools, secrets };
+            return { ok: false, fallbackReason: `Element not found for type: ${s.target?.name || s.target?.hint || ''}`, completedSteps: i, tools, secrets };
+          }
+          if (s.submit && typeof browser.submitLabel === 'function') {
+            const submitLbl = await browser.submitLabel(ref).catch(() => '');
+            if (submitLbl && isRiskyLabel(submitLbl)) {
+              return riskyResult(`${submitLbl.split(' · ')[0]} (Enter)`, i);
+            }
           }
           if (s.secretKey) {
             const info = await browser.refOriginInfo(ref);
             if (!info?.ok || !info.origin) {
-              return { ok: false, fallbackReason: `Could not verify target frame origin for ${s.secretKey}`, tools, secrets };
+              return { ok: false, fallbackReason: `Could not verify target frame origin for ${s.secretKey}`, completedSteps: i, tools, secrets };
             }
             const entry = vault?.find((e) => e.key === s.secretKey && originMatches(info.origin!, e.origins));
             if (!entry) {
               return {
                 ok: false,
                 fallbackReason: t(`보관함이 잠겨 있거나 이 출처에 허용된 항목(${s.secretKey})이 없습니다.`, `Secret vault is locked or has no entry "${s.secretKey}" allowed on this origin.`),
+                completedSteps: i,
                 tools,
                 secrets,
               };
@@ -361,6 +403,7 @@ export async function replaySteps(opts: {
             return {
               ok: false,
               fallbackReason: t('비밀번호가 저장되지 않은 단계입니다 (보관함 fill_saved를 사용하면 재실행 가능).', 'Masked password step cannot be replayed without vault fill_saved.'),
+              completedSteps: i,
               tools,
               secrets,
             };
@@ -372,28 +415,28 @@ export async function replaySteps(opts: {
         }
         case 'select': {
           const ref = await resolveRef(s.target);
-          if (signal.aborted) return { ok: false, aborted: true, tools, secrets };
+          if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
           if (ref == null) {
-            return { ok: false, fallbackReason: `Element not found for select: ${s.target?.name || s.target?.hint || ''}`, tools, secrets };
+            return { ok: false, fallbackReason: `Element not found for select: ${s.target?.name || s.target?.hint || ''}`, completedSteps: i, tools, secrets };
           }
           await browser.select(ref, s.value || s.label || '');
           await browser.settle();
           break;
         }
         case 'drag': {
-          if (!s.target) return { ok: false, fallbackReason: 'Missing drag source target', tools, secrets };
+          if (!s.target) return { ok: false, fallbackReason: 'Missing drag source target', completedSteps: i, tools, secrets };
           if (s.toTarget) {
             const refs = await resolveRefs([s.target, s.toTarget]);
-            if (signal.aborted) return { ok: false, aborted: true, tools, secrets };
+            if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
             if (!refs) {
-              return { ok: false, fallbackReason: `Drag source or destination not found: ${s.target.name || s.target.hint || ''}`, tools, secrets };
+              return { ok: false, fallbackReason: `Drag source or destination not found: ${s.target.name || s.target.hint || ''}`, completedSteps: i, tools, secrets };
             }
             await browser.drag(refs[0], { toRef: refs[1] });
           } else {
             const fromRef = await resolveRef(s.target);
-            if (signal.aborted) return { ok: false, aborted: true, tools, secrets };
+            if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
             if (fromRef == null) {
-              return { ok: false, fallbackReason: `Drag source not found: ${s.target.name || s.target.hint || ''}`, tools, secrets };
+              return { ok: false, fallbackReason: `Drag source not found: ${s.target.name || s.target.hint || ''}`, completedSteps: i, tools, secrets };
             }
             await browser.drag(fromRef, { dx: s.dx ?? 0, dy: s.dy ?? 0 });
           }
@@ -405,29 +448,30 @@ export async function replaySteps(opts: {
           return {
             ok: false,
             fallbackReason: t(`재실행이 지원되지 않는 단계(${s.action})입니다.`, `Step "${s.action}" requires LLM fallback.`),
+            completedSteps: i,
             tools,
             secrets,
           };
       }
-      if (signal.aborted) return { ok: false, aborted: true, tools, secrets };
+      if (signal.aborted) return { ok: false, aborted: true, completedSteps: i + 1, tools, secrets };
       if (sites) {
         const tabInfo = await browser.tab().catch(() => null);
         const landed = tabInfo?.pendingUrl || tabInfo?.url || '';
         const why = landed ? siteRefusal(landed, sites) : undefined;
         if (why) {
           await (s.action === 'back' ? browser.forward() : browser.back()).catch(() => {});
-          return { ok: false, siteViolation: true, fallbackReason: `Navigation left site limit: ${why}`, tools, secrets };
+          return { ok: false, siteViolation: true, fallbackReason: `Navigation left site limit: ${why}`, completedSteps: i + 1, tools, secrets };
         }
       }
     } catch (e) {
       if (e instanceof FatalPageError) throw e;
-      if (signal.aborted) return { ok: false, aborted: true, tools, secrets };
-      return { ok: false, fallbackReason: (e as Error).message, tools, secrets };
+      if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
+      return { ok: false, fallbackReason: (e as Error).message, completedSteps: i, tools, secrets };
     } finally {
       if (dialogAccepted) dialogs.setAccept(browser.tabId, false);
     }
   }
 
-  if (signal.aborted) return { ok: false, aborted: true, tools, secrets };
-  return { ok: true, tools, secrets };
+  if (signal.aborted) return { ok: false, aborted: true, completedSteps: steps.length, tools, secrets };
+  return { ok: true, completedSteps: steps.length, tools, secrets };
 }

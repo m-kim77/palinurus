@@ -6,10 +6,15 @@ export function trimSlash(url: string) {
 }
 
 /**
- * Idle timeout for model requests: a request is aborted if no bytes arrive for this long.
- * Keeps long streaming generations alive while catching stalled servers.
+ * Timeout before the first byte arrives (and total timeout for non-streaming res.text() requests).
+ * Local models loading a large prompt can take several minutes before emitting the first token.
  */
-export const CHAT_TIMEOUT_MS = 120_000;
+export const CHAT_TIMEOUT_MS = 15 * 60 * 1000;
+
+/**
+ * Idle timeout once streaming bytes start arriving: aborts if the stream goes silent for this long.
+ */
+export const STREAM_IDLE_TIMEOUT_MS = 120_000;
 
 /**
  * Cap on generated tokens per call for local servers. Thinking models occasionally
@@ -248,6 +253,68 @@ export async function* iterStreamLines(body: ReadableStream<Uint8Array>, onActiv
   }
 }
 
+function isCompleteSseData(joined: string): boolean {
+  const trimmed = joined.trim();
+  if (!trimmed) return false;
+  if (trimmed === '[DONE]') return true;
+  try {
+    JSON.parse(trimmed);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Parses a Server-Sent Events stream into events, joining multiple `data:` lines with `\n`
+ * until a blank line per the SSE spec (while still supporting proxies that omit blank lines
+ * between complete JSON / `[DONE]` data lines).
+ */
+export async function* iterSseEvents(
+  body: ReadableStream<Uint8Array>,
+  onActivity?: () => void,
+): AsyncGenerator<{ event: string; data: string }> {
+  let eventName = '';
+  let dataLines: string[] = [];
+  const flush = (): { event: string; data: string } | null => {
+    if (!dataLines.length) {
+      eventName = '';
+      return null;
+    }
+    const ev = { event: eventName, data: dataLines.join('\n') };
+    eventName = '';
+    dataLines = [];
+    return ev;
+  };
+  for await (const line of iterStreamLines(body, onActivity)) {
+    if (line === '') {
+      const ev = flush();
+      if (ev) yield ev;
+      continue;
+    }
+    if (line.startsWith(':')) continue;
+    if (line.startsWith('event:')) {
+      if (dataLines.length) {
+        const ev = flush();
+        if (ev) yield ev;
+      }
+      eventName = line.slice(6).trim();
+      continue;
+    }
+    if (line.startsWith('data:')) {
+      const val = line.startsWith('data: ') ? line.slice(6) : line.slice(5);
+      // If a server omits blank lines between complete JSON / [DONE] events, emit the prior event immediately.
+      if (dataLines.length && isCompleteSseData(dataLines.join('\n'))) {
+        const ev = flush();
+        if (ev) yield ev;
+      }
+      dataLines.push(val);
+    }
+  }
+  const tail = flush();
+  if (tail) yield tail;
+}
+
 function buildHttpError(status: number, statusText: string, text: string): LLMError {
   let body: unknown = undefined;
   try {
@@ -266,38 +333,39 @@ function buildHttpError(status: number, statusText: string, text: string): LLMEr
 }
 
 /**
- * Performs a fetch whose timeout resets whenever bytes arrive (idle timeout), and passes the
- * live Response to `consume` before cleaning up the timer and abort listener.
+ * Performs a fetch with a first-byte / total timeout (`timeoutMs`) and an optional shorter idle
+ * timeout (`idleTimeoutMs`) once bytes begin arriving via `touch()`. Non-streaming callers that
+ * never call `touch()` keep `timeoutMs` for the whole request.
  */
 export async function withIdleFetch<T>(
   url: string,
-  init: RequestInit & { timeoutMs?: number },
+  init: RequestInit & { timeoutMs?: number; idleTimeoutMs?: number },
   consume: (res: Response, touch: () => void) => Promise<T>,
 ): Promise<T> {
-  const { timeoutMs, signal, ...rest } = init;
+  const { timeoutMs, idleTimeoutMs, signal, ...rest } = init;
   const ctrl = new AbortController();
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const arm = () => {
-    if (!timeoutMs) return;
+  const arm = (ms: number | undefined) => {
+    if (!ms) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
       timedOut = true;
       ctrl.abort(new Error('timeout'));
-    }, timeoutMs);
+    }, ms);
   };
+  const touch = () => arm(idleTimeoutMs ?? timeoutMs);
   const onAbort = () => ctrl.abort(signal?.reason);
   signal?.addEventListener('abort', onAbort);
   if (signal?.aborted) ctrl.abort(signal.reason);
-  arm();
+  arm(timeoutMs);
   try {
     const res = await fetch(url, { ...rest, signal: ctrl.signal });
-    arm();
     if (!res.ok) {
       const text = await res.text();
       throw buildHttpError(res.status, res.statusText, text);
     }
-    return await consume(res, arm);
+    return await consume(res, touch);
   } catch (e) {
     if (e instanceof LLMError) throw e;
     if (signal?.aborted) throw new LLMError(t('중단됨', 'Aborted'));

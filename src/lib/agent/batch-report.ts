@@ -67,6 +67,7 @@ export function toMarkdown(results: CaseResult[], meta: { model: string; url?: s
     if (r.toolErrors.length) lines.push(`- ${t('동작 오류', 'Action errors')}: ${r.toolErrors.join(' / ')}`);
     if (r.netErrors.length) lines.push(`- ${t('실패한 요청', 'Failed requests')}: ${r.netErrors.join(' / ')}`);
     if (r.jsErrors.length) lines.push(`- ${t('페이지 JavaScript 오류', 'Page JavaScript errors')}: ${r.jsErrors.join(' / ')}`);
+    if (r.warning) lines.push(`- ${t('경고', 'Warning')}: ${r.warning}`);
     if (r.error) lines.push(`- ${t('실행 오류', 'Run error')}: ${r.error}`);
     if (r.answer) lines.push('', t('**모델의 답변**', "**Model's answer**"), '', r.answer.trim());
     if (opts.images && r.screenshot) lines.push('', `![${t('마지막 화면', 'final screen')}](${r.screenshot})`);
@@ -93,6 +94,7 @@ export function toHTML(results: CaseResult[], meta: { model: string; url?: strin
       list(t('동작 오류', 'Action errors'), r.toolErrors),
       list(t('실패한 요청', 'Failed requests'), r.netErrors),
       list(t('페이지 JavaScript 오류', 'Page JavaScript errors'), r.jsErrors),
+      r.warning ? `<p><b>${escapeHtml(t('경고', 'Warning'))}:</b> ${escapeHtml(r.warning)}</p>` : '',
       r.error ? `<p><b>${escapeHtml(t('실행 오류', 'Run error'))}:</b> ${escapeHtml(r.error)}</p>` : '',
       r.answer ? `<details open><summary>${escapeHtml(t('모델의 답변', "Model's answer"))}</summary><pre class="answer">${escapeHtml(r.answer.trim())}</pre></details>` : '',
       r.screenshot ? `<img src="${r.screenshot}" alt="${escapeHtml(t('마지막 화면', 'final screen'))}">` : '',

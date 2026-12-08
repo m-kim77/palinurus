@@ -589,21 +589,22 @@ async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean): 
     pageUrl = /^URL:\s*(.+)$/m.exec(snap)?.[1]?.trim() ?? '';
   }
   const maskList = collectMaskSecrets(ctx);
-  if (maskList.length) snap = maskSecrets(snap, maskList);
   const images = ctx.vision ? [await ctx.browser.screenshot(maskList).catch(() => '')].filter(Boolean) : undefined;
   const memo = ctx.memo;
+  // Store raw unmasked snapshot in memo so future diff baselines stay accurate; mask only what goes to the model.
   const delta = allowDelta && memo?.text && memo.tabId === ctx.browser.tabId ? diffSnapshot(memo.text, snap) : null;
   if (!delta && memo) {
     memo.tabId = ctx.browser.tabId;
     memo.text = snap;
   }
+  const shown = maskList.length ? maskSecrets(delta ?? snap, maskList) : (delta ?? snap);
   const vaultHint = vaultHintsForUrl(ctx.vault, pageUrl);
   const captchaHint =
     captcha && ctx.requestUserAction
       ? '\n\nNote: a CAPTCHA widget is visible on this page. Call request_user_action with reason "captcha" so the user can solve it.'
       : '';
   return {
-    text: (prefix ? prefix + '\n\n' : '') + (vaultHint ? vaultHint + '\n\n' : '') + (delta ?? snap) + captchaHint,
+    text: (prefix ? prefix + '\n\n' : '') + (vaultHint ? vaultHint + '\n\n' : '') + shown + captchaHint,
     images,
   };
 }

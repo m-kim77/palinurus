@@ -364,6 +364,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     let lastAssistantId = 0;
     let promptTokensTotal = 0;
     let outputTokensTotal = 0;
+    let measuredOutputTokens = 0;
+    let measuredEvalMs = 0;
     let outputEstimated = false;
     let firstTtftMs: number | undefined;
     let evalMsTotal = 0;
@@ -417,8 +419,13 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           llmTotal += e.ms;
           llmCalls += 1;
           if (e.promptTokens != null) promptTokensTotal += e.promptTokens;
+          const genMs = e.evalMs ?? (e.ttftMs != null ? Math.max(1, e.ms - e.ttftMs) : undefined);
           if (e.outputTokens != null) {
             outputTokensTotal += e.outputTokens;
+            if (genMs != null && genMs > 0) {
+              measuredOutputTokens += e.outputTokens;
+              measuredEvalMs += genMs;
+            }
           } else {
             const chars = e.content.length + (e.reasoning?.length ?? 0) + (e.toolCalls.length ? JSON.stringify(e.toolCalls).length : 0);
             if (chars > 0) {
@@ -427,7 +434,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
             }
           }
           if (e.ttftMs != null && firstTtftMs == null) firstTtftMs = e.ttftMs;
-          evalMsTotal += e.evalMs ?? (e.ttftMs != null ? Math.max(1, e.ms - e.ttftMs) : e.ms);
+          if (genMs != null && genMs > 0) evalMsTotal += genMs;
           // A step's closing reply is its note, shown in the plan.
           const hide = e.step != null && !e.toolCalls.length;
           const show = !hide && (e.content || (!e.toolCalls.length && e.reasoning));
@@ -492,7 +499,12 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           clearStream(true);
           setThinking(false);
           const total = Date.now() - t0;
-          const tps = outputTokensTotal > 0 && evalMsTotal > 0 ? outputTokensTotal / (evalMsTotal / 1000) : undefined;
+          const tps =
+            measuredOutputTokens > 0 && measuredEvalMs > 0
+              ? measuredOutputTokens / (measuredEvalMs / 1000)
+              : outputEstimated && outputTokensTotal > 0 && evalMsTotal > 0
+                ? outputTokensTotal / (evalMsTotal / 1000)
+                : undefined;
           const runId = crypto.randomUUID();
           if (lastAssistantId) patch(lastAssistantId, { runId });
           if (llmCalls > 0 || toolCallsCount > 0 || e.reason === 'error') {
@@ -530,9 +542,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
               } else if (promptTokensTotal > 0) {
                 parts.push(t(`입력 ${promptTokensTotal.toLocaleString()} tok`, `in ${promptTokensTotal.toLocaleString()} tok`));
               }
-              if (outputTokensTotal > 0 && evalMsTotal > 0) {
-                const tps = outputTokensTotal / (evalMsTotal / 1000);
-                parts.push(`${approx}${tps.toFixed(1)} tok/s`);
+              if (tps != null) {
+                parts.push(`${measuredOutputTokens > 0 ? '' : approx}${tps.toFixed(1)} tok/s`);
               }
               if (firstTtftMs != null) {
                 parts.push(t(`첫 토큰 ${(firstTtftMs / 1000).toFixed(2)}s`, `TTFT ${(firstTtftMs / 1000).toFixed(2)}s`));

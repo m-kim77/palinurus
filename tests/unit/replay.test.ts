@@ -54,6 +54,24 @@ describe('matchMetaIndex element locator resolution', () => {
     expect(matchMetaIndex(mixed, { role: 'textbox', name: '', tag: 'input', inputType: 'password', nth: 1 })).toBe(1);
     expect(matchMetaIndex(mixed, { role: 'textbox', name: '', tag: 'input', inputType: 'password', nth: 2 })).toBe(2);
   });
+
+  it('returns -1 when 3 buttons share the same name and target has no nth, and never substitutes matches[wanted]', () => {
+    const three: ElementMeta[] = [
+      { role: 'button', name: 'Add', tag: 'button', nth: 0 },
+      { role: 'button', name: 'Add', tag: 'button', nth: 1 },
+      { role: 'button', name: 'Add', tag: 'button', nth: 2 },
+    ];
+    expect(matchMetaIndex(three, { role: 'button', name: 'Add', tag: 'button' })).toBe(-1);
+
+    // Non-matching explicit nth must NOT fall back to matches[wanted]
+    const shifted: ElementMeta[] = [
+      { role: 'button', name: 'Add', tag: 'button', nth: 2 },
+      { role: 'button', name: 'Add', tag: 'button', nth: 3 },
+    ];
+    expect(matchMetaIndex(shifted, { role: 'button', name: 'Add', tag: 'button', nth: 0 })).toBe(-1);
+    expect(matchMetaIndex(shifted, { role: 'button', name: 'Add', tag: 'button', nth: 1 })).toBe(-1);
+    expect(matchMetaIndex(shifted, { role: 'button', name: 'Add', tag: 'button', nth: 2 })).toBe(0);
+  });
 });
 
 describe('LLM-free replay and automatic LLM fallback', () => {
@@ -148,7 +166,7 @@ describe('LLM-free replay and automatic LLM fallback', () => {
     expect(results[0].replayed).toBe(true);
   });
 
-  it('marks case FAIL without falling back to LLM when replay steps succeed but an explicit Check fails', async () => {
+  it('falls back to LLM when replay steps succeed but an explicit Check fails', async () => {
     stubChrome();
     const { BrowserController } = await import('../../src/lib/browser/actions');
     const { runBatch } = await import('../../src/lib/agent/batch');
@@ -164,18 +182,136 @@ describe('LLM-free replay and automatic LLM fallback', () => {
       omitted: 0,
       text: '',
       textTruncated: false,
-      meta: [{ role: 'button', name: 'Pay', tag: 'button' }],
+      meta: [{ role: 'button', name: 'Continue', tag: 'button', nth: 0 }],
     });
     vi.spyOn(BrowserController.prototype, 'click').mockResolvedValue('');
     vi.spyOn(BrowserController.prototype, 'settle').mockResolvedValue(undefined);
-    vi.spyOn(BrowserController.prototype, 'checkCase').mockResolvedValue(false);
+    const checkSpy = vi.spyOn(BrowserController.prototype, 'checkCase').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     vi.spyOn(BrowserController.prototype, 'screenshot').mockResolvedValue('');
 
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Result: PASS - recovered via LLM' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const caseText = 'Continue flow\nCheck text: Receipt confirmed';
+    const replayScripts = new Map<string, Step[]>([[caseText, [{ action: 'click', target: { role: 'button', name: 'Continue', tag: 'button', nth: 0 } }]]]);
+
+    const results = await runBatch({
+      cases: [{ id: 'c1', title: 'Continue flow', text: caseText }],
+      provider: { id: 'p', name: 'Mock', kind: 'openai', baseUrl: 'http://mock/v1', model: 'm' },
+      tabId: 9,
+      folders: [],
+      attachPage: false,
+      replayScripts,
+      replayLocateTimeoutMs: 50,
+      signal: new AbortController().signal,
+      onUpdate: () => {},
+    });
+
+    expect(checkSpy).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(results[0].status).toBe('pass');
+    expect(results[0].replayed).toBeUndefined();
+    expect(results[0].replayFallback).toBeTruthy();
+  });
+
+  it('does not auto-PASS a replayed case with no Check: uses a single LLM verdict call, or marks UNVERIFIED without LLM', async () => {
+    stubChrome();
+    const { BrowserController } = await import('../../src/lib/browser/actions');
+    const { runBatch } = await import('../../src/lib/agent/batch');
+
+    vi.spyOn(BrowserController.prototype, 'snapshot').mockResolvedValue({
+      url: 'https://shop.example/done',
+      title: 'Done',
+      scrollY: 0,
+      scrollHeight: 800,
+      viewportHeight: 800,
+      viewportWidth: 1200,
+      elements: [],
+      omitted: 0,
+      text: 'Welcome aboard',
+      textTruncated: false,
+      meta: [{ role: 'button', name: 'Next', tag: 'button', nth: 0 }],
+    });
+    vi.spyOn(BrowserController.prototype, 'click').mockResolvedValue('');
+    vi.spyOn(BrowserController.prototype, 'settle').mockResolvedValue(undefined);
+    vi.spyOn(BrowserController.prototype, 'screenshot').mockResolvedValue('');
+
+    const caseText = 'Click Next and confirm welcome banner appears';
+    const replayScripts = new Map<string, Step[]>([[caseText, [{ action: 'click', target: { role: 'button', name: 'Next', tag: 'button', nth: 0 } }]]]);
+
+    // 1) Without LLM -> UNVERIFIED (unknown), NOT pass
+    const noLlm = await runBatch({
+      cases: [{ id: 'c1', title: 'Click Next', text: caseText }],
+      tabId: 9,
+      folders: [],
+      attachPage: false,
+      replayScripts,
+      replayLocateTimeoutMs: 50,
+      signal: new AbortController().signal,
+      onUpdate: () => {},
+    });
+    expect(noLlm[0].status).toBe('unknown');
+    expect(noLlm[0].verdict).toMatch(/UNVERIFIED/i);
+
+    // 2) With LLM -> 1 short verdict call with page snapshot & case text (no tool defs)
+    const bodies: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Result: PASS - welcome banner visible' } }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+    const withLlm = await runBatch({
+      cases: [{ id: 'c1', title: 'Click Next', text: caseText }],
+      provider: { id: 'p', name: 'Mock', kind: 'openai', baseUrl: 'http://mock/v1', model: 'm' },
+      tabId: 9,
+      folders: [],
+      attachPage: false,
+      replayScripts,
+      replayLocateTimeoutMs: 50,
+      signal: new AbortController().signal,
+      onUpdate: () => {},
+    });
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].tools).toBeUndefined();
+    expect(JSON.stringify(bodies[0].messages)).toContain('Welcome aboard');
+    expect(withLlm[0].status).toBe('pass');
+    expect(withLlm[0].replayed).toBe(true);
+  });
+
+  it('blocks risky click/Enter/submit during unattended replay without calling click or falling back to LLM', async () => {
+    stubChrome();
+    const { BrowserController } = await import('../../src/lib/browser/actions');
+    const { runBatch } = await import('../../src/lib/agent/batch');
+
+    vi.spyOn(BrowserController.prototype, 'snapshot').mockResolvedValue({
+      url: 'https://shop.example/checkout',
+      title: 'Checkout',
+      scrollY: 0,
+      scrollHeight: 800,
+      viewportHeight: 800,
+      viewportWidth: 1200,
+      elements: [],
+      omitted: 0,
+      text: '',
+      textTruncated: false,
+      meta: [{ role: 'button', name: 'Pay now', tag: 'button', nth: 0 }],
+    });
+    const clickSpy = vi.spyOn(BrowserController.prototype, 'click').mockResolvedValue('');
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
-    const caseText = 'Pay order\nCheck text: Receipt confirmed';
-    const replayScripts = new Map<string, Step[]>([[caseText, [{ action: 'click', target: { role: 'button', name: 'Pay', tag: 'button' } }]]]);
+    const caseText = 'Pay order\nCheck text: Done';
+    const replayScripts = new Map<string, Step[]>([[caseText, [{ action: 'click', target: { role: 'button', name: 'Pay now', tag: 'button', nth: 0 } }]]]);
 
     const results = await runBatch({
       cases: [{ id: 'c1', title: 'Pay order', text: caseText }],
@@ -189,9 +325,87 @@ describe('LLM-free replay and automatic LLM fallback', () => {
       onUpdate: () => {},
     });
 
+    expect(clickSpy).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(results[0].status).toBe('fail');
-    expect(results[0].replayed).toBe(true);
+    expect(results[0].verdict).toMatch(/위험 동작이라 재생 안 함|risky action/i);
+  });
+
+  it('tells the LLM how many replay steps ran when falling back without startUrl, and warns on uncontrollable clear-site-data tab', async () => {
+    stubChrome();
+    const { BrowserController } = await import('../../src/lib/browser/actions');
+    const { runBatch } = await import('../../src/lib/agent/batch');
+
+    let snapCall = 0;
+    vi.spyOn(BrowserController.prototype, 'snapshot').mockImplementation(async () => {
+      snapCall += 1;
+      return {
+        url: 'https://shop.example/',
+        title: 'Shop',
+        scrollY: 0,
+        scrollHeight: 800,
+        viewportHeight: 800,
+        viewportWidth: 1200,
+        elements: [],
+        omitted: 0,
+        text: '',
+        textTruncated: false,
+        // Step 1 succeeds, Step 2 missing -> triggers fallback after 1 step
+        meta: snapCall === 1 ? [{ role: 'button', name: 'Step 1', tag: 'button', nth: 0 }] : [],
+      };
+    });
+    vi.spyOn(BrowserController.prototype, 'click').mockResolvedValue('');
+    vi.spyOn(BrowserController.prototype, 'settle').mockResolvedValue(undefined);
+
+    const bodies: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Result: PASS' } }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+
+    const caseText = 'Two steps without startUrl';
+    const replayScripts = new Map<string, Step[]>([
+      [
+        caseText,
+        [
+          { action: 'click', target: { role: 'button', name: 'Step 1', tag: 'button', nth: 0 } },
+          { action: 'click', target: { role: 'button', name: 'Missing Step 2', tag: 'button', nth: 0 } },
+        ],
+      ],
+    ]);
+
+    const res = await runBatch({
+      cases: [{ id: 'c1', title: 'Two steps', text: caseText }],
+      provider: { id: 'p', name: 'Mock', kind: 'openai', baseUrl: 'http://mock/v1', model: 'm' },
+      tabId: 9,
+      folders: [],
+      attachPage: false,
+      replayScripts,
+      replayLocateTimeoutMs: 30,
+      signal: new AbortController().signal,
+      onUpdate: () => {},
+    });
+    expect(res[0].status).toBe('pass');
+    expect(JSON.stringify(bodies[0].messages)).toMatch(/1단계|1 step/i);
+
+    // clear-site-data on chrome://newtab without startUrl records a warning on the case result
+    (chrome.tabs as any).get = async () => ({ id: 9, url: 'chrome://newtab/', title: 'New Tab', status: 'complete' });
+    const warnRes = await runBatch({
+      cases: [{ id: 'c2', title: 'Newtab clear', text: 'Check page' }],
+      provider: { id: 'p', name: 'Mock', kind: 'openai', baseUrl: 'http://mock/v1', model: 'm' },
+      tabId: 9,
+      folders: [],
+      attachPage: false,
+      resetMode: 'clear-site-data',
+      signal: new AbortController().signal,
+      onUpdate: () => {},
+    });
+    expect(warnRes[0].warning).toMatch(/chrome:\/\/newtab|지우지 못|clear site data/i);
   });
 
   it('automatically falls back to the LLM when a recorded element is missing from the page', async () => {

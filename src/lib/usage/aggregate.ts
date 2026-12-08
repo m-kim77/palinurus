@@ -9,20 +9,33 @@ export interface ModelThinkingRow {
   chatRuns: number;
   autoRuns: number;
   completedRuns: number;
-  /** Percentage (0–100) of runs that finished cleanly (chat: reason==='answer'; automation: passed===true). */
-  completionRate: number;
-  /** Automation pass rate (0–100), or null when there are no automation runs. */
+  /** Runs eligible for completionRate (excludes user-aborted / declined runs). */
+  eligibleRuns: number;
+  /** Percentage (0–100) of non-stopped runs that finished cleanly (chat: reason==='answer'; automation: passed===true), or null. */
+  completionRate: number | null;
+  /** Automation pass rate (0–100) excluding user-stopped cases, or null when none. */
   autoPassRate: number | null;
+  /** Verified success rate (0–100) from rated chats (👍/👎) and non-stopped automation pass/fail only, or null. */
+  successRate: number | null;
+  successCount: number;
+  successTotal: number;
   ratedUp: number;
   ratedDown: number;
   /** Thumbs-up share (0–100), or null when no runs are rated. */
   thumbsUpRate: number | null;
   avgMs: number;
-  avgTokens: number;
+  /** Average total tokens across runs with measured (non-estimated) output tokens, or null if all runs were estimated. */
+  avgTokens: number | null;
+  /** Average total tokens across runs whose output tokens were estimated from character count, or null. */
+  avgEstimatedTokens: number | null;
+  estimatedRuns: number;
   totalPromptTokens: number;
   totalOutputTokens: number;
   avgToolCalls: number;
+  /** Average tok/s across runs with measured (non-estimated) output tokens, or null. */
   avgTokPerSec: number | null;
+  /** Average tok/s across runs with estimated output tokens (kept separate from measured values), or null. */
+  avgEstimatedTokPerSec: number | null;
   avgTtftMs: number | null;
 }
 
@@ -31,11 +44,19 @@ export interface UsageSummary {
   totalPromptTokens: number;
   totalOutputTokens: number;
   totalTokens: number;
-  overallCompletionRate: number;
+  /** Completion rate (model finished) excluding user-stopped/declined runs, or null if none eligible. */
+  overallCompletionRate: number | null;
+  /** Verified success rate from rated chats (👍/👎) and non-stopped automation pass/fail only, or null. */
+  overallSuccessRate: number | null;
   rows: ModelThinkingRow[];
 }
 
+export function isUserStopped(r: RunRecord): boolean {
+  return r.reason === 'aborted' || r.reason === 'declined';
+}
+
 export function isCompletedRun(r: RunRecord): boolean {
+  if (isUserStopped(r)) return false;
   return r.source === 'automation' ? r.passed === true : r.reason === 'answer';
 }
 
@@ -51,18 +72,28 @@ export function aggregateUsage(
     model: string;
     thinking: RecordedThinking;
     runs: number;
+    eligibleRuns: number;
     chatRuns: number;
     autoRuns: number;
+    autoEligible: number;
     autoPassed: number;
     completedRuns: number;
+    successCount: number;
+    successTotal: number;
     ratedUp: number;
     ratedDown: number;
     sumMs: number;
     sumPrompt: number;
     sumOutput: number;
+    sumMeasuredTokens: number;
+    measuredTokenRuns: number;
+    sumEstimatedTokens: number;
+    estimatedRuns: number;
     sumTools: number;
     sumTps: number;
     tpsCount: number;
+    sumEstTps: number;
+    estTpsCount: number;
     sumTtft: number;
     ttftCount: number;
   }
@@ -71,6 +102,9 @@ export function aggregateUsage(
   let totalPromptTokens = 0;
   let totalOutputTokens = 0;
   let totalCompleted = 0;
+  let totalEligible = 0;
+  let totalSuccess = 0;
+  let totalSuccessDenom = 0;
 
   for (const r of list) {
     const key = `${r.providerKind}::${r.model}::${r.thinking}`;
@@ -81,28 +115,63 @@ export function aggregateUsage(
         model: r.model,
         thinking: r.thinking,
         runs: 0,
+        eligibleRuns: 0,
         chatRuns: 0,
         autoRuns: 0,
+        autoEligible: 0,
         autoPassed: 0,
         completedRuns: 0,
+        successCount: 0,
+        successTotal: 0,
         ratedUp: 0,
         ratedDown: 0,
         sumMs: 0,
         sumPrompt: 0,
         sumOutput: 0,
+        sumMeasuredTokens: 0,
+        measuredTokenRuns: 0,
+        sumEstimatedTokens: 0,
+        estimatedRuns: 0,
         sumTools: 0,
         sumTps: 0,
         tpsCount: 0,
+        sumEstTps: 0,
+        estTpsCount: 0,
         sumTtft: 0,
         ttftCount: 0,
       };
       map.set(key, acc);
     }
+    const stopped = isUserStopped(r);
     acc.runs++;
-    if (r.source === 'chat') acc.chatRuns++;
-    else {
+    if (!stopped) {
+      acc.eligibleRuns++;
+      totalEligible++;
+    }
+    if (r.source === 'chat') {
+      acc.chatRuns++;
+      if (r.rating === 'up' || r.rating === 'down') {
+        acc.successTotal++;
+        totalSuccessDenom++;
+        if (r.rating === 'up') {
+          acc.successCount++;
+          totalSuccess++;
+        }
+      }
+    } else {
       acc.autoRuns++;
-      if (r.passed) acc.autoPassed++;
+      if (!stopped) {
+        acc.autoEligible++;
+        if (r.passed === true) acc.autoPassed++;
+        if (typeof r.passed === 'boolean') {
+          acc.successTotal++;
+          totalSuccessDenom++;
+          if (r.passed) {
+            acc.successCount++;
+            totalSuccess++;
+          }
+        }
+      }
     }
     if (isCompletedRun(r)) {
       acc.completedRuns++;
@@ -117,9 +186,21 @@ export function aggregateUsage(
     acc.sumTools += r.toolCalls;
     totalPromptTokens += r.promptTokens;
     totalOutputTokens += r.outputTokens;
-    if (r.tokPerSec != null && r.tokPerSec > 0) {
-      acc.sumTps += r.tokPerSec;
-      acc.tpsCount++;
+
+    if (r.estimatedOutput) {
+      acc.estimatedRuns++;
+      acc.sumEstimatedTokens += r.promptTokens + r.outputTokens;
+      if (r.tokPerSec != null && r.tokPerSec > 0) {
+        acc.sumEstTps += r.tokPerSec;
+        acc.estTpsCount++;
+      }
+    } else {
+      acc.measuredTokenRuns++;
+      acc.sumMeasuredTokens += r.promptTokens + r.outputTokens;
+      if (r.tokPerSec != null && r.tokPerSec > 0) {
+        acc.sumTps += r.tokPerSec;
+        acc.tpsCount++;
+      }
     }
     if (r.ttftMs != null && r.ttftMs > 0) {
       acc.sumTtft += r.ttftMs;
@@ -136,20 +217,27 @@ export function aggregateUsage(
         model: a.model,
         thinking: a.thinking,
         runs: a.runs,
+        eligibleRuns: a.eligibleRuns,
         chatRuns: a.chatRuns,
         autoRuns: a.autoRuns,
         completedRuns: a.completedRuns,
-        completionRate: Math.round((a.completedRuns / a.runs) * 100),
-        autoPassRate: a.autoRuns ? Math.round((a.autoPassed / a.autoRuns) * 100) : null,
+        completionRate: a.eligibleRuns ? Math.round((a.completedRuns / a.eligibleRuns) * 100) : null,
+        autoPassRate: a.autoEligible ? Math.round((a.autoPassed / a.autoEligible) * 100) : null,
+        successRate: a.successTotal ? Math.round((a.successCount / a.successTotal) * 100) : null,
+        successCount: a.successCount,
+        successTotal: a.successTotal,
         ratedUp: a.ratedUp,
         ratedDown: a.ratedDown,
         thumbsUpRate: rated ? Math.round((a.ratedUp / rated) * 100) : null,
         avgMs: Math.round(a.sumMs / a.runs),
-        avgTokens: Math.round((a.sumPrompt + a.sumOutput) / a.runs),
+        avgTokens: a.measuredTokenRuns ? Math.round(a.sumMeasuredTokens / a.measuredTokenRuns) : null,
+        avgEstimatedTokens: a.estimatedRuns ? Math.round(a.sumEstimatedTokens / a.estimatedRuns) : null,
+        estimatedRuns: a.estimatedRuns,
         totalPromptTokens: a.sumPrompt,
         totalOutputTokens: a.sumOutput,
         avgToolCalls: Math.round((a.sumTools / a.runs) * 10) / 10,
         avgTokPerSec: a.tpsCount ? Math.round((a.sumTps / a.tpsCount) * 10) / 10 : null,
+        avgEstimatedTokPerSec: a.estTpsCount ? Math.round((a.sumEstTps / a.estTpsCount) * 10) / 10 : null,
         avgTtftMs: a.ttftCount ? Math.round(a.sumTtft / a.ttftCount) : null,
       };
     })
@@ -160,7 +248,8 @@ export function aggregateUsage(
     totalPromptTokens,
     totalOutputTokens,
     totalTokens: totalPromptTokens + totalOutputTokens,
-    overallCompletionRate: list.length ? Math.round((totalCompleted / list.length) * 100) : 0,
+    overallCompletionRate: totalEligible ? Math.round((totalCompleted / totalEligible) * 100) : null,
+    overallSuccessRate: totalSuccessDenom ? Math.round((totalSuccess / totalSuccessDenom) * 100) : null,
     rows,
   };
 }

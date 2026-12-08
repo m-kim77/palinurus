@@ -349,8 +349,8 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
       (byHint.get(h) ?? byHint.set(h, []).get(h)!).push(i);
     }
   });
-  for (const list of byName.values()) if (list.length > 1) list.forEach((i, n) => (meta[i].nth = n));
-  for (const list of byHint.values()) if (list.length > 1) list.forEach((i, n) => (meta[i].hintNth = n));
+  for (const list of byName.values()) list.forEach((i, n) => (meta[i].nth = n));
+  for (const list of byHint.values()) list.forEach((i, n) => (meta[i].hintNth = n));
 
   // Text near the viewport (what the user is looking at), not the top of the document.
   // Main content (main/article) comes first so it isn't buried under menus and sidebars.
