@@ -1,13 +1,19 @@
 import { useRef, useState } from 'react';
 import { mergeImportedSuites, migrateAutomationStore, sanitizeSuitesForBackup } from '../../../lib/agent/suites';
 import { t } from '../../../lib/i18n';
-import { mergeImportedSettings, prepareBackupSettings } from '../../../lib/settings-backup';
+import { mergeImportedSettingsWithReview, prepareBackupSettings, type BackupImportReview } from '../../../lib/settings-backup';
 import type { Settings } from '../../../lib/settings';
 import { Check } from './fields';
+
+interface PendingBackupImport {
+  review: BackupImportReview;
+  automation: unknown;
+}
 
 export function BackupButtons({ settings, save }: { settings: Settings; save: (s: Settings) => Promise<void> }) {
   const [status, setStatus] = useState('');
   const [includeSecrets, setIncludeSecrets] = useState(false);
+  const [pending, setPending] = useState<PendingBackupImport | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const exportAll = async () => {
     const rawAuto = (await chrome.storage.local.get('automation')).automation;
@@ -35,29 +41,54 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   };
+  const applyImport = async (review: BackupImportReview, automationData: unknown, applySecurityChanges: boolean) => {
+    try {
+      const nextSettings = applySecurityChanges ? review.merged : review.safeMerged;
+      const providerCount = applySecurityChanges ? review.importedProviders : review.safeImportedProviders;
+      await save(nextSettings);
+      const autoObj = automationData && typeof automationData === 'object' ? (automationData as Record<string, unknown>) : undefined;
+      const cases = typeof autoObj?.text === 'string' ? autoObj.text : '';
+      const rawSuites = Array.isArray(autoObj?.suites) ? autoObj.suites : [];
+      const hasValidSuites = rawSuites.some(
+        (s: unknown) => s && typeof s === 'object' && (typeof (s as { name?: unknown }).name === 'string' || typeof (s as { text?: unknown }).text === 'string'),
+      );
+      if (cases || hasValidSuites) {
+        const { automation } = await chrome.storage.local.get('automation');
+        const mergedAuto = mergeImportedSuites(migrateAutomationStore(automation), automationData);
+        await chrome.storage.local.set({ automation: mergedAuto });
+      }
+      setPending(null);
+      setStatus(
+        applySecurityChanges
+          ? t(
+              `불러왔습니다: 모델 연결 ${providerCount}개${cases || hasValidSuites ? ', 자동화 케이스' : ''}`,
+              `Imported: ${providerCount} model connection${providerCount === 1 ? '' : 's'}${cases || hasValidSuites ? ', automation cases' : ''}`,
+            )
+          : t(
+              `보안 설정을 제외하고 불러왔습니다: 모델 연결 ${providerCount}개${cases || hasValidSuites ? ', 자동화 케이스' : ''}`,
+              `Imported without security changes: ${providerCount} model connection${providerCount === 1 ? '' : 's'}${cases || hasValidSuites ? ', automation cases' : ''}`,
+            ),
+      );
+    } catch (e) {
+      setPending(null);
+      setStatus(`${t('불러오기 실패', 'Import failed')}: ${(e as Error).message}`);
+    }
+  };
   const importAll = async (file: File) => {
     try {
       const data = JSON.parse(await file.text());
       if ((data?.app !== 'palinurus' && data?.app !== 'browser-pilot') || !data.settings || !Array.isArray(data.settings.providers)) {
         throw new Error(t('Palinurus 설정 파일이 아닙니다.', 'Not a Palinurus settings file.'));
       }
-      const { merged, importedProviders } = mergeImportedSettings(settings, data.settings);
-      await save(merged);
-      const cases = typeof data.automation?.text === 'string' ? data.automation.text : '';
-      const rawSuites = Array.isArray(data.automation?.suites) ? data.automation.suites : [];
-      const hasValidSuites = rawSuites.some((s: unknown) => s && typeof s === 'object' && (typeof (s as { name?: unknown }).name === 'string' || typeof (s as { text?: unknown }).text === 'string'));
-      if (cases || hasValidSuites) {
-        const { automation } = await chrome.storage.local.get('automation');
-        const mergedAuto = mergeImportedSuites(migrateAutomationStore(automation), data.automation);
-        await chrome.storage.local.set({ automation: mergedAuto });
+      const review = mergeImportedSettingsWithReview(settings, data.settings);
+      if (review.securityChanges.length > 0) {
+        setStatus('');
+        setPending({ review, automation: data.automation });
+        return;
       }
-      setStatus(
-        t(
-          `불러왔습니다: 모델 연결 ${importedProviders}개${cases || hasValidSuites ? ', 자동화 케이스' : ''}`,
-          `Imported: ${importedProviders} model connection${importedProviders === 1 ? '' : 's'}${cases || hasValidSuites ? ', automation cases' : ''}`,
-        ),
-      );
+      await applyImport(review, data.automation, true);
     } catch (e) {
+      setPending(null);
       setStatus(`${t('불러오기 실패', 'Import failed')}: ${(e as Error).message}`);
     }
   };
@@ -94,6 +125,41 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
         />
         {status && <small className={status.startsWith(t('불러오기 실패', 'Import failed')) ? 'status bad' : 'status ok'}>{status}</small>}
       </div>
+      {pending && (
+        <div className="card" data-testid="backup-security-confirm">
+          <strong>{t('보안 관련 설정 변경 확인', 'Confirm security-relevant changes')}</strong>
+          <p className="hint small">
+            {t(
+              '이 백업 파일에는 보안에 영향을 주는 설정 변경이 포함되어 있습니다. 아래 항목을 함께 적용할지 선택하세요.',
+              'This backup changes security-relevant settings. Choose whether to apply these changes or keep your current values.',
+            )}
+          </p>
+          <ul className="hint small">
+            {pending.review.securityChanges.map((c, idx) => (
+              <li key={`${c.kind}-${idx}`}>{c.summary}</li>
+            ))}
+          </ul>
+          <div className="row tight">
+            <button
+              className="danger small-btn"
+              data-testid="backup-confirm-apply-all"
+              onClick={() => void applyImport(pending.review, pending.automation, true)}
+            >
+              {t('보안 변경 포함 적용', 'Apply all changes')}
+            </button>
+            <button
+              className="ghost small-btn"
+              data-testid="backup-confirm-safe-only"
+              onClick={() => void applyImport(pending.review, pending.automation, false)}
+            >
+              {t('보안 설정 유지하고 나머지 불러오기', 'Keep security settings & import rest')}
+            </button>
+            <button className="ghost small-btn" data-testid="backup-confirm-cancel" onClick={() => setPending(null)}>
+              {t('취소', 'Cancel')}
+            </button>
+          </div>
+        </div>
+      )}
     </>
   );
 }

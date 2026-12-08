@@ -1,7 +1,34 @@
+import { DEFAULT_PORT } from '../../mcp-bridge/src/protocol';
+import { t } from './i18n';
 import { trimSlash } from './providers/util';
 import { validSettingsFields, type Settings } from './settings-store';
 
 const nonEmpty = (v: string | undefined): string | undefined => (v?.trim() ? v : undefined);
+
+/** Normalizes a provider baseUrl for comparison: lowercases scheme and host only, keeping path/query case-sensitive. */
+function normalizeProviderTargetUrl(raw: string): string {
+  const trimmed = trimSlash(raw.trim());
+  try {
+    const u = new URL(trimmed);
+    const rest = trimSlash(`${u.pathname}${u.search}${u.hash}`);
+    return `${u.origin.toLowerCase()}${rest}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+export interface BackupSecurityChange {
+  kind: 'confirmRisky' | 'allowedRiskySites' | 'siteLimit' | 'devTools' | 'bridge' | 'provider' | 'activeProviderId';
+  summary: string;
+}
+
+export interface BackupImportReview {
+  merged: Settings;
+  safeMerged: Settings;
+  securityChanges: BackupSecurityChange[];
+  importedProviders: number;
+  safeImportedProviders: number;
+}
 
 /**
  * Prepares settings for JSON export.
@@ -20,23 +47,70 @@ export function prepareBackupSettings(settings: Settings, includeSecrets: boolea
   };
 }
 
+function sameStringSet(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const sa = [...new Set(a ?? [])].sort();
+  const sb = [...new Set(b ?? [])].sort();
+  return sa.length === sb.length && sa.every((v, i) => v === sb[i]);
+}
+
+function normalizeSiteLimit(s: Settings['siteLimit']) {
+  return {
+    enabled: !!s?.enabled,
+    allow: (s?.allow ?? '').trim(),
+    block: (s?.block ?? '').trim(),
+  };
+}
+
+function normalizeBridge(b: Settings['bridge']) {
+  return {
+    enabled: !!b?.enabled,
+    port: b?.port ?? DEFAULT_PORT,
+    token: b?.token ?? '',
+  };
+}
+
 /**
- * Merges imported settings into current settings while keeping existing secrets
- * whenever a backup omitted them (exported without "Include API keys & secrets").
+ * Merges imported settings into current settings, computes any security-relevant differences,
+ * and also builds a `safeMerged` version that imports non-security settings while preserving
+ * current security-relevant fields if the user declines them.
  */
-export function mergeImportedSettings(current: Settings, rawIncoming: unknown): { merged: Settings; importedProviders: number } {
+export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: unknown): BackupImportReview {
   const incoming = validSettingsFields(rawIncoming);
   const providers = [...current.providers];
+  const safeProviders = [...current.providers];
+  const securityChanges: BackupSecurityChange[] = [];
+  let safeImportedProviders = 0;
+
   for (const p of incoming.providers) {
     const incomingKey = nonEmpty(p.apiKey);
     const cleaned = incomingKey ? { ...p, apiKey: incomingKey } : (({ apiKey: _k, ...rest }) => rest)(p);
     const i = providers.findIndex((x) => x.id === p.id);
     if (i >= 0) {
       const prev = providers[i];
-      const sameTarget = prev.kind === p.kind && trimSlash(prev.baseUrl).toLowerCase() === trimSlash(p.baseUrl).toLowerCase();
-      providers[i] = { ...cleaned, ...(!incomingKey && sameTarget && prev.apiKey ? { apiKey: prev.apiKey } : {}) };
+      const sameTarget = prev.kind === p.kind && normalizeProviderTargetUrl(prev.baseUrl) === normalizeProviderTargetUrl(p.baseUrl);
+      const nextEntry = { ...cleaned, ...(!incomingKey && sameTarget && prev.apiKey ? { apiKey: prev.apiKey } : {}) };
+      providers[i] = nextEntry;
+      if (sameTarget) {
+        safeProviders[i] = nextEntry;
+        safeImportedProviders += 1;
+      } else {
+        securityChanges.push({
+          kind: 'provider',
+          summary: t(
+            `모델 연결 "${p.name}" 주소 변경: ${prev.baseUrl} → ${p.baseUrl}`,
+            `Provider "${p.name}" endpoint changed: ${prev.baseUrl} → ${p.baseUrl}`,
+          ),
+        });
+      }
     } else {
       providers.push(cleaned);
+      securityChanges.push({
+        kind: 'provider',
+        summary: t(
+          `새 모델 연결 추가: "${p.name}" (${p.kind}, ${p.baseUrl})`,
+          `New model provider: "${p.name}" (${p.kind}, ${p.baseUrl})`,
+        ),
+      });
     }
   }
 
@@ -72,15 +146,124 @@ export function mergeImportedSettings(current: Settings, rawIncoming: unknown): 
     mergedWeb = rest;
   }
 
+  const nextActiveId = providers.some((p) => p.id === incoming.activeProviderId)
+    ? incoming.activeProviderId
+    : current.activeProviderId ?? providers[0]?.id;
+
   const merged: Settings = {
     ...current,
     ...incoming,
     providers,
     ...(mergedBridge ? { bridge: mergedBridge } : {}),
     ...(mergedWeb ? { web: mergedWeb } : {}),
-    activeProviderId: providers.some((p) => p.id === incoming.activeProviderId)
-      ? incoming.activeProviderId
-      : current.activeProviderId ?? providers[0]?.id,
+    activeProviderId: nextActiveId,
   };
-  return { merged, importedProviders: incoming.providers.length };
+
+  const curConfirmRisky = current.confirmRisky !== false;
+  const nextConfirmRisky = merged.confirmRisky !== false;
+  if (curConfirmRisky !== nextConfirmRisky) {
+    securityChanges.push({
+      kind: 'confirmRisky',
+      summary: t(
+        `위험한 동작 확인: ${curConfirmRisky ? '켜짐' : '꺼짐'} → ${nextConfirmRisky ? '켜짐' : '꺼짐'}`,
+        `Confirm risky actions: ${curConfirmRisky ? 'on' : 'off'} → ${nextConfirmRisky ? 'on' : 'off'}`,
+      ),
+    });
+  }
+
+  if (!sameStringSet(current.allowedRiskySites, merged.allowedRiskySites)) {
+    const curCount = current.allowedRiskySites?.length ?? 0;
+    const nextCount = merged.allowedRiskySites?.length ?? 0;
+    securityChanges.push({
+      kind: 'allowedRiskySites',
+      summary: t(
+        `항상 허용된 위험 사이트 목록 변경 (${curCount}개 → ${nextCount}개)`,
+        `Always-allowed risky sites changed (${curCount} → ${nextCount})`,
+      ),
+    });
+  }
+
+  const curSite = normalizeSiteLimit(current.siteLimit);
+  const nextSite = normalizeSiteLimit(merged.siteLimit);
+  if (curSite.enabled !== nextSite.enabled || curSite.allow !== nextSite.allow || curSite.block !== nextSite.block) {
+    securityChanges.push({
+      kind: 'siteLimit',
+      summary: t(
+        `사이트 제한 설정 변경 (${curSite.enabled ? '켜짐' : '꺼짐'} → ${nextSite.enabled ? '켜짐' : '꺼짐'})`,
+        `Site limit changed (${curSite.enabled ? 'on' : 'off'} → ${nextSite.enabled ? 'on' : 'off'})`,
+      ),
+    });
+  }
+
+  const curDev = !!current.toolGroups?.dev;
+  const nextDev = !!merged.toolGroups?.dev;
+  if (curDev !== nextDev) {
+    securityChanges.push({
+      kind: 'devTools',
+      summary: t(
+        `Dev 도구(evaluate_js): ${curDev ? '켜짐' : '꺼짐'} → ${nextDev ? '켜짐' : '꺼짐'}`,
+        `Dev tools (evaluate_js): ${curDev ? 'on' : 'off'} → ${nextDev ? 'on' : 'off'}`,
+      ),
+    });
+  }
+
+  const curBridge = normalizeBridge(current.bridge);
+  const nextBridge = normalizeBridge(merged.bridge);
+  if (curBridge.enabled !== nextBridge.enabled || curBridge.port !== nextBridge.port || curBridge.token !== nextBridge.token) {
+    securityChanges.push({
+      kind: 'bridge',
+      summary: t(
+        `MCP 브리지 설정 변경 (${curBridge.enabled ? '켜짐' : '꺼짐'}:${curBridge.port} → ${nextBridge.enabled ? '켜짐' : '꺼짐'}:${nextBridge.port})`,
+        `MCP bridge changed (${curBridge.enabled ? 'on' : 'off'}:${curBridge.port} → ${nextBridge.enabled ? 'on' : 'off'}:${nextBridge.port})`,
+      ),
+    });
+  }
+
+  if (current.activeProviderId !== merged.activeProviderId) {
+    const curName = current.providers.find((p) => p.id === current.activeProviderId)?.name ?? current.activeProviderId ?? '(none)';
+    const nextName = merged.providers.find((p) => p.id === merged.activeProviderId)?.name ?? merged.activeProviderId ?? '(none)';
+    securityChanges.push({
+      kind: 'activeProviderId',
+      summary: t(
+        `기본 모델 연결 변경: ${curName} → ${nextName}`,
+        `Active model provider changed: ${curName} → ${nextName}`,
+      ),
+    });
+  }
+
+  const safeToolGroups =
+    merged.toolGroups || current.toolGroups
+      ? {
+          ...(merged.toolGroups ?? current.toolGroups),
+          dev: current.toolGroups?.dev ?? false,
+        }
+      : undefined;
+
+  const safeMerged: Settings = {
+    ...merged,
+    providers: safeProviders,
+    activeProviderId: current.activeProviderId,
+    confirmRisky: current.confirmRisky,
+    allowedRiskySites: current.allowedRiskySites,
+    siteLimit: current.siteLimit,
+    bridge: current.bridge,
+    ...(safeToolGroups ? { toolGroups: safeToolGroups } : {}),
+  };
+
+  return {
+    merged,
+    safeMerged,
+    securityChanges,
+    importedProviders: incoming.providers.length,
+    safeImportedProviders,
+  };
+}
+
+/**
+ * Merges imported settings into current settings while keeping existing secrets
+ * whenever a backup omitted them (exported without "Include API keys & secrets").
+ */
+export function mergeImportedSettings(current: Settings, rawIncoming: unknown): { merged: Settings; importedProviders: number } {
+  const { merged, importedProviders } = mergeImportedSettingsWithReview(current, rawIncoming);
+  return { merged, importedProviders };
 }
