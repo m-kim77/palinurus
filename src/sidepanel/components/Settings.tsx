@@ -9,6 +9,7 @@ import type { BridgeState } from '../bridge';
 import type { TargetTab } from '../hooks';
 import { Files } from './Files';
 import { Translate } from './Translate';
+import { AllowedSitesList } from './settings/AllowedSitesList';
 import { BackupButtons } from './settings/BackupButtons';
 import { BridgeSection } from './settings/BridgeSection';
 import { Check, LimitField } from './settings/fields';
@@ -253,6 +254,7 @@ export function SettingsView({
           label={t('결제·구매·삭제·전송 버튼은 누르기 전에 물어보기', 'Ask before clicking pay / buy / delete / send buttons')}
           desc={t('채팅 탭과 MCP 클라이언트에 적용됩니다. 자동화 실행은 묻지 않습니다.', 'Applies to the chat tab and MCP clients. Automation runs do not ask.')}
         />
+        <AllowedSitesList settings={settings} save={save} />
         <Check
           testId="split-tasks"
           checked={settings.splitTasks !== false}

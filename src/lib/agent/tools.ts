@@ -13,6 +13,7 @@ import { parseBool, parseRef } from './history';
 import { normalizeTable, type TableData } from './table';
 import { isSecretField, MASK, maskSecrets, type Step } from './steps';
 import { expandSecretVariants, originMatches, sessionActiveSecrets, vaultHintsForUrl, type VaultEntry } from '../vault/store';
+import { hostOfUrl } from './allow';
 import { isRiskyLabel, uploadWhat } from './risky';
 import type { WebOptions } from '../web/search';
 import { runWebTool } from '../web/tool';
@@ -44,9 +45,9 @@ export interface ToolContext {
   memo?: SnapshotMemo;
   /**
    * Asks the user before a click on a pay/buy/delete/send control, and before any file upload
-   * (kind 'upload'); absent in unattended runs.
+   * (kind 'upload'); absent in unattended runs. `host` is the current page's host, so a click can be allowed per site.
    */
-  confirm?: (what: string, kind: ConfirmKind) => Promise<boolean>;
+  confirm?: (what: string, kind: ConfirmKind, host?: string) => Promise<boolean>;
   /** Always asks before evaluate_js runs, showing the expression (even when confirmRisky is off). */
   confirmEval?: (expression: string) => Promise<boolean>;
   /**
@@ -269,7 +270,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     }
     if (ctx.confirm) {
       const risky = await riskyAction(name, args, b);
-      if (risky && !(await ctx.confirm(risky.what, risky.kind))) {
+      const host = risky ? hostOfUrl((await b.tab().catch(() => undefined))?.url) : undefined;
+      if (risky && !(await ctx.confirm(risky.what, risky.kind, host))) {
         return { text: `The user declined "${risky.what}". The run was stopped; nothing was done.`, error: true, declined: true };
       }
     }

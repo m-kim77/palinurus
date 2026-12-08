@@ -38,4 +38,10 @@ describe('normalizeSettings', () => {
     expect(normalizeSettings({ providers: [], maxSteps: 25 }).stepLimit).toBeUndefined();
     expect(validSettingsFields({ providers: [], stepLimit: 0 })).toEqual({ providers: [] });
   });
+
+  it('keeps allowedRiskySites as a list of non-empty strings and drops anything else', () => {
+    expect(validSettingsFields({ providers: [], allowedRiskySites: ['a.com', '', 3, 'b.com'] }).allowedRiskySites).toEqual(['a.com', 'b.com']);
+    expect(validSettingsFields({ providers: [], allowedRiskySites: 'a.com' }).allowedRiskySites).toBeUndefined();
+    expect(normalizeSettings({ providers: [] }).allowedRiskySites).toBeUndefined();
+  });
 });

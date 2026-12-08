@@ -9,6 +9,7 @@ import { activeProvider, effectiveQuickPrompts, sitePolicy, webEnabled, type Set
 import { useTabList, type TargetTab } from '../hooks';
 import { chatToMarkdown, chatToPlaywright, downloadText } from './chatItems';
 import { Item } from './ChatItem';
+import { ConfirmButtons } from './ConfirmButtons';
 import { Files } from './Files';
 import type { ChatState } from './useChat';
 
@@ -431,14 +432,7 @@ export function Chat({
                 : t('AI가 누르려고 합니다', 'The AI is about to click')}
             : {chat.pending.kind === 'eval' ? <pre className="eval-code">{chat.pending.what}</pre> : <b>{chat.pending.what}</b>}
           </span>
-          <span className="confirm-actions">
-            <button data-testid="confirm-allow" onClick={() => chat.pending?.answer(true)}>
-              {t('허용', 'Allow')}
-            </button>
-            <button className="ghost" data-testid="confirm-deny" onClick={() => chat.pending?.answer(false)}>
-              {t('거부', 'Deny')}
-            </button>
-          </span>
+          <ConfirmButtons kind={chat.pending.kind} host={chat.pending.host} answer={(c) => chat.pending?.answer(c)} testPrefix="confirm" />
         </div>
       )}
       <div className="messages" ref={listRef} data-testid="messages">

@@ -110,6 +110,8 @@ export interface Settings {
   language?: LangSetting;
   /** Chat: ask before the AI clicks pay/buy/delete/send controls (default on). Automation runs are unattended and never ask. */
   confirmRisky?: boolean;
+  /** Hosts where risky clicks are allowed without asking ("always allow on this site"). */
+  allowedRiskySites?: string[];
   /** Chat: plan long requests and do them step by step, each step in a fresh conversation (default on). */
   splitTasks?: boolean;
   /** Chat: show the AI's tabs as a "🤖 Pilot" tab group; dragging a tab in or out adds or removes it (default on). */
@@ -336,6 +338,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     quickPrompts: Array.isArray(v.quickPrompts) ? v.quickPrompts.filter((p): p is string => typeof p === 'string') : undefined,
     language: oneOf(v.language, ['auto', 'ko', 'en'] as const),
     confirmRisky: bool(v.confirmRisky),
+    allowedRiskySites: Array.isArray(v.allowedRiskySites) ? v.allowedRiskySites.filter((h): h is string => typeof h === 'string' && h !== '') : undefined,
     splitTasks: bool(v.splitTasks),
     groupTabs: bool(v.groupTabs),
     stream: bool(v.stream),

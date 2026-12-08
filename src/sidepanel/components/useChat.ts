@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AgentEvent, StepStatus } from '../../lib/agent/agent';
 import { runTask } from '../../lib/agent/split';
 import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
+import { allowingConfirm, type ConfirmChoice } from '../../lib/agent/allow';
 import { runLock } from '../../lib/agent/runlock';
 import { describeCall } from '../../lib/agent/tools';
 import type { SnapshotMemo } from '../../lib/browser/delta';
@@ -38,7 +39,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const sessionCreatedAt = useRef<number>(0);
   /** Bumped on reset/openSession to ignore stale async saves or loads. */
   const chatGen = useRef(0);
-  const [pending, setPending] = useState<{ what: string; kind: ConfirmKind; answer: (ok: boolean) => void } | null>(null);
+  const [pending, setPending] = useState<{ what: string; kind: ConfirmKind; host?: string; answer: (c: ConfirmChoice) => void } | null>(null);
   const [pauseRequested, setPauseRequestedState] = useState(false);
   const pauseRequestedRef = useRef(false);
   const setPauseRequested = (v: boolean) => {
@@ -294,6 +295,20 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         setCurrentTab(cur);
       },
     });
+    /** Shows the confirm bar and waits for the user's answer; stopping the run denies. */
+    const ask = (what: string, kind: ConfirmKind, host?: string) =>
+      new Promise<ConfirmChoice>((resolve) => {
+        // Stopped while the allowed sites were read: an abort listener added now would never fire.
+        if (ctrl.signal.aborted) return resolve('deny');
+        const done = (c: ConfirmChoice) => {
+          setPending(null);
+          ctrl.signal.removeEventListener('abort', onAbort);
+          resolve(c);
+        };
+        const onAbort = () => done('deny');
+        ctrl.signal.addEventListener('abort', onAbort);
+        setPending({ what, kind, host, answer: done });
+      });
     const vision = !!provider.vision;
     const ctx: ToolContext = {
       browser: scope.browser(),
@@ -308,31 +323,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       vault,
       activeSecrets: secrets.current,
       requestUserAction: (reason, message) => waitForResume('tool', reason, message),
-      confirmEval: (expression) =>
-        new Promise<boolean>((resolve) => {
-          const done = (ok: boolean) => {
-            setPending(null);
-            ctrl.signal.removeEventListener('abort', onAbort);
-            resolve(ok);
-          };
-          const onAbort = () => done(false);
-          ctrl.signal.addEventListener('abort', onAbort);
-          setPending({ what: expression, kind: 'eval', answer: done });
-        }),
-      confirm:
-        settings.confirmRisky === false
-          ? undefined
-          : (what, kind) =>
-              new Promise<boolean>((resolve) => {
-                const done = (ok: boolean) => {
-                  setPending(null);
-                  ctrl.signal.removeEventListener('abort', onAbort);
-                  resolve(ok);
-                };
-                const onAbort = () => done(false);
-                ctrl.signal.addEventListener('abort', onAbort);
-                setPending({ what, kind, answer: done });
-              }),
+      confirmEval: (expression) => ask(expression, 'eval').then((c) => c !== 'deny'),
+      confirm: settings.confirmRisky === false ? undefined : allowingConfirm(ask),
     };
 
     // The user's own images are reference material and must survive screenshot pruning.

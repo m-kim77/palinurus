@@ -307,9 +307,13 @@ button.rec.on { background: var(--bad); color: #fff; }
 .case-shot { display: block; max-width: 100%; max-height: 120px; margin-top: 4px; border: 1px solid var(--border, #ddd); border-radius: 4px; cursor: zoom-in; object-fit: cover; object-position: top; }
 
 /* chat: confirmation before a risky click */
-.confirm-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; background: #fff4e5; border-bottom: 1px solid #f0c48a; font-size: 13px; }
+.confirm-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; background: #fff4e5; border-bottom: 1px solid #f0c48a; font-size: 13px; }
+.confirm-bar > span:first-child { flex: 1 1 160px; min-width: 0; }
 .confirm-bar b { word-break: break-all; }
-.confirm-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; }
+.confirm-actions button { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.allowed-sites { margin: 2px 0 8px 24px; display: flex; flex-direction: column; gap: 2px; }
+.allowed-site-host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 @media (prefers-color-scheme: dark) { .confirm-bar { background: #3a2a12; border-color: #7a5a2a; } }
 
 /* translate */

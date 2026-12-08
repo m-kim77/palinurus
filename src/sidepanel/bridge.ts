@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { clientLabel, DEFAULT_PORT, type CallResult } from '../../mcp-bridge/src/protocol';
+import { allowingConfirm, type ConfirmChoice } from '../lib/agent/allow';
 import { runLock } from '../lib/agent/runlock';
 import { describeCall, executeTool, type ConfirmKind, type ToolContext } from '../lib/agent/tools';
 import { MASK } from '../lib/agent/steps';
@@ -32,7 +33,9 @@ export interface BridgePending {
   what: string;
   kind: ConfirmKind;
   client: string;
-  answer: (ok: boolean) => void;
+  /** The page's host, offered for "always allow on this site". */
+  host?: string;
+  answer: (c: ConfirmChoice) => void;
 }
 
 const MAX_RECORDS = 300;
@@ -92,18 +95,20 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   };
   const patch = (id: number, p: Partial<BridgeRecord>) => setRecords((xs) => xs.map((x) => (x.id === id ? { ...x, ...p } : x)));
 
-  const ask = (what: string, kind: ConfirmKind, client: string, signal: AbortSignal) =>
-    new Promise<boolean>((resolve) => {
+  const ask = (what: string, kind: ConfirmKind, client: string, signal: AbortSignal, host?: string) =>
+    new Promise<ConfirmChoice>((resolve) => {
+      // Stopped while the allowed sites were read: an abort listener added now would never fire.
+      if (signal.aborted) return resolve('deny');
       const note = `bridge-confirm-${uid++}`;
-      const done = (ok: boolean) => {
+      const done = (c: ConfirmChoice) => {
         setPending(null);
         signal.removeEventListener('abort', onAbort);
         chrome.notifications?.clear(note).catch(() => {});
-        resolve(ok);
+        resolve(c);
       };
-      const onAbort = () => done(false);
+      const onAbort = () => done('deny');
       signal.addEventListener('abort', onAbort);
-      setPending({ what, kind, client, answer: done });
+      setPending({ what, kind, client, host, answer: done });
       // The user is likely in the terminal, not looking at the panel.
       chrome.notifications
         ?.create(note, {
@@ -168,8 +173,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         toolGroups: settings.toolGroups,
         vault,
         activeSecrets: own.secrets,
-        confirmEval: (expression) => ask(expression, 'eval', client, signal),
-        confirm: settings.confirmRisky === false ? undefined : (what, kind) => ask(what, kind, client, signal),
+        confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
+        confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, host) => ask(what, kind, client, signal, host)),
       };
       const out = await executeTool(call.name, call.args, ctx);
       patch(id, {
