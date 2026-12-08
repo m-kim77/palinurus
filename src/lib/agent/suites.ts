@@ -278,6 +278,17 @@ export function suiteDefinitionsSignature(store: AutomationStore): string {
   });
 }
 
+/** Runtime updates replace their suite fields. Compare those references without serializing screenshots. */
+export function pendingSuiteWrite(current: AutomationStore, persisted: AutomationStore): AutomationStore | null {
+  if (current === persisted) return null;
+  if (suiteDefinitionsSignature(current) !== suiteDefinitionsSignature(persisted)) return current;
+  const runtimeChanged = current.suites.some((suite, i) => {
+    const saved = persisted.suites[i];
+    return suite.results !== saved.results || suite.meta !== saved.meta || suite.history !== saved.history;
+  });
+  return runtimeChanged ? current : null;
+}
+
 /**
  * Merges an external chrome.storage.local update (e.g. backup import) into the in-memory store
  * while preserving in-memory run results/history and any pending debounced edits in the active suite.

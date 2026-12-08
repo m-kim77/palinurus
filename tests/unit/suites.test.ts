@@ -7,6 +7,7 @@ import {
   mergeExternalStoreUpdate,
   mergeImportedSuites,
   migrateAutomationStore,
+  pendingSuiteWrite,
   renameSuite,
   sanitizeSuitesForBackup,
   selectSuite,
@@ -88,6 +89,20 @@ describe('automation suites migration & CRUD', () => {
     expect(store.suites[1].name).toBe('Smoke');
     expect(store.suites[1].resetMode).toBe('setup-once');
     expect(store.suites[1].setupCase).toBe('Login first');
+  });
+
+  it('schedules runtime-only writes and clears a pending edit when the text is reverted', () => {
+    const saved = migrateAutomationStore({ text: 'Original' });
+    const id = saved.activeSuiteId;
+    const run = { meta: { model: 'm', startedAt: 123 }, results: [] };
+    for (const patch of [{ meta: run.meta }, { results: [] }, { history: [run] }]) {
+      const updated = updateSuite(saved, id, patch);
+      expect(pendingSuiteWrite(updated, saved)).toBe(updated);
+      expect(pendingSuiteWrite(updated, updated)).toBeNull();
+    }
+    const edit = updateSuite(saved, id, { text: 'Typing' });
+    expect(pendingSuiteWrite(edit, saved)).toBe(edit);
+    expect(pendingSuiteWrite(updateSuite(edit, id, { text: 'Original' }), saved)).toBeNull();
   });
 
   it('mergeExternalStoreUpdate preserves pending debounced edits in the active suite', () => {
