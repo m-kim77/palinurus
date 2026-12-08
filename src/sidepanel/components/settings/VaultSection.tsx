@@ -10,10 +10,10 @@ import {
   MIN_SECRET_LENGTH,
   parseOrigins,
   resetVault,
-  saveVaultEntries,
   setVaultAutoLockMinutes,
   setupVault,
   unlockVault,
+  updateVaultEntries,
   type VaultEntry,
   type VaultKind,
   type VaultStatus,
@@ -87,12 +87,9 @@ export function VaultSection() {
       );
     }
     if (!parsedOrigins.length) return setErr(t('허용할 사이트 주소를 하나 이상 입력하세요 (예: https://example.com).', 'Enter at least one allowed site origin (e.g. https://example.com).'));
-    const next: VaultEntry[] = [
-      ...entries.filter((e) => e.key !== k),
-      { key: k, label: label.trim() || k, value, kind, origins: parsedOrigins },
-    ];
+    const entry: VaultEntry = { key: k, label: label.trim() || k, value, kind, origins: parsedOrigins };
     try {
-      await saveVaultEntries(next);
+      const next = await updateVaultEntries((cur) => [...cur.filter((e) => e.key !== k), entry]);
       setEntries(next);
       setKey('');
       setLabel('');
@@ -105,9 +102,8 @@ export function VaultSection() {
 
   const onDelete = async (k: string) => {
     setErr('');
-    const next = entries.filter((e) => e.key !== k);
     try {
-      await saveVaultEntries(next);
+      const next = await updateVaultEntries((cur) => cur.filter((e) => e.key !== k));
       setEntries(next);
     } catch (e) {
       setErr((e as Error).message);

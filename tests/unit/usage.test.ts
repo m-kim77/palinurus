@@ -104,6 +104,23 @@ describe('usage store (ring buffer, PII stripping, ratings)', () => {
     await clearUsageRecords();
     expect(await loadUsageRecords()).toEqual([]);
   });
+
+  it('uses navigator.locks.request for cross-window serialization when available', async () => {
+    const lockNames: string[] = [];
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: vi.fn(async (name: string, cb: () => Promise<unknown>) => {
+          lockNames.push(name);
+          return await cb();
+        }),
+      },
+    });
+    await appendUsageRecord(makeRecord({ id: 'l1' }));
+    await rateUsageRecord('l1', 'up');
+    await clearUsageRecords();
+    expect(lockNames).toHaveLength(3);
+    expect(new Set(lockNames).size).toBe(1);
+  });
 });
 
 describe('usage aggregation & CSV export', () => {

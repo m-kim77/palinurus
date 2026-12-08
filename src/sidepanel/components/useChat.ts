@@ -14,7 +14,7 @@ import { thinkingOf } from '../../lib/providers/thinking';
 import { appendUsageRecord, rateUsageRecord } from '../../lib/usage/store';
 import { servedNote, syncServedModel } from '../../lib/providers/served';
 import { t } from '../../lib/i18n';
-import { deleteChatSession, listChatSessions, loadChatSession, saveChatSession, truncateChatAtUserItem, type ChatSessionMeta } from '../../lib/chats/store';
+import { ChatSessionDeletedError, deleteChatSession, listChatSessions, loadChatSession, saveChatSession, truncateChatAtUserItem, type ChatSessionMeta } from '../../lib/chats/store';
 import { loadVaultEntries } from '../../lib/vault/store';
 import { activeProvider, sitePolicy, webToolOptions, type Settings } from '../../lib/settings';
 import type { TargetTab } from '../hooks';
@@ -197,8 +197,9 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
 
   const persistCurrent = (modelLabel?: string, gen = chatGen.current) => {
     if (!itemsRef.current.some((it) => it.kind === 'user')) return;
+    const savedId = sessionId.current;
     saveChatSession({
-      id: sessionId.current ?? undefined,
+      id: savedId ?? undefined,
       createdAt: sessionCreatedAt.current || undefined,
       model: modelLabel,
       items: itemsRef.current,
@@ -214,6 +215,14 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       })
       .then(setSessions)
       .catch((e) => {
+        if (e instanceof ChatSessionDeletedError) {
+          if (chatGen.current === gen && sessionId.current === savedId) {
+            sessionId.current = null;
+            sessionCreatedAt.current = 0;
+          }
+          listChatSessions().then(setSessions).catch(() => {});
+          return;
+        }
         if (chatGen.current !== gen || persistWarned.current) return;
         persistWarned.current = true;
         const reason = (e as Error)?.message || t('저장소 오류', 'storage error');

@@ -82,9 +82,15 @@ function hasStorage(): boolean {
   return typeof chrome !== 'undefined' && !!chrome.storage?.local;
 }
 
-/** Serializes storage read-modify-write operations so concurrent runs never drop records. */
+const USAGE_LOCK_NAME = 'palinurus:usage';
+
+/** Serializes storage read-modify-write operations across side-panel windows via Web Locks, falling back to an in-module queue. */
 let writeQueue: Promise<void> = Promise.resolve();
 function enqueue<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (locks && typeof locks.request === 'function') {
+    return locks.request(USAGE_LOCK_NAME, () => fn());
+  }
   const next = writeQueue.then(fn, fn);
   writeQueue = next.then(
     () => {},

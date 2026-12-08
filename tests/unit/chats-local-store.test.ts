@@ -281,4 +281,52 @@ describe('persistent chat store (src/lib/chats/store.ts)', () => {
     expect(await loadChatSession('bad1')).toBeNull();
     expect(await loadChatSession('bad2')).toBeNull();
   });
+
+  it('does not resurrect a deleted chat when saving an existing session (id + createdAt) and uses navigator.locks when available', async () => {
+    const lockNames: string[] = [];
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: vi.fn(async (name: string, cb: () => Promise<unknown>) => {
+          lockNames.push(name);
+          return await cb();
+        }),
+      },
+    });
+    try {
+      const saved = await saveChatSession(
+        {
+          items: [{ id: 1, kind: 'user', text: 'hello', attachments: [], historyIndex: 0 }],
+          history: [{ role: 'user', content: 'hello' }],
+        },
+        1000,
+      );
+      await deleteChatSession(saved.id);
+      expect(await listChatSessions()).toEqual([]);
+
+      await expect(
+        saveChatSession(
+          {
+            id: saved.id,
+            createdAt: saved.createdAt,
+            items: [
+              { id: 1, kind: 'user', text: 'hello', attachments: [], historyIndex: 0 },
+              { id: 2, kind: 'assistant', text: 'late reply' },
+            ],
+            history: [
+              { role: 'user', content: 'hello' },
+              { role: 'assistant', content: 'late reply' },
+            ],
+          },
+          2000,
+        ),
+      ).rejects.toThrow(/deleted/i);
+
+      expect(await listChatSessions()).toEqual([]);
+      expect(await loadChatSession(saved.id)).toBeNull();
+      expect(lockNames.length).toBeGreaterThanOrEqual(3);
+      expect(new Set(lockNames).size).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

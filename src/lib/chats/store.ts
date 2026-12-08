@@ -305,9 +305,22 @@ export function isValidStoredMessage(v: unknown): v is ChatMessage {
   return true;
 }
 
-/** Module-level queue serializing save/delete read-modify-write on CHATS_INDEX_KEY so concurrent calls never clobber each other. */
+export class ChatSessionDeletedError extends Error {
+  constructor(id: string) {
+    super(`Chat session "${id}" was deleted.`);
+    this.name = 'ChatSessionDeletedError';
+  }
+}
+
+const CHATS_LOCK_NAME = 'palinurus:chats';
+
+/** Serializes save/delete read-modify-write across side-panel windows via Web Locks, falling back to an in-module queue. */
 let chatWriteQueue: Promise<void> = Promise.resolve();
 function enqueueChatWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (locks && typeof locks.request === 'function') {
+    return locks.request(CHATS_LOCK_NAME, () => fn());
+  }
   const next = chatWriteQueue.then(fn, fn);
   chatWriteQueue = next.then(
     () => {},
@@ -333,6 +346,7 @@ export async function loadChatSession(id: string): Promise<StoredChatSession | n
 }
 
 export async function saveChatSession(input: SaveSessionInput, now = Date.now()): Promise<StoredChatSession> {
+  const isExisting = Boolean(input.id && input.createdAt);
   const session = prepareSessionForSave(input, now);
   const meta: ChatSessionMeta = {
     id: session.id,
@@ -344,6 +358,9 @@ export async function saveChatSession(input: SaveSessionInput, now = Date.now())
   };
   return enqueueChatWrite(async () => {
     const prev = await listChatSessions();
+    if (isExisting && !prev.some((x) => x.id === session.id)) {
+      throw new ChatSessionDeletedError(session.id);
+    }
     const next = [meta, ...prev.filter((x) => x.id !== session.id)];
     const kept = next.slice(0, MAX_SAVED_CHATS);
     const evicted = next.slice(MAX_SAVED_CHATS);

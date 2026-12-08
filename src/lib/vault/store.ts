@@ -369,14 +369,59 @@ export async function loadVaultEntries(now = Date.now(), opts?: { touch?: boolea
   }
 }
 
+const VAULT_LOCK_NAME = 'palinurus:vault';
+
+let vaultWriteQueue: Promise<void> = Promise.resolve();
+function withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (locks && typeof locks.request === 'function') {
+    return locks.request(VAULT_LOCK_NAME, () => fn());
+  }
+  const next = vaultWriteQueue.then(fn, fn);
+  vaultWriteQueue = next.then(
+    () => {},
+    () => {},
+  );
+  return next;
+}
+
 export async function saveVaultEntries(entries: VaultEntry[], now = Date.now()): Promise<void> {
-  const blob = await readBlob();
-  if (!blob) throw new Error('Vault has not been set up yet.');
-  const rawKey = await readSessionKey();
-  if (!rawKey) throw new Error('Vault is locked.');
-  if (await expireIfIdle(now)) throw new Error('Vault is locked.');
-  const key = await importRawAesKey(rawKey);
-  const next = await encryptVaultData(entries, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS);
-  await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: next });
-  await touchVaultActivity(now);
+  return withVaultLock(async () => {
+    const blob = await readBlob();
+    if (!blob) throw new Error('Vault has not been set up yet.');
+    const rawKey = await readSessionKey();
+    if (!rawKey) throw new Error('Vault is locked.');
+    if (await expireIfIdle(now)) throw new Error('Vault is locked.');
+    const key = await importRawAesKey(rawKey);
+    const next = await encryptVaultData(entries, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS);
+    await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: next });
+    await touchVaultActivity(now);
+  });
+}
+
+/** Re-reads the latest vault entries, applies `updater`, and saves under a cross-window lock. */
+export async function updateVaultEntries(
+  updater: (entries: VaultEntry[]) => VaultEntry[],
+  now = Date.now(),
+): Promise<VaultEntry[]> {
+  return withVaultLock(async () => {
+    const blob = await readBlob();
+    if (!blob) throw new Error('Vault has not been set up yet.');
+    const rawKey = await readSessionKey();
+    if (!rawKey) throw new Error('Vault is locked.');
+    if (await expireIfIdle(now)) throw new Error('Vault is locked.');
+    const key = await importRawAesKey(rawKey);
+    let current: VaultEntry[];
+    try {
+      current = await decryptVaultData(blob, key);
+    } catch {
+      await lockVault();
+      throw new Error('Vault is locked.');
+    }
+    const next = updater(current);
+    const encrypted = await encryptVaultData(next, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS);
+    await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: encrypted });
+    await touchVaultActivity(now);
+    return next;
+  });
 }

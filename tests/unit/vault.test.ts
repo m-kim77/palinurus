@@ -17,6 +17,7 @@ import {
   setVaultAutoLockMinutes,
   setupVault,
   unlockVault,
+  updateVaultEntries,
   VAULT_SESSION_KEY,
   VAULT_STORAGE_KEY,
   vaultHintsForUrl,
@@ -673,5 +674,38 @@ describe('vault hardening: PBKDF2 600k+, min 8-char passphrase, legacy re-encryp
     expect(afterExpiry.error).toBe(true);
     expect(afterExpiry.text).toMatch(/vault is locked/i);
     expect(typed).toEqual([]);
+  });
+
+  it('updateVaultEntries re-reads and updates under navigator.locks without clobbering concurrent changes', async () => {
+    await setupVault('my-strong-passphrase');
+    const a: VaultEntry = { key: 'a', label: 'A', value: 'SecretAAA', kind: 'secret', origins: ['https://a.example'] };
+    const b: VaultEntry = { key: 'b', label: 'B', value: 'SecretBBB', kind: 'secret', origins: ['https://b.example'] };
+    const c: VaultEntry = { key: 'c', label: 'C', value: 'SecretCCC', kind: 'secret', origins: ['https://c.example'] };
+    await saveVaultEntries([a]);
+
+    const lockNames: string[] = [];
+    const origNav = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        locks: {
+          request: vi.fn(async (name: string, cb: () => Promise<unknown>) => {
+            lockNames.push(name);
+            return await cb();
+          }),
+        },
+      },
+    });
+    try {
+      // Simulate another window adding `b` before our window runs updateVaultEntries to add `c`
+      await saveVaultEntries([a, b]);
+      const updated = await updateVaultEntries((cur) => [...cur.filter((e) => e.key !== 'c'), c]);
+      expect(updated.map((e) => e.key)).toEqual(['a', 'b', 'c']);
+      expect((await loadVaultEntries())?.map((e) => e.key)).toEqual(['a', 'b', 'c']);
+      expect(lockNames.length).toBeGreaterThanOrEqual(2);
+      expect(new Set(lockNames).size).toBe(1);
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    }
   });
 });
