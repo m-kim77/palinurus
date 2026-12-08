@@ -52,6 +52,7 @@ export function parseOllamaResponse(body: any): ChatResult {
     evalMs: typeof body?.eval_duration === 'number' && body.eval_duration > 0 ? body.eval_duration / 1e6 : undefined,
     reasoning: msg.thinking || stripped.reasoning,
     toolCalls,
+    truncated: body?.done_reason === 'length' || undefined,
   };
 }
 
@@ -70,6 +71,7 @@ export async function parseOllamaStream(
   let evalMs: number | undefined;
   let firstTokenAt: number | undefined;
   let sawDone = false;
+  let truncated = false;
   const markFirst = () => {
     if (firstTokenAt == null) firstTokenAt = Date.now();
   };
@@ -109,6 +111,7 @@ export async function parseOllamaStream(
       if (typeof chunk.prompt_eval_count === 'number') promptTokens = chunk.prompt_eval_count;
       if (typeof chunk.eval_count === 'number') outputTokens = chunk.eval_count;
       if (typeof chunk.eval_duration === 'number' && chunk.eval_duration > 0) evalMs = chunk.eval_duration / 1e6;
+      truncated = chunk.done_reason === 'length';
     }
   }
   splitter.flush();
@@ -127,6 +130,7 @@ export async function parseOllamaStream(
     evalMs: evalMs ?? fallbackEvalMs,
     reasoning: rawReasoning || stripped.reasoning,
     toolCalls,
+    truncated: truncated || undefined,
   };
 }
 

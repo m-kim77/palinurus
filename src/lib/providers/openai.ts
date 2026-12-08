@@ -86,6 +86,7 @@ export function parseOpenAIResponse(body: any): ChatResult {
     reasoning: msg.reasoning_content || msg.reasoning || stripped.reasoning,
     promptTokens: body?.usage?.prompt_tokens,
     outputTokens: body?.usage?.completion_tokens,
+    truncated: body?.choices?.[0]?.finish_reason === 'length' || undefined,
   };
 }
 
@@ -108,6 +109,7 @@ export async function parseOpenAIStream(
   const tools = new Map<number, { id: string; name: string; args: string }>();
   let lastToolIdx: number | undefined;
   let sawDone = false;
+  let finishReason: string | undefined;
   const splitter = new ThinkStreamSplitter((d) => {
     markFirst();
     onDelta?.(d);
@@ -133,7 +135,10 @@ export async function parseOpenAIStream(
       if (typeof chunk.usage.completion_tokens === 'number') outputTokens = chunk.usage.completion_tokens;
     }
     const choice = chunk?.choices?.[0];
-    if (choice && typeof choice.finish_reason === 'string' && choice.finish_reason) sawDone = true;
+    if (choice && typeof choice.finish_reason === 'string' && choice.finish_reason) {
+      sawDone = true;
+      finishReason = choice.finish_reason;
+    }
     const delta = choice?.delta;
     if (!delta) continue;
     const reasoning = delta.reasoning_content || delta.reasoning;
@@ -195,6 +200,7 @@ export async function parseOpenAIStream(
       outputTokens,
       ttftMs,
       evalMs,
+      truncated: finishReason === 'length' || undefined,
     },
   };
 }

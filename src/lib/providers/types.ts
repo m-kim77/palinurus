@@ -85,6 +85,11 @@ export interface ChatResult {
   evalMs?: number;
   /** Set when the server answered with its loaded model instead of the configured one. */
   servedModel?: string;
+  /**
+   * The reply stopped at the output token limit (Anthropic stop_reason "max_tokens", OpenAI
+   * finish_reason "length", Ollama done_reason "length"): its text or a tool call in it is cut off.
+   */
+  truncated?: boolean;
 }
 
 export interface ModelStatus {
