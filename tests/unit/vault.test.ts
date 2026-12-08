@@ -185,6 +185,9 @@ describe('fill_saved tool enforcement and downstream secret masking', () => {
     expect(locked.error).toBe(true);
     expect(locked.text).toMatch(/locked|empty/i);
 
+    await setupVault('my-strong-passphrase');
+    await saveVaultEntries(vault);
+
     const wrongOrigin = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, vault });
     expect(wrongOrigin.error).toBe(true);
     expect(wrongOrigin.text).toMatch(/not available for origin/i);
@@ -198,6 +201,8 @@ describe('fill_saved tool enforcement and downstream secret masking', () => {
   });
 
   it('fills secret into password field on matching origin and masks it across snapshots, page text, console and network', async () => {
+    await setupVault('my-strong-passphrase');
+    await saveVaultEntries(vault);
     const { b, typed } = makeBrowser('https://app.example.com', 'password', true);
     const activeSecrets = new Set<string>();
     const ctx = { browser: b, folders: [], vision: false, vault, activeSecrets, toolGroups: { qa: true } };
@@ -339,6 +344,8 @@ describe('fill_saved form action origin validation (1-1)', () => {
     const vault: VaultEntry[] = [
       { key: 'app_pw', label: 'App PW', value: 'MyUltraSecret77', kind: 'secret', origins: ['https://app.example.com'] },
     ];
+    await setupVault('my-strong-passphrase');
+    await saveVaultEntries(vault);
     const res = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, vault });
     expect(res.error).toBe(true);
     expect(res.text).toMatch(/another origin|form/i);
@@ -492,5 +499,86 @@ describe('vault hardening: PBKDF2 600k+, min 8-char passphrase, legacy re-encryp
     await setVaultAutoLockMinutes(0);
     await unlockVault('my-strong-passphrase', t0);
     expect(await getVaultStatus(t0 + 999 * 60_000)).toBe('unlocked');
+  });
+
+  it('does not extend the idle timer on passive loadVaultEntries calls, only on unlock/save/fill_saved', async () => {
+    const t0 = 2_000_000;
+    await setVaultAutoLockMinutes(10);
+    await setupVault('my-strong-passphrase', t0);
+    const sample: VaultEntry[] = [
+      { key: 'app_pw', label: 'App PW', value: 'MyUltraSecret77', kind: 'secret', origins: ['https://app.example.com'] },
+    ];
+    await saveVaultEntries(sample, t0);
+
+    // Passive loads (e.g. MCP/bridge or chat start) at +6m and +9m must NOT extend the 10-min idle timer
+    expect(await loadVaultEntries(t0 + 6 * 60_000)).toEqual(sample);
+    expect(await loadVaultEntries(t0 + 9 * 60_000)).toEqual(sample);
+    // At +10m from t0, vault must auto-lock despite the passive loads at +6m and +9m
+    expect(await getVaultStatus(t0 + 10 * 60_000)).toBe('locked');
+    expect(await loadVaultEntries(t0 + 10 * 60_000)).toBeNull();
+
+    // Real vault use (fill_saved) DOES extend the idle timer
+    const unlockedAt = Date.now() - 8 * 60_000;
+    await unlockVault('my-strong-passphrase', unlockedAt);
+    const b = {
+      tabId: 5,
+      lastTarget: { role: 'textbox', name: 'Password', tag: 'input', inputType: 'password' },
+      tab: async () => ({ id: 5, url: 'https://app.example.com/login' }),
+      refOriginInfo: async () => ({ ok: true, origin: 'https://app.example.com', inputType: 'password', tag: 'input' }),
+      type: async () => 'Typed',
+      settle: async () => {},
+      submitLabel: async () => '',
+      snapshot: async () => ({ url: 'https://app.example.com/login', title: 'Login', scrollY: 0, scrollHeight: 600, viewportHeight: 600, viewportWidth: 800, elements: [], omitted: 0, text: '', textTruncated: false }),
+    } as any;
+    const filled = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, vault: sample });
+    expect(filled.error).toBeFalsy();
+    // 3 minutes after fill_saved (11 min after initial unlock), still unlocked because fill_saved touched activity
+    expect(await getVaultStatus(Date.now() + 3 * 60_000)).toBe('unlocked');
+  });
+
+  it('rejects in-flight fill_saved after vault lock or idle expiry even when ctx.vault holds a stale copy, while keeping sessionActiveSecrets', async () => {
+    const sample: VaultEntry[] = [
+      { key: 'app_pw', label: 'App PW', value: 'MyUltraSecret77', kind: 'secret', origins: ['https://app.example.com'] },
+    ];
+    await setupVault('my-strong-passphrase');
+    await saveVaultEntries(sample);
+
+    const typed: string[] = [];
+    const b = {
+      tabId: 5,
+      lastTarget: { role: 'textbox', name: 'Password', tag: 'input', inputType: 'password' },
+      tab: async () => ({ id: 5, url: 'https://app.example.com/login' }),
+      refOriginInfo: async () => ({ ok: true, origin: 'https://app.example.com', inputType: 'password', tag: 'input' }),
+      type: async (_ref: number, text: string) => {
+        typed.push(text);
+        return `Typed "${text}"`;
+      },
+      settle: async () => {},
+      submitLabel: async () => '',
+      snapshot: async () => ({ url: 'https://app.example.com/login', title: 'Login', scrollY: 0, scrollHeight: 600, viewportHeight: 600, viewportWidth: 800, elements: [], omitted: 0, text: '', textTruncated: false }),
+      fullText: async () => ({ text: 'Echo MyUltraSecret77', total: 20 }),
+    } as any;
+
+    // Seed sessionActiveSecrets as if a secret was already filled earlier
+    sessionActiveSecrets.add('MyUltraSecret77');
+
+    // Lock the vault while ctx.vault still holds the stale unlocked array
+    await lockVault();
+    expect(sessionActiveSecrets.has('MyUltraSecret77')).toBe(true);
+
+    const afterLock = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, vault: sample });
+    expect(afterLock.error).toBe(true);
+    expect(afterLock.text).toMatch(/vault is locked/i);
+    expect(typed).toEqual([]);
+
+    // Unlock, then simulate idle expiry while ctx.vault still holds the stale array
+    const past = Date.now() - 31 * 60_000;
+    await setVaultAutoLockMinutes(30);
+    await unlockVault('my-strong-passphrase', past);
+
+    const afterExpiry = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, vault: sample });
+    expect(afterExpiry.error).toBe(true);
+    expect(afterExpiry.text).toMatch(/vault is locked/i);
+    expect(typed).toEqual([]);
   });
 });

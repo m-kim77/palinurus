@@ -13,7 +13,7 @@ import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFi
 import { parseBool, parseRef } from './history';
 import { normalizeTable, type TableData } from './table';
 import { isSecretField, MASK, maskSecrets, type Step } from './steps';
-import { expandSecretVariants, originMatches, sessionActiveSecrets, vaultHintsForUrl, type VaultEntry } from '../vault/store';
+import { expandSecretVariants, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 import { originOfUrl } from './allow';
 import { isRiskyLabel, uploadWhat } from './risky';
 import type { WebOptions } from '../web/search';
@@ -319,10 +319,12 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           const key = String(args.key ?? '').trim();
           const ref = parseRef(args.ref);
           const submit = parseBool(args.submit, false);
-          if (!ctx.vault) throw new Error('The vault is locked or empty. Ask the user to unlock it in Settings.');
+          // Always resolve from live vault state so locking or idle-expiry stops in-flight fills.
+          const liveVault = await loadVaultEntries();
+          if (!liveVault) throw new Error('The vault is locked or empty. Ask the user to unlock it in Settings.');
           const info = await b.refOriginInfo(ref);
           if (!info?.ok) throw new Error(info?.error ?? `ref ${ref} not found.`);
-          const entry = ctx.vault.find((e) => e.key === key && originMatches(info.origin, e.origins));
+          const entry = liveVault.find((e) => e.key === key && originMatches(info.origin, e.origins));
           // Uniform error prevents cross-origin key existence probing.
           if (!entry) throw new Error(`Saved key "${key}" is not available for origin "${info.origin || '(unknown)'}".`);
           if (entry.kind === 'secret' && info.inputType !== 'password') {
@@ -331,6 +333,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           if (entry.kind === 'secret' && info.formActionError) {
             throw new Error(info.formActionError);
           }
+          await touchVaultActivity();
           // Register secret BEFORE injecting so downstream masking still applies even if injection throws.
           if (entry.kind === 'secret') {
             secretValue = entry.value;

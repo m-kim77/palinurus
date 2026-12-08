@@ -237,7 +237,7 @@ async function readLastActiveAt(): Promise<number | null> {
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
 }
 
-async function touchVaultActivity(now = Date.now()): Promise<void> {
+export async function touchVaultActivity(now = Date.now()): Promise<void> {
   await chrome.storage.session.set({ [VAULT_LAST_ACTIVE_KEY]: now }).catch(() => {});
 }
 
@@ -330,7 +330,7 @@ export async function resetVault(): Promise<void> {
   await lockVault();
 }
 
-export async function loadVaultEntries(now = Date.now()): Promise<VaultEntry[] | null> {
+export async function loadVaultEntries(now = Date.now(), opts?: { touch?: boolean }): Promise<VaultEntry[] | null> {
   const blob = await readBlob();
   if (!blob) return null;
   const rawKey = await readSessionKey();
@@ -339,7 +339,7 @@ export async function loadVaultEntries(now = Date.now()): Promise<VaultEntry[] |
   try {
     const key = await importRawAesKey(rawKey);
     const entries = await decryptVaultData(blob, key);
-    await touchVaultActivity(now);
+    if (opts?.touch) await touchVaultActivity(now);
     return entries;
   } catch {
     await lockVault();
