@@ -72,6 +72,14 @@ export function WebSearchSection({ settings, save }: { settings: Settings; save:
               'Opens a background tab to read search results when no API/SearXNG is configured, then closes it. If signed in to Google, queries may appear in your search history.',
             )}
           />
+          {engine === 'google' && w.useTabs === false && (
+            <p className="hint small warn">
+              {t(
+                '백그라운드 탭 검색이 꺼져 있어 Google 검색은 실행되지 않습니다. 위 옵션을 켜거나 SearXNG / Brave Search API를 선택하세요.',
+                'Google search is disabled while background tab search is turned off. Turn on the option above or pick SearXNG / Brave Search API.',
+              )}
+            </p>
+          )}
           <label className="field">
             <span>{t('제외할 사이트 (한 줄에 하나, 예: example.com)', 'Sites to leave out (one per line, e.g. example.com)')}</span>
             <CommitText multiline testId="web-blocked" placeholder="example.com" value={w.blocked ?? ''} onCommit={(v) => set({ blocked: v || undefined })} />

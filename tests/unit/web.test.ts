@@ -359,7 +359,10 @@ describe('webSearch', () => {
     expect(engineOrder('auto', { useTabs: false })).toEqual([]);
     expect(engineOrder('auto', { searxngUrl: 'http://localhost:8080', braveKey: 'k' })).toEqual(['searxng', 'brave', 'google']);
     expect(engineOrder('brave', { searxngUrl: 'http://localhost:8080', useTabs: false })).toEqual(['brave', 'searxng']);
-    expect(engineOrder('google', { useTabs: false })).toEqual(['google']);
+    // useTabs=false is the authoritative opt-out: even an explicit Google choice must not schedule a background tab.
+    expect(engineOrder('google', { useTabs: false })).toEqual([]);
+    await expect(webSearch('blocked google tab', { engine: 'google', useTabs: false, minIntervalMs: 0 })).rejects.toThrow(/background tab/i);
+    expect(tabs.created).toEqual([]);
 
     const calls = stubWeb((u) => {
       if (u.hostname === 'searx.example' && u.searchParams.get('format') === 'json') return new Response('Forbidden', { status: 403 });
