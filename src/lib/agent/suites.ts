@@ -208,8 +208,16 @@ export function sanitizeSuitesForBackup(suites: AutomationSuite[]): Omit<Automat
   return suites.map(({ results: _r, meta: _m, history: _h, ...def }) => def);
 }
 
-function definitionFields(s: AutomationSuite) {
-  return [s.id, s.name, s.text, s.startUrl, s.useStartUrl, s.stopOnFail, s.resetMode, s.setupCase];
+function definitionFields(s: AutomationSuite, name: string) {
+  return [name, s.text, s.startUrl, s.useStartUrl, s.stopOnFail, s.resetMode, s.setupCase];
+}
+
+function importBaseName(name: string): string {
+  return name.replace(/ \(imported\)$/, '');
+}
+
+function importDefinitionKey(s: AutomationSuite): string {
+  return JSON.stringify(definitionFields(s, importBaseName(s.name)));
 }
 
 /** Merges imported backup automation data (suites[] or legacy text) into an existing store. */
@@ -232,17 +240,20 @@ export function mergeImportedSuites(current: AutomationStore, rawAutomation: unk
     }
     if (!incoming.length) return current;
     const suites = [...current.suites];
+    const matchingIds = new Map(suites.map((s) => [importDefinitionKey(s), s.id]));
     let requestedActiveId = a.activeSuiteId;
     for (const s of sanitizeSuitesForBackup(incoming)) {
-      const local = current.suites.find((x) => x.id === s.id);
-      if (local) {
-        if (JSON.stringify(definitionFields(local)) === JSON.stringify(definitionFields(s))) continue;
-        const id = makeId();
-        suites.push({ ...s, id, name: `${s.name} (imported)` });
-        if (s.id === a.activeSuiteId) requestedActiveId = id;
-      } else {
-        suites.push(s);
+      const key = importDefinitionKey(s);
+      const local = suites.find((x) => x.id === s.id);
+      if (local && importDefinitionKey(local) === key) continue;
+      let id = matchingIds.get(key);
+      if (id === undefined) {
+        const added = local ? { ...s, id: makeId(), name: `${importBaseName(s.name)} (imported)` } : s;
+        suites.push(added);
+        id = added.id;
+        matchingIds.set(key, id);
       }
+      if (s.id === a.activeSuiteId) requestedActiveId = id;
     }
     const activeSuiteId = typeof requestedActiveId === 'string' && suites.some((s) => s.id === requestedActiveId)
       ? requestedActiveId
@@ -263,7 +274,7 @@ export function mergeImportedSuites(current: AutomationStore, rawAutomation: unk
 export function suiteDefinitionsSignature(store: AutomationStore): string {
   return JSON.stringify({
     activeSuiteId: store.activeSuiteId,
-    suites: store.suites.map(definitionFields),
+    suites: store.suites.map((s) => [s.id, ...definitionFields(s, s.name)]),
   });
 }
 

@@ -96,6 +96,27 @@ describe('automation suites migration & CRUD', () => {
     expect(store.suites[2]).toMatchObject({ name: 'Smoke', resetMode: 'setup-once', setupCase: 'Login first' });
   });
 
+  it.each(['Checkout', 'Checkout (imported)'])('reuses the active suite when the same conflicting backup is imported twice (%s)', (name) => {
+    const local = migrateAutomationStore({ text: 'Local case' });
+    const backup = { activeSuiteId: 'default', suites: [{ id: 'default', name, text: 'Backup case' }] };
+    const first = mergeImportedSuites(local, backup);
+    const imported = getActiveSuite(first);
+    expect(imported.name).toBe('Checkout (imported)');
+    const second = mergeImportedSuites(selectSuite(first, 'default'), backup);
+    expect(second.suites).toHaveLength(2);
+    expect(second.suites).toEqual(first.suites);
+    expect(second.activeSuiteId).toBe(imported.id);
+  });
+
+  it('selects a matching local definition even when the incoming ID is unused', () => {
+    const local = createSuite(migrateAutomationStore({ text: 'Other case' }), 'Checkout');
+    const checkout = getActiveSuite(local);
+    const incoming = { ...checkout, id: 'unused', name: 'Checkout (imported)' };
+    const merged = mergeImportedSuites(selectSuite(local, 'default'), { activeSuiteId: incoming.id, suites: [incoming] });
+    expect(merged.suites).toEqual(local.suites);
+    expect(merged.activeSuiteId).toBe(checkout.id);
+  });
+
   it('schedules runtime-only writes and clears a pending edit when the text is reverted', () => {
     const saved = migrateAutomationStore({ text: 'Original' });
     const id = saved.activeSuiteId;
