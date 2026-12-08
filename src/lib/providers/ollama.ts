@@ -192,12 +192,15 @@ export class OllamaClient implements LLMClient {
         return await post(body);
       } catch (e) {
         if (!(e instanceof LLMError) || attempt >= 4) throw e;
-        if (/think/i.test(e.message) && 'think' in body) {
+        // Only an HTTP 400 is the server refusing an option. A dropped stream ("stream ended
+        // early") has no status and goes to chatWithRetry, not a silent non-streamed re-send.
+        const refused = e.status === 400;
+        if (refused && /think/i.test(e.message) && 'think' in body) {
           // Only some models (gpt-oss) take a level; the rest only on/off, and models without
           // thinking reject the field.
           if (typeof body.think === 'string') body.think = true;
           else delete body.think;
-        } else if (body.stream && /stream/i.test(e.message)) {
+        } else if (refused && body.stream && /stream/i.test(e.message)) {
           body.stream = false;
         } else if (/does not support tools/i.test(e.message)) {
           throw new LLMError(t(`${this.cfg.model} 모델은 도구 호출(tool calling)을 지원하지 않습니다. qwen3, llama3.1, mistral 계열 등을 사용하세요.`, `${this.cfg.model} does not support tool calling. Use a qwen3, llama3.1 or mistral family model.`));
