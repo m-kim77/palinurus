@@ -13,7 +13,7 @@ import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFi
 import { parseBool, parseRef } from './history';
 import { normalizeTable, type TableData } from './table';
 import { isSecretField, MASK, maskSecrets, type Step } from './steps';
-import { collectMaskSecrets, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
+import { collectMaskSecrets, isAllowedSecretOrigin, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 import { originOfUrl } from './allow';
 import { isRiskyLabel, uploadWhat } from './risky';
 import type { WebOptions } from '../web/search';
@@ -320,6 +320,9 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           const entry = liveVault.find((e) => e.key === key && originMatches(info.origin, e.origins));
           // Uniform error prevents cross-origin key existence probing.
           if (!entry) throw new Error(`Saved key "${key}" is not available for origin "${info.origin || '(unknown)'}".`);
+          if (entry.kind === 'secret' && (!info.origin || !isAllowedSecretOrigin(info.origin))) {
+            throw new Error(`Saved secret "${key}" requires HTTPS (http:// is only allowed for localhost, 127.0.0.1, or [::1]); refused on "${info.origin || '(unknown)'}".`);
+          }
           if (entry.kind === 'secret' && info.inputType !== 'password') {
             throw new Error(`Saved secret "${key}" can only be filled into a password field (target is <${info.tag ?? 'unknown'}${info.inputType ? ` type="${info.inputType}"` : ''}>).`);
           }

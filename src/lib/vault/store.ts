@@ -137,6 +137,34 @@ export function parseOrigins(raw: string | string[]): string[] {
   return [...set];
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+/** Returns true when `raw` is an origin allowed for secrets: https://, or http:// on loopback only. */
+export function isAllowedSecretOrigin(raw: string): boolean {
+  const norm = normalizeOrigin(raw);
+  if (!norm) return false;
+  try {
+    const u = new URL(norm);
+    if (u.protocol === 'https:') return true;
+    if (u.protocol === 'http:') return LOOPBACK_HOSTS.has(u.hostname.toLowerCase());
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function assertValidVaultEntries(entries: readonly VaultEntry[]): void {
+  for (const e of entries) {
+    if (e.kind !== 'secret') continue;
+    const bad = e.origins.find((o) => !isAllowedSecretOrigin(o));
+    if (bad !== undefined) {
+      throw new Error(
+        `Secret "${e.key}" requires an https:// origin (http:// is only allowed for localhost, 127.0.0.1, or [::1]); rejected "${bad}".`,
+      );
+    }
+  }
+}
+
 /** Strict origin comparison: frameOrigin must have an explicit http:// or https:// scheme (rejects opaque "null"). */
 export function originMatches(frameOrigin: string | undefined, allowedOrigins: string[]): boolean {
   if (!frameOrigin || !/^https?:\/\//i.test(frameOrigin.trim())) return false;
@@ -161,7 +189,7 @@ export function vaultHintsForUrl(entries: readonly VaultEntry[] | undefined, url
   if (!entries?.length || !urlOrOrigin) return '';
   const origin = normalizeOrigin(urlOrOrigin);
   if (!origin) return '';
-  const matched = entries.filter((e) => originMatches(origin, e.origins));
+  const matched = entries.filter((e) => originMatches(origin, e.origins) && (e.kind !== 'secret' || isAllowedSecretOrigin(origin)));
   if (!matched.length) return '';
   const list = matched.map((e) => `${e.key}${e.label && e.label !== e.key ? ` ("${e.label}")` : ''} [${e.kind}]`).join(', ');
   return `Saved values available for this site (use fill_saved {ref, key}; secret values stay hidden from you): ${list}`;
@@ -386,6 +414,7 @@ function withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export async function saveVaultEntries(entries: VaultEntry[], now = Date.now()): Promise<void> {
+  assertValidVaultEntries(entries);
   return withVaultLock(async () => {
     const blob = await readBlob();
     if (!blob) throw new Error('Vault has not been set up yet.');
@@ -419,6 +448,7 @@ export async function updateVaultEntries(
       throw new Error('Vault is locked.');
     }
     const next = updater(current);
+    assertValidVaultEntries(next);
     const encrypted = await encryptVaultData(next, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS);
     await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: encrypted });
     await touchVaultActivity(now);

@@ -708,4 +708,84 @@ describe('vault hardening: PBKDF2 600k+, min 8-char passphrase, legacy re-encryp
       Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
     }
   });
+
+  it('requires https or loopback http for secret entries at save and fill time while allowing http for snippets', async () => {
+    await setupVault('my-strong-passphrase');
+
+    // Snippets may still use non-loopback http: (intranet pages)
+    const intranetSnippet: VaultEntry = {
+      key: 'intra_user',
+      label: 'Intranet User',
+      value: 'alice',
+      kind: 'snippet',
+      origins: ['http://intranet.corp'],
+    };
+    await expect(saveVaultEntries([intranetSnippet])).resolves.toBeUndefined();
+
+    // Secrets on loopback http (localhost, 127.0.0.1, [::1]) and https are allowed
+    const loopbackSecrets: VaultEntry[] = [
+      { key: 'local_pw', label: 'Local', value: 'LocalPass123', kind: 'secret', origins: ['http://localhost:3000', 'http://127.0.0.1:8080', 'http://[::1]:5173', 'https://app.example.com'] },
+    ];
+    await expect(saveVaultEntries([intranetSnippet, ...loopbackSecrets])).resolves.toBeUndefined();
+
+    // Secrets on non-loopback http must be rejected at save time (saveVaultEntries and updateVaultEntries)
+    const badSecret: VaultEntry = {
+      key: 'plain_http_pw',
+      label: 'Insecure PW',
+      value: 'PlainPass123',
+      kind: 'secret',
+      origins: ['http://example.com'],
+    };
+    await expect(saveVaultEntries([badSecret])).rejects.toThrow(/https/i);
+    await expect(updateVaultEntries((cur) => [...cur, badSecret])).rejects.toThrow(/https/i);
+    await expect(
+      saveVaultEntries([{ ...badSecret, origins: ['http://localhost.evil.com'] }]),
+    ).rejects.toThrow(/https/i);
+
+    // Older stored secret with non-loopback http: (bypassing save validation by encrypting directly)
+    // must STILL be refused at fill_saved time AND in fillSavedDirect
+    const { encryptVaultData } = await import('../../src/lib/vault/store');
+    const rawKeyB64 = sessionMem.get(VAULT_SESSION_KEY) as string;
+    const rawBin = atob(rawKeyB64);
+    const rawBytes = new Uint8Array(rawBin.length);
+    for (let i = 0; i < rawBin.length; i++) rawBytes[i] = rawBin.charCodeAt(i);
+    const aesKey = await crypto.subtle.importKey('raw', rawBytes, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+    const existingBlob = localMem.get(VAULT_STORAGE_KEY) as any;
+    const legacyBlob = await encryptVaultData([badSecret], aesKey, existingBlob.salt, existingBlob.iterations);
+    localMem.set(VAULT_STORAGE_KEY, legacyBlob);
+
+    // Hints must not expose insecure http secret
+    expect(vaultHintsForUrl([badSecret], 'http://example.com/login')).toBe('');
+
+    const typed: string[] = [];
+    const b = {
+      tabId: 5,
+      lastTarget: { role: 'textbox', name: 'Password', tag: 'input', inputType: 'password' },
+      tab: async () => ({ id: 5, url: 'http://example.com/login' }),
+      refOriginInfo: async () => ({ ok: true, origin: 'http://example.com', inputType: 'password', tag: 'input' }),
+      type: async (_ref: number, text: string) => {
+        typed.push(text);
+        return 'Typed';
+      },
+      settle: async () => {},
+      submitLabel: async () => '',
+      snapshot: async () => ({ url: 'http://example.com/login', title: 'Login', scrollY: 0, scrollHeight: 600, viewportHeight: 600, viewportWidth: 800, elements: [], omitted: 0, text: '', textTruncated: false }),
+    } as any;
+    const fillRes = await executeTool('fill_saved', { ref: 1, key: 'plain_http_pw' }, { browser: b, folders: [], vision: false, vault: [badSecret] });
+    expect(fillRes.error).toBe(true);
+    expect(fillRes.text).toMatch(/https|http/i);
+    expect(typed).toEqual([]);
+
+    // fillSavedDirect also refuses non-loopback http for requirePassword=true
+    (window as any).happyDOM?.setURL?.('http://example.com/login');
+    document.body.innerHTML = '<form action="/login"><input type="password" /></form>';
+    const input = document.querySelector('input[type=password]') as HTMLInputElement;
+    input.scrollIntoView = () => {};
+    input.getBoundingClientRect = () => ({ left: 10, top: 10, width: 100, height: 24, right: 110, bottom: 34, x: 10, y: 10, toJSON: () => ({}) } as DOMRect);
+    document.elementFromPoint = () => input;
+    (window as any).__bp = { refs: [new WeakRef(input)], meta: [{ role: 'textbox', name: 'Password', tag: 'input', inputType: 'password' }] };
+    const directRes = fillSavedDirect(1, 'PlainPass123', true, ['http://example.com']);
+    expect(directRes.ok).toBe(false);
+    expect(input.value).toBe('');
+  });
 });
