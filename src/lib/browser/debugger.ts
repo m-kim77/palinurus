@@ -8,6 +8,9 @@ type DetachListener = (tabId: number, reason: string) => void;
 
 const PROTOCOL = '1.3';
 
+/** A command got no answer in time. Only the wait stopped: the browser may still be carrying it out. */
+export class CommandTimeoutError extends Error {}
+
 class DebuggerManager {
   private attached = new Set<number>();
   private pending = new Map<number, Promise<void>>();
@@ -136,7 +139,7 @@ class DebuggerManager {
           cmd,
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
-              reject(new Error(t(`디버거 명령(${method}) 시간이 초과되었습니다 (${Math.round(timeoutMs / 1000)}초).`, `Debugger command (${method}) timed out after ${timeoutMs}ms.`)));
+              reject(new CommandTimeoutError(t(`디버거 명령(${method}) 시간이 초과되었습니다 (${Math.round(timeoutMs / 1000)}초).`, `Debugger command (${method}) timed out after ${timeoutMs}ms.`)));
             }, timeoutMs);
           }),
         ]);

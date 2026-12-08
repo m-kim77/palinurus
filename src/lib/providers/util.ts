@@ -108,6 +108,11 @@ export function extractTextToolCalls(text: string): { content: string; calls: { 
   return { content, calls };
 }
 
+/** True when parseArgs could not read the arguments as JSON (they are kept as { _raw }): the call must not run. */
+export function argsUnparsed(args: Record<string, unknown>): boolean {
+  return typeof args._raw === 'string' && Object.keys(args).length === 1;
+}
+
 export function parseArgs(raw: unknown): Record<string, unknown> {
   if (raw && typeof raw === 'object') return raw as Record<string, unknown>;
   if (typeof raw !== 'string' || !raw.trim()) return {};

@@ -52,6 +52,7 @@ export function parseOllamaResponse(body: any): ChatResult {
     evalMs: typeof body?.eval_duration === 'number' && body.eval_duration > 0 ? body.eval_duration / 1e6 : undefined,
     reasoning: msg.thinking || stripped.reasoning,
     toolCalls,
+    truncated: body?.done_reason === 'length' || undefined,
   };
 }
 
@@ -70,6 +71,7 @@ export async function parseOllamaStream(
   let evalMs: number | undefined;
   let firstTokenAt: number | undefined;
   let sawDone = false;
+  let truncated = false;
   const markFirst = () => {
     if (firstTokenAt == null) firstTokenAt = Date.now();
   };
@@ -109,6 +111,7 @@ export async function parseOllamaStream(
       if (typeof chunk.prompt_eval_count === 'number') promptTokens = chunk.prompt_eval_count;
       if (typeof chunk.eval_count === 'number') outputTokens = chunk.eval_count;
       if (typeof chunk.eval_duration === 'number' && chunk.eval_duration > 0) evalMs = chunk.eval_duration / 1e6;
+      truncated = chunk.done_reason === 'length';
     }
   }
   splitter.flush();
@@ -127,6 +130,7 @@ export async function parseOllamaStream(
     evalMs: evalMs ?? fallbackEvalMs,
     reasoning: rawReasoning || stripped.reasoning,
     toolCalls,
+    truncated: truncated || undefined,
   };
 }
 
@@ -188,12 +192,15 @@ export class OllamaClient implements LLMClient {
         return await post(body);
       } catch (e) {
         if (!(e instanceof LLMError) || attempt >= 4) throw e;
-        if (/think/i.test(e.message) && 'think' in body) {
+        // Only an HTTP 400 is the server refusing an option. A dropped stream ("stream ended
+        // early") has no status and goes to chatWithRetry, not a silent non-streamed re-send.
+        const refused = e.status === 400;
+        if (refused && /think/i.test(e.message) && 'think' in body) {
           // Only some models (gpt-oss) take a level; the rest only on/off, and models without
           // thinking reject the field.
           if (typeof body.think === 'string') body.think = true;
           else delete body.think;
-        } else if (body.stream && /stream/i.test(e.message)) {
+        } else if (refused && body.stream && /stream/i.test(e.message)) {
           body.stream = false;
         } else if (/does not support tools/i.test(e.message)) {
           throw new LLMError(t(`${this.cfg.model} 모델은 도구 호출(tool calling)을 지원하지 않습니다. qwen3, llama3.1, mistral 계열 등을 사용하세요.`, `${this.cfg.model} does not support tool calling. Use a qwen3, llama3.1 or mistral family model.`));

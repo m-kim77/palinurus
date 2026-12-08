@@ -10,7 +10,7 @@
 import { FatalPageError, type BrowserController } from '../browser/actions';
 import { dialogs } from '../browser/dialogs';
 import type { ElementMeta } from '../browser/injected';
-import { isEnterCombo } from '../browser/keys';
+import { isEnterCombo, isSpaceCombo } from '../browser/keys';
 import { t } from '../i18n';
 import { expandSecretVariants, originMatches, sessionActiveSecrets, type VaultEntry } from '../vault/store';
 import type { CaseResult } from './batch';
@@ -212,11 +212,6 @@ export async function replaySteps(opts: {
     return null;
   };
 
-  const resolveRefs = async (targets: ElementMeta[]): Promise<number[] | null> => {
-    const r = await resolveTargets(targets);
-    return r ? r.refs : null;
-  };
-
   const resolveRefWithMeta = async (target: ElementMeta | undefined): Promise<{ ref: number; meta?: ElementMeta } | null> => {
     if (!target) return null;
     const r = await resolveTargets([target]);
@@ -227,6 +222,12 @@ export async function replaySteps(opts: {
     const r = await resolveRefWithMeta(target);
     return r ? r.ref : null;
   };
+
+  /** What to name a pay/buy/delete/send control in the "skipped" note, judged by its live and its recorded label; undefined when not risky. */
+  const riskyName = (live: ElementMeta | undefined, recorded: ElementMeta | undefined): string | undefined =>
+    isRiskyLabel(live?.name ?? '', live?.hint) || isRiskyLabel(recorded?.name ?? '', recorded?.hint)
+      ? live?.name || recorded?.name || live?.hint || recorded?.hint || 'target'
+      : undefined;
 
   const riskyResult = (what: string, completedSteps: number): ReplayOutcome => ({
     ok: false,
@@ -299,10 +300,12 @@ export async function replaySteps(opts: {
         }
         case 'press': {
           if (!s.value) return { ok: false, fallbackReason: 'Missing key in press step', completedSteps: i, tools, secrets };
-          if (isEnterCombo(s.value) && typeof browser.submitLabel === 'function') {
-            const submitLbl = await browser.submitLabel(0).catch(() => '');
+          const enter = isEnterCombo(s.value);
+          if ((enter || isSpaceCombo(s.value)) && typeof browser.submitLabel === 'function') {
+            // Space presses only the focused button itself; Enter may also submit its form.
+            const submitLbl = await browser.submitLabel(0, !enter).catch(() => '');
             if (submitLbl && isRiskyLabel(submitLbl)) {
-              return riskyResult(`${submitLbl.split(' · ')[0]} (Enter)`, i);
+              return riskyResult(`${submitLbl.split(' · ')[0]} (${enter ? 'Enter' : 'Space'})`, i);
             }
           }
           await browser.pressKey(s.value);
@@ -412,21 +415,17 @@ export async function replaySteps(opts: {
         }
         case 'drag': {
           if (!s.target) return { ok: false, fallbackReason: 'Missing drag source target', completedSteps: i, tools, secrets };
-          if (s.toTarget) {
-            const refs = await resolveRefs([s.target, s.toTarget]);
-            if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
-            if (!refs) {
-              return { ok: false, fallbackReason: `Drag source or destination not found: ${s.target.name || s.target.hint || ''}`, completedSteps: i, tools, secrets };
-            }
-            await browser.drag(refs[0], { toRef: refs[1] });
-          } else {
-            const fromRef = await resolveRef(s.target);
-            if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
-            if (fromRef == null) {
-              return { ok: false, fallbackReason: `Drag source not found: ${s.target.name || s.target.hint || ''}`, completedSteps: i, tools, secrets };
-            }
-            await browser.drag(fromRef, { dx: s.dx ?? 0, dy: s.dy ?? 0 });
+          const ends = s.toTarget ? [s.target, s.toTarget] : [s.target];
+          const found = await resolveTargets(ends);
+          if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
+          if (!found) {
+            return { ok: false, fallbackReason: `${s.toTarget ? 'Drag source or destination' : 'Drag source'} not found: ${s.target.name || s.target.hint || ''}`, completedSteps: i, tools, secrets };
           }
+          // Pressing on a risky control and letting go elsewhere can still trigger it: both ends count.
+          const risky = ends.map((recorded, k) => riskyName(found.metas[k], recorded)).find(Boolean);
+          if (risky) return riskyResult(risky, i);
+          if (s.toTarget) await browser.drag(found.refs[0], { toRef: found.refs[1] });
+          else await browser.drag(found.refs[0], { dx: s.dx ?? 0, dy: s.dy ?? 0 });
           await browser.settle();
           break;
         }

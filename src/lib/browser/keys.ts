@@ -61,3 +61,13 @@ export function isEnterCombo(combo: string): boolean {
   const main = combo.split('+').map((p) => p.trim()).filter(Boolean).pop() ?? '';
   return /^(?:enter|numpadenter|return)$/i.test(main);
 }
+
+/**
+ * True when the combo's main key is Space ("Space", " ", "Spacebar", "Shift+Space"): on a focused
+ * button it activates it, like a click. In a text field it only types a space.
+ */
+export function isSpaceCombo(combo: string): boolean {
+  if (/(?:^|\+)\s+$/.test(combo)) return true;
+  const main = combo.split('+').map((p) => p.trim()).filter(Boolean).pop() ?? '';
+  return /^(?:space|spacebar)$/i.test(main);
+}

@@ -1,4 +1,4 @@
-import { debuggerManager } from './debugger';
+import { CommandTimeoutError, debuggerManager } from './debugger';
 import { formatSnapshot } from './format';
 import {
   type ElementMeta,
@@ -72,6 +72,8 @@ const FORMATS: Record<string, string> = {
   week: 'YYYY-Www',
 };
 
+/** A drag shorter than this would press and let go at one point: a click. */
+const MIN_DRAG_TRAVEL_PX = 4;
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 /** Editing shortcuts CDP only performs when the command is named (and on macOS they live on ⌘). */
@@ -239,9 +241,12 @@ export class BrowserController {
     return (await exec(this.tabId, navTargetOf, [ref]).catch(() => '')) ?? '';
   }
 
-  /** What submitting the form of [ref] (0: the focused element) would press, for the risky-action check. */
-  async submitLabel(ref: number): Promise<string> {
-    return (await exec(this.tabId, formSubmitLabel, [ref]).catch(() => '')) ?? '';
+  /**
+   * What submitting the form of [ref] (0: the focused element) would press, for the risky-action check.
+   * focusedOnly (Space): only the focused button or link itself, never its form's submit button.
+   */
+  async submitLabel(ref: number, focusedOnly = false): Promise<string> {
+    return (await exec(this.tabId, formSubmitLabel, [ref, focusedOnly]).catch(() => '')) ?? '';
   }
 
   private async mouseClick(x: number, y: number, clickCount = 1) {
@@ -430,20 +435,34 @@ export class BrowserController {
         to = await this.locate(opts.toRef, { highlight: false, scroll: true });
         from = await this.locate(fromRef, { highlight: false, scroll: false });
       }
+      // Pressing at a point off the screen hits nothing (or whatever is at the clamped point).
+      if (from.inView === false) {
+        throw new Error(`Cannot drag: [${fromRef}] is off the screen once [${opts.toRef}] is scrolled into view, so they do not fit on the screen together. Scroll so both are visible, or drag [${fromRef}] by dx/dy in shorter steps.`);
+      }
+      if (to.inView === false) throw new Error(`Cannot drag: [${opts.toRef}] is off the screen. Scroll it into view first, or drag [${fromRef}] by dx/dy.`);
       x2 = to.x;
       y2 = to.y;
       this.lastDropTarget = to.target;
       desc = `Dragged [${fromRef}] to [${opts.toRef}]`;
     } else {
+      if (from.inView === false) throw new Error(`Cannot drag: [${fromRef}] is off the screen. Scroll it into view first.`);
       const dx = Math.round(opts.dx ?? 0);
       const dy = Math.round(opts.dy ?? 0);
       x2 = Math.round(from.x + dx);
       y2 = Math.round(from.y + dy);
+      const vp = from.viewport;
+      if (vp && (x2 < 0 || y2 < 0 || x2 > vp.w || y2 > vp.h)) {
+        throw new Error(`Cannot drag: the end point (${x2}, ${y2}) is off the screen (viewport ${vp.w}×${vp.h}). Scroll first, or drag a shorter distance.`);
+      }
       desc = `Dragged [${fromRef}] by (${dx}, ${dy})`;
     }
     this.lastTarget = fromTarget;
     const x1 = from.x;
     const y1 = from.y;
+    // Pressing and letting go at (almost) the same point is a click, which the drag tool must not be.
+    if (Math.hypot(x2 - x1, y2 - y1) < MIN_DRAG_TRAVEL_PX) {
+      throw new Error(`Cannot drag: this drag would not move the pointer (under ${MIN_DRAG_TRAVEL_PX} px), which would only click [${fromRef}]. Use click for that, or drag farther.`);
+    }
     const steps = 8;
 
     if (from.draggable) {
@@ -455,48 +474,76 @@ export class BrowserController {
       });
       try {
         await debuggerManager.send(this.tabId, 'Input.setInterceptDrags', { enabled: true }).catch(() => {});
-        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1 });
-        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', clickCount: 1 });
-        // Small movement triggers HTML5 dragstart and Input.dragIntercepted.
-        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1 + Math.sign(x2 - x1 || 1) * 6, y: y1 + Math.sign(y2 - y1) * 6, buttons: 1 });
-        await sleep(80, this.signal);
-        await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragEnter', x: x2, y: y2, data: dragData });
-        await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragOver', x: x2, y: y2, data: dragData });
-        await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'drop', x: x2, y: y2, data: dragData });
-        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', clickCount: 1 });
+        await this.withButtonDown(x1, y1, x2, y2, async () => {
+          // Small movement triggers HTML5 dragstart and Input.dragIntercepted.
+          await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1 + Math.sign(x2 - x1 || 1) * 6, y: y1 + Math.sign(y2 - y1) * 6, buttons: 1 });
+          await sleep(80, this.signal);
+          await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragEnter', x: x2, y: y2, data: dragData });
+          await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragOver', x: x2, y: y2, data: dragData });
+          await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'drop', x: x2, y: y2, data: dragData });
+        });
       } finally {
         unsub();
         await debuggerManager.send(this.tabId, 'Input.setInterceptDrags', { enabled: false }).catch(() => {});
       }
     } else {
-      await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1 });
-      await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', clickCount: 1 });
-      for (let i = 1; i <= steps; i++) {
-        const mx = Math.round(x1 + ((x2 - x1) * i) / steps);
-        const my = Math.round(y1 + ((y2 - y1) * i) / steps);
-        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my, buttons: 1 });
-        await sleep(25, this.signal);
-      }
-      await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', clickCount: 1 });
+      await this.withButtonDown(x1, y1, x2, y2, async () => {
+        for (let i = 1; i <= steps; i++) {
+          const mx = Math.round(x1 + ((x2 - x1) * i) / steps);
+          const my = Math.round(y1 + ((y2 - y1) * i) / steps);
+          await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my, buttons: 1 });
+          await sleep(25, this.signal);
+        }
+      });
     }
     return desc;
   }
 
+  /**
+   * Presses the left button at (x1, y1), runs `moves` and lets go at (x2, y2), also when a move
+   * fails: a page left with the button held down treats every later click as part of a drag.
+   */
+  private async withButtonDown(x1: number, y1: number, x2: number, y2: number, moves: () => Promise<void>) {
+    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1 });
+    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', clickCount: 1 });
+    let moved = false;
+    try {
+      await moves();
+      moved = true;
+    } finally {
+      const release = debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', clickCount: 1 });
+      // After a failed move, the move's error is the one to report.
+      await (moved ? release : release.catch(() => {}));
+    }
+  }
+
   async evaluateJs(expression: string, maxChars = 4000, mask?: (s: string) => string, timeoutMs = 10_000): Promise<string> {
-    const res = await debuggerManager.send<{
-      result?: { type?: string; value?: unknown; description?: string; unserializableValue?: string };
-      exceptionDetails?: { text?: string; exception?: { description?: string } };
-    }>(
-      this.tabId,
-      'Runtime.evaluate',
-      {
-        expression,
-        awaitPromise: true,
-        returnByValue: true,
-        timeout: 5000,
-      },
-      timeoutMs,
-    );
+    const res = await debuggerManager
+      .send<{
+        result?: { type?: string; value?: unknown; description?: string; unserializableValue?: string };
+        exceptionDetails?: { text?: string; exception?: { description?: string } };
+      }>(
+        this.tabId,
+        'Runtime.evaluate',
+        {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+          timeout: 5000,
+        },
+        timeoutMs,
+      )
+      .catch((e: unknown) => {
+        // Giving up the wait does not stop the page's async work: nothing may be assumed undone.
+        if (!(e instanceof CommandTimeoutError)) throw e;
+        const s = timeoutMs / 1000;
+        throw new Error(
+          t(
+            `시간 초과: ${s}초 안에 결과가 오지 않았습니다. 스크립트가 페이지에서 아직 실행 중이거나 일부만 실행되었을 수 있으니, 아무 일도 없었다고 여기기 전에 페이지를 확인하세요.`,
+            `Timed out after ${s} s waiting for the result. The script may still be running in the page, or may have partly run: check the page before assuming nothing happened.`,
+          ),
+        );
+      });
     if (res.exceptionDetails) {
       const rawMsg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation threw an exception';
       const msg = mask ? mask(rawMsg) : rawMsg;

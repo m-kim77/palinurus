@@ -86,6 +86,7 @@ export function parseOpenAIResponse(body: any): ChatResult {
     reasoning: msg.reasoning_content || msg.reasoning || stripped.reasoning,
     promptTokens: body?.usage?.prompt_tokens,
     outputTokens: body?.usage?.completion_tokens,
+    truncated: body?.choices?.[0]?.finish_reason === 'length' || undefined,
   };
 }
 
@@ -106,8 +107,11 @@ export async function parseOpenAIStream(
     if (firstTokenAt == null) firstTokenAt = Date.now();
   };
   const tools = new Map<number, { id: string; name: string; args: string }>();
+  /** Server index → slot, for servers that send parallel calls under one index with distinct ids. */
+  const moved = new Map<number, number>();
   let lastToolIdx: number | undefined;
   let sawDone = false;
+  let finishReason: string | undefined;
   const splitter = new ThinkStreamSplitter((d) => {
     markFirst();
     onDelta?.(d);
@@ -133,7 +137,10 @@ export async function parseOpenAIStream(
       if (typeof chunk.usage.completion_tokens === 'number') outputTokens = chunk.usage.completion_tokens;
     }
     const choice = chunk?.choices?.[0];
-    if (choice && typeof choice.finish_reason === 'string' && choice.finish_reason) sawDone = true;
+    if (choice && typeof choice.finish_reason === 'string' && choice.finish_reason) {
+      sawDone = true;
+      finishReason = choice.finish_reason;
+    }
     const delta = choice?.delta;
     if (!delta) continue;
     const reasoning = delta.reasoning_content || delta.reasoning;
@@ -152,7 +159,13 @@ export async function parseOpenAIStream(
         markFirst();
         let idx: number;
         if (typeof tc.index === 'number') {
-          idx = tc.index;
+          idx = moved.get(tc.index) ?? tc.index;
+          const taken = tools.get(idx)?.id;
+          if (taken && typeof tc.id === 'string' && tc.id && tc.id !== taken) {
+            // A new call reusing the index: its own slot, and the index's id-less fragments follow it.
+            idx = Math.max(...tools.keys()) + 1;
+            moved.set(tc.index, idx);
+          }
         } else if (typeof tc.id === 'string' && tc.id) {
           const existing = [...tools.entries()].find(([, v]) => v.id === tc.id);
           idx = existing ? existing[0] : tools.size;
@@ -195,6 +208,7 @@ export async function parseOpenAIStream(
       outputTokens,
       ttftMs,
       evalMs,
+      truncated: finishReason === 'length' || undefined,
     },
   };
 }

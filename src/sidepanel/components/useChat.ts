@@ -362,6 +362,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       requestUserAction: (reason, message) => waitForResume('tool', reason, message),
       confirmEval: (expression) => ask(expression, 'eval').then((c) => c !== 'deny'),
       confirm: settings.confirmRisky === false ? undefined : allowingConfirm(ask, allowance.current),
+      // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
+      confirmUpload: (what, host) => ask(what, 'upload', host).then((c) => c !== 'deny'),
     };
 
     // The user's own images are reference material and must survive screenshot pruning.

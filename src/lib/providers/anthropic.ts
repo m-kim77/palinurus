@@ -46,6 +46,10 @@ function anthropicInputTokens(usage: any): number | undefined {
   return parts.length ? parts.reduce((a, b) => a + b, 0) : undefined;
 }
 
+/** Stop reasons that mean the reply was cut off before the model finished it. */
+const CUT_OFF_STOPS = new Set(['max_tokens', 'model_context_window_exceeded']);
+const isCutOff = (stopReason: unknown) => typeof stopReason === 'string' && CUT_OFF_STOPS.has(stopReason);
+
 export function parseAnthropicResponse(body: any): ChatResult {
   const blocks: any[] = body?.content ?? [];
   return {
@@ -54,6 +58,7 @@ export function parseAnthropicResponse(body: any): ChatResult {
     toolCalls: blocks.filter((b) => b.type === 'tool_use').map((b) => ({ id: b.id, name: b.name, arguments: b.input ?? {} })),
     promptTokens: anthropicInputTokens(body?.usage),
     outputTokens: typeof body?.usage?.output_tokens === 'number' ? body.usage.output_tokens : undefined,
+    truncated: isCutOff(body?.stop_reason) || undefined,
   };
 }
 
@@ -160,6 +165,7 @@ export async function parseAnthropicStream(
     outputTokens,
     ttftMs,
     evalMs,
+    truncated: isCutOff(stopReason) || undefined,
   };
 }
 

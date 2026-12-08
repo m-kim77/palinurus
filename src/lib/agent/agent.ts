@@ -1,4 +1,6 @@
 import { LLMError, type ChatDelta, type ChatMessage, type LLMClient, type ToolCall, type ToolDef } from '../providers/types';
+import { argsUnparsed } from '../providers/util';
+import { t } from '../i18n';
 import { sleep } from '../timers';
 import { announcesAction, delegatesAction, pruneHistory } from './history';
 import { REPEAT_WARNING, isRepeating, rememberStep, stepSignature } from './repeat';
@@ -110,6 +112,32 @@ export async function chatWithRetry(
 }
 
 const PAUSED_NOT_RUN = 'Not run: the user paused before this action; the page may have changed.';
+const STOPPED_NOT_RUN = 'Not run: the run stopped.';
+const CUT_OFF_NOT_RUN = 'Not run: your reply was cut off at the output limit, so this call may be incomplete. Call the tool again with a shorter step: think less and keep the arguments short.';
+const BAD_ARGS_NOT_RUN = 'Not run: the arguments of this call were not valid JSON. Call the tool again with a JSON object of its parameters.';
+
+/**
+ * Runs a tool call, unless the model's reply was cut off or the call's arguments could not be read:
+ * a half-written call would act with missing fields. It is answered with an error instead, so the
+ * model can try again and every tool call still gets its result.
+ */
+async function runCall(call: ToolCall, truncated: boolean | undefined, ctx: ToolContext): Promise<ToolOutput> {
+  if (truncated) return { text: CUT_OFF_NOT_RUN, error: true };
+  if (argsUnparsed(call.arguments)) return { text: BAD_ARGS_NOT_RUN, error: true };
+  try {
+    return await executeTool(call.name, call.arguments, ctx);
+  } catch (e) {
+    // A tool that throws still ends the run, as it always did, but its call gets a result.
+    return { text: `Error: ${(e as Error).message}`, error: true, fatal: true };
+  }
+}
+
+/** An answer that hit the output limit, marked so it is not taken for a complete one. */
+function cutOffAnswer(content: string): string {
+  const note = t('(출력 한도에 걸려 답이 여기서 잘렸습니다)', '(cut off: the model hit its output limit)');
+  return content.trim() ? `${content.trimEnd()}… ${note}` : note;
+}
+
 const SNAPSHOT_BLOCK_RE = /<page_(?:snapshot|changes)>[\s\S]*?<\/page_(?:snapshot|changes)>/g;
 
 /** Appends extra text (repeat warning, or pause-resume memo + fresh snapshot) to the last tool result. */
@@ -154,10 +182,11 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         onEvent({ type: 'context-full', used: res.promptTokens, limit: contextLimit });
       }
       const calls = res.toolCalls.filter((c) => c.name);
-      history.push({ role: 'assistant', content: res.content, reasoning: res.reasoning, toolCalls: calls.length ? calls : undefined });
+      const content = res.truncated && !calls.length ? cutOffAnswer(res.content) : res.content;
+      history.push({ role: 'assistant', content, reasoning: res.reasoning, toolCalls: calls.length ? calls : undefined });
       onEvent({
         type: 'assistant',
-        content: res.content,
+        content,
         reasoning: res.reasoning,
         toolCalls: calls,
         ms,
@@ -191,11 +220,14 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
       }
       let declined = false;
       let stopped = false;
+      let fatal: ToolOutput | undefined;
       let pausedResult: UserActionResult | null = null;
       const results: string[] = [];
       for (const call of calls) {
-        if (signal.aborted || declined || stopped) {
-          history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: 'Cancelled by user.' });
+        // Every call of the turn gets a result, even when the run ends early: a tool call left
+        // unanswered in the history makes strict APIs refuse every later message of the chat.
+        if (signal.aborted || declined || stopped || fatal) {
+          history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: fatal ? STOPPED_NOT_RUN : 'Cancelled by user.' });
           continue;
         }
         if (pausedResult) {
@@ -216,14 +248,15 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
           }
         }
         onEvent({ type: 'tool-start', call });
-        const output = await executeTool(call.name, call.arguments, ctx);
+        const output = await runCall(call, res.truncated, ctx);
         results.push(output.text + (output.images ?? []).join(''));
         history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: output.text, images: output.images });
         onEvent({ type: 'tool-end', call, output });
-        if (output.fatal) return onEvent({ type: 'done', reason: 'error', error: output.text.replace(/^Error: /, '') });
+        if (output.fatal) fatal = output;
         if (output.aborted || signal.aborted) stopped = true;
         if (output.declined) declined = true;
       }
+      if (fatal && !signal.aborted) return onEvent({ type: 'done', reason: 'error', error: fatal.text.replace(/^Error: /, '') });
       if (stopped || signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
       // A "no" from the user ends the run here; it is not left to the model to stop.
       if (declined) return onEvent({ type: 'done', reason: 'declined' });
