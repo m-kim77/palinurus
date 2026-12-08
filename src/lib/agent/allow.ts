@@ -27,8 +27,51 @@ export function canAllowBeyondOnce(kind: ConfirmKind): boolean {
   return kind === 'click';
 }
 
-export function siteKey(host?: string): string {
-  return (host ?? '').trim().toLowerCase().replace(/^www\./, '');
+/**
+ * An entry that names one site: a bare label like "com" (from an imported or hand-edited
+ * backup) would match a whole top-level domain, so only dotted hosts, localhost and IPv6 count.
+ */
+function isSiteHost(hostname: string): boolean {
+  return hostname.includes('.') || hostname === 'localhost' || hostname.startsWith('[');
+}
+
+/** Strict parser for an http(s) origin string (scheme + host + optional port, no path/query/hash). */
+export function parseSiteOrigin(raw?: string): string {
+  const s = (raw ?? '').trim();
+  if (!/^https?:\/\/[^/\s?#]+$/i.test(s)) return '';
+  try {
+    const u = new URL(s);
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) return '';
+    if (!isSiteHost(u.hostname.toLowerCase())) return '';
+    return u.origin.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export function originOfUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    const u = new URL(url);
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !isSiteHost(u.hostname.toLowerCase())) return undefined;
+    return u.origin.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Normalizes a site key to an exact http(s) origin.
+ * Accepts full origins / http(s) URLs, and migrates legacy host-only stored values (e.g. "example.com") to "https://example.com".
+ */
+export function siteKey(site?: string): string {
+  const s = (site ?? '').trim();
+  if (!s) return '';
+  const strict = parseSiteOrigin(s);
+  if (strict) return strict;
+  if (/^https?:\/\//i.test(s)) return originOfUrl(s) ?? '';
+  if (s.includes('://')) return '';
+  return parseSiteOrigin(`https://${s}`);
 }
 
 export function hostOfUrl(url?: string): string | undefined {
@@ -41,31 +84,25 @@ export function hostOfUrl(url?: string): string | undefined {
   }
 }
 
-/**
- * An entry that names one site: a bare label like "com" (from an imported or hand-edited
- * backup) would match a whole top-level domain, so only dotted hosts, localhost and IPv6 count.
- */
-function isSiteEntry(key: string): boolean {
-  return key.includes('.') || /^localhost(:\d+)?$/.test(key) || key.startsWith('[');
-}
-
-export function siteAllowed(host: string | undefined, sites: readonly string[]): boolean {
-  const h = siteKey(host);
-  if (!h) return false;
+export function siteAllowed(origin: string | undefined, sites: readonly string[]): boolean {
+  const cur = siteKey(origin);
+  if (!cur) return false;
   return sites.some((entry) => {
-    const s = siteKey(entry);
-    return isSiteEntry(s) && (h === s || h.endsWith(`.${s}`));
+    const allowed = siteKey(entry);
+    return !!allowed && cur === allowed;
   });
 }
 
-export function withSite(sites: readonly string[], host: string): string[] {
-  const key = siteKey(host);
-  return !key || sites.includes(key) ? [...sites] : [...sites, key];
+export function withSite(sites: readonly string[], site: string): string[] {
+  const key = siteKey(site);
+  if (!key) return [...sites];
+  const normalized = [...new Set(sites.map((s) => siteKey(s)).filter(Boolean))];
+  return normalized.includes(key) ? normalized : [...normalized, key];
 }
 
-export function withoutSite(sites: readonly string[], host: string): string[] {
-  const key = siteKey(host);
-  return sites.filter((s) => s !== key);
+export function withoutSite(sites: readonly string[], site: string): string[] {
+  const key = siteKey(site);
+  return sites.filter((s) => s !== site && (!key || siteKey(s) !== key));
 }
 
 export const settingsSites: AllowDeps = {

@@ -322,6 +322,43 @@ export function fillSavedDirect(
   if (requirePassword && (tag !== 'input' || inputType !== 'password')) {
     return { ok: false, error: `Target is not a password field (<${tag}${inputType ? ` type="${inputType}"` : ''}>).` };
   }
+  if (requirePassword) {
+    const form: HTMLFormElement | null = (el as HTMLInputElement).form ?? el.closest('form');
+    if (form) {
+      const baseHref =
+        (el.ownerDocument.baseURI && /^https?:\/\//i.test(el.ownerDocument.baseURI)
+          ? el.ownerDocument.baseURI
+          : el.ownerDocument.location?.href) || origin;
+      const checkActionUrl = (raw: string | null | undefined, label: string): string | undefined => {
+        const trimmed = (raw ?? '').trim();
+        if (!trimmed) return undefined;
+        try {
+          const resolved = new URL(trimmed, baseHref);
+          if ((resolved.protocol !== 'http:' && resolved.protocol !== 'https:') || resolved.origin.toLowerCase() !== origin) {
+            return `Refused: ${label} submits to another origin (${resolved.origin && resolved.origin !== 'null' ? resolved.origin : resolved.protocol}).`;
+          }
+        } catch {
+          return `Refused: ${label} has an invalid URL.`;
+        }
+        return undefined;
+      };
+      const formErr = checkActionUrl(form.getAttribute('action'), 'form action');
+      if (formErr) return { ok: false, error: formErr };
+      const submits = Array.from(
+        el.ownerDocument.querySelectorAll('button[formaction], input[type=submit][formaction], input[type=image][formaction]'),
+      );
+      for (const btn of submits) {
+        if (btn.tagName === 'BUTTON') {
+          const bt = (btn.getAttribute('type') ?? '').toLowerCase();
+          if (bt === 'button' || bt === 'reset') continue;
+        }
+        const ownerForm = (btn as HTMLButtonElement).form ?? btn.closest('form');
+        if (ownerForm !== form) continue;
+        const btnErr = checkActionUrl(btn.getAttribute('formaction'), 'submit button formAction');
+        if (btnErr) return { ok: false, error: btnErr };
+      }
+    }
+  }
   if (tag !== 'input' && tag !== 'textarea' && !(el as HTMLElement).isContentEditable) {
     return { ok: false, error: `[${ref}] is not an editable field (<${tag}>).` };
   }
@@ -390,7 +427,7 @@ export function fillSavedDirect(
  * Returns the actual frame origin (`ownerDocument.location.origin`) and input type of [ref],
  * used by fill_saved to enforce origin matching and password-only secret entry.
  */
-export function refOriginInfo(ref: number): { ok: boolean; origin?: string; inputType?: string; tag?: string; error?: string } {
+export function refOriginInfo(ref: number): { ok: boolean; origin?: string; inputType?: string; tag?: string; formActionError?: string; error?: string } {
   const W = window as any;
   const el: Element | undefined = W.__bp?.refs?.[ref - 1]?.deref();
   if (!el || !el.isConnected) {
@@ -399,13 +436,52 @@ export function refOriginInfo(ref: number): { ok: boolean; origin?: string; inpu
   let origin = '';
   try {
     const raw = el.ownerDocument.location?.origin;
-    origin = typeof raw === 'string' && /^https?:\/\//i.test(raw) ? raw : '';
+    origin = typeof raw === 'string' && /^https?:\/\//i.test(raw) ? raw.toLowerCase() : '';
   } catch {
     origin = '';
   }
   const tag = el.tagName.toLowerCase();
   const inputType = tag === 'input' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : undefined;
-  return { ok: true, origin, inputType, tag };
+  let formActionError: string | undefined;
+  if (origin) {
+    const form: HTMLFormElement | null = (el as HTMLInputElement).form ?? el.closest('form');
+    if (form) {
+      const baseHref =
+        (el.ownerDocument.baseURI && /^https?:\/\//i.test(el.ownerDocument.baseURI)
+          ? el.ownerDocument.baseURI
+          : el.ownerDocument.location?.href) || origin;
+      const checkActionUrl = (raw: string | null | undefined, label: string): string | undefined => {
+        const trimmed = (raw ?? '').trim();
+        if (!trimmed) return undefined;
+        try {
+          const resolved = new URL(trimmed, baseHref);
+          if ((resolved.protocol !== 'http:' && resolved.protocol !== 'https:') || resolved.origin.toLowerCase() !== origin) {
+            return `Refused: ${label} submits to another origin (${resolved.origin && resolved.origin !== 'null' ? resolved.origin : resolved.protocol}).`;
+          }
+        } catch {
+          return `Refused: ${label} has an invalid URL.`;
+        }
+        return undefined;
+      };
+      formActionError = checkActionUrl(form.getAttribute('action'), 'form action');
+      if (!formActionError) {
+        const submits = Array.from(
+          el.ownerDocument.querySelectorAll('button[formaction], input[type=submit][formaction], input[type=image][formaction]'),
+        );
+        for (const btn of submits) {
+          if (btn.tagName === 'BUTTON') {
+            const bt = (btn.getAttribute('type') ?? '').toLowerCase();
+            if (bt === 'button' || bt === 'reset') continue;
+          }
+          const ownerForm = (btn as HTMLButtonElement).form ?? btn.closest('form');
+          if (ownerForm !== form) continue;
+          formActionError = checkActionUrl(btn.getAttribute('formaction'), 'submit button formAction');
+          if (formActionError) break;
+        }
+      }
+    }
+  }
+  return { ok: true, origin, inputType, tag, ...(formActionError ? { formActionError } : {}) };
 }
 
 /** Temporarily hides active secret strings in DOM text, Shadow DOM, and visible inputs before taking a vision screenshot. */
@@ -729,7 +805,7 @@ export function pageText(offset: number, maxChars: number): { text: string; tota
     });
   };
   visit(document, 0);
-  return { text: full.slice(offset, offset + maxChars), total: full.length };
+  return { text: maxChars < 0 ? full.slice(offset) : full.slice(offset, offset + maxChars), total: full.length };
 }
 
 /** Puts a file (base64 bytes) into a file input, like choosing it in the file dialog. */

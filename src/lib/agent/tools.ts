@@ -14,7 +14,7 @@ import { parseBool, parseRef } from './history';
 import { normalizeTable, type TableData } from './table';
 import { isSecretField, MASK, maskSecrets, type Step } from './steps';
 import { expandSecretVariants, originMatches, sessionActiveSecrets, vaultHintsForUrl, type VaultEntry } from '../vault/store';
-import { hostOfUrl } from './allow';
+import { originOfUrl } from './allow';
 import { isRiskyLabel, uploadWhat } from './risky';
 import type { WebOptions } from '../web/search';
 import { runWebTool } from '../web/tool';
@@ -108,6 +108,11 @@ function collectMaskSecrets(ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): 
   return expandSecretVariants(all);
 }
 
+function makeMaskFn(ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ((s: string) => string) | undefined {
+  const variants = collectMaskSecrets(ctx);
+  return variants.length ? (s: string) => maskSecrets(s, variants) : undefined;
+}
+
 function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ToolOutput {
   const variants = collectMaskSecrets(ctx);
   if (!variants.length) return out;
@@ -142,7 +147,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'get_page') return withPage(ctx, '', false);
     if (name === 'get_page_text') {
       const offset = Number(args.offset) || 0;
-      const r = await b.fullText(offset);
+      const r = await b.fullText(offset, 12000, makeMaskFn(ctx));
       const end = offset + r.text.length;
       return { text: `Page text (${offset}-${end} of ${r.total} chars${end < r.total ? `; call again with offset=${end} for more` : ''}):\n${r.text}` };
     }
@@ -175,7 +180,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
         return { text: 'The user declined running this JavaScript expression. The run was stopped; nothing was run.', error: true, declined: true };
       }
       await debuggerManager.attach(b.tabId);
-      const result = await b.evaluateJs(expression);
+      const result = await b.evaluateJs(expression, 4000, makeMaskFn(ctx));
       return { text: `Result:\n${result}` };
     }
     if (name === 'screenshot') return { text: 'Screenshot attached.', images: [await b.screenshot(collectMaskSecrets(ctx))] };
@@ -208,7 +213,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'inspect_request') {
       const found = networkLog.find(b.tabId, String(args.query ?? ''));
       if (!found.length) return { text: 'No matching requests recorded for this tab (the network log only covers actions made while this panel was open).' };
-      return { text: found.map((e) => networkLog.describe(e)).join('\n\n---\n\n') };
+      const maskFn = makeMaskFn(ctx);
+      return { text: found.map((e) => networkLog.describe(e, 1500, maskFn)).join('\n\n---\n\n') };
     }
     if (name === 'list_files') {
       const entries = await listFiles(ctx.folders, String(args.path ?? ''));
@@ -271,8 +277,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     }
     if (ctx.confirm) {
       const risky = await riskyAction(name, args, b);
-      const host = risky ? hostOfUrl((await b.tab().catch(() => undefined))?.url) : undefined;
-      if (risky && !(await ctx.confirm(risky.what, risky.kind, host))) {
+      const origin = risky ? originOfUrl((await b.tab().catch(() => undefined))?.url) : undefined;
+      if (risky && !(await ctx.confirm(risky.what, risky.kind, origin))) {
         return { text: `The user declined "${risky.what}". The run was stopped; nothing was done.`, error: true, declined: true };
       }
     }
@@ -321,6 +327,9 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           if (!entry) throw new Error(`Saved key "${key}" is not available for origin "${info.origin || '(unknown)'}".`);
           if (entry.kind === 'secret' && info.inputType !== 'password') {
             throw new Error(`Saved secret "${key}" can only be filled into a password field (target is <${info.tag ?? 'unknown'}${info.inputType ? ` type="${info.inputType}"` : ''}>).`);
+          }
+          if (entry.kind === 'secret' && info.formActionError) {
+            throw new Error(info.formActionError);
           }
           // Register secret BEFORE injecting so downstream masking still applies even if injection throws.
           if (entry.kind === 'secret') {

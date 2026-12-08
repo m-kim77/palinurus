@@ -1,10 +1,18 @@
 import { pruneHistory } from '../agent/history';
 import { MASK, maskSecrets } from '../agent/steps';
+import { expandSecretVariants, sessionActiveSecrets } from '../vault/store';
 import type { ChatMessage, ToolCall } from '../providers/types';
 import type { UIItem } from '../../sidepanel/components/chatItems';
 
 export const CHATS_INDEX_KEY = 'chats:index';
 export const MAX_SAVED_CHATS = 50;
+/** Same per-action detail cap as session chatStore.ts. */
+export const DETAIL_CHARS = 8_000;
+/** Same per-chat byte cap as session chatStore.ts. */
+export const MAX_CHAT_BYTES = 2 * 1024 * 1024;
+const TOOL_HISTORY_CHARS = 2_000;
+const WEB_SAVED_CHARS = 500;
+const SMALL_TOOL_CHARS = 400;
 export const chatItemKey = (id: string) => `chats:item:${id}`;
 
 export interface ChatSessionMeta {
@@ -33,6 +41,20 @@ export interface SaveSessionInput {
 const IMAGE_OMITTED = '(screenshot omitted when saved)';
 const SNAPSHOT_OMITTED = '(earlier page snapshot omitted)';
 const SNAPSHOT_RE = /<page_(?:snapshot|changes)>[\s\S]*?<\/page_(?:snapshot|changes)>/g;
+const WEB_RE = /<web_content>([\s\S]*?)<\/web_content>/g;
+
+const byteSize = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
+
+function clipText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}\n…(trimmed when the chat was saved)`;
+}
+
+function trimWebContent(content: string, maxInner = WEB_SAVED_CHARS): string {
+  return content.replace(WEB_RE, (whole, inner: string) =>
+    inner.length <= maxInner ? whole : `<web_content>${inner.slice(0, maxInner)}\n…(web content trimmed when saved)\n</web_content>`,
+  );
+}
 
 function maskAny(value: unknown, secretList: string[]): unknown {
   if (!secretList.length) return value;
@@ -89,11 +111,12 @@ function sanitizeMessage(m: ChatMessage, secretList: string[]): ChatMessage {
   }
   if (m.role === 'tool') {
     const hadImages = !!m.images?.length;
+    const trimmed = clipText(trimWebContent(maskedContent), TOOL_HISTORY_CHARS);
     return {
       role: 'tool',
       toolCallId: m.toolCallId,
       name: m.name,
-      content: hadImages ? `${maskedContent}\n${IMAGE_OMITTED}` : maskedContent,
+      content: hadImages ? `${trimmed}\n${IMAGE_OMITTED}` : trimmed,
     };
   }
   if (m.role === 'assistant') {
@@ -132,7 +155,7 @@ function sanitizeItem(item: UIItem, secretList: string[]): UIItem {
         ...item,
         status: item.status === 'running' ? 'error' : item.status,
         label: mask(item.label),
-        detail: item.detail ? mask(item.detail) : undefined,
+        detail: item.detail ? clipText(trimWebContent(mask(stripSnapshots(item.detail))), DETAIL_CHARS) : undefined,
         sources: item.sources?.map((s) => ({ ...s, title: mask(s.title), url: mask(s.url) })),
         step: item.step ? (maskAny(item.step, secretList) as UIItem extends { step?: infer S } ? S : never) : undefined,
       };
@@ -165,9 +188,62 @@ export function deriveTitle(items: UIItem[]): string {
   return raw.length > 60 ? `${raw.slice(0, 59)}…` : raw;
 }
 
+function fitSessionBytes(session: StoredChatSession, maxBytes: number): StoredChatSession {
+  if (byteSize(session) <= maxBytes) return session;
+  const items = session.items.map((it) => ({ ...it }));
+  const history = session.history.map((m) => ({ ...m }));
+  const out: StoredChatSession = { ...session, items, history };
+
+  // Pass 1: shrink oldest tool details and history tool messages first.
+  const toolItemIndices = items.map((it, i) => (it.kind === 'tool' ? i : -1)).filter((i) => i >= 0);
+  const toolMsgIndices = history.map((m, i) => (m.role === 'tool' ? i : -1)).filter((i) => i >= 0);
+  const maxLen = Math.max(toolItemIndices.length, toolMsgIndices.length);
+
+  for (let k = 0; k < maxLen && byteSize(out) > maxBytes; k++) {
+    const ti = toolItemIndices[k];
+    if (ti != null) {
+      const it = items[ti];
+      if (it.kind === 'tool' && it.detail && it.detail.length > SMALL_TOOL_CHARS) {
+        items[ti] = { ...it, detail: clipText(it.detail, SMALL_TOOL_CHARS) };
+      }
+    }
+    if (byteSize(out) <= maxBytes) return out;
+    const mi = toolMsgIndices[k];
+    if (mi != null) {
+      const m = history[mi];
+      if (m.role === 'tool' && m.content.length > SMALL_TOOL_CHARS) {
+        history[mi] = { ...m, content: clipText(m.content, SMALL_TOOL_CHARS) };
+      }
+    }
+  }
+
+  // Pass 2: if still over cap, omit oldest tool details/outputs altogether.
+  for (let k = 0; k < maxLen && byteSize(out) > maxBytes; k++) {
+    const ti = toolItemIndices[k];
+    if (ti != null) {
+      const it = items[ti];
+      if (it.kind === 'tool') {
+        items[ti] = { ...it, detail: it.detail ? '(trimmed to fit storage limit)' : undefined, sources: undefined };
+      }
+    }
+    if (byteSize(out) <= maxBytes) return out;
+    const mi = toolMsgIndices[k];
+    if (mi != null) {
+      const m = history[mi];
+      if (m.role === 'tool') {
+        history[mi] = { ...m, content: '(tool output omitted to fit storage limit)' };
+      }
+    }
+  }
+
+  return out;
+}
+
 /** Prepares a chat session for persistent storage: strips images/tabs/secrets and masks sensitive values. */
-export function prepareSessionForSave(input: SaveSessionInput, now = Date.now()): StoredChatSession {
-  const secretList = [...(input.secrets ?? [])].filter(Boolean);
+export function prepareSessionForSave(input: SaveSessionInput, now = Date.now(), maxBytes = MAX_CHAT_BYTES): StoredChatSession {
+  const rawSecrets = new Set<string>(sessionActiveSecrets);
+  if (input.secrets) for (const s of input.secrets) if (s) rawSecrets.add(s);
+  const secretList = expandSecretVariants(rawSecrets);
   const items = input.items
     .filter((it) => !(it.kind === 'assistant' && it.streaming))
     .map((it) => {
@@ -180,16 +256,19 @@ export function prepareSessionForSave(input: SaveSessionInput, now = Date.now())
   const id = input.id || `chat_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   const createdAt = input.createdAt || now;
   const messageCount = items.filter((it) => it.kind === 'user').length;
-  return {
-    id,
-    title,
-    createdAt,
-    updatedAt: now,
-    messageCount,
-    ...(input.model ? { model: input.model } : {}),
-    items,
-    history,
-  };
+  return fitSessionBytes(
+    {
+      id,
+      title,
+      createdAt,
+      updatedAt: now,
+      messageCount,
+      ...(input.model ? { model: input.model } : {}),
+      items,
+      history,
+    },
+    maxBytes,
+  );
 }
 
 export async function listChatSessions(): Promise<ChatSessionMeta[]> {

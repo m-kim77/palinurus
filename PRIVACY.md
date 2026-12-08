@@ -1,6 +1,6 @@
 # Privacy Policy
 
-_Last updated: 2026-12-04_ · [한국어는 아래에 있습니다](#개인정보처리방침)
+_Last updated: 2026-12-08_ · [한국어는 아래에 있습니다](#개인정보처리방침)
 
 Palinurus is a Chrome extension that lets an AI model **you choose** read and operate your browser tabs, run test cases, and translate pages and images. The extension's developer runs **no server** for it: no account, no analytics, no advertising, and no data is sent to the developer.
 
@@ -22,7 +22,7 @@ Data leaves your computer only when you use a feature that needs it, and only to
 
 Settings (including the API keys you enter), quick prompts, automation cases, recent run history with screenshots, a translation cache, and access handles to folders you connect are stored in Chrome's local extension storage on this device. They are not synced and are not sent to the developer. Removing the extension deletes them.
 
-The current chat of each window (its messages, the page text and screenshots the AI read, and what it typed) is kept in Chrome's session storage so it survives closing the side panel. Session storage lives in memory: the chat is not written to disk, and it is cleared when you press New chat or close the window or the browser.
+Up to 50 recent chats are saved locally on disk in Chrome's extension storage (`chrome.storage.local`) so you can reopen past conversations. When a chat is saved, passwords and secret values are masked, screenshots are omitted, and long page/web snapshots are trimmed; you can delete any saved chat at any time from the chat list. The active side panel's in-progress state is also kept in Chrome's in-memory session storage (`chrome.storage.session`) while the browser is open.
 
 ## What the extension does not do
 
@@ -44,7 +44,7 @@ Changes to this policy will be published at this address with a new date.
 
 # 개인정보처리방침
 
-_최종 수정: 2026-12-04_
+_최종 수정: 2026-12-08_
 
 Palinurus는 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조작하고, 테스트 케이스를 실행하고, 페이지와 이미지를 번역하게 해 주는 크롬 확장 프로그램입니다. 개발자는 이 확장을 위한 **서버를 운영하지 않습니다.** 계정, 분석 도구, 광고가 없으며 어떤 데이터도 개발자에게 전송되지 않습니다.
 
@@ -65,6 +65,8 @@ Palinurus는 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조
 ## 사용자 컴퓨터에 저장되는 것
 
 설정(입력한 API 키 포함), 빠른 프롬프트, 자동화 케이스, 스크린샷이 포함된 최근 실행 기록, 번역 캐시, 연결한 폴더의 접근 권한은 이 기기의 Chrome 확장 저장소에만 저장됩니다. 동기화되지 않으며 개발자에게 전송되지 않습니다. 확장을 삭제하면 함께 지워집니다.
+
+최근 채팅은 최대 50개까지 이 기기의 디스크(`chrome.storage.local`)에 저장되어 이전 대화를 다시 열 수 있습니다. 저장할 때 비밀번호 등 민감한 값은 가려지고 스크린샷은 제외되며 긴 페이지·웹 본문은 줄여 저장합니다. 저장된 대화는 채팅의 대화 목록에서 언제든지 삭제할 수 있습니다. 진행 중인 현재 패널의 임시 상태는 브라우저가 열려 있는 동안 메모리 전용 세션 저장소(`chrome.storage.session`)에 유지됩니다.
 
 ## 하지 않는 것
 

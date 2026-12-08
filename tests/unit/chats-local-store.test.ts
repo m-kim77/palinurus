@@ -3,13 +3,16 @@ import {
   chatItemKey,
   CHATS_INDEX_KEY,
   deleteChatSession,
+  DETAIL_CHARS,
   listChatSessions,
   loadChatSession,
+  MAX_CHAT_BYTES,
   MAX_SAVED_CHATS,
   prepareSessionForSave,
   saveChatSession,
   truncateChatAtUserItem,
 } from '../../src/lib/chats/store';
+import { sessionActiveSecrets } from '../../src/lib/vault/store';
 import type { ChatMessage } from '../../src/lib/providers/types';
 import type { UIItem } from '../../src/sidepanel/components/chatItems';
 
@@ -17,6 +20,7 @@ const mem = new Map<string, unknown>();
 
 beforeEach(() => {
   mem.clear();
+  sessionActiveSecrets.clear();
   vi.stubGlobal('chrome', {
     storage: {
       local: {
@@ -158,5 +162,81 @@ describe('persistent chat store (src/lib/chats/store.ts)', () => {
     // Dangling tool call gets a closing tool message
     expect(prepared.history).toHaveLength(3);
     expect(prepared.history[2]).toMatchObject({ role: 'tool', toolCallId: 'c_open' });
+  });
+
+  it('strips snapshots from tool item detail, trims long detail/tool messages, and trims web_content', () => {
+    const bigDetail = `<page_snapshot>HUGE SNAPSHOT</page_snapshot>\n${'a'.repeat(DETAIL_CHARS + 500)}`;
+    const bigPageText = `Page text (0-12000 of 12000 chars):\n${'b'.repeat(12_000)}`;
+    const bigWeb = `Web page: Docs\nURL: https://example.com\n<web_content>\n${'w'.repeat(7000)}\n</web_content>`;
+    const items: UIItem[] = [
+      { id: 1, kind: 'user', text: 'read', attachments: [], historyIndex: 0 },
+      { id: 2, kind: 'tool', label: 'get_page_text', status: 'ok', detail: bigDetail },
+    ];
+    const history: ChatMessage[] = [
+      { role: 'user', content: 'read' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 't1', name: 'get_page_text', arguments: {} }, { id: 't2', name: 'web_search', arguments: { url: 'https://example.com' } }] },
+      { role: 'tool', toolCallId: 't1', name: 'get_page_text', content: bigPageText },
+      { role: 'tool', toolCallId: 't2', name: 'web_search', content: bigWeb },
+    ];
+
+    const prepared = prepareSessionForSave({ items, history }, 4000);
+    const toolItem = prepared.items[1] as Extract<UIItem, { kind: 'tool' }>;
+    expect(toolItem.detail).not.toContain('<page_snapshot>');
+    expect(toolItem.detail).not.toContain('HUGE SNAPSHOT');
+    expect((toolItem.detail ?? '').length).toBeLessThanOrEqual(DETAIL_CHARS + 60);
+
+    const t1 = prepared.history[2];
+    const t2 = prepared.history[3];
+    expect(t1.content.length).toBeLessThan(3000);
+    expect(t2.content.length).toBeLessThan(3000);
+    expect(MAX_CHAT_BYTES).toBeGreaterThan(0);
+  });
+
+  it('shrinks oldest tool contents first when a session exceeds maxBytes', () => {
+    const items: UIItem[] = [
+      { id: 1, kind: 'user', text: 'go', attachments: [], historyIndex: 0 },
+      { id: 2, kind: 'tool', label: 'old_tool', status: 'ok', detail: `OLD_MARKER_${'x'.repeat(3000)}` },
+      { id: 3, kind: 'tool', label: 'new_tool', status: 'ok', detail: `NEW_MARKER_${'y'.repeat(1200)}` },
+    ];
+    const history: ChatMessage[] = [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'get_page_text', arguments: {} }, { id: 'c2', name: 'get_page_text', arguments: {} }] },
+      { role: 'tool', toolCallId: 'c1', name: 'get_page_text', content: `OLD_HIST_${'x'.repeat(1800)}` },
+      { role: 'tool', toolCallId: 'c2', name: 'get_page_text', content: `NEW_HIST_${'y'.repeat(1000)}` },
+    ];
+
+    const limit = 4000;
+    const prepared = prepareSessionForSave({ items, history }, 5000, limit);
+    const size = new TextEncoder().encode(JSON.stringify(prepared)).length;
+    expect(size).toBeLessThanOrEqual(limit);
+    const oldItem = prepared.items[1] as Extract<UIItem, { kind: 'tool' }>;
+    const newItem = prepared.items[2] as Extract<UIItem, { kind: 'tool' }>;
+    // Older tool detail was shrunk before the newer one
+    expect((oldItem.detail ?? '').length).toBeLessThan((newItem.detail ?? '').length);
+    expect(newItem.detail).toContain('NEW_MARKER_');
+  });
+
+  it('masks expanded secret variants and sessionActiveSecrets when saving', () => {
+    const secret = 'p"w\\&123';
+    sessionActiveSecrets.add(secret);
+    const jsonEscaped = JSON.stringify(secret).slice(1, -1);
+    const urlEncoded = encodeURIComponent(secret);
+    const items: UIItem[] = [
+      { id: 1, kind: 'user', text: 'login', attachments: [], historyIndex: 0 },
+      { id: 2, kind: 'tool', label: 'inspect', status: 'ok', detail: `json=${jsonEscaped} url=${urlEncoded} html=p&quot;w\\&amp;123` },
+    ];
+    const history: ChatMessage[] = [
+      { role: 'user', content: 'login' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'inspect_request', arguments: {} }] },
+      { role: 'tool', toolCallId: 'c1', name: 'inspect_request', content: `body={"v":"${jsonEscaped}"}&raw=${urlEncoded}` },
+    ];
+
+    const prepared = prepareSessionForSave({ items, history }, 6000);
+    const serialized = JSON.stringify(prepared);
+    expect(serialized).not.toContain(secret);
+    expect(serialized).not.toContain(jsonEscaped);
+    expect(serialized).not.toContain(urlEncoded);
+    expect(serialized).not.toContain('p&quot;w\\&amp;123');
+    expect(serialized).toContain('••••');
   });
 });

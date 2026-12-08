@@ -4,6 +4,8 @@ import {
   canAllowBeyondOnce,
   hostOfUrl,
   newSessionAllowance,
+  originOfUrl,
+  parseSiteOrigin,
   siteAllowed,
   siteKey,
   withSite,
@@ -24,41 +26,53 @@ describe('pure helpers', () => {
     expect(canAllowBeyondOnce('eval')).toBe(false);
   });
 
-  it('normalizes site keys', () => {
-    expect(siteKey('  WWW.Shop.com ')).toBe('shop.com');
+  it('normalizes site keys to origins and migrates legacy host-only entries to https://', () => {
+    expect(siteKey('https://Shop.com:443')).toBe('https://shop.com');
+    expect(siteKey('http://example.com:8080/path')).toBe('http://example.com:8080');
+    expect(siteKey('  example.com ')).toBe('https://example.com');
+    expect(siteKey('www.example.com')).toBe('https://www.example.com');
     expect(siteKey(undefined)).toBe('');
     expect(siteKey('')).toBe('');
-    expect(siteKey('wwwx.com')).toBe('wwwx.com');
+    expect(siteKey('com')).toBe('');
+    expect(parseSiteOrigin('https://example.com')).toBe('https://example.com');
+    expect(parseSiteOrigin('http://localhost:5173')).toBe('http://localhost:5173');
+    expect(parseSiteOrigin('example.com')).toBe('');
+    expect(parseSiteOrigin('https://example.com/path')).toBe('');
   });
 
-  it('extracts the host of http(s) urls only', () => {
+  it('extracts the origin (and host) of http(s) urls only', () => {
+    expect(originOfUrl('https://www.a.com:8080/x?y=1')).toBe('https://www.a.com:8080');
+    expect(originOfUrl('http://a.com/p')).toBe('http://a.com');
+    expect(originOfUrl('chrome://settings')).toBeUndefined();
+    expect(originOfUrl('not a url')).toBeUndefined();
+    expect(originOfUrl('')).toBeUndefined();
+    expect(originOfUrl(undefined)).toBeUndefined();
     expect(hostOfUrl('https://www.a.com:8080/x?y=1')).toBe('www.a.com:8080');
-    expect(hostOfUrl('http://a.com')).toBe('a.com');
-    expect(hostOfUrl('chrome://settings')).toBeUndefined();
-    expect(hostOfUrl('not a url')).toBeUndefined();
-    expect(hostOfUrl('')).toBeUndefined();
-    expect(hostOfUrl(undefined)).toBeUndefined();
   });
 
-  it('matches a host against allowed sites including subdomains', () => {
-    expect(siteAllowed('shop.a.com', ['a.com'])).toBe(true);
-    expect(siteAllowed('www.a.com', ['A.com'])).toBe(true);
-    expect(siteAllowed('a.com', ['a.com'])).toBe(true);
-    expect(siteAllowed('nota.com', ['a.com'])).toBe(false);
-    expect(siteAllowed('a.com.evil.io', ['a.com'])).toBe(false);
+  it('matches only the exact same origin (never subdomains or http downgrade)', () => {
+    expect(siteAllowed('https://example.com', ['https://example.com'])).toBe(true);
+    // Legacy host-only stored value migrates to https://example.com
+    expect(siteAllowed('https://example.com', ['example.com'])).toBe(true);
+    expect(siteAllowed('https://evil.example.com', ['example.com'])).toBe(false);
+    expect(siteAllowed('http://example.com', ['example.com'])).toBe(false);
+    expect(siteAllowed('https://evil.example.com', ['https://example.com'])).toBe(false);
+    expect(siteAllowed('http://example.com', ['https://example.com'])).toBe(false);
+    expect(siteAllowed('https://www.example.com', ['https://example.com'])).toBe(false);
+    expect(siteAllowed('https://example.com:8443', ['https://example.com'])).toBe(false);
     expect(siteAllowed('', [''])).toBe(false);
-    expect(siteAllowed(undefined, ['a.com'])).toBe(false);
+    expect(siteAllowed(undefined, ['https://example.com'])).toBe(false);
   });
 
-  it('adds and removes sites without mutating the input', () => {
-    const base = ['a.com'];
-    const added = withSite(base, 'WWW.B.com');
-    expect(added).toEqual(['a.com', 'b.com']);
-    expect(base).toEqual(['a.com']);
-    expect(withSite(added, 'b.com')).toEqual(['a.com', 'b.com']);
-    expect(withSite(base, '  ')).toEqual(['a.com']);
-    expect(withoutSite(added, 'www.b.com')).toEqual(['a.com']);
-    expect(added).toEqual(['a.com', 'b.com']);
+  it('adds and removes origins without mutating the input', () => {
+    const base = ['https://a.com'];
+    const added = withSite(base, 'https://WWW.B.com');
+    expect(added).toEqual(['https://a.com', 'https://www.b.com']);
+    expect(base).toEqual(['https://a.com']);
+    expect(withSite(added, 'https://www.b.com')).toEqual(['https://a.com', 'https://www.b.com']);
+    expect(withSite(base, '  ')).toEqual(['https://a.com']);
+    expect(withoutSite(added, 'https://www.b.com')).toEqual(['https://a.com']);
+    expect(added).toEqual(['https://a.com', 'https://www.b.com']);
   });
 });
 
@@ -107,24 +121,26 @@ describe('allowingConfirm', () => {
     expect(other.clicksAllowed).toBe(false);
   });
 
-  it('site choice saves the normalized host and skips asking on that site', async () => {
+  it('site choice saves the normalized origin and skips asking on that exact origin', async () => {
     const deps = makeDeps();
     const ask = asker('site');
     const confirm = allowingConfirm(ask, session, deps);
-    expect(await confirm('Pay', 'click', 'WWW.a.com')).toBe(true);
-    expect(deps.saved).toEqual(['a.com']);
+    expect(await confirm('Pay', 'click', 'https://WWW.a.com')).toBe(true);
+    expect(deps.saved).toEqual(['https://www.a.com']);
     expect(session.clicksAllowed).toBe(false);
   });
 
-  it('skips asking for clicks on an already allowed site only', async () => {
+  it('skips asking for clicks on an already allowed exact origin only', async () => {
     const ask = asker('deny');
-    const confirm = allowingConfirm(ask, session, makeDeps(['a.com']));
-    expect(await confirm('Pay', 'click', 'shop.a.com')).toBe(true);
+    const confirm = allowingConfirm(ask, session, makeDeps(['https://a.com']));
+    expect(await confirm('Pay', 'click', 'https://a.com')).toBe(true);
     expect(ask).not.toHaveBeenCalled();
-    expect(await confirm('Pay', 'click', 'b.com')).toBe(false);
-    expect(await confirm('file', 'upload', 'a.com')).toBe(false);
-    expect(await confirm('1+1', 'eval', 'a.com')).toBe(false);
-    expect(ask).toHaveBeenCalledTimes(3);
+    expect(await confirm('Pay', 'click', 'https://shop.a.com')).toBe(false);
+    expect(await confirm('Pay', 'click', 'http://a.com')).toBe(false);
+    expect(await confirm('Pay', 'click', 'https://b.com')).toBe(false);
+    expect(await confirm('file', 'upload', 'https://a.com')).toBe(false);
+    expect(await confirm('1+1', 'eval', 'https://a.com')).toBe(false);
+    expect(ask).toHaveBeenCalledTimes(5);
   });
 
   it('treats a failing site list as empty and still asks', async () => {
@@ -169,8 +185,9 @@ describe('siteAllowed with bare-label entries', () => {
     expect(siteAllowed('naver.kr', sites)).toBe(false);
   });
 
-  it('still accepts localhost and IPv6 entries', () => {
-    expect(siteAllowed('localhost:5173', ['localhost:5173'])).toBe(true);
-    expect(siteAllowed('[::1]:8080', ['[::1]:8080'])).toBe(true);
+  it('still accepts localhost and IPv6 origins', () => {
+    expect(siteAllowed('http://localhost:5173', ['http://localhost:5173'])).toBe(true);
+    expect(siteAllowed('https://[::1]:8080', ['https://[::1]:8080'])).toBe(true);
+    expect(siteAllowed('http://[::1]:8080', ['https://[::1]:8080'])).toBe(false);
   });
 });

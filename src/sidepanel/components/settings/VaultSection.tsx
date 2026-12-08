@@ -4,6 +4,7 @@ import {
   getVaultStatus,
   loadVaultEntries,
   lockVault,
+  MIN_SECRET_LENGTH,
   parseOrigins,
   resetVault,
   saveVaultEntries,
@@ -68,6 +69,14 @@ export function VaultSection() {
     const parsedOrigins = parseOrigins(origins);
     if (!k) return setErr(t('키 이름을 입력하세요.', 'Enter a key name.'));
     if (!value) return setErr(t('값을 입력하세요.', 'Enter a value.'));
+    if (kind === 'secret' && value.length < MIN_SECRET_LENGTH) {
+      return setErr(
+        t(
+          `비밀값(secret)은 안전하게 가리기 위해 ${MIN_SECRET_LENGTH}자 이상이어야 합니다.`,
+          `Secret values must be at least ${MIN_SECRET_LENGTH} characters so they can be masked safely.`,
+        ),
+      );
+    }
     if (!parsedOrigins.length) return setErr(t('허용할 사이트 주소를 하나 이상 입력하세요 (예: https://example.com).', 'Enter at least one allowed site origin (e.g. https://example.com).'));
     const next: VaultEntry[] = [
       ...entries.filter((e) => e.key !== k),
@@ -195,7 +204,11 @@ export function VaultSection() {
                 type={kind === 'secret' ? 'password' : 'text'}
                 value={value}
                 onChange={(e) => setValue(e.target.value)}
-                placeholder={t('값', 'Value')}
+                placeholder={
+                  kind === 'secret'
+                    ? t(`값 (${MIN_SECRET_LENGTH}자 이상)`, `Value (${MIN_SECRET_LENGTH}+ chars)`)
+                    : t('값', 'Value')
+                }
               />
             </div>
             <div className="row tight" style={{ marginTop: 6 }}>

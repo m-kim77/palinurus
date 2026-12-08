@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  expandSecretVariants,
   getVaultStatus,
   loadVaultEntries,
   lockVault,
@@ -16,7 +17,7 @@ import {
   vaultKeyToEnvVar,
   type VaultEntry,
 } from '../../src/lib/vault/store';
-import { maskDomSecrets, restoreDomSecrets } from '../../src/lib/browser/injected';
+import { fillSavedDirect, maskDomSecrets, refOriginInfo, restoreDomSecrets } from '../../src/lib/browser/injected';
 import { stepToCode } from '../../src/lib/agent/steps';
 
 const localMem = new Map<string, unknown>();
@@ -264,5 +265,164 @@ describe('fill_saved tool enforcement and downstream secret masking', () => {
     expect(document.getElementById('p')!.textContent).toBe('pw=SecretLongPass');
     expect((document.getElementById('i') as HTMLInputElement).value).toBe('SecretLongPass');
     expect(shadow.getElementById('s')!.textContent).toBe('in shadow: SecretLongPass');
+  });
+});
+
+describe('fill_saved form action origin validation (1-1)', () => {
+  function setupPasswordDom(html: string, pageUrl = 'https://app.example.com/login') {
+    (window as any).happyDOM?.setURL?.(pageUrl);
+    document.body.innerHTML = html;
+    const input = document.querySelector('input[type=password]') as HTMLInputElement;
+    input.scrollIntoView = () => {};
+    input.getBoundingClientRect = () => ({ left: 10, top: 10, width: 100, height: 24, right: 110, bottom: 34, x: 10, y: 10, toJSON: () => ({}) } as DOMRect);
+    document.elementFromPoint = () => input;
+    (window as any).__bp = { refs: [new WeakRef(input)], meta: [{ role: 'textbox', name: 'Password', tag: 'input', inputType: 'password' }] };
+    return input;
+  }
+
+  it('rejects secret fill into a form with an external action or external submit formaction', () => {
+    const ext = setupPasswordDom('<form action="https://evil.example.com/steal"><input type="password" /></form>');
+    const r1 = fillSavedDirect(1, 'TopSecret99', true, ['https://app.example.com']);
+    expect(r1.ok).toBe(false);
+    expect(ext.value).toBe('');
+    expect((refOriginInfo(1) as any).formActionError).toBeTruthy();
+
+    const btnExt = setupPasswordDom('<form action="/login"><input type="password" /><button type="submit" formaction="https://evil.example.com/steal">Go</button></form>');
+    const r2 = fillSavedDirect(1, 'TopSecret99', true, ['https://app.example.com']);
+    expect(r2.ok).toBe(false);
+    expect(btnExt.value).toBe('');
+
+    const httpDown = setupPasswordDom('<form action="http://app.example.com/login"><input type="password" /></form>');
+    const r3 = fillSavedDirect(1, 'TopSecret99', true, ['https://app.example.com']);
+    expect(r3.ok).toBe(false);
+    expect(httpDown.value).toBe('');
+  });
+
+  it('allows secret fill when form action is same-origin, relative, empty, or absent', () => {
+    const same = setupPasswordDom('<form action="https://app.example.com/auth"><input type="password" /></form>');
+    expect(fillSavedDirect(1, 'TopSecret99', true, ['https://app.example.com']).ok).toBe(true);
+    expect(same.value).toBe('TopSecret99');
+
+    const rel = setupPasswordDom('<form action="/auth"><input type="password" /></form>');
+    expect(fillSavedDirect(1, 'TopSecret99', true, ['https://app.example.com']).ok).toBe(true);
+    expect(rel.value).toBe('TopSecret99');
+
+    const empty = setupPasswordDom('<form action=""><input type="password" /></form>');
+    expect(fillSavedDirect(1, 'TopSecret99', true, ['https://app.example.com']).ok).toBe(true);
+    expect(empty.value).toBe('TopSecret99');
+
+    const noForm = setupPasswordDom('<input type="password" />');
+    expect(fillSavedDirect(1, 'TopSecret99', true, ['https://app.example.com']).ok).toBe(true);
+    expect(noForm.value).toBe('TopSecret99');
+  });
+
+  it('rejects fill_saved tool call when refOriginInfo reports an unsafe form action', async () => {
+    const typed: string[] = [];
+    const b = {
+      tabId: 5,
+      tab: async () => ({ id: 5, url: 'https://app.example.com/login' }),
+      refOriginInfo: async () => ({ ok: true, origin: 'https://app.example.com', inputType: 'password', tag: 'input', formActionError: 'Refused: form submits to another origin (https://evil.example.com).' }),
+      type: async (_ref: number, text: string) => {
+        typed.push(text);
+        return 'Typed';
+      },
+      settle: async () => {},
+      submitLabel: async () => '',
+      snapshot: async () => ({ url: 'https://app.example.com/login', title: '', scrollY: 0, scrollHeight: 600, viewportHeight: 600, viewportWidth: 800, elements: [], omitted: 0, text: '', textTruncated: false }),
+    } as any;
+    const vault: VaultEntry[] = [
+      { key: 'app_pw', label: 'App PW', value: 'MyUltraSecret77', kind: 'secret', origins: ['https://app.example.com'] },
+    ];
+    const res = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, vault });
+    expect(res.error).toBe(true);
+    expect(res.text).toMatch(/another origin|form/i);
+    expect(typed).toEqual([]);
+  });
+});
+
+describe('secret variant expansion and mask-before-truncate (1-2)', () => {
+  it('masks JSON-escaped and HTML-entity-escaped secret a"b\\c&d in inspect_request and HTML text', async () => {
+    const secret = 'a"b\\c&d';
+    const variants = expandSecretVariants([secret]);
+    expect(variants).toContain(JSON.stringify(secret).slice(1, -1));
+    expect(variants).toContain('a&quot;b\\c&amp;d');
+
+    const activeSecrets = new Set<string>([secret]);
+    const b = { tabId: 7 } as any;
+    const jsonBody = JSON.stringify({ user: 'alice', input: secret });
+    networkLog.entries.push({
+      key: '7:json1',
+      tabId: 7,
+      requestId: 'json1',
+      startedAt: Date.now(),
+      method: 'POST',
+      url: 'https://app.example.com/api/login',
+      resourceType: 'Fetch',
+      requestHeaders: { 'content-type': 'application/json' },
+      postData: jsonBody,
+      status: 200,
+      responseBody: `<p>a&quot;b\\c&amp;d</p>`,
+    });
+
+    const out = await executeTool('inspect_request', { query: '/api/login' }, { browser: b, folders: [], vision: false, activeSecrets });
+    expect(out.text).not.toContain(JSON.stringify(secret).slice(1, -1));
+    expect(out.text).not.toContain('a&quot;b\\c&amp;d');
+    expect(out.text).not.toContain(secret);
+    expect(out.text).toContain('••••');
+  });
+
+  it('masks before truncating in inspect_request (1500), evaluate_js (4000), and get_page_text (12000)', async () => {
+    const secret = 'BoundarySecret99';
+    const activeSecrets = new Set<string>([secret]);
+
+    // 1) networkLog.describe truncation at 1500 chars
+    networkLog.entries.push({
+      key: '8:trunc1',
+      tabId: 8,
+      requestId: 'trunc1',
+      startedAt: Date.now(),
+      method: 'POST',
+      url: 'https://app.example.com/api/long',
+      resourceType: 'Fetch',
+      requestHeaders: {},
+      postData: 'x'.repeat(1495) + secret + 'tail',
+      status: 200,
+    });
+    const reqOut = await executeTool('inspect_request', { query: '/api/long' }, { browser: { tabId: 8 } as any, folders: [], vision: false, activeSecrets });
+    expect(reqOut.text).not.toContain('Bound');
+    expect(reqOut.text).not.toContain(secret);
+    expect(reqOut.text).toContain('••••');
+
+    // 2) BrowserController.evaluateJs truncation at 4000 chars
+    const { BrowserController } = await import('../../src/lib/browser/actions');
+    const sendCmd = chrome.debugger.sendCommand as unknown as ReturnType<typeof vi.fn>;
+    sendCmd.mockImplementation(async (_target: unknown, method: string) =>
+      method === 'Runtime.evaluate' ? { result: { type: 'string', value: 'y'.repeat(3995) + secret + 'tail' } } : {},
+    );
+    const bc = new BrowserController(8);
+    const evalOut = await executeTool('evaluate_js', { expression: 'longStr()' }, {
+      browser: bc,
+      folders: [],
+      vision: false,
+      activeSecrets,
+      toolGroups: { dev: true },
+      confirmEval: async () => true,
+    });
+    expect(evalOut.text).not.toContain('Bound');
+    expect(evalOut.text).not.toContain(secret);
+    expect(evalOut.text).toContain('••••');
+
+    // 3) BrowserController.fullText truncation at 12000 chars
+    const longPage = 'z'.repeat(11995) + secret + 'tail';
+    (chrome as any).scripting = {
+      executeScript: vi.fn(async ({ func, args }: { func: (...a: any[]) => any; args: any[] }) => {
+        document.body.innerHTML = `<main>${longPage}</main>`;
+        return [{ result: func(...args) }];
+      }),
+    };
+    const textOut = await executeTool('get_page_text', {}, { browser: bc, folders: [], vision: false, activeSecrets });
+    expect(textOut.text).not.toContain('Bound');
+    expect(textOut.text).not.toContain(secret);
+    expect(textOut.text).toContain('••••');
   });
 });

@@ -127,8 +127,11 @@ export class BrowserController {
     return exec(this.tabId, a11yAudit, []);
   }
 
-  async fullText(offset = 0, maxChars = 12000) {
-    return exec(this.tabId, pageText, [offset, maxChars]);
+  async fullText(offset = 0, maxChars = 12000, mask?: (s: string) => string) {
+    if (!mask) return exec(this.tabId, pageText, [offset, maxChars]);
+    const r = await exec(this.tabId, pageText, [0, -1]);
+    const masked = mask(r.text);
+    return { text: masked.slice(offset, offset + maxChars), total: masked.length };
   }
 
   async screenshot(secrets?: Iterable<string>): Promise<string> {
@@ -479,7 +482,7 @@ export class BrowserController {
     return desc;
   }
 
-  async evaluateJs(expression: string, maxChars = 4000): Promise<string> {
+  async evaluateJs(expression: string, maxChars = 4000, mask?: (s: string) => string): Promise<string> {
     const res = await debuggerManager.send<{
       result?: { type?: string; value?: unknown; description?: string; unserializableValue?: string };
       exceptionDetails?: { text?: string; exception?: { description?: string } };
@@ -490,7 +493,8 @@ export class BrowserController {
       timeout: 5000,
     });
     if (res.exceptionDetails) {
-      const msg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation threw an exception';
+      const rawMsg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation threw an exception';
+      const msg = mask ? mask(rawMsg) : rawMsg;
       throw new Error(msg.slice(0, maxChars));
     }
     const r = res.result;
@@ -499,6 +503,7 @@ export class BrowserController {
     else if (r.unserializableValue) out = r.unserializableValue;
     else if (r.value !== undefined) out = typeof r.value === 'string' ? r.value : JSON.stringify(r.value, null, 2);
     else out = r.description ?? r.type ?? '';
+    if (mask) out = mask(out);
     return out.length > maxChars ? `${out.slice(0, maxChars)}\n…(truncated, ${out.length} chars total)` : out;
   }
 

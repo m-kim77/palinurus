@@ -49,14 +49,17 @@ function fromBase64(b64: string): Uint8Array<ArrayBuffer> {
 /** Shared in-memory set of secret values injected during this panel session (masked across Chat, Automation and MCP). */
 export const sessionActiveSecrets = new Set<string>();
 
-/** Expands secret strings with URL- and form-encoded variants so encoded request bodies are masked too. */
+export const MIN_SECRET_LENGTH = 3;
+
+/** Expands secret strings with URL-, form-, JSON-, and HTML-entity-escaped variants so encoded payloads are masked too. */
 export function expandSecretVariants(secrets: Iterable<string>): string[] {
   const out = new Set<string>();
   const add = (v: string) => {
-    if (v.length >= 3) out.add(v);
+    if (v.length >= MIN_SECRET_LENGTH) out.add(v);
   };
+  const escapeHtmlBasic = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   for (const s of secrets) {
-    if (!s || s.length < 3) continue;
+    if (!s || s.length < MIN_SECRET_LENGTH) continue;
     add(s);
     const enc = encodeURIComponent(s);
     add(enc);
@@ -65,6 +68,16 @@ export function expandSecretVariants(secrets: Iterable<string>): string[] {
     const strict = enc.replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
     add(strict);
     add(strict.replace(/%20/g, '+'));
+    // JSON string-literal escaping (quotes, backslashes, control chars)
+    add(JSON.stringify(s).slice(1, -1));
+    // HTML entity escaping (text nodes and quoted attributes)
+    const htmlBasic = escapeHtmlBasic(s);
+    add(htmlBasic);
+    const htmlQuot = htmlBasic.replace(/"/g, '&quot;');
+    add(htmlQuot);
+    add(htmlQuot.replace(/'/g, '&#39;'));
+    add(htmlQuot.replace(/'/g, '&#x27;'));
+    add(htmlQuot.replace(/'/g, '&apos;'));
   }
   return [...out].sort((a, b) => b.length - a.length);
 }

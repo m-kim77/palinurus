@@ -39,9 +39,18 @@ describe('normalizeSettings', () => {
     expect(validSettingsFields({ providers: [], stepLimit: 0 })).toEqual({ providers: [] });
   });
 
-  it('keeps allowedRiskySites as a list of non-empty strings and drops anything else', () => {
-    expect(validSettingsFields({ providers: [], allowedRiskySites: ['a.com', '', 3, 'b.com'] }).allowedRiskySites).toEqual(['a.com', 'b.com']);
-    expect(validSettingsFields({ providers: [], allowedRiskySites: 'a.com' }).allowedRiskySites).toBeUndefined();
+  it('keeps only valid http(s) origins in allowedRiskySites on import and migrates legacy hosts on normalizeSettings', () => {
+    expect(
+      validSettingsFields({
+        providers: [],
+        allowedRiskySites: ['https://a.com', 'http://localhost:5173', 'a.com', 'com', 'https://a.com/path', 'javascript:alert(1)', '', 3],
+      }).allowedRiskySites,
+    ).toEqual(['https://a.com', 'http://localhost:5173']);
+    expect(validSettingsFields({ providers: [], allowedRiskySites: 'https://a.com' }).allowedRiskySites).toBeUndefined();
     expect(normalizeSettings({ providers: [] }).allowedRiskySites).toBeUndefined();
+    expect(normalizeSettings({ providers: [], allowedRiskySites: ['example.com', 'http://localhost:5173', 'com'] }).allowedRiskySites).toEqual([
+      'https://example.com',
+      'http://localhost:5173',
+    ]);
   });
 });
