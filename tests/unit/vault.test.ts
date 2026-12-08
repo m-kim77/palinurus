@@ -709,6 +709,27 @@ describe('vault hardening: PBKDF2 600k+, min 8-char passphrase, legacy re-encryp
     }
   });
 
+  it('lets the vault be edited while an older http secret is still stored, but never adds a new one', async () => {
+    await setupVault('my-strong-passphrase');
+    const legacyHttp: VaultEntry = { key: 'old_intranet_pw', label: 'Old', value: 'OldPass123', kind: 'secret', origins: ['http://intranet.corp'] };
+    const { encryptVaultData } = await import('../../src/lib/vault/store');
+    const rawBin = atob(sessionMem.get(VAULT_SESSION_KEY) as string);
+    const rawBytes = Uint8Array.from(rawBin, (ch) => ch.charCodeAt(0));
+    const aesKey = await crypto.subtle.importKey('raw', rawBytes, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+    const blob = localMem.get(VAULT_STORAGE_KEY) as any;
+    localMem.set(VAULT_STORAGE_KEY, await encryptVaultData([legacyHttp], aesKey, blob.salt, blob.iterations));
+
+    const added: VaultEntry = { key: 'new_pw', label: 'New', value: 'NewPass123', kind: 'secret', origins: ['https://app.example'] };
+    await expect(updateVaultEntries((cur) => [...cur, added])).resolves.toHaveLength(2);
+
+    const anotherHttp: VaultEntry = { ...legacyHttp, key: 'another_http_pw', value: 'Another123' };
+    await expect(updateVaultEntries((cur) => [...cur, anotherHttp])).rejects.toThrow(/https/i);
+    const changedHttp: VaultEntry = { ...legacyHttp, value: 'ChangedPass123' };
+    await expect(updateVaultEntries((cur) => cur.map((e) => (e.key === legacyHttp.key ? changedHttp : e)))).rejects.toThrow(/https/i);
+
+    await expect(updateVaultEntries((cur) => cur.filter((e) => e.key !== legacyHttp.key))).resolves.toEqual([added]);
+  });
+
   it('requires https or loopback http for secret entries at save and fill time while allowing http for snippets', async () => {
     await setupVault('my-strong-passphrase');
 

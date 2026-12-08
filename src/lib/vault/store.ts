@@ -153,6 +153,10 @@ export function isAllowedSecretOrigin(raw: string): boolean {
   }
 }
 
+function entrySignature(e: VaultEntry): string {
+  return JSON.stringify([e.key, e.kind, e.value, e.origins]);
+}
+
 function assertValidVaultEntries(entries: readonly VaultEntry[]): void {
   for (const e of entries) {
     if (e.kind !== 'secret') continue;
@@ -448,7 +452,10 @@ export async function updateVaultEntries(
       throw new Error('Vault is locked.');
     }
     const next = updater(current);
-    assertValidVaultEntries(next);
+    // Only new or changed entries are checked: an older http secret already stored (refused at
+    // fill time anyway) must not block adding or removing other entries.
+    const unchanged = new Set(current.map(entrySignature));
+    assertValidVaultEntries(next.filter((e) => !unchanged.has(entrySignature(e))));
     const encrypted = await encryptVaultData(next, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS);
     await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: encrypted });
     await touchVaultActivity(now);
