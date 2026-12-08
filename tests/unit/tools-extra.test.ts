@@ -232,4 +232,54 @@ describe('get_console, find, evaluate_js, go_forward, reload, drag', () => {
     expect(spec).toContain('await closing.close()');
     expect(spec).toContain('if (page === closing)');
   });
+
+  it('asks for click confirmation before dragging onto a risky drop target (isRiskyLabel)', async () => {
+    const dragged: any[] = [];
+    const asked: { what: string; kind: string }[] = [];
+    const b = {
+      tabId: 1,
+      tab: async () => ({ id: 1, url: 'https://app.example.com/board' }),
+      describe: async (ref: number) => (ref === 2 ? { role: 'region', name: 'Delete / Trash', tag: 'div' } : { role: 'button', name: 'Card', tag: 'div' }),
+      drag: async (from: number, opts: any) => {
+        dragged.push({ from, opts });
+        return 'Dragged';
+      },
+      settle: async () => {},
+      snapshot: async () => ({ url: 'https://app.example.com/board', title: '', scrollY: 0, scrollHeight: 100, viewportHeight: 100, viewportWidth: 100, elements: [], omitted: 0, text: '', textTruncated: false }),
+    } as any;
+
+    const out = await executeTool(
+      'drag',
+      { from_ref: 1, to_ref: 2 },
+      {
+        browser: b,
+        folders: [],
+        vision: false,
+        confirm: async (what, kind) => {
+          asked.push({ what, kind });
+          return false;
+        },
+      },
+    );
+    expect(asked).toEqual([{ what: 'Delete / Trash', kind: 'click' }]);
+    expect(out.declined).toBe(true);
+    expect(dragged).toEqual([]);
+  });
+
+  it('times out evaluate_js when Runtime.evaluate never resolves (e.g. hanging Promise)', async () => {
+    const b = new BrowserController(1);
+    const sendCmd = vi.mocked(chrome.debugger.sendCommand);
+    const orig = sendCmd.getMockImplementation() as ((t: any, m: string, p?: any) => Promise<any>) | undefined;
+    sendCmd.mockImplementation(async (_t: any, method: string, params?: any) => {
+      if (method === 'Runtime.evaluate' && params?.expression === 'new Promise(() => {})') {
+        return new Promise(() => {});
+      }
+      return orig ? orig(_t, method, params) : {};
+    });
+    try {
+      await expect(b.evaluateJs('new Promise(() => {})', 4000, undefined, 40)).rejects.toThrow(/timed out|시간 초과/i);
+    } finally {
+      if (orig) sendCmd.mockImplementation(orig);
+    }
+  });
 });

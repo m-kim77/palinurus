@@ -55,7 +55,7 @@ export function Chat({
   const [trStatus, setTrStatus] = useState<TranslateStatus | undefined>();
   const [trBusy, setTrBusy] = useState(false);
   const [trError, setTrError] = useState('');
-  const [editingNote, setEditingNote] = useState(false);
+  const [editingItemId, setEditingItemId] = useState<number | null>(null);
   const [pauseNote, setPauseNote] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -112,10 +112,10 @@ export function Chat({
   const submit = () => {
     const text = input.trim();
     if (!text || chat.running || !chat.ready) return;
-    chat.send(text, attachments);
+    chat.send(text, attachments, editingItemId ?? undefined);
     setInput('');
     setAttachments([]);
-    setEditingNote(false);
+    setEditingItemId(null);
     setHistoryOpen(false);
   };
 
@@ -235,7 +235,7 @@ export function Chat({
           {t('기록', 'History')}
           {chat.sessions.length > 0 ? ` (${chat.sessions.length})` : ''}
         </button>
-        <button className="ghost" onClick={() => { setHistoryOpen(false); setEditingNote(false); chat.reset(); }} title={t('새 대화', 'New chat')} data-testid="new-chat" disabled={chat.running}>
+        <button className="ghost" onClick={() => { setHistoryOpen(false); setEditingItemId(null); chat.reset(); }} title={t('새 대화', 'New chat')} data-testid="new-chat" disabled={chat.running}>
           {t('새 대화', 'New chat')}
         </button>
       </div>
@@ -291,7 +291,7 @@ export function Chat({
                     onClick={() => {
                       chat.openSession(s.id);
                       setHistoryOpen(false);
-                      setEditingNote(false);
+                      setEditingItemId(null);
                     }}
                   >
                     <span className="history-title">{s.title}</span>
@@ -463,14 +463,15 @@ export function Chat({
             canEdit={!chat.running && chat.ready && !chat.locked}
             onRate={chat.rateItem}
             onRetry={(id) => {
-              setEditingNote(false);
+              setEditingItemId(null);
               chat.retryItem(id);
             }}
             onEdit={(id) => {
               const prev = chat.editItem(id);
               if (prev != null) {
-                setInput(prev);
-                setEditingNote(true);
+                setInput(prev.text);
+                setAttachments(prev.attachments);
+                setEditingItemId(id);
                 (document.querySelector('[data-testid=chat-input]') as HTMLTextAreaElement | null)?.focus();
               }
             }}
@@ -527,9 +528,21 @@ export function Chat({
           <Files folders={folders} reload={reloadFolders} />
         </div>
       )}
-      {editingNote && (
-        <div className="target-note" data-testid="edit-note">
-          {t('메시지 수정 중 — 브라우저 상태는 되돌리지 않습니다.', 'Editing message — browser state is not reverted.')}
+      {editingItemId != null && (
+        <div className="target-note row tight" data-testid="edit-note">
+          <span>{t('메시지 수정 중 — 전송 시 해당 위치부터 다시 실행합니다 (브라우저 상태는 되돌리지 않음).', 'Editing message — sending will re-run from here (browser state is not reverted).')}</span>
+          <span className="spacer" />
+          <button
+            className="ghost small-btn"
+            data-testid="edit-cancel"
+            onClick={() => {
+              setEditingItemId(null);
+              setInput('');
+              setAttachments([]);
+            }}
+          >
+            {t('취소', 'Cancel')}
+          </button>
         </div>
       )}
       <div className="composer">

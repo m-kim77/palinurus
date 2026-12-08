@@ -191,7 +191,14 @@ function cacheKeyFor(q: string, region: Region, want: number, order: EngineId[],
 
 function rememberSearch(key: string, outcome: SearchOutcome) {
   searchCache.delete(key);
-  searchCache.set(key, { outcome, at: Date.now() });
+  searchCache.set(key, {
+    outcome: {
+      ...outcome,
+      results: outcome.results.map((r) => ({ ...r })),
+      skipped: outcome.skipped.map((s) => ({ ...s })),
+    },
+    at: Date.now(),
+  });
   while (searchCache.size > SEARCH_CACHE_MAX) searchCache.delete(searchCache.keys().next().value!);
 }
 
@@ -208,7 +215,13 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
   const key = cacheKeyFor(q, region, want, order, opts);
   const hit = searchCache.get(key);
   if (hit && Date.now() - hit.at < SEARCH_CACHE_MS) {
-    return { ...hit.outcome, query: q, cached: true };
+    return {
+      ...hit.outcome,
+      query: q,
+      results: hit.outcome.results.map((r) => ({ ...r })),
+      skipped: hit.outcome.skipped.map((s) => ({ ...s })),
+      cached: true,
+    };
   }
 
   // Reserve a rate-limit slot atomically before awaiting so concurrent searches serialize cleanly.

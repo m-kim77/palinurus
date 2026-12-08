@@ -271,6 +271,51 @@ export function prepareSessionForSave(input: SaveSessionInput, now = Date.now(),
   );
 }
 
+const VALID_ITEM_KINDS = new Set(['user', 'assistant', 'tool', 'error', 'info', 'plan', 'table']);
+const VALID_ROLES = new Set(['system', 'user', 'assistant', 'tool']);
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+export function isValidStoredItem(v: unknown): v is UIItem {
+  if (!isRecord(v) || !Number.isInteger(v.id) || typeof v.kind !== 'string' || !VALID_ITEM_KINDS.has(v.kind)) return false;
+  switch (v.kind) {
+    case 'user':
+      return typeof v.text === 'string' && Array.isArray(v.attachments);
+    case 'assistant':
+    case 'error':
+    case 'info':
+      return typeof v.text === 'string';
+    case 'tool':
+      return typeof v.label === 'string' && (v.status === 'running' || v.status === 'ok' || v.status === 'error');
+    case 'plan':
+      return Array.isArray(v.steps);
+    case 'table':
+      return Array.isArray(v.columns) && Array.isArray(v.rows);
+    default:
+      return false;
+  }
+}
+
+export function isValidStoredMessage(v: unknown): v is ChatMessage {
+  if (!isRecord(v) || typeof v.role !== 'string' || !VALID_ROLES.has(v.role) || typeof v.content !== 'string') return false;
+  if (v.role === 'tool' && (typeof v.toolCallId !== 'string' || typeof v.name !== 'string')) return false;
+  if (v.toolCalls !== undefined && !Array.isArray(v.toolCalls)) return false;
+  return true;
+}
+
+/** Module-level queue serializing save/delete read-modify-write on CHATS_INDEX_KEY so concurrent calls never clobber each other. */
+let chatWriteQueue: Promise<void> = Promise.resolve();
+function enqueueChatWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const next = chatWriteQueue.then(fn, fn);
+  chatWriteQueue = next.then(
+    () => {},
+    () => {},
+  );
+  return next;
+}
+
 export async function listChatSessions(): Promise<ChatSessionMeta[]> {
   const r = await chrome.storage.local.get(CHATS_INDEX_KEY);
   const raw = r[CHATS_INDEX_KEY];
@@ -282,7 +327,8 @@ export async function loadChatSession(id: string): Promise<StoredChatSession | n
   const key = chatItemKey(id);
   const r = await chrome.storage.local.get(key);
   const raw = r[key] as Record<string, unknown> | undefined;
-  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items) || !Array.isArray(raw.history)) return null;
+  if (!isRecord(raw) || typeof raw.id !== 'string' || !Array.isArray(raw.items) || !Array.isArray(raw.history)) return null;
+  if (!raw.items.every(isValidStoredItem) || !raw.history.every(isValidStoredMessage)) return null;
   return raw as unknown as StoredChatSession;
 }
 
@@ -296,26 +342,30 @@ export async function saveChatSession(input: SaveSessionInput, now = Date.now())
     messageCount: session.messageCount,
     ...(session.model ? { model: session.model } : {}),
   };
-  const prev = await listChatSessions();
-  const next = [meta, ...prev.filter((x) => x.id !== session.id)];
-  const kept = next.slice(0, MAX_SAVED_CHATS);
-  const evicted = next.slice(MAX_SAVED_CHATS);
-  await chrome.storage.local.set({
-    [chatItemKey(session.id)]: session,
-    [CHATS_INDEX_KEY]: kept,
+  return enqueueChatWrite(async () => {
+    const prev = await listChatSessions();
+    const next = [meta, ...prev.filter((x) => x.id !== session.id)];
+    const kept = next.slice(0, MAX_SAVED_CHATS);
+    const evicted = next.slice(MAX_SAVED_CHATS);
+    await chrome.storage.local.set({
+      [chatItemKey(session.id)]: session,
+      [CHATS_INDEX_KEY]: kept,
+    });
+    if (evicted.length) {
+      await chrome.storage.local.remove(evicted.map((x) => chatItemKey(x.id)));
+    }
+    return session;
   });
-  if (evicted.length) {
-    await chrome.storage.local.remove(evicted.map((x) => chatItemKey(x.id)));
-  }
-  return session;
 }
 
 export async function deleteChatSession(id: string): Promise<ChatSessionMeta[]> {
-  const prev = await listChatSessions();
-  const next = prev.filter((x) => x.id !== id);
-  await chrome.storage.local.set({ [CHATS_INDEX_KEY]: next });
-  await chrome.storage.local.remove(chatItemKey(id));
-  return next;
+  return enqueueChatWrite(async () => {
+    const prev = await listChatSessions();
+    const next = prev.filter((x) => x.id !== id);
+    await chrome.storage.local.set({ [CHATS_INDEX_KEY]: next });
+    await chrome.storage.local.remove(chatItemKey(id));
+    return next;
+  });
 }
 
 /**

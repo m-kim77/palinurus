@@ -9,8 +9,13 @@
 
 export const VAULT_STORAGE_KEY = 'vault';
 export const VAULT_SESSION_KEY = 'vaultSessionKey';
+export const VAULT_LAST_ACTIVE_KEY = 'vaultLastActiveAt';
+export const VAULT_AUTO_LOCK_KEY = 'vaultAutoLockMinutes';
 const VAULT_VERSION = 1;
-const PBKDF2_ITERATIONS = 200_000;
+export const LEGACY_PBKDF2_ITERATIONS = 200_000;
+export const PBKDF2_ITERATIONS = 600_000;
+export const MIN_PASSPHRASE_LENGTH = 8;
+export const DEFAULT_AUTO_LOCK_MINUTES = 30;
 
 export type VaultKind = 'secret' | 'snippet';
 
@@ -28,6 +33,8 @@ export interface EncryptedVaultBlob {
   salt: string;
   iv: string;
   ciphertext: string;
+  /** PBKDF2-SHA256 iteration count (absent in legacy v1 blobs encrypted with 200,000 iterations). */
+  iterations?: number;
 }
 
 export type VaultStatus = 'empty' | 'locked' | 'unlocked';
@@ -152,11 +159,11 @@ export function rewriteVaultRefsForPrompt(text: string, entries?: readonly Vault
   });
 }
 
-async function deriveAesKey(passphrase: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+async function deriveAesKey(passphrase: string, salt: Uint8Array<ArrayBuffer>, iterations = PBKDF2_ITERATIONS): Promise<CryptoKey> {
   const enc = new TextEncoder().encode(passphrase);
   const baseKey = await crypto.subtle.importKey('raw', enc, 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt, iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
     baseKey,
     { name: 'AES-GCM', length: 256 },
     true,
@@ -173,7 +180,12 @@ async function exportRawAesKey(key: CryptoKey): Promise<string> {
   return toBase64(new Uint8Array(raw));
 }
 
-export async function encryptVaultData(entries: VaultEntry[], key: CryptoKey, saltB64: string): Promise<EncryptedVaultBlob> {
+export async function encryptVaultData(
+  entries: VaultEntry[],
+  key: CryptoKey,
+  saltB64: string,
+  iterations = PBKDF2_ITERATIONS,
+): Promise<EncryptedVaultBlob> {
   const iv = new Uint8Array(new ArrayBuffer(12));
   crypto.getRandomValues(iv);
   const plaintext = new TextEncoder().encode(JSON.stringify(entries));
@@ -183,6 +195,7 @@ export async function encryptVaultData(entries: VaultEntry[], key: CryptoKey, sa
     salt: saltB64,
     iv: toBase64(iv),
     ciphertext: toBase64(new Uint8Array(encrypted)),
+    iterations,
   };
 }
 
@@ -218,67 +231,130 @@ async function readSessionKey(): Promise<string | null> {
   return typeof raw === 'string' && raw ? raw : null;
 }
 
-export async function getVaultStatus(): Promise<VaultStatus> {
+async function readLastActiveAt(): Promise<number | null> {
+  const r = await chrome.storage.session.get(VAULT_LAST_ACTIVE_KEY).catch(() => ({} as Record<string, unknown>));
+  const raw = r[VAULT_LAST_ACTIVE_KEY];
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+}
+
+async function touchVaultActivity(now = Date.now()): Promise<void> {
+  await chrome.storage.session.set({ [VAULT_LAST_ACTIVE_KEY]: now }).catch(() => {});
+}
+
+/** Auto-lock idle timeout in minutes (0 = disabled; default 30 minutes). */
+export async function getVaultAutoLockMinutes(): Promise<number> {
+  const r = await chrome.storage.local.get(VAULT_AUTO_LOCK_KEY).catch(() => ({} as Record<string, unknown>));
+  const raw = r[VAULT_AUTO_LOCK_KEY];
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return Math.round(raw);
+  return DEFAULT_AUTO_LOCK_MINUTES;
+}
+
+export async function setVaultAutoLockMinutes(minutes: number): Promise<void> {
+  const clamped = Number.isFinite(minutes) && minutes >= 0 ? Math.min(24 * 60, Math.round(minutes)) : DEFAULT_AUTO_LOCK_MINUTES;
+  await chrome.storage.local.set({ [VAULT_AUTO_LOCK_KEY]: clamped });
+}
+
+async function expireIfIdle(now = Date.now()): Promise<boolean> {
+  const mins = await getVaultAutoLockMinutes();
+  if (mins <= 0) return false;
+  const last = await readLastActiveAt();
+  if (last != null && now - last >= mins * 60_000) {
+    await lockVault();
+    return true;
+  }
+  return false;
+}
+
+export async function getVaultStatus(now = Date.now()): Promise<VaultStatus> {
   const blob = await readBlob();
   if (!blob) return 'empty';
   const sessionKey = await readSessionKey();
-  return sessionKey ? 'unlocked' : 'locked';
+  if (!sessionKey) return 'locked';
+  if (await expireIfIdle(now)) return 'locked';
+  return 'unlocked';
 }
 
-export async function setupVault(passphrase: string): Promise<void> {
-  if (!passphrase || passphrase.length < 4) throw new Error('Passphrase must be at least 4 characters.');
+export async function setupVault(passphrase: string, now = Date.now()): Promise<void> {
+  if (!passphrase || passphrase.length < MIN_PASSPHRASE_LENGTH) {
+    throw new Error(`Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`);
+  }
   const salt = new Uint8Array(new ArrayBuffer(16));
   crypto.getRandomValues(salt);
   const saltB64 = toBase64(salt);
-  const key = await deriveAesKey(passphrase, salt);
-  const blob = await encryptVaultData([], key, saltB64);
+  const key = await deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS);
+  const blob = await encryptVaultData([], key, saltB64, PBKDF2_ITERATIONS);
   await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: blob });
-  await chrome.storage.session.set({ [VAULT_SESSION_KEY]: await exportRawAesKey(key) });
+  await chrome.storage.session.set({
+    [VAULT_SESSION_KEY]: await exportRawAesKey(key),
+    [VAULT_LAST_ACTIVE_KEY]: now,
+  });
 }
 
-export async function unlockVault(passphrase: string): Promise<VaultEntry[]> {
+export async function unlockVault(passphrase: string, now = Date.now()): Promise<VaultEntry[]> {
   const blob = await readBlob();
   if (!blob) throw new Error('Vault has not been set up yet.');
-  const key = await deriveAesKey(passphrase, fromBase64(blob.salt));
+  const usedIterations =
+    typeof blob.iterations === 'number' && Number.isFinite(blob.iterations) && blob.iterations >= 100_000
+      ? Math.trunc(blob.iterations)
+      : LEGACY_PBKDF2_ITERATIONS;
+  let key = await deriveAesKey(passphrase, fromBase64(blob.salt), usedIterations);
   let entries: VaultEntry[];
   try {
     entries = await decryptVaultData(blob, key);
   } catch {
     throw new Error('Incorrect passphrase.');
   }
-  await chrome.storage.session.set({ [VAULT_SESSION_KEY]: await exportRawAesKey(key) });
+  // Transparently upgrade legacy blobs (< 600,000 PBKDF2 iterations) with a fresh salt and stronger KDF.
+  if (usedIterations < PBKDF2_ITERATIONS) {
+    const newSalt = new Uint8Array(new ArrayBuffer(16));
+    crypto.getRandomValues(newSalt);
+    const newSaltB64 = toBase64(newSalt);
+    key = await deriveAesKey(passphrase, newSalt, PBKDF2_ITERATIONS);
+    const upgraded = await encryptVaultData(entries, key, newSaltB64, PBKDF2_ITERATIONS);
+    await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: upgraded });
+  }
+  await chrome.storage.session.set({
+    [VAULT_SESSION_KEY]: await exportRawAesKey(key),
+    [VAULT_LAST_ACTIVE_KEY]: now,
+  });
   return entries;
 }
 
 export async function lockVault(): Promise<void> {
   await chrome.storage.session.remove(VAULT_SESSION_KEY).catch(() => {});
+  await chrome.storage.session.remove(VAULT_LAST_ACTIVE_KEY).catch(() => {});
 }
 
 export async function resetVault(): Promise<void> {
   await chrome.storage.local.remove(VAULT_STORAGE_KEY);
-  await chrome.storage.session.remove(VAULT_SESSION_KEY).catch(() => {});
+  await lockVault();
 }
 
-export async function loadVaultEntries(): Promise<VaultEntry[] | null> {
+export async function loadVaultEntries(now = Date.now()): Promise<VaultEntry[] | null> {
   const blob = await readBlob();
   if (!blob) return null;
   const rawKey = await readSessionKey();
   if (!rawKey) return null;
+  if (await expireIfIdle(now)) return null;
   try {
     const key = await importRawAesKey(rawKey);
-    return await decryptVaultData(blob, key);
+    const entries = await decryptVaultData(blob, key);
+    await touchVaultActivity(now);
+    return entries;
   } catch {
     await lockVault();
     return null;
   }
 }
 
-export async function saveVaultEntries(entries: VaultEntry[]): Promise<void> {
+export async function saveVaultEntries(entries: VaultEntry[], now = Date.now()): Promise<void> {
   const blob = await readBlob();
   if (!blob) throw new Error('Vault has not been set up yet.');
   const rawKey = await readSessionKey();
   if (!rawKey) throw new Error('Vault is locked.');
+  if (await expireIfIdle(now)) throw new Error('Vault is locked.');
   const key = await importRawAesKey(rawKey);
-  const next = await encryptVaultData(entries, key, blob.salt);
+  const next = await encryptVaultData(entries, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS);
   await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: next });
+  await touchVaultActivity(now);
 }

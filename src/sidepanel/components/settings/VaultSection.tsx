@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { t } from '../../../lib/i18n';
 import {
+  DEFAULT_AUTO_LOCK_MINUTES,
+  getVaultAutoLockMinutes,
   getVaultStatus,
   loadVaultEntries,
   lockVault,
+  MIN_PASSPHRASE_LENGTH,
   MIN_SECRET_LENGTH,
   parseOrigins,
   resetVault,
   saveVaultEntries,
+  setVaultAutoLockMinutes,
   setupVault,
   unlockVault,
   type VaultEntry,
@@ -21,6 +25,7 @@ export function VaultSection() {
   const [passphrase, setPassphrase] = useState('');
   const [err, setErr] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
+  const [autoLockMinutes, setAutoLockMinutes] = useState(DEFAULT_AUTO_LOCK_MINUTES);
 
   // Add/edit form state
   const [key, setKey] = useState('');
@@ -30,7 +35,11 @@ export function VaultSection() {
   const [value, setValue] = useState('');
 
   const refresh = useCallback(async () => {
-    const st = await getVaultStatus().catch(() => 'empty' as VaultStatus);
+    const [st, mins] = await Promise.all([
+      getVaultStatus().catch(() => 'empty' as VaultStatus),
+      getVaultAutoLockMinutes().catch(() => DEFAULT_AUTO_LOCK_MINUTES),
+    ]);
+    setAutoLockMinutes(mins);
     setStatus(st);
     if (st === 'unlocked') {
       const list = await loadVaultEntries().catch(() => null);
@@ -123,7 +132,11 @@ export function VaultSection() {
               data-testid="vault-passphrase"
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
-              placeholder={status === 'empty' ? t('새 암호 (4자 이상)', 'New passphrase (4+ chars)') : t('보관함 암호 입력', 'Enter vault passphrase')}
+              placeholder={
+                status === 'empty'
+                  ? t(`새 암호 (${MIN_PASSPHRASE_LENGTH}자 이상)`, `New passphrase (${MIN_PASSPHRASE_LENGTH}+ chars)`)
+                  : t('보관함 암호 입력', 'Enter vault passphrase')
+              }
               onKeyDown={(e) => e.key === 'Enter' && onSetupOrUnlock()}
             />
             <button data-testid="vault-unlock-btn" onClick={onSetupOrUnlock}>
@@ -162,6 +175,24 @@ export function VaultSection() {
           <div className="row">
             <span className="status ok">{t(`🔓 잠금 해제됨 (${entries.length}개)`, `🔓 Unlocked (${entries.length})`)}</span>
             <span className="spacer" />
+            <label className="small muted" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              {t('자동 잠금', 'Auto-lock')}
+              <select
+                data-testid="vault-autolock"
+                value={autoLockMinutes}
+                onChange={async (e) => {
+                  const next = Number(e.target.value);
+                  setAutoLockMinutes(next);
+                  await setVaultAutoLockMinutes(next).catch(() => {});
+                }}
+              >
+                <option value={5}>{t('5분', '5 min')}</option>
+                <option value={15}>{t('15분', '15 min')}</option>
+                <option value={30}>{t('30분 (기본)', '30 min (default)')}</option>
+                <option value={60}>{t('60분', '60 min')}</option>
+                <option value={0}>{t('사용 안 함', 'Off')}</option>
+              </select>
+            </label>
             <button
               className="ghost small-btn"
               data-testid="vault-lock-btn"

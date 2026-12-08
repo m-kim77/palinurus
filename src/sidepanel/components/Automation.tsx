@@ -11,6 +11,7 @@ import {
   deleteSuite,
   duplicateSuite,
   getActiveSuite,
+  mergeExternalStoreUpdate,
   migrateAutomationStore,
   renameSuite,
   selectSuite,
@@ -145,6 +146,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
 
   useEffect(() => {
     if (!loaded) return;
+    if (suiteDefinitionsSignature(store) === written.current) return;
     unsaved.current = store;
     const timer = setTimeout(() => {
       if (unsaved.current) save(unsaved.current);
@@ -154,7 +156,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
   }, [store, loaded]);
 
   // The view stays open while other tabs are used: cases/suites imported from a backup show up here at once,
-  // while preserving in-memory run results/history and never switching the active suite mid-run.
+  // while preserving in-memory run results/history, pending debounced edits, and never switching the active suite mid-run.
   useEffect(() => {
     const onChange = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
       const nextRaw = changes[STORE_KEY]?.newValue;
@@ -162,24 +164,12 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
       const next = migrateAutomationStore(nextRaw);
       const sig = suiteDefinitionsSignature(next);
       if (sig === written.current) return;
-      written.current = sig;
-      unsaved.current = null;
+      const hasPendingEdit = unsaved.current !== null;
+      if (!hasPendingEdit) written.current = sig;
       setStore((cur) => {
-        const mergedSuites = next.suites.map((ns) => {
-          const prev = cur.suites.find((x) => x.id === ns.id);
-          return prev
-            ? {
-                ...ns,
-                results: prev.results ?? ns.results,
-                meta: prev.meta ?? ns.meta,
-                history: prev.history ?? ns.history,
-              }
-            : ns;
-        });
-        const keepActive = runningRef.current && mergedSuites.some((s) => s.id === cur.activeSuiteId);
-        const activeSuiteId = keepActive ? cur.activeSuiteId : next.activeSuiteId;
-        const merged = { ...next, suites: mergedSuites, activeSuiteId };
-        if (!runningRef.current) {
+        const merged = mergeExternalStoreUpdate(cur, next, { hasPendingEdit, running: runningRef.current });
+        if (hasPendingEdit) unsaved.current = merged;
+        if (!runningRef.current && !hasPendingEdit) {
           setViewing(null);
           setPrevious(getActiveSuite(merged).history?.[0]);
         }

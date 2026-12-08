@@ -510,6 +510,10 @@ async function riskyAction(name: string, args: Record<string, unknown>, b: Brows
     const el = await b.describe(parseRef(args.ref));
     return el && isRiskyLabel(el.name, el.hint) ? { what: el.name || el.hint || `[${args.ref}]`, kind: 'click' } : undefined;
   }
+  if (name === 'drag' && args.to_ref != null) {
+    const el = await b.describe(parseRef(args.to_ref));
+    return el && isRiskyLabel(el.name, el.hint) ? { what: el.name || el.hint || `[${args.to_ref}]`, kind: 'click' } : undefined;
+  }
   const enter = name === 'press_key' && isEnterCombo(String(args.key ?? ''));
   if (enter || ((name === 'type' || name === 'fill_saved') && parseBool(args.submit, false))) {
     const label = await b.submitLabel(enter ? 0 : parseRef(args.ref));

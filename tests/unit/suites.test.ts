@@ -4,6 +4,7 @@ import {
   deleteSuite,
   duplicateSuite,
   getActiveSuite,
+  mergeExternalStoreUpdate,
   mergeImportedSuites,
   migrateAutomationStore,
   renameSuite,
@@ -87,6 +88,25 @@ describe('automation suites migration & CRUD', () => {
     expect(store.suites[1].name).toBe('Smoke');
     expect(store.suites[1].resetMode).toBe('setup-once');
     expect(store.suites[1].setupCase).toBe('Login first');
+  });
+
+  it('mergeExternalStoreUpdate preserves pending debounced edits in the active suite', () => {
+    const base = migrateAutomationStore({ text: 'Original case', startUrl: 'https://a.test' });
+    const activeId = base.activeSuiteId;
+    const edited = updateSuite(base, activeId, { text: 'Unsaved user typing' });
+    const incoming = {
+      ...base,
+      suites: [
+        { ...base.suites[0], text: 'External stale text' },
+        { ...base.suites[0], id: 'suite-new', name: 'Imported', text: 'New suite case' },
+      ],
+      activeSuiteId: 'suite-new',
+    };
+
+    const merged = mergeExternalStoreUpdate(edited, incoming, { hasPendingEdit: true, running: false });
+    expect(merged.activeSuiteId).toBe(activeId);
+    expect(getActiveSuite(merged).text).toBe('Unsaved user typing');
+    expect(merged.suites.some((s) => s.id === 'suite-new')).toBe(true);
   });
 });
 

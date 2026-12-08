@@ -12,7 +12,7 @@ import { DEFAULT_PORT, MIN_TOKEN_LENGTH, randomHex } from '../../mcp-bridge/src/
 export interface WebSettings {
   /** Give the chat's AI the web_search tool (default on). */
   enabled?: boolean;
-  /** 'auto' = DuckDuckGo, Bing, Google (background tab), then Wikipedia; a SearXNG address or Brave key set below goes first. */
+  /** 'auto' = SearXNG / Brave API (when configured), then Google (background tab). */
   engine?: EngineSetting;
   /** 'auto' = from the query's script (Hangul → Korea). */
   region?: RegionSetting;

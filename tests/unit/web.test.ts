@@ -402,6 +402,17 @@ describe('webSearch', () => {
     await expect(webSearch('anything', { useTabs: false, minIntervalMs: 0 })).rejects.toThrow(/No search engine is available/);
   });
 
+  it('returns a fresh copy of cached results so mutating caller results does not corrupt the cache', async () => {
+    tabs.result = { results: [{ title: 'Orig', url: 'https://orig.example/', snippet: 'hello' }] };
+    const first = await webSearch('copy-test', { minIntervalMs: 0 });
+    first.results.push({ title: 'Injected', url: 'https://injected.example/', snippet: 'bad' });
+    first.results[0].title = 'Mutated';
+
+    const second = await webSearch('copy-test', { minIntervalMs: 0 });
+    expect(second.cached).toBe(true);
+    expect(second.results).toEqual([{ title: 'Orig', url: 'https://orig.example/', snippet: 'hello' }]);
+  });
+
   it('adds the scheme a SearXNG address needs', () => {
     expect(withScheme('localhost:8080')).toBe('http://localhost:8080');
     expect(withScheme('192.168.0.5:8888/')).toBe('http://192.168.0.5:8888/');

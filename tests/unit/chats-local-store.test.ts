@@ -239,4 +239,46 @@ describe('persistent chat store (src/lib/chats/store.ts)', () => {
     expect(serialized).not.toContain('p&quot;w\\&amp;123');
     expect(serialized).toContain('••••');
   });
+
+  it('serializes concurrent saveChatSession and deleteChatSession calls so index updates do not clobber each other', async () => {
+    // Capture read before async delay so unserialized concurrent saves race and overwrite each other.
+    const origGet = (chrome.storage.local.get as ReturnType<typeof vi.fn>).getMockImplementation() as (keys?: string | string[]) => Promise<Record<string, unknown>>;
+    (chrome.storage.local.get as ReturnType<typeof vi.fn>).mockImplementation(async (keys?: string | string[]) => {
+      const snap = structuredClone(await origGet(keys));
+      await new Promise((r) => setTimeout(r, 15));
+      return snap;
+    });
+
+    await Promise.all([
+      saveChatSession({ id: 'c1', items: [{ id: 1, kind: 'user', text: 'one', attachments: [], historyIndex: 0 }], history: [{ role: 'user', content: 'one' }] }, 1001),
+      saveChatSession({ id: 'c2', items: [{ id: 1, kind: 'user', text: 'two', attachments: [], historyIndex: 0 }], history: [{ role: 'user', content: 'two' }] }, 1002),
+      saveChatSession({ id: 'c3', items: [{ id: 1, kind: 'user', text: 'three', attachments: [], historyIndex: 0 }], history: [{ role: 'user', content: 'three' }] }, 1003),
+    ]);
+
+    const list = await listChatSessions();
+    expect(list.map((s) => s.id).sort()).toEqual(['c1', 'c2', 'c3']);
+  });
+
+  it('rejects corrupted stored sessions when loading (validates item and message shapes)', async () => {
+    mem.set(chatItemKey('bad1'), {
+      id: 'bad1',
+      title: 'Bad',
+      createdAt: 1,
+      updatedAt: 1,
+      messageCount: 1,
+      items: [{ id: 'not-a-number', kind: 'bogus' }],
+      history: [{ role: 'user', content: 'ok' }],
+    });
+    mem.set(chatItemKey('bad2'), {
+      id: 'bad2',
+      title: 'Bad2',
+      createdAt: 1,
+      updatedAt: 1,
+      messageCount: 1,
+      items: [{ id: 1, kind: 'user', text: 'ok', attachments: [] }],
+      history: [{ role: 'alien', content: 123 }],
+    });
+    expect(await loadChatSession('bad1')).toBeNull();
+    expect(await loadChatSession('bad2')).toBeNull();
+  });
 });

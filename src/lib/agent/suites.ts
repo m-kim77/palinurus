@@ -277,3 +277,34 @@ export function suiteDefinitionsSignature(store: AutomationStore): string {
     suites: store.suites.map((s) => [s.id, s.name, s.text, s.startUrl, s.useStartUrl, s.stopOnFail, s.resetMode, s.setupCase]),
   });
 }
+
+/**
+ * Merges an external chrome.storage.local update (e.g. backup import) into the in-memory store
+ * while preserving in-memory run results/history and any pending debounced edits in the active suite.
+ */
+export function mergeExternalStoreUpdate(
+  current: AutomationStore,
+  incoming: AutomationStore,
+  opts: { hasPendingEdit: boolean; running: boolean },
+): AutomationStore {
+  const activeCur = getActiveSuite(current);
+  const mergedSuites = incoming.suites.map((ns) => {
+    const prev = current.suites.find((x) => x.id === ns.id);
+    if (!prev) return ns;
+    if (opts.hasPendingEdit && ns.id === activeCur.id) {
+      return activeCur;
+    }
+    return {
+      ...ns,
+      results: prev.results ?? ns.results,
+      meta: prev.meta ?? ns.meta,
+      history: prev.history ?? ns.history,
+    };
+  });
+  if (opts.hasPendingEdit && !mergedSuites.some((s) => s.id === activeCur.id)) {
+    mergedSuites.unshift(activeCur);
+  }
+  const keepActive = (opts.running || opts.hasPendingEdit) && mergedSuites.some((s) => s.id === current.activeSuiteId);
+  const activeSuiteId = keepActive ? current.activeSuiteId : incoming.activeSuiteId;
+  return withMirrors({ suites: mergedSuites, activeSuiteId });
+}

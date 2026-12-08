@@ -125,10 +125,27 @@ class DebuggerManager {
     await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled }).catch(() => {});
   }
 
-  async send<T = any>(tabId: number, method: string, params?: object): Promise<T> {
+  async send<T = any>(tabId: number, method: string, params?: object, timeoutMs?: number): Promise<T> {
     await this.attach(tabId);
+    const run = async () => {
+      const cmd = chrome.debugger.sendCommand({ tabId }, method, params) as Promise<T>;
+      if (!timeoutMs || timeoutMs <= 0) return cmd;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          cmd,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              reject(new Error(t(`디버거 명령(${method}) 시간이 초과되었습니다 (${Math.round(timeoutMs / 1000)}초).`, `Debugger command (${method}) timed out after ${timeoutMs}ms.`)));
+            }, timeoutMs);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     try {
-      return (await chrome.debugger.sendCommand({ tabId }, method, params)) as T;
+      return await run();
     } catch (e) {
       const msg = (e as Error).message || String(e);
       if (!/not attached|detached/i.test(msg)) throw e;
@@ -136,7 +153,7 @@ class DebuggerManager {
       this.attached.delete(tabId);
       this.changed();
       await this.attach(tabId);
-      return (await chrome.debugger.sendCommand({ tabId }, method, params)) as T;
+      return await run();
     }
   }
 }

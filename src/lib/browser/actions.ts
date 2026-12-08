@@ -482,16 +482,21 @@ export class BrowserController {
     return desc;
   }
 
-  async evaluateJs(expression: string, maxChars = 4000, mask?: (s: string) => string): Promise<string> {
+  async evaluateJs(expression: string, maxChars = 4000, mask?: (s: string) => string, timeoutMs = 10_000): Promise<string> {
     const res = await debuggerManager.send<{
       result?: { type?: string; value?: unknown; description?: string; unserializableValue?: string };
       exceptionDetails?: { text?: string; exception?: { description?: string } };
-    }>(this.tabId, 'Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-      timeout: 5000,
-    });
+    }>(
+      this.tabId,
+      'Runtime.evaluate',
+      {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+        timeout: 5000,
+      },
+      timeoutMs,
+    );
     if (res.exceptionDetails) {
       const rawMsg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation threw an exception';
       const msg = mask ? mask(rawMsg) : rawMsg;

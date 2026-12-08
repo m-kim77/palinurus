@@ -1,14 +1,20 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_AUTO_LOCK_MINUTES,
   expandSecretVariants,
+  getVaultAutoLockMinutes,
   getVaultStatus,
+  LEGACY_PBKDF2_ITERATIONS,
   loadVaultEntries,
   lockVault,
+  MIN_PASSPHRASE_LENGTH,
   originMatches,
+  PBKDF2_ITERATIONS,
   rewriteVaultRefsForPrompt,
   saveVaultEntries,
   sessionActiveSecrets,
+  setVaultAutoLockMinutes,
   setupVault,
   unlockVault,
   VAULT_SESSION_KEY,
@@ -424,5 +430,67 @@ describe('secret variant expansion and mask-before-truncate (1-2)', () => {
     expect(textOut.text).not.toContain('Bound');
     expect(textOut.text).not.toContain(secret);
     expect(textOut.text).toContain('••••');
+  });
+});
+
+describe('vault hardening: PBKDF2 600k+, min 8-char passphrase, legacy re-encrypt, auto-lock', () => {
+  it('enforces >= 8 char passphrase, uses >= 600,000 PBKDF2 iterations, and upgrades legacy 200k blobs on unlock', async () => {
+    expect(MIN_PASSPHRASE_LENGTH).toBeGreaterThanOrEqual(8);
+    expect(PBKDF2_ITERATIONS).toBeGreaterThanOrEqual(600_000);
+    await expect(setupVault('short77')).rejects.toThrow(/8/);
+
+    // Simulate a legacy blob encrypted at 200,000 iterations without an `iterations` field
+    const pass = 'legacy-pass-123';
+    const salt = new Uint8Array(16);
+    crypto.getRandomValues(salt);
+    const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+    const legacyKey = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: LEGACY_PBKDF2_ITERATIONS, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      true,
+      ['encrypt', 'decrypt'],
+    );
+    const iv = new Uint8Array(12);
+    crypto.getRandomValues(iv);
+    const sample: VaultEntry[] = [{ key: 'k1', label: 'K1', value: 'Secret999', kind: 'secret', origins: ['https://a.com'] }];
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, legacyKey, new TextEncoder().encode(JSON.stringify(sample)));
+    const toB64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
+    localMem.set(VAULT_STORAGE_KEY, { version: 1, salt: toB64(salt), iv: toB64(iv), ciphertext: toB64(new Uint8Array(ct)) });
+
+    // Unlocking legacy blob succeeds AND re-encrypts at >= 600,000 iterations
+    const unlocked = await unlockVault(pass);
+    expect(unlocked).toEqual(sample);
+    const upgraded = localMem.get(VAULT_STORAGE_KEY) as any;
+    expect(upgraded.iterations).toBeGreaterThanOrEqual(600_000);
+    expect(upgraded.salt).not.toBe(toB64(salt));
+
+    // Re-unlocking after lock still decrypts cleanly with the new iterations
+    await lockVault();
+    expect(await unlockVault(pass)).toEqual(sample);
+  });
+
+  it('auto-locks after configurable idle minutes (default 30 min) and supports disabling', async () => {
+    expect(DEFAULT_AUTO_LOCK_MINUTES).toBe(30);
+    expect(await getVaultAutoLockMinutes()).toBe(30);
+
+    const t0 = 1_000_000;
+    await setupVault('my-strong-passphrase', t0);
+    expect(await getVaultStatus(t0 + 29 * 60_000)).toBe('unlocked');
+    // At 30 min idle -> auto-locked!
+    expect(await getVaultStatus(t0 + 30 * 60_000)).toBe('locked');
+    expect(await loadVaultEntries(t0 + 30 * 60_000)).toBeNull();
+
+    // Custom 5-minute auto-lock
+    await setVaultAutoLockMinutes(5);
+    expect(await getVaultAutoLockMinutes()).toBe(5);
+    await unlockVault('my-strong-passphrase', t0);
+    expect(await getVaultStatus(t0 + 4 * 60_000)).toBe('unlocked');
+    expect(await getVaultStatus(t0 + 5 * 60_000)).toBe('locked');
+
+    // 0 disables auto-lock
+    await setVaultAutoLockMinutes(0);
+    await unlockVault('my-strong-passphrase', t0);
+    expect(await getVaultStatus(t0 + 999 * 60_000)).toBe('unlocked');
   });
 });
