@@ -12,8 +12,8 @@ Data leaves your computer only when you use a feature that needs it, and only to
 |---|---|---|
 | Text and structure of the page, screenshots of the tab, the page's network requests (headers and bodies, with cookies, authorization headers and token-like values hidden) and its JavaScript errors | You ask the AI something in Chat, run an automation case, or an MCP client calls a tool | The model server you configured |
 | Text you select, files you attach, files the AI reads from a folder you connected | You use those features | The model server you configured; with your approval, a file the AI uploads goes to the site you are on |
-| Page text and images to translate | You turn on translation | The model server you configured |
-| Search queries | The AI's web search (when turned on) | The search engine selected in Settings (DuckDuckGo, Bing, Google, Wikipedia, a SearXNG server, or the Brave Search API). Google is opened in a background tab of your own Chrome, so your normal Google settings apply |
+| Page text and images to translate | You turn on translation | In Auto (default), page text tries Chrome's on-device built-in translator first and sends paragraphs it cannot translate (and images) to the model server you configured; in Chrome built-in mode nothing is sent to the model server; in Connected model mode all text and images go to the model server you configured |
+| Search queries | The AI's web search (when turned on) | The search engine selected in Settings (Google in a background tab, a SearXNG server, or the Brave Search API). Google runs in a background tab of your own signed-in Chrome, so your normal Google settings apply and queries can enter your Google search history (can be turned off in Settings) |
 | Results of tool calls | The MCP connection is turned on and a local MCP client (e.g. Claude Code, Codex) calls a tool | That client on your computer, which may pass them to its own AI provider |
 
 **The model server is your choice.** With a local model (Ollama, LM Studio, llama.cpp, …) the data stays on your computer or network. With an API provider (OpenAI, Anthropic, Google Gemini, OpenRouter, xAI, DeepSeek, Groq, Mistral, …) the data is sent to that company and handled under **its** privacy policy and terms; you supply your own API key.
@@ -56,8 +56,8 @@ Palinurus는 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조
 |---|---|---|
 | 페이지의 글과 구조, 탭 스크린샷, 페이지의 네트워크 요청(헤더·본문, 쿠키·인증 헤더·토큰 같은 값은 가림), JavaScript 오류 | 채팅에서 AI에게 묻거나, 자동화 케이스를 실행하거나, MCP 클라이언트가 도구를 호출할 때 | 사용자가 설정한 모델 서버 |
 | 선택한 글, 첨부한 파일, 연결한 폴더에서 AI가 읽은 파일 | 해당 기능을 쓸 때 | 사용자가 설정한 모델 서버. AI가 올리는 파일은 사용자가 허용한 경우에만 현재 사이트로 전송 |
-| 번역할 페이지 글과 이미지 | 번역을 켰을 때 | 사용자가 설정한 모델 서버 |
-| 검색어 | AI의 웹 검색(켰을 때) | 설정에서 고른 검색 엔진(DuckDuckGo, Bing, Google, Wikipedia, SearXNG 서버, Brave Search API). Google은 사용자의 Chrome 백그라운드 탭에서 열리므로 평소 Google 설정이 적용됨 |
+| 번역할 페이지 글과 이미지 | 번역을 켰을 때 | 자동 모드(기본)에서는 페이지 글을 Chrome 기기 내 내장 번역으로 먼저 시도하고, 번역하지 못한 문단(및 이미지)만 사용자가 설정한 모델 서버로 전송합니다. Chrome 내장 전용 모드에서는 모델 서버로 보내지 않으며, 연결한 모델 모드에서는 모든 글과 이미지를 설정한 모델 서버로 전송합니다 |
+| 검색어 | AI의 웹 검색(켰을 때) | 설정에서 고른 검색 엔진(Google 백그라운드 탭, SearXNG 서버, Brave Search API). Google 검색은 사용자가 로그인한 Chrome의 백그라운드 탭에서 실행되므로 평소 Google 설정이 적용되며 검색어가 Google 검색 기록에 남을 수 있습니다(설정에서 끌 수 있음) |
 | 도구 실행 결과 | MCP 연결을 켜고 로컬 MCP 클라이언트(예: Claude Code, Codex)가 도구를 호출할 때 | 사용자 컴퓨터의 해당 클라이언트(그 클라이언트가 자신의 AI 제공자에게 전달할 수 있음) |
 
 **모델 서버는 사용자가 고릅니다.** 로컬 모델(Ollama, LM Studio, llama.cpp 등)을 쓰면 데이터는 사용자 컴퓨터나 네트워크 밖으로 나가지 않습니다. API 제공자(OpenAI, Anthropic, Google Gemini, OpenRouter, xAI, DeepSeek, Groq, Mistral 등)를 쓰면 데이터가 그 회사로 전송되며 **그 회사의** 개인정보처리방침과 약관이 적용됩니다. API 키는 사용자가 직접 입력합니다.
