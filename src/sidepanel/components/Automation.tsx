@@ -13,6 +13,7 @@ import {
   getActiveSuite,
   mergeExternalStoreUpdate,
   migrateAutomationStore,
+  pendingSuiteWrite,
   renameSuite,
   selectSuite,
   suiteDefinitionsSignature,
@@ -116,17 +117,16 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
 
   /** What is not saved yet; written at once when the panel closes so the last keystrokes are kept. */
   const unsaved = useRef<AutomationStore | null>(null);
-  /** The editable fields this view last wrote, to tell its own writes from someone else's (a settings import). */
-  const written = useRef('');
+  const persisted = useRef(store);
   const save = (v: AutomationStore) => {
-    written.current = suiteDefinitionsSignature(v);
+    persisted.current = v;
     chrome.storage.local.set({ [STORE_KEY]: v });
   };
 
   useEffect(() => {
     chrome.storage.local.get(STORE_KEY).then((r) => {
       const migrated = migrateAutomationStore(r[STORE_KEY]);
-      written.current = suiteDefinitionsSignature(migrated);
+      persisted.current = migrated;
       setStore(migrated);
       setPrevious(getActiveSuite(migrated).history?.[0]);
       setLoaded(true);
@@ -146,8 +146,8 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
 
   useEffect(() => {
     if (!loaded) return;
-    if (suiteDefinitionsSignature(store) === written.current) return;
-    unsaved.current = store;
+    unsaved.current = pendingSuiteWrite(store, persisted.current);
+    if (!unsaved.current) return;
     const timer = setTimeout(() => {
       if (unsaved.current) save(unsaved.current);
       unsaved.current = null;
@@ -162,13 +162,13 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
       const nextRaw = changes[STORE_KEY]?.newValue;
       if (area !== 'local' || !nextRaw) return;
       const next = migrateAutomationStore(nextRaw);
-      const sig = suiteDefinitionsSignature(next);
-      if (sig === written.current) return;
-      const hasPendingEdit = unsaved.current !== null;
-      if (!hasPendingEdit) written.current = sig;
+      const savedDefinitions = suiteDefinitionsSignature(persisted.current);
+      if (suiteDefinitionsSignature(next) === savedDefinitions) return;
+      persisted.current = next;
       setStore((cur) => {
+        const hasPendingEdit = suiteDefinitionsSignature(cur) !== savedDefinitions;
         const merged = mergeExternalStoreUpdate(cur, next, { hasPendingEdit, running: runningRef.current });
-        if (hasPendingEdit) unsaved.current = merged;
+        unsaved.current = pendingSuiteWrite(merged, next);
         if (!runningRef.current && !hasPendingEdit) {
           setViewing(null);
           setPrevious(getActiveSuite(merged).history?.[0]);

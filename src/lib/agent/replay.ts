@@ -2,7 +2,7 @@
  * LLM-free replay of previously recorded automation steps.
  *
  * Since DOM snapshot [ref] numbers change on every load, each recorded Step
- * carries an ElementMeta (data-testid / id / name / role+name+nth / frames).
+ * carries an ElementMeta (data-testid / id / name / role+name / frames).
  * Replay takes fresh snapshots with ElementMeta, resolves targets to live refs,
  * executes them directly via BrowserController, and reports when a step cannot
  * be replayed so the caller can fall back to the LLM.
@@ -31,40 +31,27 @@ function sameFrames(a?: string[], b?: string[]): boolean {
 
 /**
  * Finds the 0-based index in `metas` matching `target` (live ref = index + 1), or -1 if not found.
- * Priority: data-* test ids → stable id/name → exact role+name (+nth) → unnamed role+tag+inputType → unique tag+name.
+ * Priority: data-* test ids → stable id/name → exact role+name → unnamed role+tag+inputType → unique tag+name.
  */
 export function matchMetaIndex(metas: (ElementMeta | undefined)[], target: ElementMeta): number {
-  const inFrame: number[] = [];
+  let inFrame: number[] = [];
   for (let i = 0; i < metas.length; i++) {
     const m = metas[i];
     if (m && sameFrames(m.frames, target.frames)) inFrame.push(i);
   }
   if (!inFrame.length) return -1;
 
-  const pickByAttrNth = (matches: number[], field: 'nth' | 'hintNth', wanted?: number): number => {
-    if (!matches.length) return -1;
-    if (wanted != null) {
-      const exactNth = matches.find((i) => metas[i]![field] === wanted);
-      return exactNth != null ? exactNth : -1;
-    }
-    return matches.length === 1 ? matches[0] : -1;
-  };
-
-  // 1. data-testid / data-test / data-cy / data-qa
-  if (target.hintAttr?.startsWith('data-') && target.hint) {
-    const m = inFrame.filter((i) => metas[i]!.hintAttr === target.hintAttr && metas[i]!.hint === target.hint);
-    if (m.length) return pickByAttrNth(m, 'hintNth', target.hintNth);
-  }
-
-  // 2. Stable id or name attribute
-  if (target.hint && (target.hintAttr === 'name' || (target.hintAttr === 'id' && !GENERATED_ID.test(target.hint)))) {
+  const requiresHint = target.hintAttr?.startsWith('data-') || (target.hintAttr === 'id' && !GENERATED_ID.test(target.hint ?? ''));
+  if (target.hint && (requiresHint || target.hintAttr === 'name')) {
     const m = inFrame.filter(
       (i) =>
         metas[i]!.hintAttr === target.hintAttr &&
         metas[i]!.hint === target.hint &&
         (target.hintAttr !== 'name' || !target.tag || metas[i]!.tag === target.tag),
     );
-    if (m.length) return pickByAttrNth(m, 'hintNth', target.hintNth);
+    if (m.length === 1) return m[0];
+    if (!m.length && requiresHint) return -1;
+    if (m.length) inFrame = m;
   }
 
   // 3. Exact role + accessible name (+ inputType when present)
@@ -76,7 +63,7 @@ export function matchMetaIndex(metas: (ElementMeta | undefined)[], target: Eleme
         metas[i]!.name.trim() === targetName &&
         (!target.inputType || metas[i]!.inputType === target.inputType),
     );
-    if (exact.length) return pickByAttrNth(exact, 'nth', target.nth);
+    if (exact.length) return exact.length === 1 ? exact[0] : -1;
   }
 
   // 4. Unnamed inputs (e.g. password / search / file input without label)
@@ -88,7 +75,7 @@ export function matchMetaIndex(metas: (ElementMeta | undefined)[], target: Eleme
         metas[i]!.inputType === target.inputType &&
         !metas[i]!.name.trim(),
     );
-    if (unnamed.length) return pickByAttrNth(unnamed, 'nth', target.nth);
+    if (unnamed.length === 1) return unnamed[0];
   }
 
   // 5. Fallback: unique match on tag + name (if role shifted slightly, e.g. link vs button)
@@ -244,7 +231,7 @@ export async function replaySteps(opts: {
   const riskyResult = (what: string, completedSteps: number): ReplayOutcome => ({
     ok: false,
     riskyBlocked: true,
-    fallbackReason: t(`위험 동작이라 재생 안 함: ${what}`, `Skipped replay for risky action: ${what}`),
+    fallbackReason: t(`무인 재생 중 위험 동작을 건너뛰었습니다: ${what}`, `Skipped risky action during unattended replay: ${what}`),
     completedSteps,
     tools,
     secrets,

@@ -64,7 +64,7 @@ export interface CaseResult {
   script?: Step[];
   /** Where values typed into password-like fields occur in `text`; reports and exports show them masked. */
   textMask?: [number, number][];
-  /** True when the case completed via LLM-free step replay. */
+  /** True when all saved steps were replayed. The verdict may still use a model. */
   replayed?: boolean;
   /** Set when step replay could not complete and fell back to the LLM. */
   replayFallback?: string;
@@ -481,6 +481,9 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         let checks = directives.checks;
         let replayChecksDone = false;
         let replayProgressNote = '';
+        const savedScript = opts.replayScripts?.get(c.text);
+        const fallbackStartUrl = startUrl ?? (opts.resetMode === 'clear-site-data' && !resetWarning ? landedUrl : undefined);
+        let fallbackRecording: Step[] | undefined;
 
         const fallbackToLlm = async (fallbackReason: string, completedSteps: number) => {
           if (!client || !opts.provider) {
@@ -494,20 +497,21 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           r.replayFallback = fallbackReason;
           r.tools = [];
           r.steps = 0;
-          r.script = undefined;
-          r.replayed = undefined;
+          r.script = savedScript;
           t0 = Date.now();
-          if (startUrl || opts.resetMode === 'clear-site-data') {
-            ({ startResponse, landedUrl, resetWarning } = await prepareStartPage(startUrl));
+          if (fallbackStartUrl) {
+            ({ startResponse, landedUrl, resetWarning } = await prepareStartPage(fallbackStartUrl));
             r.startUrl = landedUrl;
             if (resetWarning) r.warning = resetWarning;
+            fallbackRecording = [];
+            replayProgressNote = hasKorean(c.text)
+              ? `\n\n(자동 재실행에서 ${completedSteps}단계 진행 후 실패했습니다(${fallbackReason}). 시작 페이지를 다시 열었습니다. 전체 케이스를 처음부터 수행하세요.)`
+              : `\n\n(Replay completed ${completedSteps} step(s) before failing (${fallbackReason}). The start page was reopened. Run the whole case from the beginning.)`;
           } else {
             r.startUrl = (await browser.tab().catch(() => ({ url: r.startUrl }))).url;
-          }
-          if (!startUrl) {
             replayProgressNote = hasKorean(c.text)
-              ? `\n\n(참고: 자동 재실행이 ${completedSteps}단계까지 진행된 뒤 실패했습니다(${fallbackReason}). 현재 페이지 상태를 확인하고 이어서 완료하거나 처음부터 확인하세요.)`
-              : `\n\n(Note: automated replay already completed ${completedSteps} step(s) before failing (${fallbackReason}). Check the current page state and finish or re-verify the case.)`;
+              ? `\n\n(자동 재실행에서 ${completedSteps}단계 진행 후 실패했습니다(${fallbackReason}). 현재 페이지 상태를 확인하고 남은 단계를 완료하세요.)`
+              : `\n\n(Replay completed ${completedSteps} step(s) before failing (${fallbackReason}). Check the current page state and finish the remaining steps.)`;
           }
           safeText = rewriteVaultRefsForPrompt(c.text, opts.vault, r.startUrl);
           directives = readCaseDirectives(safeText);
@@ -515,7 +519,6 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         };
 
         if (opts.replayScripts) {
-          const savedScript = opts.replayScripts.get(c.text);
           if (savedScript?.length) {
             const outcome = await replaySteps({
               browser,
@@ -540,9 +543,8 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             } else if (outcome.riskyBlocked) {
               // Unattended replay cannot ask confirmation: stop this case and report why.
               handledByReplay = true;
-              r.replayed = true;
-              reason = 'declined';
-              v = { status: 'unknown', line: outcome.fallbackReason ?? t('위험 동작이라 재생 안 함', 'Skipped replay for risky action') };
+              reason = 'error';
+              v = { status: 'fail', line: `FAIL - ${outcome.fallbackReason ?? t('무인 재생 중 위험 동작을 건너뛰었습니다.', 'Skipped a risky action during unattended replay.')}` };
             } else if (outcome.ok) {
               if (checks.length > 0) {
                 const failed: number[] = [];
@@ -554,7 +556,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
                   reason = 'aborted';
                 } else if (failed.length) {
                   const summary = t(`검증 실패 (${failed.join(', ')}번)`, `Checks failed (${failed.join(', ')})`);
-                  if (client && opts.provider) {
+                  if (fallbackStartUrl && client && opts.provider) {
                     await fallbackToLlm(summary, outcome.completedSteps);
                   } else {
                     handledByReplay = true;
@@ -590,6 +592,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
                   ? `다음 테스트 케이스의 저장된 단계를 재실행했습니다. 현재 페이지 상태를 보고 케이스가 통과했는지 판정하세요.\n\n테스트 케이스:\n${safeText}\n\n현재 페이지:\n${safeSnap}\n\n마지막 줄에 "결과: PASS" 또는 "결과: FAIL - 이유" 형식으로 적어줘.`
                   : `Recorded steps for the following test case were replayed. Judge from the current page whether the test passed.\n\nTest case:\n${safeText}\n\nCurrent page:\n${safeSnap}\n\nEnd with a last line: "Result: PASS" or "Result: FAIL - reason".`;
                 const v0 = Date.now();
+                caseLlmCalls += 1;
                 const res = await client
                   .chat(
                     [
@@ -601,7 +604,6 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
                   )
                   .catch(() => null);
                 if (res) {
-                  caseLlmCalls += 1;
                   if (res.promptTokens != null) casePromptTokens += res.promptTokens;
                   const vGenMs = res.evalMs ?? (res.ttftMs != null ? Math.max(1, Date.now() - v0 - res.ttftMs) : undefined);
                   if (res.outputTokens != null) {
@@ -713,7 +715,10 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
               if (e.type === 'tool-end' && e.output.label && toolIndex.has(e.call.id)) r.tools[toolIndex.get(e.call.id)!] = e.output.label;
               if (e.type === 'tool-end' && e.output.secretValue) secrets.add(e.output.secretValue);
               if (e.type === 'tool-end' && e.output.error) r.toolErrors.push(`${e.output.label ?? describeCall(e.call.name, e.call.arguments)}: ${e.output.text.split('\n')[0].slice(0, 160)}`);
-              if (e.type === 'tool-end' && !e.output.error && e.output.step) (r.script ??= []).push(e.output.step);
+              if (e.type === 'tool-end' && !e.output.error && e.output.step) {
+                if (fallbackRecording) fallbackRecording.push(e.output.step);
+                else if (!savedScript?.length) (r.script ??= []).push(e.output.step);
+              }
               if (e.type === 'done') {
                 reason = e.reason;
                 if (e.reason === 'error') runError = e.error;
@@ -805,12 +810,15 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           r.status = 'error';
           r.error = t('AI가 같은 동작을 같은 결과로 반복해서 멈췄고, 판정하지 못했습니다.', 'Stopped without a verdict: the AI kept doing the same thing with the same result.');
         } else r.status = v.status;
+        if (r.status === 'pass' && reason === 'answer' && !r.toolErrors.length && fallbackRecording?.length) {
+          r.script = fallbackRecording;
+        }
       } catch (e) {
         r.status = opts.signal.aborted ? 'stopped' : 'error';
         r.error = (e as Error).message;
       }
       // Record usage for every attempted case (including thrown errors and aborted replays).
-      const usedReplayOnly = !!(r.replayed || (handledByReplay && caseLlmCalls === 0) || (opts.replayScripts && !opts.provider && caseLlmCalls === 0));
+      const usedReplayOnly = caseLlmCalls === 0 && (handledByReplay || (opts.replayScripts && !opts.provider));
       const caseTotalMs = Date.now() - t0;
       const caseReason: RunReason = r.replayed
         ? 'replay'
