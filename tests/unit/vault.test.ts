@@ -59,6 +59,7 @@ vi.stubGlobal('chrome', {
 });
 
 const { executeTool } = await import('../../src/lib/agent/tools');
+const { buildUserTurn } = await import('../../src/lib/agent/prompt');
 const { consoleLog } = await import('../../src/lib/browser/console');
 const { networkLog } = await import('../../src/lib/browser/network');
 
@@ -486,6 +487,49 @@ describe('secret variant expansion and mask-before-truncate (1-2)', () => {
     expect(masked).not.toContain(secret72.slice(0, 20));
     expect(masked).not.toContain('PartA PartB PartC');
     expect(masked).toContain('value="••••"');
+  });
+
+  it('buildUserTurn masks initial snapshot and screenshot with vault secrets, sessionActiveSecrets, and expanded variants while keeping raw memo baseline', async () => {
+    const vaultSecret = 'VaultPass&123!';
+    const sessionSecret = 'SessionTok987';
+    sessionActiveSecrets.add(sessionSecret);
+    const vault: VaultEntry[] = [
+      { key: 'app_pw', label: 'App PW', value: vaultSecret, kind: 'secret', origins: ['https://app.example.com'] },
+    ];
+    const rawSnap = `<page_snapshot>\nURL: https://app.example.com/login\nVisible: ${vaultSecret} and ${encodeURIComponent(vaultSecret)} and ${sessionSecret}\n</page_snapshot>`;
+    let receivedScreenshotSecrets: string[] = [];
+    const browser = {
+      tabId: 11,
+      snapshotText: async () => rawSnap,
+      screenshot: async (secrets?: Iterable<string>) => {
+        receivedScreenshotSecrets = secrets ? [...secrets] : [];
+        return 'data:image/jpeg;base64,IMG';
+      },
+    } as any;
+    const memo: { tabId?: number; text?: string } = {};
+
+    const turn = await buildUserTurn({
+      browser,
+      tabUrl: 'https://app.example.com/login',
+      attachPage: true,
+      vision: true,
+      attachments: [],
+      text: 'Check the login page',
+      memo,
+      vault,
+      activeSecrets: new Set(), // empty per-case secrets as in batch.ts
+    });
+
+    expect(turn.content).not.toContain(vaultSecret);
+    expect(turn.content).not.toContain(encodeURIComponent(vaultSecret));
+    expect(turn.content).not.toContain(sessionSecret);
+    expect(turn.content).toContain('••••');
+    expect(receivedScreenshotSecrets).toContain(vaultSecret);
+    expect(receivedScreenshotSecrets).toContain(encodeURIComponent(vaultSecret));
+    expect(receivedScreenshotSecrets).toContain(sessionSecret);
+    // memo.text keeps raw unmasked snapshot for accurate diffSnapshot baselines (matching tools.ts withPage)
+    expect(memo.tabId).toBe(11);
+    expect(memo.text).toBe(rawSnap);
   });
 });
 

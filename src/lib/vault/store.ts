@@ -103,6 +103,14 @@ export function expandSecretVariants(secrets: Iterable<string>): string[] {
   return [...out].sort((a, b) => b.length - a.length);
 }
 
+/** Collects all active secret values (session-wide, per-run, and unlocked vault secrets) expanded into masking variants. */
+export function collectMaskSecrets(ctx: { activeSecrets?: Iterable<string>; vault?: readonly VaultEntry[] }): string[] {
+  const all = new Set<string>(sessionActiveSecrets);
+  if (ctx.activeSecrets) for (const s of ctx.activeSecrets) all.add(s);
+  if (ctx.vault) for (const e of ctx.vault) if (e.kind === 'secret' && e.value) all.add(e.value);
+  return expandSecretVariants(all);
+}
+
 /** Normalizes a URL or origin string into canonical scheme://host[:port], or empty string if invalid. */
 export function normalizeOrigin(raw: string): string {
   const s = raw.trim();

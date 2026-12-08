@@ -13,7 +13,7 @@ import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFi
 import { parseBool, parseRef } from './history';
 import { normalizeTable, type TableData } from './table';
 import { isSecretField, MASK, maskSecrets, type Step } from './steps';
-import { expandSecretVariants, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
+import { collectMaskSecrets, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 import { originOfUrl } from './allow';
 import { isRiskyLabel, uploadWhat } from './risky';
 import type { WebOptions } from '../web/search';
@@ -100,13 +100,6 @@ export interface ToolOutput {
 
 const ACTIONS = new Set(['click', 'type', 'fill_saved', 'select_option', 'hover', 'drag', 'press_key', 'scroll', 'navigate', 'go_back', 'go_forward', 'reload', 'wait', 'upload_file']);
 const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console']);
-
-function collectMaskSecrets(ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): string[] {
-  const all = new Set<string>(sessionActiveSecrets);
-  if (ctx.activeSecrets) for (const s of ctx.activeSecrets) all.add(s);
-  if (ctx.vault) for (const e of ctx.vault) if (e.kind === 'secret' && e.value) all.add(e.value);
-  return expandSecretVariants(all);
-}
 
 function makeMaskFn(ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ((s: string) => string) | undefined {
   const variants = collectMaskSecrets(ctx);
