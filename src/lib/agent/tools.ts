@@ -5,7 +5,7 @@ import { t } from '../i18n';
 import { debuggerManager } from '../browser/debugger';
 import { diffSnapshot, type SnapshotMemo } from '../browser/delta';
 import { consoleLog } from '../browser/console';
-import { isEnterCombo } from '../browser/keys';
+import { isEnterCombo, isSpaceCombo } from '../browser/keys';
 import { dialogs } from '../browser/dialogs';
 import { networkLog } from '../browser/network';
 import { sleep } from '../timers';
@@ -51,6 +51,11 @@ export interface ToolContext {
   confirm?: (what: string, kind: ConfirmKind, host?: string) => Promise<boolean>;
   /** Always asks before evaluate_js runs, showing the expression (even when confirmRisky is off). */
   confirmEval?: (expression: string) => Promise<boolean>;
+  /**
+   * Always asks before upload_file sends a local file to a page (even when confirmRisky is off);
+   * wins over `confirm` for uploads. Absent with `confirm` in unattended runs, which upload unasked.
+   */
+  confirmUpload?: (what: string, host?: string) => Promise<boolean>;
   /**
    * Interactive chat only: pauses the run so the user can log in, solve a CAPTCHA, complete 2FA, etc.
    * Absent in automation and MCP bridge runs, so request_user_action is not offered there.
@@ -275,10 +280,11 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const refused = await siteLimitRefusal(name, args, b, ctx.sites);
       if (refused) return { text: refused, error: true };
     }
-    if (ctx.confirm) {
+    const confirm = confirmerFor(name, ctx);
+    if (confirm) {
       const risky = await riskyAction(name, args, b);
       const origin = risky ? originOfUrl((await b.tab().catch(() => undefined))?.url) : undefined;
-      if (risky && !(await ctx.confirm(risky.what, risky.kind, origin))) {
+      if (risky && !(await confirm(risky.what, risky.kind, origin))) {
         return { text: `The user declined "${risky.what}". The run was stopped; nothing was done.`, error: true, declined: true };
       }
     }
@@ -455,6 +461,12 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   }
 }
 
+/** Who asks the user before this action: an upload has its own question, asked even with risky-click confirmation off. */
+function confirmerFor(name: string, ctx: ToolContext): ToolContext['confirm'] {
+  const ask = name === 'upload_file' ? ctx.confirmUpload : undefined;
+  return ask ? (what, _kind, host) => ask(what, host) : ctx.confirm;
+}
+
 /** Why the site limit refuses this action before it runs, or undefined. */
 async function siteLimitRefusal(name: string, args: Record<string, unknown>, b: BrowserController, sites: SitePolicy): Promise<string | undefined> {
   if (name === 'navigate') {
@@ -503,18 +515,31 @@ function safeOrigin(url?: string) {
 
 /**
  * The control a pay/buy/delete/send action would trigger, when the user should say yes first:
- * a click on such a button, or submitting a form whose button or action is one (Enter, type with submit).
+ * a click on such a button, a drag that starts or ends on one, Space on a focused one, or
+ * submitting a form whose button or action is one (Enter, type with submit). Also every upload.
  */
 async function riskyAction(name: string, args: Record<string, unknown>, b: BrowserController): Promise<{ what: string; kind: ConfirmKind } | undefined> {
   if (name === 'click') {
     const el = await b.describe(parseRef(args.ref));
     return el && isRiskyLabel(el.name, el.hint) ? { what: el.name || el.hint || `[${args.ref}]`, kind: 'click' } : undefined;
   }
-  if (name === 'drag' && args.to_ref != null) {
-    const el = await b.describe(parseRef(args.to_ref));
-    return el && isRiskyLabel(el.name, el.hint) ? { what: el.name || el.hint || `[${args.to_ref}]`, kind: 'click' } : undefined;
+  if (name === 'drag') {
+    // Both ends: pressing on a "Delete" button and letting go elsewhere can still trigger it.
+    for (const ref of [args.from_ref, args.to_ref]) {
+      if (ref == null) continue;
+      const el = await b.describe(parseRef(ref));
+      if (el && isRiskyLabel(el.name, el.hint)) return { what: el.name || el.hint || `[${ref}]`, kind: 'click' };
+    }
+    return undefined;
   }
-  const enter = name === 'press_key' && isEnterCombo(String(args.key ?? ''));
+  // press_key without a key presses Enter (see executeToolInner).
+  const key = name === 'press_key' ? String(args.key ?? 'Enter') : '';
+  if (key && isSpaceCombo(key)) {
+    // Space activates a focused button but only types in a field: it never submits a form.
+    const label = await b.submitLabel(0, true);
+    return label && isRiskyLabel(label) ? { what: `${label} (Space)`, kind: 'click' } : undefined;
+  }
+  const enter = !!key && isEnterCombo(key);
   if (enter || ((name === 'type' || name === 'fill_saved') && parseBool(args.submit, false))) {
     const label = await b.submitLabel(enter ? 0 : parseRef(args.ref));
     return label && isRiskyLabel(label) ? { what: `${label.split(' · ')[0]} (Enter)`, kind: 'click' } : undefined;

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, test } from 'vitest';
 import { formSubmitLabel } from '../../src/lib/browser/injected';
-import { isEnterCombo } from '../../src/lib/browser/keys';
+import { isEnterCombo, isSpaceCombo } from '../../src/lib/browser/keys';
 
 describe('isEnterCombo', () => {
   test('recognises Enter with and without modifiers', () => {
@@ -46,5 +46,36 @@ describe('formSubmitLabel for the focused element', () => {
     (document.getElementById('i') as HTMLElement).focus();
 
     expect(formSubmitLabel(0)).toBe('');
+  });
+});
+
+describe('isSpaceCombo', () => {
+  test('recognises Space by name, as a literal space and as Spacebar, with modifiers', () => {
+    for (const combo of ['Space', 'space', ' ', 'Spacebar', 'Shift+Space', 'Shift+ ']) expect(isSpaceCombo(combo), JSON.stringify(combo)).toBe(true);
+  });
+
+  test('rejects other keys', () => {
+    for (const combo of ['Enter', 'Tab', 'a', 'Control+A', '', 'Backspace']) expect(isSpaceCombo(combo), JSON.stringify(combo)).toBe(false);
+  });
+});
+
+describe('formSubmitLabel for Space (focused control only)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  test('returns the focused button name', () => {
+    document.body.innerHTML = '<form><input id="i"><button type="button" id="b">Delete account</button></form>';
+    (document.getElementById('b') as HTMLElement).focus();
+
+    expect(formSubmitLabel(0, true)).toBe('Delete account');
+  });
+
+  test('is empty for a focused text field, even in a form whose submit button is risky', () => {
+    document.body.innerHTML = '<form><input id="i"><textarea id="t"></textarea><div id="c" contenteditable="true"></div><button type="submit">Pay now</button></form>';
+    for (const id of ['i', 't', 'c']) {
+      (document.getElementById(id) as HTMLElement).focus();
+      expect(formSubmitLabel(0, true), id).toBe('');
+    }
   });
 });

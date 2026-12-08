@@ -37,6 +37,8 @@ export interface ElementPoint {
   covered?: string;
   draggable?: boolean;
   inView?: boolean;
+  /** The top window's viewport size, to tell whether a point computed from x/y is on the screen. */
+  viewport?: { w: number; h: number };
   target?: ElementMeta;
 }
 
@@ -152,7 +154,7 @@ export function locateRef(ref: number, highlight: boolean, scroll = true): Eleme
   }
   const draggable = (el as HTMLElement).draggable === true || el.getAttribute('draggable') === 'true';
   const inView = x >= 0 && y >= 0 && x <= window.innerWidth && y <= window.innerHeight;
-  return { ok: true, x, y, tag: el.tagName.toLowerCase(), covered, draggable, inView, target: W.__bp?.meta?.[ref - 1] };
+  return { ok: true, x, y, tag: el.tagName.toLowerCase(), covered, draggable, inView, viewport: { w: window.innerWidth, h: window.innerHeight }, target: W.__bp?.meta?.[ref - 1] };
 }
 
 /**
@@ -650,8 +652,9 @@ export function selectOption(ref: number, option: string): { ok: boolean; error?
 /**
  * What submitting the form of [ref] (or of the focused element, for ref 0) would press: the default
  * submit button's name plus the form's own label, id and action. Empty outside a form.
+ * focusedOnly (Space): only a focused button or link counts; Space in a field types, it never submits.
  */
-export function formSubmitLabel(ref: number): string {
+export function formSubmitLabel(ref: number, focusedOnly = false): string {
   const W = window as any;
   let el: Element | null | undefined = ref > 0 ? W.__bp?.refs?.[ref - 1]?.deref() : null;
   if (!el) {
@@ -677,6 +680,7 @@ export function formSubmitLabel(ref: number): string {
     const own = el.getAttribute('aria-label') || (el as HTMLInputElement).value || el.textContent || el.getAttribute('alt') || el.getAttribute('title') || '';
     return own.replace(/\s+/g, ' ').trim().slice(0, 200);
   }
+  if (focusedOnly) return '';
   const form: HTMLFormElement | null = (el as HTMLInputElement).form ?? el.closest('form');
   if (!form) return '';
   const btn = form.querySelector('button[type=submit], input[type=submit], input[type=image], button:not([type])') as HTMLElement | null;

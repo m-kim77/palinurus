@@ -175,6 +175,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         activeSecrets: own.secrets,
         confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
         confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, host) => ask(what, kind, client, signal, host), own.allowance),
+        // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
+        confirmUpload: (what, host) => ask(what, 'upload', client, signal, host).then((c) => c !== 'deny'),
       };
       const out = await executeTool(call.name, call.args, ctx);
       patch(id, {
