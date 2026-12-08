@@ -188,6 +188,23 @@ export function deriveTitle(items: UIItem[]): string {
   return raw.length > 60 ? `${raw.slice(0, 59)}…` : raw;
 }
 
+export class ChatSizeLimitError extends Error {
+  constructor(bytes: number, limit: number) {
+    super(`Chat exceeds storage size limit (${Math.ceil(bytes / 1024)} KiB > ${Math.floor(limit / 1024)} KiB).`);
+    this.name = 'ChatSizeLimitError';
+  }
+}
+
+function firstTwoIndices<T>(list: readonly T[], pred: (item: T) => boolean): [number, number] {
+  let first = -1;
+  for (let i = 0; i < list.length; i++) {
+    if (!pred(list[i])) continue;
+    if (first < 0) first = i;
+    else return [first, i];
+  }
+  return [first, -1];
+}
+
 function fitSessionBytes(session: StoredChatSession, maxBytes: number): StoredChatSession {
   if (byteSize(session) <= maxBytes) return session;
   const items = session.items.map((it) => ({ ...it }));
@@ -236,6 +253,33 @@ function fitSessionBytes(session: StoredChatSession, maxBytes: number): StoredCh
     }
   }
 
+  // Pass 3: drop the oldest whole user turns (never splitting assistant toolCalls from their tool results).
+  while (byteSize(out) > maxBytes) {
+    const [, nextUiTurn] = firstTwoIndices(out.items, (it) => it.kind === 'user');
+    const [firstHistTurn, nextHistTurn] = firstTwoIndices(out.history, (m) => m.role === 'user');
+    if (nextUiTurn < 0 && nextHistTurn < 0) break;
+    let droppedHist = 0;
+    if (nextHistTurn >= 0) {
+      droppedHist = nextHistTurn - firstHistTurn;
+      out.history = [...out.history.slice(0, firstHistTurn), ...out.history.slice(nextHistTurn)];
+    }
+    if (nextUiTurn >= 0) {
+      out.items = out.items.slice(nextUiTurn);
+    }
+    if (droppedHist > 0) {
+      out.items = out.items.map((it) =>
+        it.kind === 'user' && typeof it.historyIndex === 'number'
+          ? { ...it, historyIndex: Math.max(0, it.historyIndex - droppedHist) }
+          : it,
+      );
+    }
+    out.messageCount = out.items.filter((it) => it.kind === 'user').length;
+  }
+
+  const finalSize = byteSize(out);
+  if (finalSize > maxBytes) {
+    throw new ChatSizeLimitError(finalSize, maxBytes);
+  }
   return out;
 }
 
