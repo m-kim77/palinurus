@@ -231,7 +231,7 @@ export async function replaySteps(opts: {
   const riskyResult = (what: string, completedSteps: number): ReplayOutcome => ({
     ok: false,
     riskyBlocked: true,
-    fallbackReason: t(`위험 동작이라 재생 안 함: ${what}`, `Skipped replay for risky action: ${what}`),
+    fallbackReason: t(`무인 재생 중 위험 동작을 건너뛰었습니다: ${what}`, `Skipped risky action during unattended replay: ${what}`),
     completedSteps,
     tools,
     secrets,

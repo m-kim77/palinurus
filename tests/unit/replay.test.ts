@@ -312,7 +312,7 @@ describe('LLM-free replay and automatic LLM fallback', () => {
   it('blocks risky click/Enter/submit during unattended replay without calling click or falling back to LLM', async () => {
     stubChrome();
     const { BrowserController } = await import('../../src/lib/browser/actions');
-    const { runBatch } = await import('../../src/lib/agent/batch');
+    const { runBatch, summarize } = await import('../../src/lib/agent/batch');
 
     vi.spyOn(BrowserController.prototype, 'snapshot').mockResolvedValue({
       url: 'https://shop.example/checkout',
@@ -328,6 +328,7 @@ describe('LLM-free replay and automatic LLM fallback', () => {
       meta: [{ role: 'button', name: 'Pay now', tag: 'button', nth: 0 }],
     });
     const clickSpy = vi.spyOn(BrowserController.prototype, 'click').mockResolvedValue('');
+    vi.spyOn(BrowserController.prototype, 'screenshot').mockResolvedValue('failure screenshot');
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
@@ -335,7 +336,8 @@ describe('LLM-free replay and automatic LLM fallback', () => {
     const replayScripts = new Map<string, Step[]>([[caseText, [{ action: 'click', target: { role: 'button', name: 'Pay now', tag: 'button', nth: 0 } }]]]);
 
     const results = await runBatch({
-      cases: [{ id: 'c1', title: 'Pay order', text: caseText }],
+      cases: [{ id: 'c1', title: 'Pay order', text: caseText }, { id: 'c2', title: 'Next', text: 'Next' }],
+      stopOnFail: true,
       provider: { id: 'p', name: 'Mock', kind: 'openai', baseUrl: 'http://mock/v1', model: 'm' },
       tabId: 9,
       folders: [],
@@ -348,7 +350,10 @@ describe('LLM-free replay and automatic LLM fallback', () => {
 
     expect(clickSpy).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(results[0].verdict).toMatch(/위험 동작이라 재생 안 함|risky action/i);
+    expect(results[0]).toMatchObject({ status: 'fail', screenshot: 'failure screenshot', verdict: expect.stringMatching(/무인|unattended/i) });
+    expect(results[0].replayed).toBeUndefined();
+    expect(results[1].status).toBe('pending');
+    expect(summarize(results)).toMatchObject({ fail: 1, stopped: 1 });
   });
 
   it.each([undefined, 'https://shop.example/'])('replaces saved steps only when the fallback records from the start page (%s)', async (startUrl) => {

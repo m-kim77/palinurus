@@ -543,9 +543,8 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             } else if (outcome.riskyBlocked) {
               // Unattended replay cannot ask confirmation: stop this case and report why.
               handledByReplay = true;
-              r.replayed = true;
-              reason = 'declined';
-              v = { status: 'unknown', line: outcome.fallbackReason ?? t('위험 동작이라 재생 안 함', 'Skipped replay for risky action') };
+              reason = 'error';
+              v = { status: 'fail', line: `FAIL - ${outcome.fallbackReason ?? t('무인 재생 중 위험 동작을 건너뛰었습니다.', 'Skipped a risky action during unattended replay.')}` };
             } else if (outcome.ok) {
               if (checks.length > 0) {
                 const failed: number[] = [];
