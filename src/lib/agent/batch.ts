@@ -22,7 +22,7 @@ import { t } from '../i18n';
 import { hasKorean, buildUserTurn } from './prompt';
 import { describeCall } from './tools';
 import type { ToolGroupFlags } from './tool-defs';
-import { expandSecretVariants, rewriteVaultRefsForPrompt, type VaultEntry } from '../vault/store';
+import { expandSecretVariants, loadVaultEntries, rewriteVaultRefsForPrompt, type VaultEntry } from '../vault/store';
 import { siteRefusal, type SitePolicy } from './sites';
 import { readCaseDirectives } from './case-checks';
 import { replaySteps } from './replay';
@@ -525,6 +525,8 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
               steps: savedScript,
               sites: opts.sites,
               vault: opts.vault,
+              // Filling a saved value is vault use: it reads the live vault and counts as activity.
+              resolveVault: () => loadVaultEntries(Date.now(), { touch: true }),
               signal: opts.signal,
               locateTimeoutMs: opts.replayLocateTimeoutMs,
               onStep: (label) => {

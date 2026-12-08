@@ -179,6 +179,11 @@ export async function replaySteps(opts: {
   steps: Step[];
   sites?: SitePolicy;
   vault?: VaultEntry[];
+  /**
+   * The vault as it is when a saved value is filled. A run copies the vault when it starts; reading
+   * it again here means a vault locked (or timed out) during the run fills nothing more.
+   */
+  resolveVault?: () => Promise<VaultEntry[] | null>;
   signal: AbortSignal;
   locateTimeoutMs?: number;
   pollIntervalMs?: number;
@@ -367,7 +372,8 @@ export async function replaySteps(opts: {
             if (!info?.ok || !info.origin) {
               return { ok: false, fallbackReason: `Could not verify target frame origin for ${s.secretKey}`, completedSteps: i, tools, secrets };
             }
-            const entry = vault?.find((e) => e.key === s.secretKey && originMatches(info.origin!, e.origins));
+            const liveVault = opts.resolveVault ? await opts.resolveVault() : vault;
+            const entry = liveVault?.find((e) => e.key === s.secretKey && originMatches(info.origin!, e.origins));
             if (!entry) {
               return {
                 ok: false,

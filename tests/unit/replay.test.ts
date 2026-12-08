@@ -560,6 +560,44 @@ describe('LLM-free replay and automatic LLM fallback', () => {
     expect(unlocked.secrets.has('S3cr3t!')).toBe(true);
   });
 
+  it('replaySteps checks the live vault before filling, so locking during a run stops the fill', async () => {
+    const fillSaved = vi.fn(async () => {});
+    const fakeBrowser = {
+      tabId: 9,
+      snapshot: async () => ({
+        url: 'https://a.test',
+        title: 'A',
+        scrollY: 0,
+        scrollHeight: 100,
+        viewportHeight: 100,
+        viewportWidth: 100,
+        elements: [],
+        omitted: 0,
+        text: '',
+        textTruncated: false,
+        meta: [{ role: 'textbox', name: 'Password', tag: 'input', inputType: 'password' }],
+      }),
+      refOriginInfo: async () => ({ ok: true, origin: 'https://a.test', isPassword: true }),
+      fillSaved,
+      tab: async () => ({ url: 'https://a.test' }),
+    } as any;
+    const steps: Step[] = [{ action: 'type', target: { role: 'textbox', name: 'Password', tag: 'input', inputType: 'password' }, secret: true, secretKey: 'login_pw' }];
+    const copiedAtRunStart = [{ key: 'login_pw', label: 'PW', value: 'S3cr3t!', kind: 'secret' as const, origins: ['https://a.test'] }];
+
+    const out = await replaySteps({
+      browser: fakeBrowser,
+      steps,
+      vault: copiedAtRunStart,
+      resolveVault: async () => null,
+      signal: new AbortController().signal,
+      locateTimeoutMs: 30,
+    });
+
+    expect(out.ok).toBe(false);
+    expect(out.fallbackReason).toContain('login_pw');
+    expect(fillSaved).not.toHaveBeenCalled();
+  });
+
   it('replaySteps handles goto via step.value and resolves drag source+dest in a single snapshot', async () => {
     let snapCount = 0;
     const fakeBrowser = {
