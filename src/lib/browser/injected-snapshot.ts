@@ -339,7 +339,8 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     if (el === active) focused = ref;
     elements.push(entry);
   }
-  // Which of several same-looking elements an action hit ("Add to cart" ×6), for replay by locator.
+  // Which of several same-looking elements an action hit ("Add to cart" ×6), for the exported locator.
+  // A unique element gets no position, so its exported locator stays plain (no .nth(0)).
   const byName = new Map<string, number[]>();
   const byHint = new Map<string, number[]>();
   meta.forEach((m, i) => {
@@ -352,8 +353,8 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
       (byHint.get(h) ?? byHint.set(h, []).get(h)!).push(i);
     }
   });
-  for (const list of byName.values()) list.forEach((i, n) => (meta[i].nth = n));
-  for (const list of byHint.values()) list.forEach((i, n) => (meta[i].hintNth = n));
+  for (const list of byName.values()) if (list.length > 1) list.forEach((i, n) => (meta[i].nth = n));
+  for (const list of byHint.values()) if (list.length > 1) list.forEach((i, n) => (meta[i].hintNth = n));
 
   // Text near the viewport (what the user is looking at), not the top of the document.
   // Main content (main/article) comes first so it isn't buried under menus and sidebars.
