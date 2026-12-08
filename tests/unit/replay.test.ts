@@ -240,10 +240,11 @@ describe('LLM-free replay and automatic LLM fallback', () => {
     }
   });
 
-  it('does not auto-PASS a replayed case with no Check: uses a single LLM verdict call, or marks UNVERIFIED without LLM', async () => {
+  it.each([200, 503])('attributes a replay verdict call to its model (HTTP %i) and marks cases without a verdict UNVERIFIED', async (status) => {
     stubChrome();
     const { BrowserController } = await import('../../src/lib/browser/actions');
     const { runBatch } = await import('../../src/lib/agent/batch');
+    const usage = vi.spyOn(await import('../../src/lib/usage/store'), 'appendUsageRecord').mockResolvedValue();
 
     vi.spyOn(BrowserController.prototype, 'snapshot').mockResolvedValue({
       url: 'https://shop.example/done',
@@ -278,6 +279,7 @@ describe('LLM-free replay and automatic LLM fallback', () => {
     });
     expect(noLlm[0].status).toBe('unknown');
     expect(noLlm[0].verdict).toMatch(/UNVERIFIED/i);
+    expect(usage).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'replay (no LLM)', providerKind: 'replay', llmCalls: 0 }));
 
     // 2) With LLM -> 1 short verdict call with page snapshot & case text (no tool defs)
     const bodies: any[] = [];
@@ -285,8 +287,8 @@ describe('LLM-free replay and automatic LLM fallback', () => {
       'fetch',
       vi.fn(async (_url, init) => {
         bodies.push(JSON.parse(String(init?.body)));
-        return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Result: PASS - welcome banner visible' } }] }), {
-          status: 200,
+        return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Result: PASS - welcome banner visible' } }], usage: { prompt_tokens: 25, completion_tokens: 8 } }), {
+          status,
           headers: { 'content-type': 'application/json' },
         });
       }),
@@ -305,8 +307,12 @@ describe('LLM-free replay and automatic LLM fallback', () => {
     expect(bodies).toHaveLength(1);
     expect(bodies[0].tools).toBeUndefined();
     expect(JSON.stringify(bodies[0].messages)).toContain('Welcome aboard');
-    expect(withLlm[0].status).toBe('pass');
+    expect(withLlm[0].status).toBe(status === 200 ? 'pass' : 'unknown');
     expect(withLlm[0].replayed).toBe(true);
+    expect(usage).toHaveBeenLastCalledWith(expect.objectContaining({
+      reason: 'replay', model: 'm', providerKind: 'openai', llmCalls: 1,
+      promptTokens: status === 200 ? 25 : 0, outputTokens: status === 200 ? 8 : 0,
+    }));
   });
 
   it('blocks risky click/Enter/submit during unattended replay without calling click or falling back to LLM', async () => {

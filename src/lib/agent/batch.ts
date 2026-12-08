@@ -64,7 +64,7 @@ export interface CaseResult {
   script?: Step[];
   /** Where values typed into password-like fields occur in `text`; reports and exports show them masked. */
   textMask?: [number, number][];
-  /** True when the case completed via LLM-free step replay. */
+  /** True when all saved steps were replayed. The verdict may still use a model. */
   replayed?: boolean;
   /** Set when step replay could not complete and fell back to the LLM. */
   replayFallback?: string;
@@ -592,6 +592,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
                   ? `다음 테스트 케이스의 저장된 단계를 재실행했습니다. 현재 페이지 상태를 보고 케이스가 통과했는지 판정하세요.\n\n테스트 케이스:\n${safeText}\n\n현재 페이지:\n${safeSnap}\n\n마지막 줄에 "결과: PASS" 또는 "결과: FAIL - 이유" 형식으로 적어줘.`
                   : `Recorded steps for the following test case were replayed. Judge from the current page whether the test passed.\n\nTest case:\n${safeText}\n\nCurrent page:\n${safeSnap}\n\nEnd with a last line: "Result: PASS" or "Result: FAIL - reason".`;
                 const v0 = Date.now();
+                caseLlmCalls += 1;
                 const res = await client
                   .chat(
                     [
@@ -603,7 +604,6 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
                   )
                   .catch(() => null);
                 if (res) {
-                  caseLlmCalls += 1;
                   if (res.promptTokens != null) casePromptTokens += res.promptTokens;
                   const vGenMs = res.evalMs ?? (res.ttftMs != null ? Math.max(1, Date.now() - v0 - res.ttftMs) : undefined);
                   if (res.outputTokens != null) {
@@ -818,7 +818,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         r.error = (e as Error).message;
       }
       // Record usage for every attempted case (including thrown errors and aborted replays).
-      const usedReplayOnly = !!(r.replayed || (handledByReplay && caseLlmCalls === 0) || (opts.replayScripts && !opts.provider && caseLlmCalls === 0));
+      const usedReplayOnly = caseLlmCalls === 0 && (handledByReplay || (opts.replayScripts && !opts.provider));
       const caseTotalMs = Date.now() - t0;
       const caseReason: RunReason = r.replayed
         ? 'replay'
