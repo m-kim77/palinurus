@@ -596,6 +596,11 @@ export function formSubmitLabel(ref: number): string {
     el = a;
   }
   if (!el) return '';
+  // Enter on a focused button or link presses that control itself, in a form or not.
+  if (ref <= 0 && el.matches('button, a[href], input[type=submit], input[type=button], input[type=image], [role=button], [role=link], [role=menuitem]')) {
+    const own = el.getAttribute('aria-label') || (el as HTMLInputElement).value || el.textContent || el.getAttribute('alt') || el.getAttribute('title') || '';
+    return own.replace(/\s+/g, ' ').trim().slice(0, 200);
+  }
   const form: HTMLFormElement | null = (el as HTMLInputElement).form ?? el.closest('form');
   if (!form) return '';
   const btn = form.querySelector('button[type=submit], input[type=submit], input[type=image], button:not([type])') as HTMLElement | null;

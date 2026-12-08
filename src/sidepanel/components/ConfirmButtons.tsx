@@ -26,7 +26,7 @@ export function ConfirmButtons({ kind, host, answer, testPrefix }: ConfirmButton
       {beyondOnce && (
         <button
           data-testid={`${testPrefix}-allow-session`}
-          title={t('사이드 패널을 닫을 때까지 이런 버튼은 묻지 않습니다', 'Buttons like this are not asked about until the side panel closes')}
+          title={t('이 대화(MCP는 이 클라이언트)에서만, 새 대화를 시작하거나 사이드 패널을 닫을 때까지 이런 버튼은 묻지 않습니다', 'Only in this chat (for MCP: this client), buttons like this are not asked about until a new chat starts or the side panel closes')}
           onClick={() => answer('session')}
         >
           {t('이번 세션 허용', 'Allow this session')}

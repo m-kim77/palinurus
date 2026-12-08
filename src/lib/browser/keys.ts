@@ -55,3 +55,9 @@ export function parseKeyCombo(combo: string): { spec: KeySpec; modifiers: number
   }
   throw new Error(`Unknown key "${combo}". Use names like Enter, Tab, Escape, ArrowDown, PageDown, or combos like Control+A.`);
 }
+
+/** True when the combo's main key is Enter ("Enter", "Control+Enter", "Shift + Return"): it can submit or activate. */
+export function isEnterCombo(combo: string): boolean {
+  const main = combo.split('+').map((p) => p.trim()).filter(Boolean).pop() ?? '';
+  return /^(?:enter|numpadenter|return)$/i.test(main);
+}

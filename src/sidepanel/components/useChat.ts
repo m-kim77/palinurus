@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AgentEvent, StepStatus } from '../../lib/agent/agent';
 import { runTask } from '../../lib/agent/split';
 import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
-import { allowingConfirm, type ConfirmChoice } from '../../lib/agent/allow';
+import { allowingConfirm, newSessionAllowance, type ConfirmChoice } from '../../lib/agent/allow';
 import { runLock } from '../../lib/agent/runlock';
 import { describeCall } from '../../lib/agent/tools';
 import type { SnapshotMemo } from '../../lib/browser/delta';
@@ -68,6 +68,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       .catch(() => {});
   }, []);
   const history = useRef<ChatMessage[]>([]);
+  /** "Allow this session" belongs to the chat on screen: a new or reopened chat asks again. */
+  const allowance = useRef(newSessionAllowance());
   const memo = useRef<SnapshotMemo>({});
   const abort = useRef<AbortController | null>(null);
   /** The tab the agent last worked in, so the next request continues there. */
@@ -142,6 +144,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     aliases.current = new Map();
     closableTabs.current = new Set();
     secrets.current = new Set();
+    allowance.current = newSessionAllowance();
     // A tab the chat took by itself is let go; tabs the user picked stay picked.
     if (target.scopeBy === 'chat') target.setScope([], 'chat');
     setItems([]);
@@ -162,6 +165,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     aliases.current = new Map();
     closableTabs.current = new Set();
     secrets.current = new Set();
+    allowance.current = newSessionAllowance();
     if (target.scopeBy === 'chat') target.setScope([], 'chat');
     uid = Math.max(uid, ...loaded.items.map((x) => x.id + 1));
     setItems(loaded.items);
@@ -324,7 +328,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       activeSecrets: secrets.current,
       requestUserAction: (reason, message) => waitForResume('tool', reason, message),
       confirmEval: (expression) => ask(expression, 'eval').then((c) => c !== 'deny'),
-      confirm: settings.confirmRisky === false ? undefined : allowingConfirm(ask),
+      confirm: settings.confirmRisky === false ? undefined : allowingConfirm(ask, allowance.current),
     };
 
     // The user's own images are reference material and must survive screenshot pruning.

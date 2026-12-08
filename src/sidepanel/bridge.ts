@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { clientLabel, DEFAULT_PORT, type CallResult } from '../../mcp-bridge/src/protocol';
-import { allowingConfirm, type ConfirmChoice } from '../lib/agent/allow';
+import { allowingConfirm, newSessionAllowance, type ConfirmChoice, type SessionAllowance } from '../lib/agent/allow';
 import { runLock } from '../lib/agent/runlock';
 import { describeCall, executeTool, type ConfirmKind, type ToolContext } from '../lib/agent/tools';
 import { MASK } from '../lib/agent/steps';
@@ -72,9 +72,9 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   }, []);
   /**
    * Per client process: the last full snapshot it got (so action results can send only what
-   * changed), the tab it last worked in, and any active secret values to mask from tool outputs.
+   * changed), the tab it last worked in, any active secret values to mask from tool outputs, and its own "allow this session".
    */
-  const sessions = useRef(new Map<string, { memo: SnapshotMemo; current: number | null; secrets: Set<string> }>());
+  const sessions = useRef(new Map<string, { memo: SnapshotMemo; current: number | null; secrets: Set<string>; allowance: SessionAllowance }>());
   /** T1, T2… for the clients' tabs, shared by all clients while the panel is open. */
   const aliases = useRef(new Map<number, number>());
   /** Tabs opened by MCP clients or pages while the panel is open (allowed for close_tab across calls). */
@@ -149,7 +149,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     const label = describeCall(call.name, call.name === 'type' ? { ...call.args, text: MASK } : call.args);
     const id = push({ client, name: call.name, label, status: 'running' });
     let session = sessions.current.get(call.session);
-    if (!session) sessions.current.set(call.session, (session = { memo: {}, current: null, secrets: new Set() }));
+    if (!session) sessions.current.set(call.session, (session = { memo: {}, current: null, secrets: new Set(), allowance: newSessionAllowance() }));
     const own = session;
     runLock.set(true);
     const scope = new TabScope(ids, own.current ?? ids[0], aliases.current, {
@@ -174,7 +174,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         vault,
         activeSecrets: own.secrets,
         confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
-        confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, host) => ask(what, kind, client, signal, host)),
+        confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, host) => ask(what, kind, client, signal, host), own.allowance),
       };
       const out = await executeTool(call.name, call.args, ctx);
       patch(id, {

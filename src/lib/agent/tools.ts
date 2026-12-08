@@ -5,6 +5,7 @@ import { t } from '../i18n';
 import { debuggerManager } from '../browser/debugger';
 import { diffSnapshot, type SnapshotMemo } from '../browser/delta';
 import { consoleLog } from '../browser/console';
+import { isEnterCombo } from '../browser/keys';
 import { dialogs } from '../browser/dialogs';
 import { networkLog } from '../browser/network';
 import { sleep } from '../timers';
@@ -500,7 +501,7 @@ async function riskyAction(name: string, args: Record<string, unknown>, b: Brows
     const el = await b.describe(parseRef(args.ref));
     return el && isRiskyLabel(el.name, el.hint) ? { what: el.name || el.hint || `[${args.ref}]`, kind: 'click' } : undefined;
   }
-  const enter = name === 'press_key' && /^(?:enter|numpadenter|return)$/i.test(String(args.key ?? '').trim());
+  const enter = name === 'press_key' && isEnterCombo(String(args.key ?? ''));
   if (enter || ((name === 'type' || name === 'fill_saved') && parseBool(args.submit, false))) {
     const label = await b.submitLabel(enter ? 0 : parseRef(args.ref));
     return label && isRiskyLabel(label) ? { what: `${label.split(' · ')[0]} (Enter)`, kind: 'click' } : undefined;
