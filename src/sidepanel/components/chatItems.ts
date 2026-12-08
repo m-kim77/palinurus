@@ -5,7 +5,7 @@ import { t } from '../../lib/i18n';
 
 export type UIItem =
   | { id: number; kind: 'user'; text: string; attachments: string[]; url?: string; tab?: string; historyIndex?: number }
-  | { id: number; kind: 'assistant'; text: string; reasoning?: string; streaming?: boolean }
+  | { id: number; kind: 'assistant'; text: string; reasoning?: string; streaming?: boolean; runId?: string; rating?: 'up' | 'down' }
   | { id: number; kind: 'tool'; label: string; status: 'running' | 'ok' | 'error'; detail?: string; ms?: number; llmMs?: number; step?: Step; sources?: Source[] }
   | { id: number; kind: 'error'; text: string }
   | { id: number; kind: 'info'; text: string }

@@ -13,6 +13,8 @@ import { isNoiseRequest, networkLog, redactUrl, shortUrl } from '../browser/netw
 import { newTabs } from '../browser/newtabs';
 import type { FolderSource } from '../files/store';
 import { createClient, type ChatMessage, type ProviderConfig } from '../providers';
+import { thinkingOf } from '../providers/thinking';
+import { appendUsageRecord, type RunReason } from '../usage/store';
 import { buildSystemPrompt, runAgent } from './agent';
 import { maskSecrets, secretRanges, type Step } from './steps';
 import { pruneHistory } from './history';
@@ -443,6 +445,14 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       emit();
       let t0 = Date.now();
       const secrets = new Set<string>();
+      let handledByReplay = false;
+      let reason = '';
+      let caseLlmCalls = 0;
+      let casePromptTokens = 0;
+      let caseOutputTokens = 0;
+      let caseOutputEst = false;
+      let caseFirstTtftMs: number | undefined;
+      let caseEvalMs = 0;
       try {
         const rawDirectives = readCaseDirectives(c.text);
         if (rawDirectives.error) throw new Error(rawDirectives.error);
@@ -454,9 +464,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         let directives = readCaseDirectives(safeText);
 
         // Try LLM-free replay first when replayScripts was provided.
-        let handledByReplay = false;
         let runError: string | undefined;
-        let reason = '';
         let v: { status: 'pass' | 'fail' | 'unknown'; line: string } = { status: 'unknown', line: '' };
         let checks = directives.checks;
 
@@ -560,7 +568,21 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             maxSteps: opts.maxSteps,
             signal: opts.signal,
             onEvent: (e) => {
-              if (e.type === 'assistant' && e.content) finalText = e.content;
+              if (e.type === 'assistant') {
+                caseLlmCalls += 1;
+                if (e.promptTokens != null) casePromptTokens += e.promptTokens;
+                if (e.outputTokens != null) caseOutputTokens += e.outputTokens;
+                else {
+                  const chars = e.content.length + (e.reasoning?.length ?? 0) + (e.toolCalls.length ? JSON.stringify(e.toolCalls).length : 0);
+                  if (chars > 0) {
+                    caseOutputTokens += Math.max(1, Math.round(chars / 4));
+                    caseOutputEst = true;
+                  }
+                }
+                if (e.ttftMs != null && caseFirstTtftMs == null) caseFirstTtftMs = e.ttftMs;
+                caseEvalMs += e.evalMs ?? (e.ttftMs != null ? Math.max(1, e.ms - e.ttftMs) : e.ms);
+                if (e.content) finalText = e.content;
+              }
               if (e.type === 'tool-start') {
                 toolIndex.set(e.call.id, r.tools.length);
                 r.tools.push(describeCall(e.call.name, e.call.arguments));
@@ -583,9 +605,20 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           if (v.status === 'unknown' && reason === 'answer' && !opts.signal.aborted) {
             // Some models forget the verdict line; one short follow-up (no tools) beats losing the case.
             const ask = t('위 테스트의 판정을 "결과: PASS" 또는 "결과: FAIL - 이유" 한 줄로만 적어줘.', 'Give the verdict for the test above as a single line: "Result: PASS" or "Result: FAIL - reason".');
+            const f0 = Date.now();
             const res = await client
               .chat([{ role: 'system', content: buildSystemPrompt({ folders: opts.folders, vision }) }, ...pruneHistory(history), { role: 'user', content: ask }], [], opts.signal)
               .catch(() => null);
+            if (res) {
+              caseLlmCalls += 1;
+              if (res.promptTokens != null) casePromptTokens += res.promptTokens;
+              if (res.outputTokens != null) caseOutputTokens += res.outputTokens;
+              else if (res.content.length) {
+                caseOutputTokens += Math.max(1, Math.round(res.content.length / 4));
+                caseOutputEst = true;
+              }
+              caseEvalMs += res.evalMs ?? Math.max(1, Date.now() - f0);
+            }
             if (res?.content) {
               const again = parseVerdict(res.content);
               if (again.status !== 'unknown') {
@@ -649,6 +682,37 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         r.status = opts.signal.aborted ? 'stopped' : 'error';
         r.error = (e as Error).message;
       }
+      // Record usage for every attempted case (including thrown errors and aborted replays).
+      const usedReplayOnly = !!(r.replayed || (handledByReplay && caseLlmCalls === 0) || (opts.replayScripts && !opts.provider && caseLlmCalls === 0));
+      const caseTotalMs = Date.now() - t0;
+      const caseReason: RunReason = r.replayed
+        ? 'replay'
+        : r.status === 'stopped'
+          ? 'aborted'
+          : r.status === 'error'
+            ? 'error'
+            : reason === 'max-steps' || reason === 'repeating' || reason === 'aborted' || reason === 'error' || reason === 'declined'
+              ? reason
+              : 'answer';
+      const tps = caseOutputTokens > 0 && caseEvalMs > 0 ? caseOutputTokens / (caseEvalMs / 1000) : undefined;
+      appendUsageRecord({
+        id: typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `auto-${Date.now()}-${i}`,
+        at: Date.now(),
+        source: 'automation',
+        providerKind: usedReplayOnly ? 'replay' : (opts.provider?.kind ?? 'openai'),
+        model: usedReplayOnly ? 'replay (no LLM)' : (opts.provider?.model || opts.provider?.name || 'unknown'),
+        thinking: usedReplayOnly ? 'off' : (opts.provider ? (thinkingOf(opts.provider) ?? 'default') : 'default'),
+        llmCalls: caseLlmCalls,
+        toolCalls: r.steps,
+        promptTokens: casePromptTokens,
+        outputTokens: caseOutputTokens,
+        ...(caseOutputEst ? { estimatedOutput: true } : {}),
+        totalMs: caseTotalMs,
+        ...(caseFirstTtftMs != null ? { ttftMs: caseFirstTtftMs } : {}),
+        ...(tps != null ? { tokPerSec: tps } : {}),
+        reason: caseReason,
+        passed: r.status === 'pass',
+      }).catch(() => {});
       // Keep the original case for reruns and mask the report even when the run ends with an error.
       const rawSecrets = new Set<string>(secrets);
       if (opts.vault) {

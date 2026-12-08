@@ -15,6 +15,7 @@ import { Check, LimitField } from './settings/fields';
 import { ProviderForm } from './settings/ProviderForm';
 import { QuickPromptsEditor } from './settings/QuickPromptsEditor';
 import { SiteLimitSection } from './settings/SiteLimitSection';
+import { UsageSection } from './settings/UsageSection';
 import { VaultSection } from './settings/VaultSection';
 import { WebSearchSection } from './settings/WebSearchSection';
 
@@ -317,10 +318,7 @@ export function SettingsView({
         <QuickPromptsEditor value={effectiveQuickPrompts(settings)} onCommit={(quickPrompts) => save({ ...settings, quickPrompts })} />
       </section>
 
-      <section id="set-usage" data-testid="settings-usage">
-        <h3>{t('사용량', 'Usage')}</h3>
-        <p className="hint small">{t('모델별 실행 통계가 여기에 표시됩니다.', 'Per-model run metrics will appear here.')}</p>
-      </section>
+      <UsageSection />
 
       <section id="set-general">
         <h3>{t('언어', 'Language')}</h3>

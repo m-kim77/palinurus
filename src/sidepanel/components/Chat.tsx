@@ -467,6 +467,7 @@ export function Chat({
             item={it}
             showReasoning={settings.showReasoning !== false}
             canEdit={!chat.running && chat.ready && !chat.locked}
+            onRate={chat.rateItem}
             onRetry={(id) => {
               setEditingNote(false);
               chat.retryItem(id);

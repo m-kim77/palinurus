@@ -9,6 +9,8 @@ import { aliasFor, TabScope } from '../../lib/browser/tabscope';
 import type { ConfirmKind, ToolContext, UserActionReason, UserActionResult } from '../../lib/agent/tools';
 import type { FolderSource } from '../../lib/files/store';
 import { createClient, type ChatMessage } from '../../lib/providers';
+import { thinkingOf } from '../../lib/providers/thinking';
+import { appendUsageRecord, rateUsageRecord } from '../../lib/usage/store';
 import { servedNote, syncServedModel } from '../../lib/providers/served';
 import { t } from '../../lib/i18n';
 import { deleteChatSession, listChatSessions, loadChatSession, saveChatSession, truncateChatAtUserItem, type ChatSessionMeta } from '../../lib/chats/store';
@@ -362,6 +364,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     let llmTotal = 0;
     let toolTotal = 0;
     let llmCalls = 0;
+    let toolCallsCount = 0;
+    let lastAssistantId = 0;
     let promptTokensTotal = 0;
     let outputTokensTotal = 0;
     let outputEstimated = false;
@@ -435,9 +439,10 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
             const finalText = e.content || t('(빈 응답)', '(empty reply)');
             if (streamId) {
               patch(streamId, { text: finalText, reasoning: e.reasoning, streaming: undefined });
+              lastAssistantId = streamId;
               streamId = 0;
             } else {
-              push({ kind: 'assistant', text: finalText, reasoning: e.reasoning });
+              lastAssistantId = push({ kind: 'assistant', text: finalText, reasoning: e.reasoning });
             }
           } else if (streamId) {
             const dropId = streamId;
@@ -475,6 +480,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           });
           break;
         case 'tool-start':
+          toolCallsCount += 1;
           toolItems.set(e.call.id, push({ kind: 'tool', label: describeCall(e.call.name, e.call.arguments), status: 'running', llmMs: lastLlmMs }));
           lastLlmMs = 0;
           break;
@@ -489,9 +495,31 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         case 'done': {
           clearStream(true);
           setThinking(false);
+          const total = Date.now() - t0;
+          const tps = outputTokensTotal > 0 && evalMsTotal > 0 ? outputTokensTotal / (evalMsTotal / 1000) : undefined;
+          const runId = crypto.randomUUID();
+          if (lastAssistantId) patch(lastAssistantId, { runId });
+          if (llmCalls > 0 || toolCallsCount > 0 || e.reason === 'error') {
+            appendUsageRecord({
+              id: runId,
+              at: Date.now(),
+              source: 'chat',
+              providerKind: provider.kind,
+              model: provider.model || provider.name || 'unknown',
+              thinking: thinkingOf(provider) ?? 'default',
+              llmCalls,
+              toolCalls: toolCallsCount,
+              promptTokens: promptTokensTotal,
+              outputTokens: outputTokensTotal,
+              ...(outputEstimated ? { estimatedOutput: true } : {}),
+              totalMs: total,
+              ...(firstTtftMs != null ? { ttftMs: firstTtftMs } : {}),
+              ...(tps != null ? { tokPerSec: tps } : {}),
+              reason: e.reason,
+            }).catch(() => {});
+          }
           const hasSpeedStats = showSpeed && (promptTokensTotal > 0 || outputTokensTotal > 0 || firstTtftMs != null);
           if (llmCalls > 1 || toolTotal > 0 || (llmCalls >= 1 && hasSpeedStats)) {
-            const total = Date.now() - t0;
             const parts = [
               `⏱ ${(total / 1000).toFixed(1)}s`,
               t(`모델 ${llmCalls}회 ${(llmTotal / 1000).toFixed(1)}s`, `model ${llmCalls}× ${(llmTotal / 1000).toFixed(1)}s`),
@@ -586,6 +614,17 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     return rewindToUserItem(itemId);
   };
 
+  const rateItem = (itemId: number, runId: string, rating: 'up' | 'down') => {
+    const cur = itemsRef.current.find((x) => x.id === itemId);
+    const next = cur && cur.kind === 'assistant' && cur.rating === rating ? undefined : rating;
+    const updatedItems = itemsRef.current.map((x) => (x.id === itemId && x.kind === 'assistant' ? { ...x, rating: next } : x));
+    itemsRef.current = updatedItems;
+    setItems(updatedItems);
+    rateUsageRecord(runId, next).catch(() => {});
+    const existingMeta = sessions.find((s) => s.id === sessionId.current);
+    if (existingMeta) persistCurrent(existingMeta.model, chatGen.current);
+  };
+
   return {
     items,
     sessions,
@@ -604,6 +643,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     removeSession,
     retryItem,
     editItem,
+    rateItem,
     pending,
     alias,
     currentTab,

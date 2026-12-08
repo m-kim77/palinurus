@@ -10,12 +10,14 @@ export function Item({
   canEdit = false,
   onRetry,
   onEdit,
+  onRate,
 }: {
   item: UIItem;
   showReasoning?: boolean;
   canEdit?: boolean;
   onRetry?: (id: number) => void;
   onEdit?: (id: number) => void;
+  onRate?: (itemId: number, runId: string, rating: 'up' | 'down') => void;
 }) {
   const [open, setOpen] = useState(false);
   switch (item.kind) {
@@ -52,19 +54,43 @@ export function Item({
       );
     case 'assistant':
       return (
-        <div className={`msg assistant${item.streaming ? ' streaming' : ''}`} data-testid={item.streaming ? 'msg-streaming' : 'msg-assistant'}>
-          {showReasoning && item.reasoning && (
-            <details className="reasoning" open={item.streaming && !item.text ? true : undefined}>
-              <summary>{t('생각 과정', 'Reasoning')}</summary>
-              <pre>{item.reasoning}</pre>
-            </details>
-          )}
-          {(item.text || !item.streaming) && (
-            <div className="text md">
-              <Markdown text={item.text} />
+        <>
+          <div className={`msg assistant${item.streaming ? ' streaming' : ''}`} data-testid={item.streaming ? 'msg-streaming' : 'msg-assistant'}>
+            {showReasoning && item.reasoning && (
+              <details className="reasoning" open={item.streaming && !item.text ? true : undefined}>
+                <summary>{t('생각 과정', 'Reasoning')}</summary>
+                <pre>{item.reasoning}</pre>
+              </details>
+            )}
+            {(item.text || !item.streaming) && (
+              <div className="text md">
+                <Markdown text={item.text} />
+              </div>
+            )}
+          </div>
+          {!item.streaming && item.runId && onRate && (
+            <div className="rating-row" data-testid="msg-rating">
+              <button
+                className={`icon-btn${item.rating === 'up' ? ' rated' : ''}`}
+                data-testid="rate-up"
+                aria-pressed={item.rating === 'up'}
+                title={t('좋아요 (사용량 대시보드에 기록)', 'Helpful (recorded in local Usage dashboard)')}
+                onClick={() => onRate(item.id, item.runId!, 'up')}
+              >
+                👍
+              </button>
+              <button
+                className={`icon-btn${item.rating === 'down' ? ' rated' : ''}`}
+                data-testid="rate-down"
+                aria-pressed={item.rating === 'down'}
+                title={t('아쉬워요 (사용량 대시보드에 기록)', 'Not helpful (recorded in local Usage dashboard)')}
+                onClick={() => onRate(item.id, item.runId!, 'down')}
+              >
+                👎
+              </button>
             </div>
           )}
-        </div>
+        </>
       );
     case 'tool':
       return (
