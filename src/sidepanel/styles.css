@@ -494,6 +494,15 @@ details.fold[open] > summary { border-bottom: 1px solid var(--border); }
 .provider { display: flex; align-items: center; gap: 6px; }
 .provider.active { border-color: var(--accent); background: var(--user); }
 .provider { margin: 0 0 8px; }
+.provider-actions { display: flex; flex-direction: column; gap: 4px; flex: none; }
+.provider-actions button { white-space: nowrap; }
+.apt { margin: -4px 0 10px; }
+.apt > .hint { margin: 0 0 6px; }
+.apt .row { align-items: center; flex-wrap: wrap; }
+.apt-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.apt-list li { padding: 5px 0; border-top: 1px solid var(--border); }
+.apt-list .hint { margin: 2px 0 0; }
+.apt-row { display: flex; align-items: center; gap: 6px; }
 .radio { flex: 1; display: flex; gap: 8px; align-items: flex-start; cursor: pointer; min-width: 0; }
 .radio span { overflow: hidden; text-overflow: ellipsis; }
 .field { display: flex; flex-direction: column; gap: 3px; margin: 8px 0; }

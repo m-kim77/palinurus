@@ -4,6 +4,8 @@ import { sameModel } from '../../../lib/providers/served';
 import { trimSlash, VISION_HINT } from '../../../lib/providers/util';
 import { t } from '../../../lib/i18n';
 import type { Settings } from '../../../lib/settings';
+import { aptitudeKey, loadAptitude, type AptitudeStore } from '../../../lib/aptitude/store';
+import { AptitudePanel, VerdictPill } from './AptitudePanel';
 
 export function newProvider(preset: Preset, model = ''): ProviderConfig {
   return {
@@ -33,6 +35,14 @@ interface ModelSectionProps {
 export function ModelSection({ settings, save, onEdit, onAdd, autoDetect }: ModelSectionProps) {
   const [detecting, setDetecting] = useState(false);
   const [detected, setDetected] = useState<DetectedServer[] | null>(null);
+  const [aptitude, setAptitude] = useState<AptitudeStore>({});
+  /** The connection whose aptitude test is open. */
+  const [testing, setTesting] = useState<string | null>(null);
+
+  useEffect(() => {
+    // A store that cannot be read only hides earlier results; the test itself still runs.
+    void loadAptitude().then(setAptitude, () => setAptitude({}));
+  }, []);
 
   const detect = async () => {
     setDetecting(true);
@@ -63,24 +73,41 @@ export function ModelSection({ settings, save, onEdit, onAdd, autoDetect }: Mode
           </p>
         </div>
       )}
-      {settings.providers.map((p) => (
-        <div key={p.id} className={`card provider ${settings.activeProviderId === p.id ? 'active' : ''}`} data-testid="provider-card">
-          <label className="radio">
-            <input type="radio" checked={settings.activeProviderId === p.id} onChange={() => save({ ...settings, activeProviderId: p.id })} />
-            <span>
-              <b>{p.name}</b> <small>{p.model || t('모델 미선택', 'no model picked')}</small>
-              <br />
-              <small className="muted">
-                {p.baseUrl}
-                {p.vision ? ` · ${t('비전', 'vision')}` : ''}
-              </small>
-            </span>
-          </label>
-          <button className="ghost" data-testid="provider-edit" onClick={() => onEdit(p)}>
-            {t('수정', 'Edit')}
-          </button>
-        </div>
-      ))}
+      {settings.providers.map((p) => {
+        const record = p.model ? aptitude[aptitudeKey(p)] : undefined;
+        return (
+          <div key={p.id}>
+            <div className={`card provider ${settings.activeProviderId === p.id ? 'active' : ''}`} data-testid="provider-card">
+              <label className="radio">
+                <input type="radio" checked={settings.activeProviderId === p.id} onChange={() => save({ ...settings, activeProviderId: p.id })} />
+                <span>
+                  <b>{p.name}</b> <small>{p.model || t('모델 미선택', 'no model picked')}</small>
+                  <br />
+                  <small className="muted">
+                    {p.baseUrl}
+                    {p.vision ? ` · ${t('비전', 'vision')}` : ''}
+                  </small>
+                  {record && (
+                    <>
+                      <br />
+                      <VerdictPill verdict={record.verdict} />
+                    </>
+                  )}
+                </span>
+              </label>
+              <div className="provider-actions">
+                <button className="ghost" data-testid="provider-edit" onClick={() => onEdit(p)}>
+                  {t('수정', 'Edit')}
+                </button>
+                <button className={`ghost ${testing === p.id ? 'active-btn' : ''}`} data-testid="aptitude-open" aria-expanded={testing === p.id} disabled={!p.model} onClick={() => setTesting(testing === p.id ? null : p.id)}>
+                  {t('적성 테스트', 'Aptitude test')}
+                </button>
+              </div>
+            </div>
+            {testing === p.id && <AptitudePanel provider={p} record={record} onSaved={setAptitude} />}
+          </div>
+        );
+      })}
 
       <div className="row">
         <button className="grow" onClick={detect} disabled={detecting} data-testid="detect">
