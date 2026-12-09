@@ -68,6 +68,8 @@ export interface IdentityProfile {
   origins: string[];
   /** Sites it is filled on without asking (each also in `origins`). */
   autoFill: AutoFillGrant[];
+  /** The one the user uses unless they pick another: offered first, and filled by the fill button without choosing. */
+  isDefault?: boolean;
 }
 
 /** The pieces of a profile a form field can take. */
@@ -135,6 +137,7 @@ export function sanitizeProfile(raw: unknown): IdentityProfile | null {
     passMethod: r.passMethod === 'app' || r.passMethod === 'sms' ? r.passMethod : undefined,
     origins,
     autoFill,
+    ...(r.isDefault === true ? { isDefault: true } : {}),
   };
   return isRealDate(profile.birthDate) && PHONE_RE.test(profile.phone) && profile.name.trim() && profile.label.trim() ? profile : null;
 }
@@ -236,6 +239,16 @@ export function grantedProfile(profiles: readonly IdentityProfile[], origin: str
     if (o && grant && profile.origins.includes(o)) return { profile, grant };
   }
   return undefined;
+}
+
+/** Marks one profile as the default (none when `profileId` is null); there is never more than one. */
+export function withDefault(profiles: readonly IdentityProfile[], profileId: string | null): IdentityProfile[] {
+  return profiles.map(({ isDefault: _was, ...rest }) => (rest.id === profileId ? { ...rest, isDefault: true } : rest));
+}
+
+/** The user's default among these profiles, when they set one and it is among them. */
+export function defaultProfile(profiles: readonly IdentityProfile[]): IdentityProfile | undefined {
+  return profiles.find((p) => p.isDefault);
 }
 
 /** Pre-approves one profile on a site; any other profile's grant for that site is removed. */

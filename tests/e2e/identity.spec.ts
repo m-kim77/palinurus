@@ -29,6 +29,7 @@ async function serveForm(context: BrowserContext, opts: Parameters<typeof easysi
 /** Creates the vault and one profile through the settings screen, as a user would. */
 async function addProfile(page: Page, opts: { label?: string; phone?: string } = {}) {
   await page.getByTestId('tab-settings').click();
+  await expect(page.getByTestId('vault-passphrase').or(page.getByTestId('identity-label'))).toBeVisible();
   if (await page.getByTestId('vault-passphrase').isVisible()) {
     await page.getByTestId('vault-passphrase').fill('correct horse battery');
     await page.getByTestId('vault-unlock-btn').click();
@@ -96,6 +97,37 @@ test('the fill button fills the fields without a model, and leaves consents and 
   expect(await target.locator('#privacy').isChecked()).toBe(false);
   expect(await sent(target)).toEqual([]);
   expect(llm.requests).toHaveLength(0);
+});
+
+test('with two numbers saved, the fill button uses the default profile and keeps the other one click away', async ({ context, openPanel }) => {
+  await serveForm(context);
+  const { page, target } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
+  await addProfile(page);
+  await addProfile(page, { label: '회사폰', phone: '01099998888' });
+
+  // No default yet: the button asks which.
+  await page.getByTestId('identity-chip-fill').click();
+  await expect(page.getByTestId('identity-chip-profile')).toHaveCount(2);
+  await expect(target.locator('#oacx_phone2')).toHaveValue('');
+
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('identity-profile').filter({ hasText: '회사폰' }).getByTestId('identity-default').click();
+  await expect(page.getByTestId('identity-default-tag')).toHaveCount(1);
+  await page.getByTestId('tab-chat').click();
+  await page.getByTestId('identity-chip-fill').click();
+
+  await expect(page.getByTestId('identity-chip-note')).toContainText('회사폰');
+  await expect(target.locator('#oacx_phone2')).toHaveValue('99998888');
+  await expect(page.getByTestId('identity-chip-profile')).toHaveText(['내 정보']);
+  await page.getByTestId('identity-chip-profile').click();
+  await expect(target.locator('#oacx_phone2')).toHaveValue('12345678');
+
+  // The AI's approval card starts on the default; the user can still switch.
+  await page.getByTestId('chat-input').fill('본인인증 정보 넣어줘 scenario:identity');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('identity-confirm-profile').locator('option:checked')).toHaveText('회사폰');
+  await page.getByTestId('identity-confirm-deny').click();
+  await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
 });
 
 test('the fill button says so when the vault is locked', async ({ context, openPanel }) => {

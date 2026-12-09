@@ -25,6 +25,8 @@ import { LoginSection } from './LoginSection';
 
 export function VaultSection() {
   const [status, setStatus] = useState<VaultStatus>('empty');
+  /** Until the stored state is read, nothing is drawn: an unlocked vault must not flash "create a vault". */
+  const [loaded, setLoaded] = useState(false);
   const [entries, setEntries] = useState<VaultEntry[]>([]);
   const [passphrase, setPassphrase] = useState('');
   const [err, setErr] = useState('');
@@ -53,6 +55,7 @@ export function VaultSection() {
     } else {
       setEntries([]);
     }
+    setLoaded(true);
   }, []);
 
   useEffect(() => {
@@ -149,7 +152,7 @@ export function VaultSection() {
         )}
       </p>
 
-      {status !== 'unlocked' ? (
+      {!loaded ? null : status !== 'unlocked' ? (
         <div className="card">
           <div className="row tight">
             <input

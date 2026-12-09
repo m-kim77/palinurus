@@ -1,6 +1,6 @@
 /** Reading and writing identity profiles in the encrypted vault. */
 import { loadVaultProfiles, updateVaultProfiles } from '../vault/store';
-import { profileError, sanitizeProfile, sanitizeProfiles, withGrant, withoutGrant, type IdentityProfile } from './profile';
+import { profileError, sanitizeProfile, sanitizeProfiles, withDefault, withGrant, withoutGrant, type IdentityProfile } from './profile';
 
 /** The unlocked vault's profiles, or null when the vault is locked or has not been set up. */
 export async function loadIdentityProfiles(now = Date.now(), opts?: { touch?: boolean }): Promise<IdentityProfile[] | null> {
@@ -18,8 +18,15 @@ export async function saveIdentityProfile(profile: IdentityProfile): Promise<Ide
   return update((current) => {
     const why = profileError(profile, current);
     if (why) throw new Error(why);
-    return current.some((p) => p.id === profile.id) ? current.map((p) => (p.id === profile.id ? profile : p)) : [...current, profile];
+    // Whether it is the default is set only through setDefaultIdentityProfile, so a save can never make a second one.
+    const { isDefault: _ignored, ...saved } = profile;
+    return current.some((p) => p.id === saved.id) ? current.map((p) => (p.id === saved.id ? { ...saved, ...(p.isDefault ? { isDefault: true } : {}) } : p)) : [...current, saved];
   });
+}
+
+/** Makes this profile the default; null clears it. */
+export async function setDefaultIdentityProfile(id: string | null): Promise<IdentityProfile[]> {
+  return update((current) => withDefault(current, id));
 }
 
 export async function deleteIdentityProfile(id: string): Promise<IdentityProfile[]> {

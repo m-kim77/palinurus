@@ -230,6 +230,23 @@ describe('pre-approved sites', () => {
     expect(s.browser.identityFill).not.toHaveBeenCalled();
   });
 
+  it('offers the default profile first when the model names none', async () => {
+    const s = setup({ profiles: [profile(), profile({ id: 'p2', label: '회사폰', isDefault: true })] });
+    const confirm = answer({ choice: 'deny' });
+
+    await runIdentityFill({ browser: s.browser, mode: 'agent', confirm }, s.deps);
+
+    expect(vi.mocked(confirm).mock.calls[0][0].suggestedId).toBe('p2');
+  });
+
+  it('fills the default profile from the fill button when several fit and none was picked', async () => {
+    const s = setup({ profiles: [profile(), profile({ id: 'p2', label: '회사폰', phone: '01099998888', isDefault: true })] });
+
+    const out = await runIdentityFill({ browser: s.browser, mode: 'manual' }, s.deps);
+
+    expect(out).toMatchObject({ ok: true, profileLabel: '회사폰' });
+  });
+
   it('fills only the frame the form was found in', async () => {
     const s = setup({ profiles: [granted()], probe: probe({ frameId: 7 }) });
 

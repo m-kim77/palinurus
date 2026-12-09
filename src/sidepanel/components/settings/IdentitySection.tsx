@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { adapterOrigins } from '../../../lib/identity/adapters';
 import { CARRIERS, maskedPreview, profileError, SIMPLE_AUTH_PROVIDERS, type Carrier, type Gender, type IdentityProfile, type PassMethod, type SimpleAuthProvider } from '../../../lib/identity/profile';
-import { deleteIdentityProfile, loadIdentityProfiles, revokeAutoFill, saveIdentityProfile } from '../../../lib/identity/store';
+import { deleteIdentityProfile, loadIdentityProfiles, revokeAutoFill, saveIdentityProfile, setDefaultIdentityProfile } from '../../../lib/identity/store';
 import { t } from '../../../lib/i18n';
 import { parseOrigins } from '../../../lib/vault/store';
 
@@ -140,10 +140,25 @@ export function IdentitySection() {
           <div key={p.id} className="card" data-testid="identity-profile">
             <div className="card-head">
               <b>{p.label}</b>
+              {p.isDefault && (
+                <span className="tag" data-testid="identity-default-tag">
+                  {t('기본', 'Default')}
+                </span>
+              )}
               <small className="muted">
                 {hint.name} · {hint.birth} · {hint.phone}
               </small>
               <span className="spacer" />
+              {profiles.length > 1 && (
+                <button
+                  className="ghost small-btn"
+                  data-testid="identity-default"
+                  title={t('여러 개 중 평소에 쓸 프로필입니다. 채우기 버튼은 고르지 않고 이 프로필로 채웁니다.', 'The one you normally use: the fill button uses it without asking which.')}
+                  onClick={() => run(() => setDefaultIdentityProfile(p.isDefault ? null : p.id))}
+                >
+                  {p.isDefault ? t('기본 해제', 'Not default') : t('기본으로', 'Make default')}
+                </button>
+              )}
               <button className="ghost small-btn" data-testid="identity-reveal" onClick={() => toggleReveal(p.id)}>
                 {shown ? t('숨기기', 'Hide') : t('보기', 'Show')}
               </button>

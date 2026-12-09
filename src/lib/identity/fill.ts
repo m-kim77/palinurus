@@ -8,7 +8,7 @@
 import { sessionActiveSecrets } from '../vault/store';
 import { IDENTITY_ADAPTERS, providerNames, type IdentityAdapter } from './adapters';
 import type { IdentityFillPlan, IdentityFillResult, IdentityProbe } from './injected';
-import { consentHash, deriveValues, grantedProfile, identityMaskValues, maskedPreview, profilesForOrigin, type IdentityProfile } from './profile';
+import { defaultProfile, consentHash, deriveValues, grantedProfile, identityMaskValues, maskedPreview, profilesForOrigin, type IdentityProfile } from './profile';
 import { grantAutoFill, loadIdentityProfiles } from './store';
 
 /** What the approval card shows. Values appear only as hints (홍*동). */
@@ -181,7 +181,7 @@ export async function runIdentityFill(opts: IdentityFillOptions, deps: IdentityD
   let full = false;
 
   if (opts.mode === 'manual') {
-    profile = candidates.find((p) => p.id === opts.profileId) ?? (candidates.length === 1 ? candidates[0] : undefined);
+    profile = candidates.find((p) => p.id === opts.profileId) ?? (candidates.length === 1 ? candidates[0] : defaultProfile(candidates));
     if (!profile) return { ok: false, message: 'Choose which profile to fill.' };
   } else {
     const named = opts.profileLabel?.trim().toLowerCase();
@@ -193,7 +193,7 @@ export async function runIdentityFill(opts: IdentityFillOptions, deps: IdentityD
     } else if (!opts.confirm) {
       return { ok: false, message: 'This site is not pre-approved for identity autofill, and no one is here to ask. Unattended runs fill only pre-approved sites.' };
     } else {
-      const suggested = asked ?? granted?.profile ?? candidates[0];
+      const suggested = asked ?? granted?.profile ?? defaultProfile(candidates) ?? candidates[0];
       const decision = await opts.confirm(approvalRequest(adapter, probe, candidates, suggested.id, granted?.profile.id));
       if (decision.choice === 'deny') return { ok: false, declined: true, message: 'The user declined filling their identity details. The run was stopped; nothing was filled.' };
       // The card may have stood open for minutes: the vault may be locked, or the profile gone, by now.

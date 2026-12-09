@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { BrowserController } from '../../lib/browser/actions';
 import { adapterOrigins } from '../../lib/identity/adapters';
 import { findIdentityForm, runIdentityFill } from '../../lib/identity/fill';
-import { profilesForOrigin, type IdentityProfile } from '../../lib/identity/profile';
+import { defaultProfile, profilesForOrigin, type IdentityProfile } from '../../lib/identity/profile';
 import { loadIdentityProfiles } from '../../lib/identity/store';
 import { t } from '../../lib/i18n';
 import { normalizeOrigin } from '../../lib/vault/store';
@@ -86,7 +86,8 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
     setChoices(null);
     try {
       const out = await runIdentityFill({ browser: new BrowserController(form.tabId), mode: 'manual', profileId });
-      setNote(out.ok ? t('입력했습니다. 약관 동의와 인증 요청은 직접 눌러 주세요.', 'Filled. Tick the consents and send the request yourself.') : failed(out.message));
+      const which = out.profileLabel ?? '';
+      setNote(out.ok ? t(`"${which}" 프로필로 입력했습니다. 약관 동의와 인증 요청은 직접 눌러 주세요.`, `Filled from "${which}". Tick the consents and send the request yourself.`) : failed(out.message));
     } catch (e) {
       setNote(failed((e as Error).message));
     } finally {
@@ -111,8 +112,11 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
       setNeedsSettings(true);
       return;
     }
-    if (fitting.length === 1) await fill(fitting[0].id);
-    else setChoices(fitting);
+    const usual = fitting.length === 1 ? fitting[0] : defaultProfile(fitting);
+    if (!usual) return setChoices(fitting);
+    await fill(usual.id);
+    // The default went in without asking: the others stay one click away.
+    setChoices(fitting.filter((p) => p.id !== usual.id));
   };
 
   return (

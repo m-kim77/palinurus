@@ -14,7 +14,7 @@ import {
   withoutGrant,
   type IdentityProfile,
 } from '../../src/lib/identity/profile';
-import { deleteIdentityProfile, grantAutoFill, loadIdentityProfiles, revokeAutoFill, saveIdentityProfile } from '../../src/lib/identity/store';
+import { deleteIdentityProfile, grantAutoFill, loadIdentityProfiles, revokeAutoFill, saveIdentityProfile, setDefaultIdentityProfile } from '../../src/lib/identity/store';
 import { loadVaultEntries, loadVaultProfiles, lockVault, saveVaultEntries, setupVault, unlockVault, updateVaultEntries, updateVaultProfiles, VAULT_STORAGE_KEY } from '../../src/lib/vault/store';
 
 const localMem = new Map<string, unknown>();
@@ -225,6 +225,22 @@ describe('profiles in the vault', () => {
     await expect(saveIdentityProfile(profile({ id: 'p2' }))).rejects.toThrow(/already exists/);
     await expect(saveIdentityProfile(profile({ id: 'p3', label: 'x', phone: '123' }))).rejects.toThrow(/Phone/);
     expect(await loadIdentityProfiles()).toHaveLength(1);
+  });
+
+  it('keeps one default at most, through saves and edits', async () => {
+    await setupVault(PASSPHRASE);
+    await saveIdentityProfile(profile());
+    await saveIdentityProfile(profile({ id: 'p2', label: '회사폰', isDefault: true }));
+    expect((await loadIdentityProfiles())?.some((p) => p.isDefault)).toBe(false);
+
+    await setDefaultIdentityProfile('p1');
+    await setDefaultIdentityProfile('p2');
+    await saveIdentityProfile(profile({ id: 'p2', label: '회사폰', phone: '01099998888' }));
+
+    const stored = await loadIdentityProfiles();
+    expect(stored?.filter((p) => p.isDefault).map((p) => p.id)).toEqual(['p2']);
+    expect(stored?.find((p) => p.id === 'p2')?.phone).toBe('01099998888');
+    expect((await setDefaultIdentityProfile(null)).some((p) => p.isDefault)).toBe(false);
   });
 
   it('carries along a stored profile it cannot read instead of dropping it on the next save', async () => {
