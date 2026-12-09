@@ -46,6 +46,8 @@ const copyFormats = (): { key: CopyFormat; label: string }[] => [
 
 interface NetworkViewProps {
   target: chrome.tabs.Tab | null;
+  /** Requests kept from an automation case; shown in place of the live log, without the recording controls. */
+  saved?: NetEntry[];
   /** Whether the list is cut into the AI actions that caused the requests. */
   grouped: boolean;
   onGroupedChange: (grouped: boolean) => void;
@@ -54,11 +56,11 @@ interface NetworkViewProps {
   onMaskChange: (mask: boolean) => void;
 }
 
-export function NetworkView({ target, grouped, onGroupedChange, mask, onMaskChange }: NetworkViewProps) {
+export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onMaskChange }: NetworkViewProps) {
   const log = networkLog;
   const attached = useDebuggerAttached(target?.id);
   const [filter, setFilter] = useState('');
-  const [type, setType] = useState<TypeFilter>('api');
+  const [type, setType] = useState<TypeFilter>(saved ? 'all' : 'api');
   const [onlyAgent, setOnlyAgent] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<'req' | 'res'>('req');
@@ -69,9 +71,10 @@ export function NetworkView({ target, grouped, onGroupedChange, mask, onMaskChan
   const copier = useCopy();
 
   const f = filter.trim().toLowerCase();
-  const rows = log.entries.filter((e) => matchesType(e, type) && (!onlyAgent || e.actionId != null) && matchesText(e, f));
-  const sel = selected ? log.entries.find((e) => e.key === selected) : undefined;
-  const pageHost = hostOf(target?.url);
+  const all = saved ?? log.entries;
+  const rows = all.filter((e) => matchesType(e, type) && (!onlyAgent || e.actionId != null) && matchesText(e, f));
+  const sel = selected ? all.find((e) => e.key === selected) : undefined;
+  const pageHost = hostOf(saved ? saved.find((e) => e.resourceType === 'Document')?.url ?? saved[0]?.url : target?.url);
   const copyTargets = sel && scope === 'selected' ? [sel] : rows;
 
   const start = async () => {
@@ -121,7 +124,7 @@ export function NetworkView({ target, grouped, onGroupedChange, mask, onMaskChan
   return (
     <div className="network">
       <div className="n-tools">
-        {attached ? (
+        {saved ? null : attached ? (
           <button
             className={recording ? 'rec on' : 'rec'}
             data-testid="net-toggle"
@@ -158,7 +161,7 @@ export function NetworkView({ target, grouped, onGroupedChange, mask, onMaskChan
         <button className={`ghost${panel === 'copy' ? ' active-btn' : ''}`} aria-expanded={panel === 'copy'} onClick={() => setPanel(panel === 'copy' ? null : 'copy')} data-testid="net-copy">
           {t('복사', 'Copy')}
         </button>
-        <button className={`ghost${panel === 'more' ? ' active-btn' : ''}`} aria-expanded={panel === 'more'} aria-label={t('표시 방식, 지우기, 연결 해제', 'Display, clear, detach')} onClick={() => setPanel(panel === 'more' ? null : 'more')} data-testid="net-more">
+        <button className={`ghost${panel === 'more' ? ' active-btn' : ''}`} aria-expanded={panel === 'more'} aria-label={saved ? t('표시 방식', 'Display') : t('표시 방식, 지우기, 연결 해제', 'Display, clear, detach')} onClick={() => setPanel(panel === 'more' ? null : 'more')} data-testid="net-more">
           ⋯
         </button>
       </div>
@@ -203,7 +206,7 @@ export function NetworkView({ target, grouped, onGroupedChange, mask, onMaskChan
             <input type="checkbox" checked={grouped} onChange={(e) => onGroupedChange(e.target.checked)} data-testid="net-grouped" />
             <span className="check-text">{t('AI 동작별로 묶어 보기', 'Group by AI action')}</span>
           </label>
-          <div className="n-panel-row">
+          <div className="n-panel-row" hidden={!!saved}>
             <button
               className="ghost"
               data-testid="net-clear"
@@ -250,7 +253,7 @@ export function NetworkView({ target, grouped, onGroupedChange, mask, onMaskChan
           : rows.map(row)}
         {!rows.length && (
           <p className="g-empty">
-            {log.entries.length
+            {all.length || saved
               ? t('필터에 맞는 요청이 없습니다.', 'No requests match the filter.')
               : t(
                   'AI가 탭을 조작하면 자동으로 기록됩니다. 직접 기록하려면 왼쪽 위 "기록"을 누르세요. 기록 중에는 크롬 상단에 "디버깅 중" 표시줄이 나타납니다.',

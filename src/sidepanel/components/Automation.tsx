@@ -8,6 +8,7 @@ import { buildUserTurn } from '../../lib/agent/prompt';
 import { runLock } from '../../lib/agent/runlock';
 import {
   createSuite,
+  deleteRuns,
   deleteSuite,
   duplicateSuite,
   getActiveSuite,
@@ -16,6 +17,7 @@ import {
   pendingSuiteWrite,
   renameSuite,
   selectSuite,
+  stripRunScreenshots,
   suiteDefinitionsSignature,
   updateSuite,
   type AutomationStore,
@@ -34,6 +36,8 @@ import { loadVaultEntries } from '../../lib/vault/store';
 import { identityHints } from '../../lib/identity/profile';
 import { loadIdentityProfiles } from '../../lib/identity/store';
 import type { TargetTab } from '../hooks';
+import { onRunEdit } from '../../lib/agent/run-edits';
+import { DEFAULT_SAVE_REQUESTS } from '../../lib/netruns/store';
 import { AutoResults } from './AutoResults';
 import { CaseList } from './CaseList';
 import { suggestPrompt, templates } from './automationTemplates';
@@ -81,9 +85,11 @@ interface AutomationProps {
   settings: Settings;
   target: TargetTab;
   folders: FolderSource[];
+  /** Opens the saved requests of a case in the developer tools view. */
+  onViewRequests: (id: string) => void;
 }
 
-export function Automation({ tabVisible, settings, target, folders }: AutomationProps) {
+export function Automation({ tabVisible, settings, target, folders, onViewRequests }: AutomationProps) {
   const [store, setStore] = useState<AutomationStore>(() => migrateAutomationStore(undefined));
   /** Index into active suite's history being viewed, or null for the live results. */
   const [viewing, setViewing] = useState<number | null>(null);
@@ -140,6 +146,16 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
       unsubscribe();
     };
   }, []);
+
+  // Runs deleted from the storage list in Settings: this view holds them in memory, so it makes the change.
+  useEffect(
+    () =>
+      onRunEdit((edit) => {
+        setViewing(null);
+        setStore((cur) => (edit.kind === 'delete-runs' ? deleteRuns(cur, edit.runs) : stripRunScreenshots(cur, edit.runs)));
+      }),
+    [],
+  );
 
   useEffect(() => {
     if (!loaded) return;
@@ -287,6 +303,8 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
         resetMode: only && suiteResetMode === 'setup-once' ? 'none' : suiteResetMode,
         setupCase: expandedSetup,
         replayScripts: replay ? savedScripts : undefined,
+        saveRequests: settings.saveRequests ?? DEFAULT_SAVE_REQUESTS,
+        suiteName: active.name,
         signal: ctrl.signal,
         onUpdate: (rs) =>
           setStore((cur) => {
@@ -572,6 +590,7 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
           busy={busy}
           canRerun={(r) => cases.some((c) => c.id === r.id && c.text === r.text)}
           onRerun={(r) => start(r)}
+          onViewRequests={onViewRequests}
           exports={{
             copyMarkdown: () => navigator.clipboard.writeText(md()),
             markdown: () => download(`palinurus-tests-${stamp()}.md`, md(true), 'text/markdown'),

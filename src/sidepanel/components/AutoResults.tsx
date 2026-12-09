@@ -74,10 +74,11 @@ interface AutoResultsProps {
   /** Whether this result's case is still in the list as it was run (so it can be run again alone). */
   canRerun: (r: CaseResult) => boolean;
   onRerun: (r: CaseResult) => void;
+  onViewRequests: (id: string) => void;
   exports: ResultExports;
 }
 
-export function AutoResults({ results, meta, history, viewing, onView, compareWith, running, busy, canRerun, onRerun, exports }: AutoResultsProps) {
+export function AutoResults({ results, meta, history, viewing, onView, compareWith, running, busy, canRerun, onRerun, onViewRequests, exports }: AutoResultsProps) {
   const [open, setOpen] = useState<string | null>(null);
   const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no');
 
@@ -160,7 +161,7 @@ export function AutoResults({ results, meta, history, viewing, onView, compareWi
           const bad = r.status === 'fail' || r.status === 'error';
           const message = r.verdict || r.error || (r.status === 'unknown' ? t('모델이 "결과: PASS/FAIL" 줄을 적지 않았습니다. 답변을 펼쳐서 확인하세요.', 'The model did not write a "Result: PASS/FAIL" line. Expand the answer to check.') : '');
           const isOpen = open === r.id && r.status !== 'running';
-          const hasSub = r.status === 'running' ? r.tools.length > 0 : !!message || !!r.screenshot || r.netErrors.length > 0 || r.jsErrors.length > 0 || r.tools.length > 0 || !!r.answer;
+          const hasSub = r.status === 'running' ? r.tools.length > 0 : !!r.requestsId || !!message || !!r.screenshot || r.netErrors.length > 0 || r.jsErrors.length > 0 || r.tools.length > 0 || !!r.answer;
           return (
             <div key={r.id} className={`t-case ${r.status}`} data-testid="auto-case" data-status={r.status}>
               <div className="t-row">
@@ -235,6 +236,11 @@ export function AutoResults({ results, meta, history, viewing, onView, compareWi
                         {r.screenshot && (
                           <button className="link" data-testid="auto-shot" title={t('케이스가 끝난 시점의 화면을 새 탭에서 엽니다', 'Opens the page as it was when the case ended in a new tab')} onClick={() => openImage(r.screenshot!)}>
                             {t('실패 시점 화면', 'Screen at failure')}
+                          </button>
+                        )}
+                        {r.requestsId && (
+                          <button className="link" data-testid="auto-requests" onClick={() => onViewRequests(r.requestsId!)} title={t('이 케이스가 보낸 요청과 콘솔 메시지를 개발자 도구에서 엽니다', 'Opens the requests and console messages of this case in Developer tools')}>
+                            {t(`요청 ${r.requestCount ?? 0}건 보기`, `View ${r.requestCount ?? 0} request${r.requestCount === 1 ? '' : 's'}`)}
                           </button>
                         )}
                         <button className="link" data-testid="auto-detail-toggle" onClick={() => setOpen(isOpen ? null : r.id)}>

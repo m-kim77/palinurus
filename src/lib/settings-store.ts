@@ -1,6 +1,7 @@
 // Settings types and storage, without React, so the service worker and the
 // translation content script can use them too. The React hook lives in settings.ts.
 import { getLang, type Lang, type LangSetting } from './i18n';
+import { SAVE_REQUESTS_MODES, type SaveRequestsMode } from './netruns/store';
 import { EFFORTS, THINKING, type ProviderConfig } from './providers/types';
 import { thinkingOf } from './providers/thinking';
 import type { EngineSetting, RegionSetting, WebOptions } from './web/search';
@@ -136,6 +137,8 @@ export interface Settings {
   showDevtools?: boolean;
   /** Developer tools: show requests under the AI action that caused them (default on). */
   groupNetworkByAction?: boolean;
+  /** Automation: which cases keep their requests and console messages (default: only those that did not pass). */
+  saveRequests?: SaveRequestsMode;
 }
 
 const lines = (v: string | undefined) =>
@@ -374,6 +377,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     bridge: normalizeBridge(v.bridge),
     showDevtools: bool(v.showDevtools),
     groupNetworkByAction: bool(v.groupNetworkByAction),
+    saveRequests: oneOf(v.saveRequests, SAVE_REQUESTS_MODES),
   });
 }
 

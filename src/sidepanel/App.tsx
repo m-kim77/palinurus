@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getLang, setLang, t } from '../lib/i18n';
 import { syncAllServed } from '../lib/providers/served';
+import { loadSavedRequests, type SavedRequests } from '../lib/netruns/store';
 import { useSettings } from '../lib/settings';
 import { Automation } from './components/Automation';
 import { BridgeConfirmBar } from './components/Bridge';
@@ -23,6 +24,8 @@ const tabs = (showDevtools: boolean): { key: Tab; label: string }[] => [
 export function App() {
   const [chosenTab, setTab] = useState<Tab>('chat');
   const [settingsSection, setSettingsSection] = useState<string | null>(null);
+  /** Requests kept from an automation case, opened from its result row ('missing' once they were deleted). */
+  const [savedRequests, setSavedRequests] = useState<SavedRequests | 'missing' | null>(null);
   const [settings, saveSettings] = useSettings();
   const target = useTargetTab();
   const [folders, reloadFolders] = useFolders();
@@ -53,7 +56,17 @@ export function App() {
   const lang = getLang();
   const showDevtools = !!settings.showDevtools;
   // Switching the tab off while it is open leaves nothing to show there.
-  const tab: Tab = chosenTab === 'network' && !showDevtools ? 'chat' : chosenTab;
+  const tab: Tab = chosenTab === 'network' && !showDevtools && !savedRequests ? 'chat' : chosenTab;
+
+  const viewSavedRequests = async (id: string) => {
+    const set = await loadSavedRequests(id).catch(() => null);
+    setSavedRequests(set ?? 'missing');
+    setTab('network');
+  };
+  const closeSavedRequests = () => {
+    setSavedRequests(null);
+    setTab('auto');
+  };
 
   const openSettingsAt = (section?: string) => {
     setTab('settings');
@@ -108,9 +121,9 @@ export function App() {
           />
         </div>
         <div className="panel" style={{ display: tab === 'auto' ? 'contents' : 'none' }}>
-          <Automation tabVisible={tab === 'auto'} settings={settings} target={target} folders={folders} />
+          <Automation tabVisible={tab === 'auto'} settings={settings} target={target} folders={folders} onViewRequests={viewSavedRequests} />
         </div>
-        {tab === 'network' && <DevTools target={target.tab} settings={settings} save={saveSettings} />}
+        {tab === 'network' && <DevTools target={target.tab} settings={settings} save={saveSettings} saved={savedRequests} onCloseSaved={closeSavedRequests} />}
         {tab === 'settings' && (
           <SettingsView
             settings={settings}

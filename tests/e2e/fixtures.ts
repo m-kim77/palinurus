@@ -87,6 +87,7 @@ const SETTINGS_GROUP: Record<string, string> = {
   dev: 'tools',
   general: 'data',
   usage: 'data',
+  storage: 'data',
   backup: 'data',
 };
 

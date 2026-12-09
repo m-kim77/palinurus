@@ -203,6 +203,43 @@ export function updateSuite(store: AutomationStore, id: string, patch: Partial<A
   });
 }
 
+/** One finished run of a suite: runs are told apart by when they started. */
+export interface RunRef {
+  suiteId: string;
+  startedAt: number;
+}
+
+function refersTo(refs: RunRef[], suiteId: string, startedAt: number | undefined): boolean {
+  return startedAt != null && refs.some((r) => r.suiteId === suiteId && r.startedAt === startedAt);
+}
+
+/** The store without the named runs. Results on screen go too when they are one of those runs. */
+export function deleteRuns(store: AutomationStore, refs: RunRef[]): AutomationStore {
+  const suites = store.suites.map((s) => {
+    const history = s.history?.filter((h) => !refersTo(refs, s.id, h.meta.startedAt));
+    const onScreen = refersTo(refs, s.id, s.meta?.startedAt);
+    if (!onScreen && history?.length === s.history?.length) return s;
+    const { results, meta, ...rest } = s;
+    return { ...rest, ...(onScreen ? {} : { results, meta }), history };
+  });
+  return withMirrors({ ...store, suites });
+}
+
+/** The store with the screenshots of the named runs dropped; verdicts and evidence text stay. */
+export function stripRunScreenshots(store: AutomationStore, refs: RunRef[]): AutomationStore {
+  const strip = (results: CaseResult[]): CaseResult[] => results.map(({ screenshot: _dropped, ...r }) => r);
+  const suites = store.suites.map((s) => {
+    const named = (startedAt: number | undefined) => refersTo(refs, s.id, startedAt);
+    if (!named(s.meta?.startedAt) && !s.history?.some((h) => named(h.meta.startedAt))) return s;
+    return {
+      ...s,
+      results: s.results && named(s.meta?.startedAt) ? strip(s.results) : s.results,
+      history: s.history?.map((h) => (named(h.meta.startedAt) ? { ...h, results: strip(h.results) } : h)),
+    };
+  });
+  return withMirrors({ ...store, suites });
+}
+
 /** Strips runtime results/screenshots/history for JSON settings backup export. */
 export function sanitizeSuitesForBackup(suites: AutomationSuite[]): Omit<AutomationSuite, 'results' | 'meta' | 'history'>[] {
   return suites.map(({ results: _r, meta: _m, history: _h, ...def }) => def);

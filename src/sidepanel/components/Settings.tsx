@@ -16,6 +16,7 @@ import { ModelSection } from './settings/ModelSection';
 import { ProviderForm } from './settings/ProviderForm';
 import { SiteLimitSection } from './settings/SiteLimitSection';
 import { UsageSection } from './settings/UsageSection';
+import { StorageSection } from './settings/StorageSection';
 import { VaultSection } from './settings/VaultSection';
 import { WebSearchSection } from './settings/WebSearchSection';
 
@@ -36,6 +37,7 @@ const SECTION_GROUP: Record<string, SettingsGroup> = {
   mcp: 'tools',
   dev: 'tools',
   usage: 'data',
+  storage: 'data',
   general: 'data',
   backup: 'data',
 };
@@ -255,6 +257,7 @@ export function SettingsView({ settings, save, bridge, target, folders = [], rel
               </select>
             </section>
             <UsageSection />
+            <StorageSection settings={settings} save={save} />
             <section id="set-backup">
               <h3>{t('백업', 'Backup')}</h3>
               <p className="hint small">

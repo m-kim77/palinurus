@@ -12,16 +12,18 @@ export function consoleRowsFor(tabId?: number): ConsoleEntry[] {
 
 interface ConsoleViewProps {
   target: chrome.tabs.Tab | null;
+  /** Messages kept from an automation case; shown in place of the live list. */
+  saved?: ConsoleEntry[];
   /** Whether the copy hides credentials that appear in messages. */
   mask: boolean;
   onMaskChange: (mask: boolean) => void;
 }
 
-export function ConsoleView({ target, mask, onMaskChange }: ConsoleViewProps) {
+export function ConsoleView({ target, saved, mask, onMaskChange }: ConsoleViewProps) {
   const [filter, setFilter] = useState('');
   const [errorsOnly, setErrorsOnly] = useState(false);
   const copier = useCopy();
-  const all = consoleRowsFor(target?.id);
+  const all = saved ?? consoleRowsFor(target?.id);
   const f = filter.trim().toLowerCase();
   const rows = all.filter((e) => (!errorsOnly || e.level === 'error') && (!f || e.text.toLowerCase().includes(f) || (e.url ?? '').toLowerCase().includes(f) || (e.actionLabel ?? '').toLowerCase().includes(f)));
 
@@ -35,7 +37,7 @@ export function ConsoleView({ target, mask, onMaskChange }: ConsoleViewProps) {
         <button className="ghost" disabled={!rows.length} data-testid="console-copy" onClick={() => copier.copy(formatConsole(rows, { mask }), t(`${rows.length}줄을 복사했습니다`, `Copied ${rows.length} line${rows.length === 1 ? '' : 's'}`))}>
           {t('모두 복사', 'Copy all')}
         </button>
-        <button className="ghost" disabled={!all.length} onClick={() => consoleLog.clear()} data-testid="console-clear">
+        <button className="ghost" hidden={!!saved} disabled={!all.length} onClick={() => consoleLog.clear()} data-testid="console-clear">
           {t('지우기', 'Clear')}
         </button>
       </div>

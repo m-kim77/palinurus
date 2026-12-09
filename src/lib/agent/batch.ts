@@ -27,6 +27,7 @@ import { expandSecretVariants, loadVaultEntries, rewriteVaultRefsForPrompt, type
 import { siteRefusal, type SitePolicy } from './sites';
 import { readCaseDirectives } from './case-checks';
 import { readOptionLines, type CaseOptions } from './case-options';
+import { caseRequests, saveRequests, shouldSaveRequests, type SaveRequestsMode } from '../netruns/store';
 import { replaySteps } from './replay';
 import type { ResetMode } from './suites';
 
@@ -77,6 +78,9 @@ export interface CaseResult {
   replayFallback?: string;
   /** Non-fatal warning recorded for the case (e.g. clear-site-data could not clear an uncontrollable start tab). */
   warning?: string;
+  /** The saved set of this case's requests and console messages, when they were kept. */
+  requestsId?: string;
+  requestCount?: number;
 }
 
 const VAR_LINE = /^\s*@([\w.-]+)\s*=\s*(.*)$/;
@@ -229,6 +233,12 @@ export interface BatchOptions {
   clearSiteData?: (origin: string) => Promise<void>;
   /** Saved passing scripts keyed by exact case text; when given, cases try LLM-free replay first. */
   replayScripts?: Map<string, Step[]>;
+  /** Which cases keep their requests and console messages after the run (default: none). */
+  saveRequests?: SaveRequestsMode;
+  /** Shown next to the saved requests in the storage list. */
+  suiteName?: string;
+  /** Override for writing the saved requests (unit tests). */
+  storeRequests?: typeof saveRequests;
   /** Override element polling timeout during replay (unit tests). */
   replayLocateTimeoutMs?: number;
   signal: AbortSignal;
@@ -472,6 +482,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       }
       r.status = 'running';
       emit();
+      const caseStart = Date.now();
       let t0 = Date.now();
       const secrets = new Set<string>();
       let handledByReplay = false;
@@ -898,6 +909,27 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         if (r.error) r.error = mask(r.error);
         if (r.replayFallback) r.replayFallback = mask(r.replayFallback);
         if (r.warning) r.warning = mask(r.warning);
+      }
+      if (shouldSaveRequests(opts.saveRequests ?? 'off', r.status)) {
+        const entries = caseRequests(networkLog.entries, opts.tabId, caseStart);
+        const lines = consoleLog.since(opts.tabId, caseStart);
+        if (entries.length || lines.length) {
+          try {
+            const saved = await (opts.storeRequests ?? saveRequests)({
+              title: r.title,
+              suiteName: opts.suiteName,
+              status: r.status,
+              entries,
+              console: lines,
+              mask: allSecrets.size ? (s) => maskSecrets(s, allSecrets) : undefined,
+            });
+            r.requestsId = saved.id;
+            r.requestCount = saved.requestCount;
+          } catch (e) {
+            // The verdict stands; only the evidence could not be kept.
+            r.warning = [r.warning, t(`요청을 저장하지 못했습니다: ${(e as Error).message}`, `Could not save the requests: ${(e as Error).message}`)].filter(Boolean).join(' · ');
+          }
+        }
       }
       r.startUrl = r.startUrl && redactUrl(r.startUrl);
       r.endUrl = r.endUrl && redactUrl(r.endUrl);

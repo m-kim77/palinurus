@@ -380,3 +380,62 @@ test('a case is skipped or given its own start address from the list, saved as @
   await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
   expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS', 'FAIL', '판정 없음']);
 });
+
+test('requests of a case that did not pass are kept, reopen from its row, and are listed and deleted under storage', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill(CASES);
+  await openAutoOptions(page);
+  await page.getByTestId('auto-use-url').check();
+  await page.getByTestId('auto-url').fill(site.url + '/');
+  await page.getByTestId('auto-run').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+
+  // Only what did not pass keeps its requests (the default setting).
+  const cases = page.getByTestId('auto-case');
+  await expect(cases.nth(0).getByTestId('auto-requests')).toHaveCount(0);
+  await expect(cases.nth(1).getByTestId('auto-requests')).toContainText(/요청 \d+건 보기/);
+
+  // They open in the developer tools view, marked as saved, without the recording controls.
+  await cases.nth(1).getByTestId('auto-requests').click();
+  await expect(page.getByTestId('saved-requests-bar')).toContainText('Break it 버튼');
+  await expect(page.getByTestId('net-row').first()).toBeVisible();
+  await expect(page.getByTestId('net-toggle')).toHaveCount(0);
+  await page.getByTestId('saved-requests-close').click();
+  await expect(page.getByTestId('auto-summary')).toBeVisible();
+
+  // Settings → storage lists the run, its screenshots and the saved requests with sizes.
+  await openSettings(page, 'storage');
+  await expect(page.getByTestId('storage-total')).toContainText(/B/);
+  await expect(page.getByTestId('storage-group-run').getByTestId('storage-item')).toHaveCount(1);
+  await expect(page.getByTestId('storage-group-shots').getByTestId('storage-item')).toHaveCount(1);
+  const saved = page.getByTestId('storage-group-requests').getByTestId('storage-item');
+  await expect(saved).toHaveCount(2);
+
+  // Several are picked and deleted at once, after a second press.
+  await page.getByTestId('storage-group-requests').getByRole('checkbox').first().check();
+  await page.getByTestId('storage-group-shots').getByRole('checkbox').first().check();
+  await expect(page.getByTestId('storage-actions')).toContainText('3개 선택');
+  await page.getByTestId('storage-delete').click();
+  await page.getByTestId('storage-delete-confirm').click();
+  await expect(page.getByTestId('storage-group-requests')).toHaveCount(0);
+  await expect(page.getByTestId('storage-group-shots')).toHaveCount(0);
+  await expect(page.getByTestId('storage-group-run').getByTestId('storage-item')).toHaveCount(1);
+
+  // The results lost their screenshots but kept their verdicts; the deleted requests say so.
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-view-results').click();
+  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS', 'FAIL', '판정 없음']);
+  await expect(page.getByTestId('auto-shot')).toHaveCount(0);
+  await cases.nth(1).getByTestId('auto-requests').click();
+  await expect(page.getByTestId('saved-requests-bar')).toContainText('지워졌습니다');
+  await page.getByTestId('saved-requests-close').click();
+
+  // With the setting off nothing is kept.
+  await openSettings(page, 'storage');
+  await page.getByTestId('save-requests').selectOption('off');
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-run').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId('auto-requests')).toHaveCount(0);
+});

@@ -267,9 +267,21 @@ pre { font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; word-b
 .composer-actions button { padding: 5px 13px; font-weight: 600; }
 .composer-actions .tool-btn { padding: 3px 9px; font-size: 12px; font-weight: 400; color: var(--muted); border-color: var(--border); }
 
+/* settings: storage list */
+.store-group { border: 1px solid var(--border); border-radius: 8px; margin: 8px 0; overflow: hidden; }
+.store-head, .store-row { display: flex; align-items: center; gap: 8px; padding: 5px 10px; cursor: pointer; }
+.store-head { background: var(--bg2); font-weight: 600; }
+.store-row { border-top: 1px solid var(--border); }
+.store-row:hover { background: var(--bg2); }
+.store-head input, .store-row input { margin: 0; flex: none; accent-color: var(--accent); }
+.store-size { min-width: 52px; text-align: right; }
+.store-actions { position: sticky; bottom: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 0; background: var(--bg); border-top: 1px solid var(--border); }
+.store-actions button { padding: 3px 10px; font-size: 12px; }
+
 /* developer tools: network list and console, dense on purpose */
 .devtools { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .dev-seg { margin: 8px 8px 0; }
+.saved-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--warn-bg); border-bottom: 1px solid var(--warn-border); color: var(--warn); font-size: 12px; font-weight: 600; }
 .seg-count { margin-left: 6px; font-size: 11px; font-weight: 600; color: var(--muted); }
 .seg-count.bad { color: var(--bad); }
 .network { flex: 1; display: flex; flex-direction: column; min-height: 0; }
