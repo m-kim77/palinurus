@@ -6,21 +6,22 @@ import { Automation } from './components/Automation';
 import { BridgeConfirmBar } from './components/Bridge';
 import { useBridge } from './bridge';
 import { Chat, useChat } from './components/Chat';
-import { Network } from './components/Network';
+import { DevTools } from './components/DevTools';
 import { SettingsView } from './components/Settings';
 import { useDetachOnClose, useFolders, useScopeGroup, useTargetTab } from './hooks';
 
 type Tab = 'chat' | 'auto' | 'network' | 'settings';
 
-const tabs = (): { key: Tab; label: string }[] => [
+/** The Developer tools tab (requests and console) is shown only to those who switched it on. */
+const tabs = (showDevtools: boolean): { key: Tab; label: string }[] => [
   { key: 'chat', label: t('채팅', 'Chat') },
   { key: 'auto', label: t('자동화', 'Automation') },
-  { key: 'network', label: t('네트워크', 'Network') },
+  ...(showDevtools ? [{ key: 'network' as const, label: t('개발자 도구', 'Developer tools') }] : []),
   { key: 'settings', label: t('설정', 'Settings') },
 ];
 
 export function App() {
-  const [tab, setTab] = useState<Tab>('chat');
+  const [chosenTab, setTab] = useState<Tab>('chat');
   const [settingsSection, setSettingsSection] = useState<string | null>(null);
   const [settings, saveSettings] = useSettings();
   const target = useTargetTab();
@@ -50,6 +51,9 @@ export function App() {
   // Strings are read through t() at render time; remount everything when the language changes.
   setLang(settings.language);
   const lang = getLang();
+  const showDevtools = !!settings.showDevtools;
+  // Switching the tab off while it is open leaves nothing to show there.
+  const tab: Tab = chosenTab === 'network' && !showDevtools ? 'chat' : chosenTab;
 
   const openSettingsAt = (section?: string) => {
     setTab('settings');
@@ -60,7 +64,7 @@ export function App() {
     <div className="app" key={lang}>
       <div className="tabbar">
         <nav className="tabs" role="tablist">
-          {tabs().map((item) => (
+          {tabs(showDevtools).map((item) => (
             <button
               key={item.key}
               role="tab"
@@ -106,7 +110,7 @@ export function App() {
         <div className="panel" style={{ display: tab === 'auto' ? 'contents' : 'none' }}>
           <Automation tabVisible={tab === 'auto'} settings={settings} target={target} folders={folders} />
         </div>
-        {tab === 'network' && <Network target={target.tab} />}
+        {tab === 'network' && <DevTools target={target.tab} settings={settings} save={saveSettings} />}
         {tab === 'settings' && (
           <SettingsView
             settings={settings}

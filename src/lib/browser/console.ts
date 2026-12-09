@@ -3,7 +3,7 @@
  * CDP (Runtime.exceptionThrown, Runtime.consoleAPICalled, Log.entryAdded).
  * The model is told about errors that happened during its action, so a button
  * that silently throws (nothing changes on screen) is still reported as a
- * failure instead of "nothing happened". The Network tab shows the same list.
+ * failure instead of "nothing happened". The Developer tools tab lists them under Console.
  */
 import { debuggerManager } from './debugger';
 

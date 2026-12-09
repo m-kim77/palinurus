@@ -26,7 +26,7 @@ It has no server of its own: with a local model, nothing leaves your computer.
 | ✅ **Automation** | Paste test cases separated by blank lines. The AI runs each one in a fresh conversation and judges **PASS / FAIL**; failed requests (4xx/5xx), JavaScript errors and a screenshot are kept as evidence. Export Markdown / HTML / JSON reports, or a **Playwright spec** that replays in CI without a model. |
 | 🌏 **Translate** | Pages get the translation under each paragraph (24 languages). A vision model reads **comics, webtoons and screenshots** and draws the translation on the speech bubble. |
 | 🌐 **Web search** | When the answer is not on the page, the AI searches and reads result pages without leaving your tab, and answers with source links. |
-| 🔎 **Network** | Every request an AI action triggered, with headers and bodies, HAR export and cURL copy. Page errors are listed too. |
+| 🔎 **Developer tools** | Every request an AI action triggered, with headers and bodies. Copy everything shown at once (summary, cURL, raw, HAR); cookies and tokens are hidden in copies unless you switch that off. Page console errors have their own Console tab. Turn it on in Settings → Features and integrations → Developer features. |
 | 📁 **Files** | Connect a folder: the AI can read its files and upload one into a file input on the page. |
 | 🔌 **MCP** | Claude Code, Codex and other MCP clients can use the same browser tools in your own Chrome. See [docs/mcp.md](docs/mcp.md). |
 
@@ -58,14 +58,14 @@ A context window of 16K or more is recommended for page snapshots. Image transla
 
 ## You stay in control
 
-- **A "yes" before risky clicks.** In the chat, a click on pay, buy, delete or send waits for **Allow / Deny**. Automation runs are unattended and do not ask, so keep irreversible steps out of test cases on real data.
+- **A "yes" before risky clicks.** In the chat, a click on pay, buy, delete or send waits for **Deny / Allow once**, right above the chat box; the buttons do not react for the first 0.4 s and Enter never allows. Automation runs are unattended and do not ask, so keep irreversible steps out of test cases on real data.
 - **The AI stays in its tabs.** It uses only the tabs you give it, shown as a "🤖 Pilot" tab group. Other tabs are refused in code, not just in the prompt.
 - **Site limit** (off by default). List the sites the AI may use and the ones it must never touch.
 - **Web pages only.** The AI can open `http` and `https` addresses, never local files or the browser's own pages.
 - **Your keys stay in the extension.** API keys and the MCP token are stored in the extension's own storage, which web pages and the scripts running in them cannot read, and are sent only to their own API server.
 - **Web text is data.** Text from pages and search results is passed to the model as untrusted content, and web search refuses local and private addresses.
 
-While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar. Extensions cannot hide it; it goes away when you close the side panel or press **Detach** on the Network tab.
+While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar. Extensions cannot hide it; it goes away when you close the side panel or press ⋯ → **Detach** on the Developer tools tab.
 
 What goes where is spelled out in [PRIVACY.md](PRIVACY.md).
 

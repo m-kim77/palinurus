@@ -394,12 +394,12 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
 
   return (
     <div className="automation">
-      <div className="seg auto-seg" role="tablist">
-        <button role="tab" aria-selected={view === 'cases'} className={view === 'cases' ? 'on' : ''} data-testid="auto-view-cases" onClick={() => setView('cases')}>
+      <div className="seg auto-seg" role="group" aria-label={t('자동화 화면', 'Automation view')}>
+        <button aria-pressed={view === 'cases'} className={view === 'cases' ? 'on' : ''} data-testid="auto-view-cases" onClick={() => setView('cases')}>
           {t('케이스', 'Cases')}
           {cases.length ? ` ${cases.length}` : ''}
         </button>
-        <button role="tab" aria-selected={view === 'results'} className={view === 'results' ? 'on' : ''} data-testid="auto-view-results" onClick={() => setView('results')}>
+        <button aria-pressed={view === 'results'} className={view === 'results' ? 'on' : ''} data-testid="auto-view-results" onClick={() => setView('results')}>
           {t('결과', 'Results')}
           {running ? <span className="spinner seg-spin" /> : results.length ? ` ${done.pass}/${done.total}` : ''}
         </button>
@@ -541,6 +541,7 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
 
       <div className="auto-view results" hidden={view !== 'results'}>
         <AutoResults
+          key={`${active.id}:${viewing ?? 'live'}`}
           results={shownResults}
           meta={shown.meta}
           history={history}

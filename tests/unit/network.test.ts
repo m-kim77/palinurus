@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.stubGlobal('chrome', {
   debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } },
 });
-const { NetworkLog, redactBody, redactHeader } = await import('../../src/lib/browser/network');
+const { NetworkLog, redactBody, redactHeader, redactUrl } = await import('../../src/lib/browser/network');
 
 const entry = (over: object) => ({
   key: 'k',
@@ -115,3 +115,21 @@ describe('requests listed after an action', () => {
     expect(text).toContain('page=2');
   });
 });
+
+describe('redactUrl', () => {
+  it('hides secret query values, userinfo and secret values in the fragment', () => {
+    const out = redactUrl('https://bob:pw123@shop.test/cb?page=2&token=abc#access_token=zzz&state=ok');
+    expect(out).not.toContain('pw123');
+    expect(out).not.toContain('bob');
+    expect(out).not.toContain('abc');
+    expect(out).not.toContain('zzz');
+    expect(out).toContain('page=2');
+    expect(out).toContain('state=ok');
+  });
+
+  it('returns a URL without secrets, and text that is not a URL, unchanged', () => {
+    expect(redactUrl('https://shop.test/a?page=2#section')).toBe('https://shop.test/a?page=2#section');
+    expect(redactUrl('not a url')).toBe('not a url');
+  });
+});
+

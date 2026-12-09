@@ -90,7 +90,7 @@ export function SuiteManager({ suites, active, disabled, onSelect, onCreate, onR
         )}
       </div>
       {menuOpen && !renaming && (
-        <div className="suite-menu" data-testid="suite-menu-items">
+        <div className="suite-menu" data-testid="suite-menu-items" onKeyDown={(e) => e.key === 'Escape' && setMenuOpen(false)}>
           <button className="ghost" data-testid="suite-add" disabled={disabled} onClick={choose(onCreate)}>
             {t('＋ 새 스위트', '＋ New suite')}
           </button>

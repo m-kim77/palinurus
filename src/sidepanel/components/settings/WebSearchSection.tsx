@@ -16,7 +16,7 @@ export function WebSearchSection({ settings, save }: { settings: Settings; save:
         checked={on}
         onChange={(v) => set({ enabled: v })}
         label={t('채팅에서 AI가 필요하면 웹을 검색하고 페이지를 읽게 하기', 'Let the chat AI search the web and read pages when it needs to')}
-        desc={t('입력창의 🌐 버튼과 같습니다. 모델이 로컬이어도 검색어는 검색 엔진으로 전송됩니다.', 'Same as the 🌐 button by the chat box. Even with a local model, search queries go to a search engine.')}
+        desc={t('입력창의 "웹 검색" 버튼과 같습니다. 모델이 로컬이어도 검색어는 검색 엔진으로 전송됩니다.', 'Same as the Web search button in the chat box. Even with a local model, search queries go to a search engine.')}
       />
       {on && (
         <>

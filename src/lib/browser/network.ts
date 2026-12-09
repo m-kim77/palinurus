@@ -264,7 +264,7 @@ export class NetworkLog {
     return out;
   }
 
-  /** One request with headers and body excerpts, as text for the model. Secrets are left out (the Network tab shows them in full). */
+  /** One request with headers and body excerpts, as text for the model. Secrets are left out (the Developer tools tab shows them in full). */
   describe(e: NetEntry, maxBody = 1500, mask?: (s: string) => string): string {
     const applyMask = (s: string) => (mask ? mask(s) : s);
     const pick = (h: Record<string, string> | undefined, names: string[]) =>
@@ -403,7 +403,12 @@ export function redactHeader(name: string, value: string): string {
   return `${scheme ? scheme + ' ' : ''}(redacted, ${value.length} chars)`;
 }
 
-/** The URL with the values of password/token-like query parameters replaced. */
+/** Whether a field, parameter or header of this name holds a credential. */
+export function isSecretName(name: string): boolean {
+  return SECRET_KEY.test(name);
+}
+
+/** The URL with its credentials replaced: password/token-like query and fragment parameters, and user:password@. */
 export function redactUrl(url: string): string {
   try {
     const u = new URL(url);
@@ -414,15 +419,38 @@ export function redactUrl(url: string): string {
         changed = true;
       }
     }
+    if (u.username || u.password) {
+      u.username = 'redacted';
+      u.password = '';
+      changed = true;
+    }
+    // OAuth implicit flows return tokens in the fragment (#access_token=…).
+    if (u.hash.includes('=')) {
+      const params = new URLSearchParams(u.hash.slice(1));
+      const secret = [...params.keys()].filter((k) => SECRET_KEY.test(k));
+      for (const k of secret) params.set(k, '(redacted)');
+      if (secret.length) {
+        u.hash = params.toString();
+        changed = true;
+      }
+    }
     return changed ? u.toString() : url;
   } catch {
     return url;
   }
 }
 
-/** A JSON or form body with the values of credential fields replaced. Other text is returned as it is. */
+/** Parts of a multipart form whose field name is a credential's, with the value replaced. */
+function redactMultipart(body: string): string {
+  return body.replace(/(content-disposition:\s*form-data;\s*name="([^"]*)"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)([\s\S]*?)(?=\r?\n--)/gi, (part: string, head: string, name: string) =>
+    SECRET_KEY.test(name) ? `${head}(redacted)` : part,
+  );
+}
+
+/** A JSON, URL-encoded or multipart form body with the values of credential fields replaced. Other text is returned as it is. */
 export function redactBody(body: string): string {
   const text = body.trim();
+  if (/content-disposition:\s*form-data/i.test(text)) return redactMultipart(body);
   if (/^[[{]/.test(text)) {
     try {
       let changed = false;

@@ -1,0 +1,305 @@
+import { useState } from 'react';
+import { isControllableUrl } from '../../../lib/browser/actions';
+import { consoleLog } from '../../../lib/browser/console';
+import { debuggerManager } from '../../../lib/browser/debugger';
+import { formatBytes, formatDuration, formatEntries, groupByAction, maskEntry, pathOf, requestText, responseText, type CopyFormat } from '../../../lib/browser/net-copy';
+import { networkLog, type NetEntry } from '../../../lib/browser/network';
+import { t } from '../../../lib/i18n';
+import { useDebuggerAttached } from '../../hooks';
+import { MaskToggle, saveFile, useCopy } from './shared';
+
+const TYPE_FILTERS = ['api', 'doc', 'other', 'fail', 'all'] as const;
+type TypeFilter = (typeof TYPE_FILTERS)[number];
+
+const API_TYPES = ['XHR', 'Fetch', 'EventSource', 'WebSocket'];
+
+function isBad(e: NetEntry): boolean {
+  return !!e.failed || (e.status ?? 0) >= 400;
+}
+
+function matchesType(e: NetEntry, f: TypeFilter): boolean {
+  if (f === 'all') return true;
+  if (f === 'fail') return isBad(e);
+  if (f === 'api') return API_TYPES.includes(e.resourceType);
+  if (f === 'doc') return e.resourceType === 'Document';
+  return !['XHR', 'Fetch', 'Document'].includes(e.resourceType);
+}
+
+function matchesText(e: NetEntry, f: string): boolean {
+  return !f || e.url.toLowerCase().includes(f) || e.method.toLowerCase() === f || String(e.status) === f || (e.actionLabel ?? '').toLowerCase().includes(f);
+}
+
+function hostOf(url?: string): string {
+  try {
+    return url ? new URL(url).host : '';
+  } catch {
+    return '';
+  }
+}
+
+const copyFormats = (): { key: CopyFormat; label: string }[] => [
+  { key: 'summary', label: t('요약 텍스트', 'Summary') },
+  { key: 'curl', label: 'cURL' },
+  { key: 'raw', label: t('요청+응답 원문', 'Raw request + response') },
+  { key: 'har', label: 'HAR' },
+];
+
+interface NetworkViewProps {
+  target: chrome.tabs.Tab | null;
+  /** Whether the list is cut into the AI actions that caused the requests. */
+  grouped: boolean;
+  onGroupedChange: (grouped: boolean) => void;
+  /** Whether copies and saved files hide credentials. */
+  mask: boolean;
+  onMaskChange: (mask: boolean) => void;
+}
+
+export function NetworkView({ target, grouped, onGroupedChange, mask, onMaskChange }: NetworkViewProps) {
+  const log = networkLog;
+  const attached = useDebuggerAttached(target?.id);
+  const [filter, setFilter] = useState('');
+  const [type, setType] = useState<TypeFilter>('api');
+  const [onlyAgent, setOnlyAgent] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<'req' | 'res'>('req');
+  const [err, setErr] = useState('');
+  const [recording, setRecording] = useState(log.recording);
+  const [panel, setPanel] = useState<'copy' | 'more' | null>(null);
+  const [scope, setScope] = useState<'all' | 'selected'>('all');
+  const copier = useCopy();
+
+  const f = filter.trim().toLowerCase();
+  const rows = log.entries.filter((e) => matchesType(e, type) && (!onlyAgent || e.actionId != null) && matchesText(e, f));
+  const sel = selected ? log.entries.find((e) => e.key === selected) : undefined;
+  const pageHost = hostOf(target?.url);
+  const copyTargets = sel && scope === 'selected' ? [sel] : rows;
+
+  const start = async () => {
+    setErr('');
+    if (!target?.id) return;
+    try {
+      log.recording = true;
+      setRecording(true);
+      await debuggerManager.attach(target.id);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+
+  const toggleRecording = () => {
+    log.recording = !log.recording;
+    setRecording(log.recording);
+    setErr('');
+  };
+
+  const copyAs = (format: CopyFormat, label: string) =>
+    copier.copy(formatEntries(copyTargets, format, { mask }), t(`요청 ${copyTargets.length}개를 복사했습니다 (${label})`, `Copied ${copyTargets.length} request${copyTargets.length === 1 ? '' : 's'} (${label})`));
+
+  const row = (e: NetEntry) => {
+    const { host, path } = pathOf(e.url, pageHost);
+    return (
+      <button
+        key={e.key}
+        className={`g-row mono${e.key === selected ? ' sel' : ''}${isBad(e) ? ' bad' : ''}${!grouped && e.actionId != null ? ' ai' : ''}`}
+        onClick={() => setSelected(e.key)}
+        aria-current={e.key === selected ? 'true' : undefined}
+        data-testid="net-row"
+        title={`${e.url}${e.actionLabel ? `\n${e.actionLabel}` : ''}`}
+      >
+        <span>{e.method}</span>
+        <span className="num">{e.failed ? 'ERR' : e.status ?? '…'}</span>
+        <span className="ell">
+          {host && <span className="host">{host}</span>}
+          {path}
+        </span>
+        <span className="r num muted">{formatBytes(e.encodedSize)}</span>
+        <span className="r num muted">{formatDuration(e)}</span>
+      </button>
+    );
+  };
+
+  return (
+    <div className="network">
+      <div className="n-tools">
+        {attached ? (
+          <button
+            className={recording ? 'rec on' : 'rec'}
+            data-testid="net-toggle"
+            onClick={toggleRecording}
+            aria-label={recording ? t('기록 중, 눌러서 일시정지', 'Recording; press to pause') : t('일시정지됨, 눌러서 기록', 'Paused; press to record')}
+            title={recording ? t('기록 중 (누르면 일시정지)', 'Recording (press to pause)') : t('일시정지됨 (누르면 기록)', 'Paused (press to record)')}
+          >
+            {recording ? '●' : '❚❚'}
+          </button>
+        ) : (
+          <button className="rec start" data-testid="net-start" onClick={start} disabled={!isControllableUrl(target?.url)} title={t('이 탭 기록 시작 (크롬 상단에 "디버깅 중" 표시줄이 나타납니다)', 'Start recording this tab (Chrome shows a "debugging" bar at the top)')}>
+            ● {t('기록', 'Record')}
+          </button>
+        )}
+        <input className="grow mono" placeholder={t('주소·메서드·상태 필터', 'Filter: URL, method, status')} aria-label={t('필터', 'Filter')} value={filter} onChange={(e) => setFilter(e.target.value)} data-testid="net-filter" />
+        <select
+          value={type}
+          aria-label={t('종류', 'Type')}
+          data-testid="net-type"
+          onChange={(e) => {
+            const next = TYPE_FILTERS.find((k) => k === e.target.value);
+            if (next) setType(next);
+          }}
+        >
+          <option value="api">XHR</option>
+          <option value="doc">{t('문서', 'Doc')}</option>
+          <option value="other">{t('기타', 'Other')}</option>
+          <option value="fail">{t('실패', 'Failed')}</option>
+          <option value="all">{t('전체', 'All')}</option>
+        </select>
+        <button className={`ghost${onlyAgent ? ' active-btn' : ''}`} aria-pressed={onlyAgent} onClick={() => setOnlyAgent(!onlyAgent)} title={t('AI 동작이 일으킨 요청만', 'Only requests caused by AI actions')} data-testid="net-ai-only">
+          {t('AI만', 'AI only')}
+        </button>
+        <button className={`ghost${panel === 'copy' ? ' active-btn' : ''}`} aria-expanded={panel === 'copy'} onClick={() => setPanel(panel === 'copy' ? null : 'copy')} data-testid="net-copy">
+          {t('복사', 'Copy')}
+        </button>
+        <button className={`ghost${panel === 'more' ? ' active-btn' : ''}`} aria-expanded={panel === 'more'} aria-label={t('표시 방식, 지우기, 연결 해제', 'Display, clear, detach')} onClick={() => setPanel(panel === 'more' ? null : 'more')} data-testid="net-more">
+          ⋯
+        </button>
+      </div>
+
+      {panel === 'copy' && (
+        <div className="n-panel" data-testid="net-copy-panel">
+          <div className="n-panel-row">
+            {sel ? (
+              <div className="seg n-scope">
+                <button className={scope === 'all' ? 'on' : ''} onClick={() => setScope('all')} data-testid="net-copy-all">
+                  {t(`보이는 ${rows.length}개 전부`, `All ${rows.length} shown`)}
+                </button>
+                <button className={scope === 'selected' ? 'on' : ''} onClick={() => setScope('selected')} data-testid="net-copy-selected">
+                  {t('고른 줄 1개', 'Selected row')}
+                </button>
+              </div>
+            ) : (
+              <span className="small grow">{t(`지금 보이는 요청 ${rows.length}개를 복사합니다`, `Copies the ${rows.length} request${rows.length === 1 ? '' : 's'} shown`)}</span>
+            )}
+            <MaskToggle mask={mask} onChange={onMaskChange} testId="net-mask" />
+          </div>
+          <div className="n-panel-row">
+            {copyFormats().map((fmt) => (
+              <button key={fmt.key} className="ghost" disabled={!copyTargets.length} onClick={() => copyAs(fmt.key, fmt.label)} data-testid={`net-copy-${fmt.key}`}>
+                {fmt.label}
+              </button>
+            ))}
+            <span className="spacer" />
+            <button className="link small" disabled={!copyTargets.length} data-testid="net-export" onClick={() => saveFile(`palinurus-${Date.now()}.har`, formatEntries(copyTargets, 'har', { mask }), 'application/json')}>
+              {t('HAR 파일로 저장', 'Save as HAR file')}
+            </button>
+          </div>
+          <div className={`n-status small ${copier.failed ? 'bad' : 'muted'}`} data-testid="net-copy-note" role="status">
+            {copier.note}
+          </div>
+        </div>
+      )}
+
+      {panel === 'more' && (
+        <div className="n-panel" data-testid="net-more-panel">
+          <label className="check">
+            <input type="checkbox" checked={grouped} onChange={(e) => onGroupedChange(e.target.checked)} data-testid="net-grouped" />
+            <span className="check-text">{t('AI 동작별로 묶어 보기', 'Group by AI action')}</span>
+          </label>
+          <div className="n-panel-row">
+            <button
+              className="ghost"
+              data-testid="net-clear"
+              onClick={() => {
+                log.clear();
+                consoleLog.clear();
+                setSelected(null);
+              }}
+            >
+              {t('기록 지우기', 'Clear the log')}
+            </button>
+            {attached && target?.id != null && (
+              <button className="ghost" onClick={() => debuggerManager.detach(target.id!)} title={t("크롬 상단 '디버깅 중' 표시줄 제거", "Remove Chrome's 'debugging' bar")}>
+                {t('연결 해제', 'Detach')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {err && <div className="attach-error">{err}</div>}
+
+      <div className="grid" data-testid="net-table">
+        <div className="g-head">
+          <span>{t('메서드', 'Method')}</span>
+          <span>{t('상태', 'Status')}</span>
+          <span className="ell">
+            {t('경로', 'Path')}
+            {pageHost ? ` · ${pageHost}` : ''}
+          </span>
+          <span className="r">{t('크기', 'Size')}</span>
+          <span className="r">{t('시간', 'Time')}</span>
+        </div>
+        {grouped
+          ? groupByAction(rows).map((g) => (
+              <div key={g.entries[0].key} role="group" aria-label={g.label ?? t('페이지가 보낸 요청', 'Requests the page made')}>
+                <div className={`g-act${g.label ? '' : ' page'}`} data-testid="net-action">
+                  <span className="ell">{g.label ? `▸ ${g.label}` : t('페이지가 보낸 요청', 'Requests the page made')}</span>
+                  <span className="num">{g.entries.length}</span>
+                </div>
+                {g.entries.map(row)}
+              </div>
+            ))
+          : rows.map(row)}
+        {!rows.length && (
+          <p className="g-empty">
+            {log.entries.length
+              ? t('필터에 맞는 요청이 없습니다.', 'No requests match the filter.')
+              : t(
+                  'AI가 탭을 조작하면 자동으로 기록됩니다. 직접 기록하려면 왼쪽 위 "기록"을 누르세요. 기록 중에는 크롬 상단에 "디버깅 중" 표시줄이 나타납니다.',
+                  'Recording starts by itself when the AI operates the tab. To record on your own, press "Record" at the top left. While recording, Chrome shows a "debugging" bar at the top.',
+                )}
+          </p>
+        )}
+      </div>
+
+      {sel && (
+        <div className="detail" data-testid="net-detail">
+          <div className="d-tabs">
+            <button className={`dt${detailTab === 'req' ? ' on' : ''}`} aria-pressed={detailTab === 'req'} onClick={() => setDetailTab('req')}>
+              {t('요청', 'Request')}
+            </button>
+            <button className={`dt${detailTab === 'res' ? ' on' : ''}`} aria-pressed={detailTab === 'res'} onClick={() => setDetailTab('res')}>
+              {t('응답', 'Response')}
+            </button>
+            {sel.actionLabel && <span className="small muted ell grow d-act">{sel.actionLabel}</span>}
+            <span className="spacer" />
+            <button className="dt" onClick={() => setSelected(null)} aria-label={t('닫기', 'Close')}>
+              ✕
+            </button>
+          </div>
+          {detailTab === 'req' ? (
+            <pre className="raw mono" data-testid="net-request">
+              {requestText(sel)}
+            </pre>
+          ) : (
+            <pre className="raw mono" data-testid="net-response">
+              {responseText(sel)}
+            </pre>
+          )}
+          <div className="d-foot">
+            <span className="small muted">{copier.note && panel !== 'copy' ? copier.note : t('복사', 'Copy')}</span>
+            <button className="ghost" onClick={() => copier.copy((mask ? maskEntry(sel) : sel).url, t('주소를 복사했습니다', 'URL copied'))} data-testid="net-copy-url">
+              {t('주소', 'URL')}
+            </button>
+            <button className="ghost" onClick={() => copier.copy(formatEntries([sel], 'curl', { mask }), t('cURL을 복사했습니다', 'cURL copied'))} data-testid="net-copy-one-curl">
+              cURL
+            </button>
+            <button className="ghost" onClick={() => copier.copy(formatEntries([sel], 'raw', { mask }), t('원문을 복사했습니다', 'Raw text copied'))} data-testid="net-copy-one-raw">
+              {t('원문', 'Raw')}
+            </button>
+            <span className="spacer" />
+            <MaskToggle mask={mask} onChange={onMaskChange} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

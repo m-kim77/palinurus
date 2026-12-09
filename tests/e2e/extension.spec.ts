@@ -141,14 +141,51 @@ test('network log records the request triggered by the click, with bodies', asyn
   await expect(row).toHaveCount(1);
   await expect(row).toContainText('POST');
   await expect(row).toContainText('200');
-  await expect(row).toContainText('클릭');
+  // The request sits under the AI action that caused it; the grouping can be switched off.
+  await expect(page.getByTestId('net-action').filter({ hasText: '클릭' })).toHaveCount(1);
+  await page.getByTestId('net-more').click();
+  await page.getByTestId('net-grouped').uncheck();
+  await expect(page.getByTestId('net-action')).toHaveCount(0);
+  await expect(row).toHaveCount(1);
+  await page.getByTestId('net-grouped').check();
+  await page.getByTestId('net-more').click();
+
   await row.click();
   await expect(page.getByTestId('net-request')).toContainText('"email": "test@example.com"');
-  await page.getByRole('button', { name: '응답' }).click();
+  await page.getByTestId('net-detail').getByRole('button', { name: '응답', exact: true }).click();
+  // The screen shows everything as it arrived.
   await expect(page.getByTestId('net-response')).toContainText('welcome test@example.com');
   await expect(page.getByTestId('net-response')).toContainText(/set-cookie: session=abc123/i);
 
-  // HAR export
+  // Copying every request shown: secrets are hidden unless the switch is turned off.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await page.getByTestId('net-copy').click();
+  await expect(page.getByTestId('net-mask')).toBeChecked();
+  await page.getByTestId('net-copy-all').click();
+  await page.getByTestId('net-copy-raw').click();
+  await expect(page.getByTestId('net-copy-note')).toContainText('복사했습니다');
+  const masked = await clipboard();
+  expect(masked).toContain('/api/login');
+  expect(masked).toContain('test@example.com');
+  expect(masked).not.toContain('session=abc123');
+  expect(masked).toMatch(/set-cookie: \(redacted/i);
+  await page.getByTestId('net-copy-selected').click();
+  await page.getByTestId('net-copy-curl').click();
+  await expect(page.getByTestId('net-copy-note')).toContainText('요청 1개');
+  expect(await clipboard()).toMatch(/^curl '.*\/api\/login'/);
+  await page.getByTestId('net-mask').uncheck();
+  await page.getByTestId('net-copy-raw').click();
+  await expect.poll(clipboard).toContain('session=abc123');
+  await page.getByTestId('net-mask').check();
+  // The filter and the selected request are still there after a look at the console.
+  await page.getByTestId('net-filter').fill('login');
+  await page.getByTestId('devtools-console').click();
+  await page.getByTestId('devtools-network').click();
+  await expect(page.getByTestId('net-filter')).toHaveValue('login');
+  await expect(page.getByTestId('net-detail')).toBeVisible();
+
+  // HAR file of the same rows, masked the same way.
   const download = page.waitForEvent('download');
   await page.getByTestId('net-export').click();
   const file = await (await download).path();
@@ -156,6 +193,18 @@ test('network log records the request triggered by the click, with bodies', asyn
   const entry = har.log.entries.find((e: any) => e.request.url.endsWith('/api/login'));
   expect(entry.request.postData.text).toContain('test@example.com');
   expect(entry._palinurusAction).toContain('클릭');
+  expect(JSON.stringify(entry.response.headers)).not.toContain('session=abc123');
+});
+
+test('the developer tools tab is hidden on a new install and appears when switched on', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), showDevtools: false });
+  await expect(page.getByTestId('tab-auto')).toBeVisible();
+  await expect(page.getByTestId('tab-network')).toHaveCount(0);
+  await openSettings(page, 'dev');
+  await page.getByTestId('show-devtools').check();
+  await expect(page.getByTestId('tab-network')).toHaveText('개발자 도구');
+  await page.getByTestId('tab-network').click();
+  await expect(page.getByTestId('devtools-network')).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('off-screen elements are scrolled into view and clicked', async ({ openPanel }) => {
@@ -189,10 +238,16 @@ test('JavaScript errors thrown by the page during an action are reported to the 
   await ask(page, 'scenario:jserror');
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('jserror seen');
   await page.getByTestId('tab-network').click();
-  await expect(page.getByTestId('console-log')).toContainText('콘솔 오류 1건');
-  await page.getByTestId('console-log').getByRole('button').click();
+  // The console is its own sub-tab, with the number of messages on it.
+  await expect(page.getByTestId('devtools-console')).toContainText('1');
+  await page.getByTestId('devtools-console').click();
   await expect(page.getByTestId('console-row')).toContainText('TypeError');
   await expect(page.getByTestId('console-row')).toContainText('클릭');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.getByTestId('console-copy').click();
+  await expect(page.getByTestId('console-mask')).toBeChecked();
+  await expect(page.getByTestId('console-copy-note')).toContainText('1줄을 복사했습니다');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^\[error\] .*TypeError/);
 });
 
 test('hover reveals a menu; wait with until_text returns once the text shows up', async ({ openPanel }) => {

@@ -5,6 +5,8 @@ import { t } from '../../lib/i18n';
 
 /** How many of a running case's steps stay on screen: the newest ones. */
 const LIVE_STEPS = 4;
+/** How long the copy button keeps saying what happened. */
+const COPIED_MS = 1500;
 
 /** Shows a data-URL image in a tab (top-level data: URLs are blocked, blob: URLs are not). */
 function openImage(dataUrl: string): void {
@@ -73,7 +75,7 @@ interface AutoResultsProps {
 
 export function AutoResults({ results, meta, history, viewing, onView, compareWith, running, busy, canRerun, onRerun, exports }: AutoResultsProps) {
   const [open, setOpen] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no');
 
   if (!results.length) {
     return (
@@ -122,12 +124,17 @@ export function AutoResults({ results, meta, history, viewing, onView, compareWi
             className="link"
             data-testid="auto-copy"
             onClick={async () => {
-              await exports.copyMarkdown();
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
+              try {
+                await exports.copyMarkdown();
+                setCopied('yes');
+              } catch {
+                // The browser refused the clipboard (no focus, or permission denied): say so on the button.
+                setCopied('failed');
+              }
+              setTimeout(() => setCopied('no'), COPIED_MS);
             }}
           >
-            {copied ? t('복사됨', 'Copied') : t('복사', 'Copy')}
+            {copied === 'yes' ? t('복사됨', 'Copied') : copied === 'failed' ? t('복사 실패', 'Copy failed') : t('복사', 'Copy')}
           </button>
           <button className="link" onClick={exports.markdown}>
             .md
@@ -148,14 +155,15 @@ export function AutoResults({ results, meta, history, viewing, onView, compareWi
           const was = previousStatus(r, compareWith);
           const bad = r.status === 'fail' || r.status === 'error';
           const message = r.verdict || r.error || (r.status === 'unknown' ? t('모델이 "결과: PASS/FAIL" 줄을 적지 않았습니다. 답변을 펼쳐서 확인하세요.', 'The model did not write a "Result: PASS/FAIL" line. Expand the answer to check.') : '');
-          const isOpen = open === r.id;
+          const isOpen = open === r.id && r.status !== 'running';
           const hasSub = r.status === 'running' ? r.tools.length > 0 : !!message || !!r.screenshot || r.netErrors.length > 0 || r.jsErrors.length > 0 || r.tools.length > 0 || !!r.answer;
           return (
             <div key={r.id} className={`t-case ${r.status}`} data-testid="auto-case" data-status={r.status}>
               <div className="t-row">
                 <button className="t-main" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : r.id)}>
                   <span className={`mark ${r.status}`} data-testid="auto-status" title={statusLabel(r.status)}>
-                    {r.status === 'running' ? <span className="spinner" /> : <span className="sr-only">{statusLabel(r.status)}</span>}
+                    {r.status === 'running' && <span className="spinner" aria-hidden="true" />}
+                    <span className="sr-only">{statusLabel(r.status)}</span>
                   </span>
                   <span className="name">
                     {i + 1}. {r.title}
@@ -233,7 +241,7 @@ export function AutoResults({ results, meta, history, viewing, onView, compareWi
                   )}
                 </div>
               )}
-              {isOpen && r.status !== 'running' && (
+              {isOpen && (
                 <div className="case-detail">
                   <pre>{shownText(r)}</pre>
                   {r.tools.length > 0 && (
