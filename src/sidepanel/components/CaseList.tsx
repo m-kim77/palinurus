@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { BatchCase } from '../../lib/agent/batch';
-import { caseBlocks, readOptionLines, setCaseOptions, type CaseOptions } from '../../lib/agent/case-options';
+import { caseBlocks, readOptionLines, setCaseOptions, withLf, type CaseOptions } from '../../lib/agent/case-options';
 import type { ResetMode } from '../../lib/agent/suites';
 import { t } from '../../lib/i18n';
 
@@ -20,7 +20,8 @@ function resetName(mode: ResetMode | undefined): string {
 }
 
 /** The options as written in the suite text (variables not filled in), so saving does not expand them. */
-function writtenOptions(text: string, index: number): { options: CaseOptions; error?: string } {
+function writtenOptions(rawText: string, index: number): { options: CaseOptions; error?: string } {
+  const text = withLf(rawText);
   const block = caseBlocks(text)[index];
   if (!block) return { options: {} };
   const { options, error } = readOptionLines(text.slice(block.start, block.end).split('\n'));

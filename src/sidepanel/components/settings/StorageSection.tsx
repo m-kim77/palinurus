@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { requestRunEdit } from '../../../lib/agent/run-edits';
 import { migrateAutomationStore, type AutomationStore, type RunRef } from '../../../lib/agent/suites';
-import { maskEntry } from '../../../lib/browser/net-copy';
+import { maskEntry, maskText } from '../../../lib/browser/net-copy';
+import { redactUrl } from '../../../lib/browser/network';
 import { chatItemKey, CHATS_INDEX_KEY, deleteChatSession, listChatSessions, loadChatSession } from '../../../lib/chats/store';
 import { t } from '../../../lib/i18n';
 import { deleteSavedRequests, listSavedRequests, loadSavedRequests, NETRUNS_INDEX_KEY, SAVE_REQUESTS_MODES, DEFAULT_SAVE_REQUESTS } from '../../../lib/netruns/store';
@@ -55,7 +56,8 @@ async function exportData(items: StorageItem[], mask: boolean): Promise<string> 
       if (item.kind === 'chat') return loadChatSession(item.id ?? '');
       if (item.kind === 'requests') {
         const set = await loadSavedRequests(item.id ?? '');
-        return set && mask ? { ...set, entries: set.entries.map(maskEntry) } : set;
+        if (!set || !mask) return set;
+        return { ...set, entries: set.entries.map(maskEntry), console: set.console.map((c) => ({ ...c, text: maskText(c.text), ...(c.url ? { url: redactUrl(c.url) } : {}) })) };
       }
       const run = runOf(item.ref);
       if (item.kind === 'run') return run ?? null;
@@ -199,7 +201,7 @@ export function StorageSection({ settings, save }: StorageSectionProps) {
       {chosen.length > 0 && (
         <div className="store-actions" data-testid="storage-actions">
           <span className="small grow">{t(`${chosen.length}개 선택 · ${formatStorageSize(chosenBytes)}`, `${chosen.length} selected · ${formatStorageSize(chosenBytes)}`)}</span>
-          <MaskToggle mask={mask} onChange={setMask} testId="storage-mask" />
+          {chosen.some((i) => i.kind === 'requests') && <MaskToggle mask={mask} onChange={setMask} testId="storage-mask" />}
           {confirming ? (
             <>
               <span className="small bad">{t('지우면 되돌릴 수 없습니다.', 'This cannot be undone.')}</span>

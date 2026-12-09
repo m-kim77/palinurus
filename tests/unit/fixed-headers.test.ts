@@ -17,7 +17,7 @@ describe('scopeFilter', () => {
   });
 
   it('refuses an empty scope and anything that would reach every site', () => {
-    for (const bad of ['', '  ', '*', '*.*', 'http://', 'a b.test', 'shop.test/path^', '<all_urls>', 'com', '*.com']) expect(scopeFilter(bad)).toBeNull();
+    for (const bad of ['', '  ', '*', '*.*', 'http://', 'a b.test', 'shop.test/path^', '<all_urls>', 'com', '*.com', 'shop.test:0', 'shop.test:99999', 'https://u:p@shop.test/', 'shop.test.', '[::1]:3000', 'shop.test|', '||shop.test^']) expect(scopeFilter(bad)).toBeNull();
   });
 
   it('allows a single-label host only for localhost', () => {

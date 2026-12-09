@@ -1,4 +1,6 @@
+import { scopeHost } from '../../../lib/browser/fixed-headers';
 import { t } from '../../../lib/i18n';
+import { rawRequestSites } from '../../../lib/settings';
 import type { Settings } from '../../../lib/settings';
 import { Check, CommitText } from './fields';
 
@@ -9,6 +11,7 @@ interface DeveloperSectionProps {
 
 /** Switches most people never need: the Developer tools tab and the optional tool groups. */
 export function DeveloperSection({ settings, save }: DeveloperSectionProps) {
+  const ignoredSites = rawRequestSites(settings).filter((s) => !scopeHost(s));
   return (
     <section id="set-dev" data-testid="developer-settings">
       <h3>{t('개발자 기능', 'Developer features')}</h3>
@@ -40,6 +43,11 @@ export function DeveloperSection({ settings, save }: DeveloperSectionProps) {
         <span>{t('AI에게 요청을 원본 그대로 보여 줄 사이트', 'Sites whose requests the AI sees unmasked')}</span>
         <CommitText multiline testId="raw-request-sites" value={settings.rawRequestSites ?? ''} onCommit={(v) => save({ ...settings, rawRequestSites: v || undefined })} placeholder={'staging.example.com\nlocalhost:3000'} />
       </label>
+      {ignoredSites.length > 0 && (
+        <div className="status bad" data-testid="raw-request-ignored">
+          {t(`사이트 하나로 읽을 수 없어 무시됩니다: ${ignoredSites.join(', ')}`, `Not one site, so ignored: ${ignoredSites.join(', ')}`)}
+        </div>
+      )}
       <p className={`hint small${settings.rawRequestSites ? ' warn' : ''}`} data-testid="raw-request-warning">
         {t(
           '한 줄에 사이트 하나. 비워 두면 list_requests와 get_request는 쿠키·토큰·비밀번호를 항상 가립니다. 여기 적은 사이트의 요청은 가리지 않고 모델에게 넘어가므로, 클라우드 모델이나 MCP 클라이언트를 쓰면 그 값이 그 회사로 전송됩니다. 테스트 서버에만 쓰세요.',

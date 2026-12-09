@@ -93,3 +93,14 @@ describe('summarize with skipped cases', () => {
     expect(sum).toMatchObject({ pass: 1, skipped: 1, stopped: 0, total: 2 });
   });
 });
+
+describe('Windows line endings', () => {
+  it('writes an option to the case that was meant, as LF text', async () => {
+    const { caseBlocks, setCaseOptions, withLf } = await import('../../src/lib/agent/case-options');
+    const crlf = 'a\r\nstep\r\n\r\n@x = 1\r\n\r\nb\r\n@옵션 건너뛰기\r\n';
+    expect(caseBlocks(withLf(crlf))).toHaveLength(2);
+    const out = setCaseOptions(crlf, 1, { reset: 'none' });
+    expect(out).toBe('a\nstep\n\n@x = 1\n\nb\n@옵션 초기화: 없음\n');
+    expect(setCaseOptions(crlf, 0, { skip: true })).toBe('a\nstep\n@옵션 건너뛰기\n\n@x = 1\n\nb\n@옵션 건너뛰기\n');
+  });
+});

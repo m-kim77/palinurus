@@ -39,6 +39,7 @@ import type { TargetTab } from '../hooks';
 import { onRunEdit } from '../../lib/agent/run-edits';
 import { DEFAULT_SAVE_REQUESTS } from '../../lib/netruns/store';
 import { AutoResults } from './AutoResults';
+import { withLf } from '../../lib/agent/case-options';
 import { CaseList } from './CaseList';
 import { suggestPrompt, templates } from './automationTemplates';
 import { More } from './settings/fields';
@@ -489,7 +490,7 @@ export function Automation({ tabVisible, settings, target, folders, onViewReques
             const targetSuiteId = active.id;
             e.target.value = '';
             if (!f) return;
-            const body = (await f.text()).trim();
+            const body = withLf(await f.text()).trim();
             if (body) appendCases(body, targetSuiteId);
           }}
         />

@@ -403,6 +403,13 @@ test('requests of a case that did not pass are kept, reopen from its row, and ar
   await expect(page.getByTestId('net-toggle')).toHaveCount(0);
   await page.getByTestId('saved-requests-close').click();
   await expect(page.getByTestId('auto-summary')).toBeVisible();
+  // Pressing a tab ends the visit: Developer tools is the live log again, not the saved set.
+  await cases.nth(1).getByTestId('auto-requests').click();
+  await expect(page.getByTestId('saved-requests-bar')).toBeVisible();
+  await page.getByTestId('tab-chat').click();
+  await page.getByTestId('tab-network').click();
+  await expect(page.getByTestId('saved-requests-bar')).toHaveCount(0);
+  await page.getByTestId('tab-auto').click();
 
   // Settings → storage lists the run, its screenshots and the saved requests with sizes.
   await openSettings(page, 'storage');

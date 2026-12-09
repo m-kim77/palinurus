@@ -110,6 +110,11 @@ describe('isRawSite', () => {
     expect(m.isRawSite('http://localhost:4000/x', ['localhost:3000'])).toBe(false);
     expect(m.isRawSite('not a url', ['shop.test'])).toBe(false);
     expect(m.isRawSite('https://shop.test/x', [])).toBe(false);
+    // A pasted address or a *. pattern names its host; a bare top-level name opens nothing up.
+    expect(m.isRawSite('https://api.shop.test/x', ['https://shop.test/admin'])).toBe(true);
+    expect(m.isRawSite('https://api.shop.test/x', ['*.shop.test'])).toBe(true);
+    expect(m.isRawSite('https://shop.com/x', ['com'])).toBe(false);
+    expect(m.isRawSite('https://shop.com/x', ['*'])).toBe(false);
   });
 });
 

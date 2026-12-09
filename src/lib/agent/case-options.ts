@@ -85,7 +85,12 @@ export interface CaseBlock {
   end: number;
 }
 
-/** Where each case sits in the suite text: the same blocks parseCases turns into cases, in the same order. */
+/** Windows line endings as plain ones: the option and variable patterns, like parseCases, read LF text. */
+export function withLf(text: string): string {
+  return text.replace(/\r\n?/g, '\n');
+}
+
+/** Where each case sits in the suite text (LF line endings, see withLf): the same blocks parseCases turns into cases, in the same order. */
 export function caseBlocks(text: string): CaseBlock[] {
   const blocks: CaseBlock[] = [];
   const separator = /\n[^\S\n]*\n/g;
@@ -109,7 +114,8 @@ export function caseBlocks(text: string): CaseBlock[] {
 }
 
 /** The suite text with the options of case number `index` (0-based) replaced by the given ones. */
-export function setCaseOptions(text: string, index: number, options: CaseOptions): string {
+export function setCaseOptions(rawText: string, index: number, options: CaseOptions): string {
+  const text = withLf(rawText);
   const block = caseBlocks(text)[index];
   if (!block) return text;
   const kept = text

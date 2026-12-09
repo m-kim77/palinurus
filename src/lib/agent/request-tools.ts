@@ -1,6 +1,7 @@
 /** Text for the list_requests and get_request tools: a filtered, paged list of requests, and one request in full. */
 import { formatBytes, formatDuration, maskEntry, requestText, responseText } from '../browser/net-copy';
 import { isNoiseRequest, redactUrl, type NetEntry } from '../browser/network';
+import { scopeHost } from '../browser/fixed-headers';
 import type { SavedRequestsMeta } from '../netruns/store';
 
 export interface ListRequestsArgs {
@@ -59,7 +60,8 @@ export function isRawSite(url: string, sites: string[]): boolean {
     return false;
   }
   return sites.some((raw) => {
-    const site = raw.trim().toLowerCase();
+    // One host per entry, read like a fixed-header scope: a pasted address keeps its host, "com" names nothing.
+    const site = scopeHost(raw);
     if (!site) return false;
     if (site.includes(':')) return parsed.host === site;
     return parsed.hostname === site || parsed.hostname.endsWith(`.${site}`);

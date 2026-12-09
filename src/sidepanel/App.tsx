@@ -69,6 +69,7 @@ export function App() {
   };
 
   const openSettingsAt = (section?: string) => {
+    setSavedRequests(null);
     setTab('settings');
     setSettingsSection(section ?? null);
   };
@@ -86,6 +87,8 @@ export function App() {
               className={tab === item.key ? 'active' : ''}
               onClick={() => {
                 setTab(item.key);
+                // Saved requests are a visit from a result row; any tab press ends it and Developer tools is live again.
+                setSavedRequests(null);
                 if (item.key !== 'settings') setSettingsSection(null);
               }}
             >

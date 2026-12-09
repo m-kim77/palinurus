@@ -29,7 +29,7 @@ const HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const REFUSED_NAMES = ['host', 'content-length', 'connection', 'transfer-encoding', 'upgrade'];
 
 /** The host (and port) a scope names, or null when it names none or is too wide. */
-function scopeHost(scope: string): string | null {
+export function scopeHost(scope: string): string | null {
   const text = scope.trim().toLowerCase();
   if (!text || /\s/.test(text)) return null;
   const withoutScheme = text.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
@@ -41,6 +41,7 @@ function scopeHost(scope: string): string | null {
   if (!HOST_RE.test(host)) return null;
   // One label would be a whole top-level domain ("com"); only localhost is a real single-label host.
   if (!host.includes('.') && host !== 'localhost') return null;
+  if (port && (Number(port) < 1 || Number(port) > 65535)) return null;
   return port ? `${host}:${port}` : host;
 }
 
@@ -114,6 +115,13 @@ export async function applyFixedHeaders(cfg: FixedHeaders): Promise<void> {
 
 /** Stores the headers and applies them at once. Kept apart from the settings so a settings backup never carries a token. */
 export async function saveFixedHeaders(cfg: FixedHeaders): Promise<void> {
+  const before = await loadFixedHeaders();
   await applyFixedHeaders(cfg);
-  await chrome.storage.local.set({ [FIXED_HEADERS_KEY]: cfg });
+  try {
+    await chrome.storage.local.set({ [FIXED_HEADERS_KEY]: cfg });
+  } catch (e) {
+    // Not stored: the rule goes back to what storage says, so headers are never on unseen.
+    await applyFixedHeaders(before);
+    throw e;
+  }
 }
