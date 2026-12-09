@@ -1,6 +1,6 @@
 import { t } from '../../../lib/i18n';
 import type { Settings } from '../../../lib/settings';
-import { Check } from './fields';
+import { Check, CommitText } from './fields';
 
 interface DeveloperSectionProps {
   settings: Settings;
@@ -23,8 +23,11 @@ export function DeveloperSection({ settings, save }: DeveloperSectionProps) {
         testId="tool-group-qa"
         checked={!!settings.toolGroups?.qa}
         onChange={(on) => save({ ...settings, toolGroups: { ...settings.toolGroups, qa: on }, linkCheck: undefined })}
-        label={t('QA 도구 (링크 점검 · 접근성 · 콘솔)', 'QA tools (link check, accessibility, console)')}
-        desc={t('채팅과 MCP에서 check_links, check_accessibility, get_console 도구를 켭니다. 자동화 탭에서는 항상 켜져 있습니다.', 'Enables check_links, check_accessibility and get_console in Chat and MCP. Always on in Automation.')}
+        label={t('QA 도구 (링크 점검 · 접근성 · 콘솔 · 요청 조회)', 'QA tools (link check, accessibility, console, requests)')}
+        desc={t(
+          '채팅과 MCP에서 check_links, check_accessibility, get_console, list_requests, get_request 도구를 켭니다. 자동화 탭에서는 항상 켜져 있습니다.',
+          'Enables check_links, check_accessibility, get_console, list_requests and get_request in Chat and MCP. Always on in Automation.',
+        )}
       />
       <Check
         testId="tool-group-dev"
@@ -33,6 +36,16 @@ export function DeveloperSection({ settings, save }: DeveloperSectionProps) {
         label={t('JavaScript 실행 도구 (evaluate_js)', 'JavaScript tool (evaluate_js)')}
         desc={t('페이지에서 JavaScript 식을 실행합니다. 채팅과 MCP에서는 실행할 때마다 코드를 보여주고 확인을 받습니다.', 'Evaluates a JavaScript expression in the page. Always asks for confirmation showing the code in Chat and MCP.')}
       />
+      <label className="field">
+        <span>{t('AI에게 요청을 원본 그대로 보여 줄 사이트', 'Sites whose requests the AI sees unmasked')}</span>
+        <CommitText multiline testId="raw-request-sites" value={settings.rawRequestSites ?? ''} onCommit={(v) => save({ ...settings, rawRequestSites: v || undefined })} placeholder={'staging.example.com\nlocalhost:3000'} />
+      </label>
+      <p className={`hint small${settings.rawRequestSites ? ' warn' : ''}`} data-testid="raw-request-warning">
+        {t(
+          '한 줄에 사이트 하나. 비워 두면 list_requests와 get_request는 쿠키·토큰·비밀번호를 항상 가립니다. 여기 적은 사이트의 요청은 가리지 않고 모델에게 넘어가므로, 클라우드 모델이나 MCP 클라이언트를 쓰면 그 값이 그 회사로 전송됩니다. 테스트 서버에만 쓰세요.',
+          'One site per line. Left empty, list_requests and get_request always hide cookies, tokens and passwords. Requests to the sites written here reach the model unmasked, so with a cloud model or an MCP client those values are sent to that company. Use it for test servers only.',
+        )}
+      </p>
     </section>
   );
 }

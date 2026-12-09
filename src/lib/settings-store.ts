@@ -139,6 +139,8 @@ export interface Settings {
   groupNetworkByAction?: boolean;
   /** Automation: which cases keep their requests and console messages (default: only those that did not pass). */
   saveRequests?: SaveRequestsMode;
+  /** Sites (one per line) whose requests the AI and MCP clients see unmasked through get_request and list_requests. Empty: always masked. */
+  rawRequestSites?: string;
 }
 
 const lines = (v: string | undefined) =>
@@ -146,6 +148,11 @@ const lines = (v: string | undefined) =>
     .split(/[\n,]/)
     .map((l) => l.trim())
     .filter(Boolean);
+
+/** The sites the user opened up for unmasked request details. */
+export function rawRequestSites(s: Settings): string[] {
+  return lines(s.rawRequestSites);
+}
 
 export function webEnabled(s: Settings): boolean {
   return s.web?.enabled !== false;
@@ -378,6 +385,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     showDevtools: bool(v.showDevtools),
     groupNetworkByAction: bool(v.groupNetworkByAction),
     saveRequests: oneOf(v.saveRequests, SAVE_REQUESTS_MODES),
+    rawRequestSites: str(v.rawRequestSites),
   });
 }
 

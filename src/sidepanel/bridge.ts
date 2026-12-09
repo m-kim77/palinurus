@@ -10,7 +10,7 @@ import type { SnapshotMemo } from '../lib/browser/delta';
 import { TabScope } from '../lib/browser/tabscope';
 import type { FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
-import { sitePolicy, type Settings } from '../lib/settings';
+import { rawRequestSites, sitePolicy, type Settings } from '../lib/settings';
 import { loadVaultEntries, VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
 import { identityHints, type IdentityHint } from '../lib/identity/profile';
 import { loadIdentityProfiles } from '../lib/identity/store';
@@ -195,6 +195,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         memo: own.memo,
         sites,
         toolGroups: settings.toolGroups,
+        rawRequestSites: rawRequestSites(settings),
         vault,
         identity: identityNow,
         confirmIdentity: identityAsker(signal, setIdentityPending, client, () => notifyIdentity(client)),

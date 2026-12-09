@@ -1,3 +1,6 @@
+import { formatConsole } from '../browser/net-copy';
+import { listSavedRequests, loadSavedRequests } from '../netruns/store';
+import { isRawSite, listRequestsText, requestDetailText, savedRunsText } from './request-tools';
 import { FatalPageError, isControllableUrl, type BrowserController } from '../browser/actions';
 import { formatSnapshot } from '../browser/format';
 import { TabScope } from '../browser/tabscope';
@@ -7,7 +10,7 @@ import { diffSnapshot, type SnapshotMemo } from '../browser/delta';
 import { consoleLog } from '../browser/console';
 import { isEnterCombo, isSpaceCombo } from '../browser/keys';
 import { dialogs } from '../browser/dialogs';
-import { networkLog } from '../browser/network';
+import { networkLog, type NetEntry } from '../browser/network';
 import { sleep } from '../timers';
 import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFile, fileToDataUrl, type FolderSource } from '../files/store';
 import { parseBool, parseRef } from './history';
@@ -70,8 +73,10 @@ export interface ToolContext {
   readOnly?: boolean;
   /** Site limit: pages outside it cannot be opened or acted on, and a run whose page leaves it stops. */
   sites?: SitePolicy;
-  /** Optional tool groups: qa (check_links, check_accessibility, get_console) and dev (evaluate_js). */
+  /** Optional tool groups: qa (check_links, check_accessibility, get_console, list_requests, get_request) and dev (evaluate_js). */
   toolGroups?: ToolGroupFlags;
+  /** Sites whose requests get_request and list_requests show unmasked (the user's choice in Settings). */
+  rawRequestSites?: string[];
   /** Legacy flag migrated to toolGroups.qa; kept for backwards compatibility with older callers/tests. */
   linkCheck?: boolean;
   /** Unlocked vault entries available to fill_saved (metadata exposed per origin; values stay hidden). */
@@ -111,7 +116,7 @@ export interface ToolOutput {
 }
 
 const ACTIONS = new Set(['click', 'type', 'fill_saved', 'fill_identity', 'select_option', 'hover', 'drag', 'press_key', 'scroll', 'navigate', 'go_back', 'go_forward', 'reload', 'wait', 'upload_file']);
-const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console']);
+const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console', 'list_requests', 'get_request']);
 
 function makeMaskFn(ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ((s: string) => string) | undefined {
   const variants = collectMaskSecrets(ctx);
@@ -132,6 +137,50 @@ function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSe
     : undefined;
   return { ...out, text: maskedText, ...(maskedTable ? { table: maskedTable } : {}) };
 }
+
+const NO_SAVED_RUN = 'No saved run with that id. Call list_requests with run="list" to see the saved runs.';
+
+/** The requests to look in: a saved run's, or what was recorded for the tab. */
+async function requestSource(run: unknown, tabId: number): Promise<NetEntry[] | null> {
+  if (!run) return networkLog.entries.filter((e) => e.tabId === tabId);
+  const set = await loadSavedRequests(String(run));
+  return set ? set.entries : null;
+}
+
+async function listRequests(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  if (args.run === 'list') return { text: savedRunsText(await listSavedRequests()) };
+  const entries = await requestSource(args.run, ctx.browser.tabId);
+  if (!entries) return { text: NO_SAVED_RUN, error: true };
+  const text = listRequestsText(
+    entries,
+    { query: optionalText(args.query), method: optionalText(args.method), status: optionalText(args.status), type: optionalText(args.type), offset: Number(args.offset) || 0, limit: Number(args.limit) || undefined },
+    ctx.rawRequestSites ?? [],
+  );
+  return { text };
+}
+
+async function getRequest(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  const entries = await requestSource(args.run, ctx.browser.tabId);
+  if (!entries) return { text: NO_SAVED_RUN, error: true };
+  const id = String(args.id ?? '').replace(/^\[|\]$/g, '');
+  const entry = entries.find((e) => e.key === id);
+  if (!entry) return { text: `No request with the id "${id}". Use an id in brackets from list_requests.`, error: true };
+  return { text: requestDetailText(entry, { raw: isRawSite(entry.url, ctx.rawRequestSites ?? []), mask: makeMaskFn(ctx), maxBody: Number(args.max_body) || undefined }) };
+}
+
+async function savedConsole(run: string, level: 'all' | 'error' | 'warning', query: string, limit: number, ctx: ToolContext): Promise<ToolOutput> {
+  const set = await loadSavedRequests(run);
+  if (!set) return { text: NO_SAVED_RUN, error: true };
+  const q = query.trim().toLowerCase();
+  const rows = set.console.filter((e) => (level === 'all' || e.level === level) && (!q || e.text.toLowerCase().includes(q) || (e.url ?? '').toLowerCase().includes(q)));
+  if (!rows.length) return { text: 'No matching console entries in that saved run.' };
+  const shown = rows.slice(-Math.min(100, Math.max(1, limit)));
+  const mask = makeMaskFn(ctx);
+  const text = `Console entries (${shown.length} of ${rows.length}):\n${formatConsole(shown, { mask: true })}`;
+  return { text: mask ? mask(text) : text };
+}
+
+const optionalText = (v: unknown): string | undefined => (v == null ? undefined : String(v));
 
 export async function executeTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
   const t0 = Date.now();
@@ -170,8 +219,11 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const level = rawLevel === 'error' || rawLevel === 'warning' ? rawLevel : 'all';
       const query = String(args.query ?? '');
       const limit = Number(args.limit) || 30;
+      if (args.run) return savedConsole(String(args.run), level, query, limit, ctx);
       return { text: consoleLog.formatQuery(b.tabId, { level, query, limit }) };
     }
+    if (name === 'list_requests') return await listRequests(args, ctx);
+    if (name === 'get_request') return await getRequest(args, ctx);
     if (name === 'evaluate_js') return await evaluateJs(args, ctx);
     if (name === 'screenshot') return { text: 'Screenshot attached.', images: [await b.screenshot(collectMaskSecrets(ctx))] };
     if (name === 'present_table') {

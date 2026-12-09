@@ -331,8 +331,78 @@
         "limit": {
           "type": "integer",
           "description": "Maximum entries to return (default 30, max 100)"
+        },
+        "run": {
+          "type": "string",
+          "description": "Id of a saved run (from list_requests run=\"list\") to read its console instead"
         }
       }
+    }
+  },
+  {
+    "name": "list_requests",
+    "description": "List the network requests recorded for this tab, newest first, one line each with an id for get_request. Filter and page through them instead of guessing. With run, lists the requests kept from an automation case.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Part of the URL"
+        },
+        "method": {
+          "type": "string",
+          "description": "GET, POST…"
+        },
+        "status": {
+          "type": "string",
+          "description": "A code (\"404\"), \"4xx\", \"5xx\", \"failed\" (no response) or \"error\" (failed or 400+)"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "api",
+            "doc",
+            "all"
+          ],
+          "description": "api = XHR/fetch, doc = pages, all = images, scripts and styles too (default: all but those)"
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Skip this many (for the next page)"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Lines per page (default 30, max 100)"
+        },
+        "run": {
+          "type": "string",
+          "description": "\"list\" to list saved runs, or the id of one to list its requests"
+        }
+      }
+    }
+  },
+  {
+    "name": "get_request",
+    "description": "One request in full: all request and response headers and both bodies. Cookies, tokens and passwords are hidden unless the user allowed that site.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The id in brackets from list_requests"
+        },
+        "run": {
+          "type": "string",
+          "description": "The saved run the id came from, if any"
+        },
+        "max_body": {
+          "type": "integer",
+          "description": "Characters of each body to return (default 8000, max 40000)"
+        }
+      },
+      "required": [
+        "id"
+      ]
     }
   },
   {

@@ -258,6 +258,15 @@ test('the developer tools tab is hidden on a new install and appears when switch
   await expect(page.getByTestId('tab-network')).toHaveText('개발자 도구');
   await page.getByTestId('tab-network').click();
   await expect(page.getByTestId('devtools-network')).toHaveAttribute('aria-pressed', 'true');
+
+  // Opening a site up for unmasked request details turns its note into a warning.
+  await openSettings(page, 'dev');
+  await expect(page.getByTestId('raw-request-warning')).not.toHaveClass(/warn/);
+  await page.getByTestId('raw-request-sites').fill('staging.example.com');
+  await page.getByTestId('raw-request-sites').blur();
+  await expect(page.getByTestId('raw-request-warning')).toHaveClass(/warn/);
+  await expect(page.getByTestId('raw-request-warning')).toContainText('클라우드 모델');
+  expect(await page.evaluate(async () => (await chrome.storage.local.get('settings')).settings.rawRequestSites)).toBe('staging.example.com');
 });
 
 test('off-screen elements are scrolled into view and clicked', async ({ openPanel }) => {

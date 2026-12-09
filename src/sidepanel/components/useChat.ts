@@ -19,7 +19,7 @@ import { loadVaultEntries } from '../../lib/vault/store';
 import { identityHints } from '../../lib/identity/profile';
 import { loadIdentityProfiles } from '../../lib/identity/store';
 import { identityAsker, type IdentityPending } from '../identity-ask';
-import { activeProvider, sitePolicy, webToolOptions, type Settings } from '../../lib/settings';
+import { activeProvider, rawRequestSites, sitePolicy, webToolOptions, type Settings } from '../../lib/settings';
 import type { TargetTab } from '../hooks';
 import type { UIItem } from './chatItems';
 import type { ChatSnapshot, RestoredChat } from './chatStore';
@@ -372,6 +372,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       web: webToolOptions(settings),
       sites: sitePolicy(settings),
       toolGroups: settings.toolGroups,
+      rawRequestSites: rawRequestSites(settings),
       vault,
       identity,
       confirmIdentity: identityAsker(ctrl.signal, setIdentityPending),

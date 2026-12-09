@@ -219,6 +219,8 @@ export interface BatchOptions {
   sites?: SitePolicy;
   /** Tool groups (automation defaults qa: true, dev: false). */
   toolGroups?: ToolGroupFlags;
+  /** Sites whose requests the request tools show unmasked. */
+  rawRequestSites?: string[];
   /** Legacy flag: false disables QA tools. */
   linkCheck?: boolean;
   /** Unlocked vault entries (available via fill_saved and {{vault:key}} references). */
@@ -374,6 +376,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           memo: setupMemo,
           sites: opts.sites,
           toolGroups: { qa: opts.toolGroups?.qa ?? (opts.linkCheck !== false), dev: false },
+          rawRequestSites: opts.rawRequestSites,
           vault: opts.vault,
           identity: opts.identity,
           activeSecrets: setupSecrets,
@@ -713,6 +716,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
               memo,
               sites: opts.sites,
               toolGroups: { qa: opts.toolGroups?.qa ?? (opts.linkCheck !== false), dev: false },
+          rawRequestSites: opts.rawRequestSites,
               vault: opts.vault,
               identity: opts.identity,
               activeSecrets: secrets,

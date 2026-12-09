@@ -30,7 +30,7 @@ import { redactUrl } from '../../lib/browser/network';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import type { FolderSource } from '../../lib/files/store';
 import { t } from '../../lib/i18n';
-import { activeProvider, sitePolicy, type Settings } from '../../lib/settings';
+import { activeProvider, rawRequestSites, sitePolicy, type Settings } from '../../lib/settings';
 import { syncServedModel } from '../../lib/providers/served';
 import { loadVaultEntries } from '../../lib/vault/store';
 import { identityHints } from '../../lib/identity/profile';
@@ -297,6 +297,7 @@ export function Automation({ tabVisible, settings, target, folders, onViewReques
         stopOnFail,
         sites: sitePolicy(settings),
         toolGroups: { qa: true, dev: false },
+        rawRequestSites: rawRequestSites(settings),
         vault,
         identity: identityHints((await loadIdentityProfiles().catch(() => null)) ?? []),
         // Skip suite-level setup-once when rerunning a single case.
