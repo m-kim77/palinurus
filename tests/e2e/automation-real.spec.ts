@@ -4,7 +4,7 @@
  *   QA=1 npx playwright test automation-real                                   # Ollama qwen3:8b
  *   QA=1 PROVIDER=openai BASE_URL=http://localhost:8888/v1 API_KEY=… MODEL=… npx playwright test automation-real
  */
-import { expect, test } from './fixtures';
+import { expect, openAutoOptions, test } from './fixtures';
 import { startQaSite } from './servers';
 
 test.skip(!process.env.QA, 'set QA=1');
@@ -44,9 +44,11 @@ test(`[${MODEL}] automation tab finds the planted bugs and passes the clean site
     const { page } = await openPanel(buggy.url + '/', settings);
     await page.getByTestId('tab-auto').click();
     await page.getByTestId('auto-cases').fill(CASES);
+    await openAutoOptions(page);
     await page.getByTestId('auto-use-url').check();
 
     const run = async (url: string) => {
+      await openAutoOptions(page);
       await page.getByTestId('auto-url').fill(url + '/');
       const t0 = Date.now();
       await page.getByTestId('auto-run').click();

@@ -20,6 +20,7 @@ import {
   updateSuite,
   type AutomationStore,
   type AutomationSuite,
+  type ResetMode,
   type SuiteRun,
 } from '../../lib/agent/suites';
 import { BrowserController, isControllableUrl } from '../../lib/browser/actions';
@@ -33,32 +34,15 @@ import { loadVaultEntries } from '../../lib/vault/store';
 import { identityHints } from '../../lib/identity/profile';
 import { loadIdentityProfiles } from '../../lib/identity/store';
 import type { TargetTab } from '../hooks';
+import { AutoResults } from './AutoResults';
 import { suggestPrompt, templates } from './automationTemplates';
+import { More } from './settings/fields';
 import { SuiteManager } from './SuiteManager';
 
 const STORE_KEY = 'automation';
 const MAX_HISTORY = 20;
 /** Runs that keep their failure screenshots (older ones keep only text). */
 const KEEP_SHOTS = 3;
-
-/** Shows a data-URL image in a tab (top-level data: URLs are blocked, blob: URLs are not). */
-function openImage(dataUrl: string) {
-  fetch(dataUrl)
-    .then((r) => r.blob())
-    .then((b) => {
-      const url = URL.createObjectURL(b);
-      window.open(url, '_blank');
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    })
-    .catch(() => {});
-}
-
-/** Status of the same case (same text) in an earlier run, when it differs. */
-function previousStatus(r: CaseResult, prev?: SuiteRun): CaseResult['status'] | undefined {
-  const p = prev?.results.find((x) => x.text === r.text);
-  if (!p || p.status === r.status || !['pass', 'fail'].includes(p.status) || !['pass', 'fail'].includes(r.status)) return undefined;
-  return p.status;
-}
 
 /** Lets the user know a run finished while they were elsewhere: a badge on the toolbar icon and a system notification. */
 async function notifyDone(s: ReturnType<typeof summarize>, aborted: boolean) {
@@ -106,8 +90,8 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(runLock.busy);
   const [error, setError] = useState('');
-  const [open, setOpen] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  /** Which of the two screens is up: writing cases, or reading results. A run brings up the results. */
+  const [view, setView] = useState<'cases' | 'results'>('cases');
   const [loaded, setLoaded] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const runningRef = useRef(false);
@@ -221,7 +205,6 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
       return next;
     });
     setViewing(null);
-    setOpen(null);
     setError('');
   };
 
@@ -261,7 +244,7 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
     runLock.set(true);
     runningRef.current = true;
     setRunning(true);
-    setOpen(null);
+    setView('results');
     let finalResults: CaseResult[] = [];
     try {
       // A local server answers with the model loaded in its own app; run (and label the report) with that one.
@@ -376,8 +359,8 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
 
   const shown = viewing != null && history[viewing] ? history[viewing] : { meta, results };
   const shownResults = shown.results;
-  const sum = summarize(shownResults);
-  const md = (images = false) => toMarkdown(shownResults, shown.meta ?? { model: provider?.model ?? '', startedAt: Date.now() }, { images });
+  const shownMeta = shown.meta ?? { model: provider?.model ?? '', startedAt: Date.now() };
+  const md = (images = false) => toMarkdown(shownResults, shownMeta, { images });
   const playwright = () =>
     toPlaywright(
       shownResults.map((r) => {
@@ -385,85 +368,89 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
         const { startUrl: caseStartUrl, checks } = readCaseDirectives(tx);
         return { title: r.title, text: tx, status: statusLabel(r.status), verdict: r.verdict, startUrl: caseStartUrl ? redactUrl(caseStartUrl) : r.startUrl, steps: r.script ?? [], checks };
       }),
-      shown.meta ?? { model: provider?.model ?? '', startedAt: Date.now() },
+      shownMeta,
     );
   const compareWith = viewing != null ? history[viewing + 1] : previous;
+  const stamp = () => Date.now();
+  const resetSuiteView = () => {
+    setViewing(null);
+    setError('');
+  };
+  const appendCases = (body: string, suiteId: string) =>
+    setStore((cur) => {
+      const s = cur.suites.find((x) => x.id === suiteId);
+      if (!s) return cur;
+      return updateSuite(cur, s.id, { text: s.text.trim() ? `${s.text.trimEnd()}\n\n${body}` : body });
+    });
+  const locked = running || suggesting;
+  const optionSummary = [
+    useStartUrl && startUrl.trim() ? t('시작 주소 지정', 'start URL set') : '',
+    stopOnFail ? t('실패하면 중단', 'stops at a failure') : '',
+    active.resetMode === 'clear-site-data' ? t('사이트 데이터 비우기', 'clears site data') : active.resetMode === 'setup-once' ? t('준비 케이스', 'setup case') : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const done = summarize(results);
 
   return (
     <div className="automation">
-      <SuiteManager
-        suites={store.suites}
-        active={active}
-        disabled={running || suggesting}
-        onSelect={handleSelectSuite}
-        onCreate={() => {
-          setStore((cur) => createSuite(cur));
-          setViewing(null);
-          setOpen(null);
-          setError('');
-          setPrevious(undefined);
-        }}
-        onRename={(name) => setStore((cur) => renameSuite(cur, getActiveSuite(cur).id, name))}
-        onDuplicate={() => {
-          setStore((cur) => duplicateSuite(cur, getActiveSuite(cur).id));
-          setViewing(null);
-          setOpen(null);
-          setError('');
-          setPrevious(undefined);
-        }}
-        onDelete={() => {
-          setStore((cur) => {
-            const next = deleteSuite(cur, getActiveSuite(cur).id);
-            setPrevious(getActiveSuite(next).history?.[0]);
-            return next;
-          });
-          setViewing(null);
-          setOpen(null);
-          setError('');
-        }}
-        onResetModeChange={(resetMode) => patchActive({ resetMode })}
-        onSetupCaseChange={(setupCase) => patchActive({ setupCase })}
-      />
+      <div className="seg auto-seg" role="tablist">
+        <button role="tab" aria-selected={view === 'cases'} className={view === 'cases' ? 'on' : ''} data-testid="auto-view-cases" onClick={() => setView('cases')}>
+          {t('케이스', 'Cases')}
+          {cases.length ? ` ${cases.length}` : ''}
+        </button>
+        <button role="tab" aria-selected={view === 'results'} className={view === 'results' ? 'on' : ''} data-testid="auto-view-results" onClick={() => setView('results')}>
+          {t('결과', 'Results')}
+          {running ? <span className="spinner seg-spin" /> : results.length ? ` ${done.pass}/${done.total}` : ''}
+        </button>
+      </div>
 
-      <p className="hint small">
-        {t(
-          '테스트 케이스를 빈 줄로 구분해 적으면 AI가 대상 탭에서 하나씩 수행하고 PASS/FAIL을 판정합니다. 수행 중 생긴 오류 응답(4xx/5xx)과 페이지 JavaScript 오류, 실패 시점의 화면도 함께 기록됩니다. "@이름 = 값" 줄로 변수를 정의하고 {{이름}}으로 쓸 수 있습니다.',
-          'Write test cases separated by blank lines; the AI performs them one by one on the target tab and judges PASS/FAIL. Error responses (4xx/5xx), page JavaScript errors and a screenshot of each failure are recorded too. Define variables with "@name = value" lines and use them as {{name}}.',
-        )}
-      </p>
-      <div className="row tight">
-        <span className="muted small">{t('예시:', 'Examples:')}</span>
-        {templates().map((tpl) => (
-          <button
-            key={tpl.label}
-            className="chip-btn"
-            onClick={() =>
-              setStore((cur) => {
-                const s = getActiveSuite(cur);
-                return updateSuite(cur, s.id, { text: s.text.trim() ? `${s.text.trimEnd()}\n\n${tpl.text}` : tpl.text });
-              })
-            }
-            disabled={running || suggesting}
-          >
-            {tpl.label}
-          </button>
-        ))}
-        {suggesting ? (
-          <button className="chip-btn" data-testid="auto-suggest-stop" onClick={() => abort.current?.abort()}>
-            <span className="spinner" /> {t('제안 중… 중지', 'Suggesting… stop')}
-          </button>
-        ) : (
-          <button className="chip-btn accent" data-testid="auto-suggest" onClick={suggest} disabled={running || busy} title={t('AI가 이 페이지를 둘러보고 테스트 케이스를 제안합니다', 'The AI looks around this page and suggests test cases')}>
-            ✨ {t('AI 제안', 'AI suggestions')}
-          </button>
-        )}
-        <span className="spacer" />
-        <button className="ghost" data-testid="cases-export" onClick={() => download(`palinurus-${active.name.replace(/[^\w가-힣-]+/g, '_')}-${Date.now()}.txt`, text, 'text/plain')} disabled={!text.trim()} title={t('현재 스위트 케이스를 텍스트 파일로 저장 (API 키 없음, 공유용)', 'Save current suite cases as a text file (no API keys; for sharing)')}>
-          {t('케이스 .txt', 'Cases .txt')}
-        </button>
-        <button className="ghost" onClick={() => caseFileRef.current?.click()} disabled={running || suggesting}>
-          {t('불러오기', 'Load')}
-        </button>
+      <div className="auto-view cases" hidden={view !== 'cases'}>
+        <SuiteManager
+          suites={store.suites}
+          active={active}
+          disabled={locked}
+          onSelect={handleSelectSuite}
+          onCreate={() => {
+            setStore((cur) => createSuite(cur));
+            resetSuiteView();
+            setPrevious(undefined);
+          }}
+          onRename={(name) => setStore((cur) => renameSuite(cur, getActiveSuite(cur).id, name))}
+          onDuplicate={() => {
+            setStore((cur) => duplicateSuite(cur, getActiveSuite(cur).id));
+            resetSuiteView();
+            setPrevious(undefined);
+          }}
+          onDelete={() => {
+            setStore((cur) => {
+              const next = deleteSuite(cur, getActiveSuite(cur).id);
+              setPrevious(getActiveSuite(next).history?.[0]);
+              return next;
+            });
+            resetSuiteView();
+          }}
+          menuExtra={
+            <>
+              <button className="ghost" data-testid="cases-export" onClick={() => download(`palinurus-${active.name.replace(/[^\w가-힣-]+/g, '_')}-${stamp()}.txt`, text, 'text/plain')} disabled={!text.trim()} title={t('현재 스위트 케이스를 텍스트 파일로 저장 (API 키 없음, 공유용)', 'Save current suite cases as a text file (no API keys; for sharing)')}>
+                {t('케이스를 .txt로 저장', 'Save cases as .txt')}
+              </button>
+              <button className="ghost" onClick={() => caseFileRef.current?.click()} disabled={locked}>
+                {t('케이스 파일 불러오기', 'Load a cases file')}
+              </button>
+            </>
+          }
+        >
+          {suggesting ? (
+            <button className="ghost" data-testid="auto-suggest-stop" onClick={() => abort.current?.abort()}>
+              <span className="spinner" /> {t('중지', 'Stop')}
+            </button>
+          ) : (
+            <button className="ghost" data-testid="auto-suggest" onClick={suggest} disabled={running || busy} title={t('AI가 지금 보이는 페이지를 둘러보고 테스트 케이스를 제안합니다', 'The AI looks around the page on screen and suggests test cases')}>
+              {t('AI 제안', 'AI suggestions')}
+            </button>
+          )}
+        </SuiteManager>
         <input
           ref={caseFileRef}
           type="file"
@@ -474,201 +461,143 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
             const f = e.target.files?.[0];
             const targetSuiteId = active.id;
             e.target.value = '';
-            if (f) {
-              const body = (await f.text()).trim();
-              if (body) {
-                setStore((cur) => {
-                  const s = cur.suites.find((x) => x.id === targetSuiteId);
-                  if (!s) return cur;
-                  return updateSuite(cur, s.id, { text: s.text.trim() ? `${s.text.trimEnd()}\n\n${body}` : body });
-                });
-              }
-            }
+            if (!f) return;
+            const body = (await f.text()).trim();
+            if (body) appendCases(body, targetSuiteId);
+          }}
+        />
+        <textarea
+          className="auto-editor"
+          data-testid="auto-cases"
+          value={text}
+          onChange={(e) => patchActive({ text: e.target.value })}
+          placeholder={t(
+            '로그인 폼에 test@example.com / 1234 를 입력하고 로그인 버튼을 눌러줘.\n기대 결과: 환영 메시지가 보인다.\n\n(빈 줄)\n\n다음 테스트 케이스…',
+            'Enter test@example.com / 1234 in the login form and press the login button.\nExpected: a welcome message appears.\n\n(blank line)\n\nNext test case…',
+          )}
+          disabled={locked}
+        />
+        <div className="auto-examples">
+          <span className="muted small">{t('예시 넣기:', 'Add an example:')}</span>
+          {templates().map((tpl) => (
+            <button key={tpl.label} className="chip-btn" onClick={() => appendCases(tpl.text, active.id)} disabled={locked}>
+              {tpl.label}
+            </button>
+          ))}
+        </div>
+        <details className="opts" data-testid="auto-options">
+          <summary>
+            {t('실행 옵션', 'Run options')}
+            {optionSummary && <span className="muted small opts-summary"> · {optionSummary}</span>}
+          </summary>
+          <div className="opts-body">
+            <label className="check">
+              <input type="checkbox" checked={useStartUrl} onChange={(e) => patchActive({ useStartUrl: e.target.checked })} disabled={running} data-testid="auto-use-url" />
+              <span className="check-text">{t('케이스마다 이 주소에서 시작', 'Start every case from this URL')}</span>
+            </label>
+            {useStartUrl && (
+              <div className="row tight opt-url">
+                <input data-testid="auto-url" value={startUrl} onChange={(e) => patchActive({ startUrl: e.target.value })} placeholder="https://…" disabled={running} />
+                <button className="ghost" onClick={() => tab?.url && patchActive({ startUrl: tab.url })} disabled={running || !isControllableUrl(tab?.url)} title={t('현재 탭 주소 넣기', 'Use the current tab URL')}>
+                  {t('현재 탭', 'Current tab')}
+                </button>
+              </div>
+            )}
+            <label className="check">
+              <input type="checkbox" checked={stopOnFail} onChange={(e) => patchActive({ stopOnFail: e.target.checked })} disabled={running} data-testid="auto-stop-on-fail" />
+              <span className="check-text">{t('실패하면 나머지는 실행하지 않기', 'Stop at the first failure')}</span>
+            </label>
+            <label className="field">
+              <span>{t('케이스 전 초기화', 'Before each case')}</span>
+              <select data-testid="auto-reset-mode" value={active.resetMode} disabled={locked} onChange={(e) => patchActive({ resetMode: e.target.value as ResetMode })}>
+                <option value="none">{t('없음 (브라우저 상태 유지)', 'None (keep state)')}</option>
+                <option value="clear-site-data">{t('사이트 데이터 비우기 (쿠키·스토리지)', 'Clear site data (cookies & storage)')}</option>
+                <option value="setup-once">{t('스위트 시작 시 준비 케이스 1회 실행', 'Run setup case once at suite start')}</option>
+              </select>
+            </label>
+            {active.resetMode === 'setup-once' && (
+              <textarea
+                className="suite-setup-input"
+                data-testid="auto-setup-case"
+                rows={2}
+                disabled={locked}
+                value={active.setupCase}
+                onChange={(e) => patchActive({ setupCase: e.target.value })}
+                placeholder={t(
+                  '스위트 시작 시 1회 실행할 준비 단계 (예: {{vault:login_email}} / {{vault:login_pw}} 로 로그인한다)',
+                  'Setup step run once before cases (e.g. Sign in using {{vault:login_email}} / {{vault:login_pw}})',
+                )}
+              />
+            )}
+          </div>
+        </details>
+        <More>
+          {t(
+            '테스트 케이스를 빈 줄로 구분해 적으면 AI가 대상 탭에서 하나씩 수행하고 PASS/FAIL을 판정합니다. 수행 중 생긴 오류 응답(4xx/5xx)과 페이지 JavaScript 오류, 실패 시점의 화면도 함께 기록됩니다. "@이름 = 값" 줄로 변수를 정의하고 {{이름}}으로 쓸 수 있습니다.',
+            'Write test cases separated by blank lines; the AI performs them one by one on the target tab and judges PASS/FAIL. Error responses (4xx/5xx), page JavaScript errors and a screenshot of each failure are recorded too. Define variables with "@name = value" lines and use them as {{name}}.',
+          )}
+        </More>
+      </div>
+
+      <div className="auto-view results" hidden={view !== 'results'}>
+        <AutoResults
+          results={shownResults}
+          meta={shown.meta}
+          history={history}
+          viewing={viewing}
+          onView={setViewing}
+          compareWith={compareWith}
+          running={running}
+          busy={busy}
+          canRerun={(r) => cases.some((c) => c.id === r.id && c.text === r.text)}
+          onRerun={(r) => start(r)}
+          exports={{
+            copyMarkdown: () => navigator.clipboard.writeText(md()),
+            markdown: () => download(`palinurus-tests-${stamp()}.md`, md(true), 'text/markdown'),
+            html: () => download(`palinurus-tests-${stamp()}.html`, toHTML(shownResults, shownMeta), 'text/html'),
+            json: () => download(`palinurus-tests-${stamp()}.json`, toJSON(shownResults, shown.meta), 'application/json'),
+            playwright: () => download(`palinurus-tests-${stamp()}.spec.ts`, playwright(), 'text/plain'),
           }}
         />
       </div>
-      <textarea
-        data-testid="auto-cases"
-        value={text}
-        onChange={(e) => patchActive({ text: e.target.value })}
-        placeholder={t(
-          '로그인 폼에 test@example.com / 1234 를 입력하고 로그인 버튼을 눌러줘.\n기대 결과: 환영 메시지가 보인다.\n\n(빈 줄)\n\n다음 테스트 케이스…',
-          'Enter test@example.com / 1234 in the login form and press the login button.\nExpected: a welcome message appears.\n\n(blank line)\n\nNext test case…',
+
+      <div className="auto-bar">
+        {error && (
+          <div className="status bad" data-testid="auto-error">
+            {error}
+          </div>
         )}
-        rows={8}
-        disabled={running || suggesting}
-      />
-      <label className="check">
-        <input type="checkbox" checked={useStartUrl} onChange={(e) => patchActive({ useStartUrl: e.target.checked })} disabled={running} data-testid="auto-use-url" />
-        {t('케이스마다 이 URL에서 시작', 'Start every case from this URL')}
-      </label>
-      {useStartUrl && (
         <div className="row tight">
-          <input data-testid="auto-url" value={startUrl} onChange={(e) => patchActive({ startUrl: e.target.value })} placeholder="https://…" disabled={running} />
-          <button className="ghost" onClick={() => tab?.url && patchActive({ startUrl: tab.url })} disabled={running || !isControllableUrl(tab?.url)} title={t('현재 탭 주소 넣기', 'Use the current tab URL')}>
-            {t('현재 탭', 'Current tab')}
-          </button>
-        </div>
-      )}
-      <label className="check">
-        <input type="checkbox" checked={stopOnFail} onChange={(e) => patchActive({ stopOnFail: e.target.checked })} disabled={running} data-testid="auto-stop-on-fail" />
-        {t('실패하면 나머지 케이스는 실행하지 않기', 'Stop at the first failure')}
-      </label>
-      <div className="row">
-        {running ? (
-          <button className="danger" data-testid="auto-stop" onClick={() => abort.current?.abort()}>
-            {t('중지', 'Stop')}
-          </button>
-        ) : (
-          <>
-            <button data-testid="auto-run" onClick={() => start()} disabled={busy || !cases.length}>
-              ▶ {cases.length ? t(`${cases.length}개 케이스 실행`, `Run ${cases.length} case${cases.length === 1 ? '' : 's'}`) : t('실행', 'Run')}
+          {running ? (
+            <button className="danger grow" data-testid="auto-stop" onClick={() => abort.current?.abort()}>
+              ■ {t('중지', 'Stop')}
             </button>
-            {replayableCount > 0 && (
-              <button
-                className="ghost"
-                data-testid="auto-replay"
-                onClick={() => start(undefined, true)}
-                disabled={busy || !cases.length}
-                title={t(
-                  `이전에 통과한 단계(${replayableCount}/${cases.length}개)를 LLM 없이 바로 재실행합니다. 요소를 찾지 못하면 LLM으로 자동 폴백합니다.`,
-                  `Replay previously passed steps (${replayableCount}/${cases.length}) without calling the LLM. Automatically falls back to the LLM if an element is missing.`,
-                )}
-              >
-                ⚡ {t('재실행 (LLM 없이)', 'Replay (no LLM)')}
+          ) : (
+            <>
+              <button className="grow run" data-testid="auto-run" onClick={() => start()} disabled={busy || !cases.length}>
+                ▶ {cases.length ? t(`${cases.length}개 케이스 실행`, `Run ${cases.length} case${cases.length === 1 ? '' : 's'}`) : t('실행', 'Run')}
               </button>
-            )}
-          </>
-        )}
-        <span className="muted small">
-          {tab ? `${t('대상', 'Target')}: ${(tab.title || tab.url || '').slice(0, 40)}` : t('대상 탭 없음', 'No target tab')}
-          {busy && !running ? ` · ${t('채팅 실행 중', 'chat is running')}` : ''}
-        </span>
-        <span className="spacer" />
-        {history.length > 0 && !running && (
-          <select
-            data-testid="auto-history"
-            value={viewing ?? 'live'}
-            onChange={(e) => setViewing(e.target.value === 'live' ? null : Number(e.target.value))}
-            title={t('이전 실행 결과 보기', 'View earlier runs')}
-          >
-            <option value="live">{t('최근 실행', 'Latest run')}</option>
-            {history.map((h, i) => {
-              const s = summarize(h.results);
-              return (
-                <option key={h.meta.startedAt} value={i}>
-                  {new Date(h.meta.startedAt).toLocaleString()} · PASS {s.pass} / FAIL {s.fail}
-                </option>
-              );
-            })}
-          </select>
-        )}
-        {shownResults.length > 0 && !running && (
-          <>
-            <button
-              className="ghost"
-              data-testid="auto-copy"
-              onClick={async () => {
-                await navigator.clipboard.writeText(md());
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1500);
-              }}
-            >
-              {copied ? t('복사됨', 'Copied') : t('Markdown 복사', 'Copy Markdown')}
-            </button>
-            <button className="ghost" onClick={() => download(`palinurus-tests-${Date.now()}.md`, md(true), 'text/markdown')}>
-              .md
-            </button>
-            <button className="ghost" data-testid="auto-html" title={t('스크린샷이 포함된 보고서 한 파일', 'One-file report with screenshots')} onClick={() => download(`palinurus-tests-${Date.now()}.html`, toHTML(shownResults, shown.meta ?? { model: provider?.model ?? '', startedAt: Date.now() }), 'text/html')}>
-              .html
-            </button>
-            <button className="ghost" onClick={() => download(`palinurus-tests-${Date.now()}.json`, toJSON(shownResults, shown.meta), 'application/json')}>
-              .json
-            </button>
-            <button
-              className="ghost"
-              data-testid="auto-playwright"
-              title={t('모델이 수행한 동작을 Playwright 테스트 코드로 저장 (모델 없이 CI에서 재실행)', 'Save what the model did as a Playwright test (replay in CI without a model)')}
-              onClick={() => download(`palinurus-tests-${Date.now()}.spec.ts`, playwright(), 'text/plain')}
-            >
-              Playwright
-            </button>
-          </>
-        )}
-      </div>
-      {error && <div className="attach-error">{error}</div>}
-      {shownResults.length > 0 && (
-        <div className="auto-summary" data-testid="auto-summary">
-          <span className="pass">PASS {sum.pass}</span> · <span className="fail">FAIL {sum.fail}</span> · {t('오류/판정없음', 'error/no verdict')} {sum.error} · {t('중단', 'stopped')} {sum.stopped} / {t('총', 'total')} {sum.total}
-          {compareWith && shownResults.some((r) => previousStatus(r, compareWith)) && <span className="muted"> · {t('이전 실행과 달라진 케이스가 있습니다', 'some cases differ from the previous run')}</span>}
-        </div>
-      )}
-      <div className="auto-results">
-        {shownResults.map((r, i) => (
-          <div key={r.id} className={`card case ${r.status}`} data-testid="auto-case" data-status={r.status}>
-            <div className="case-row">
-              <button className="case-line" onClick={() => setOpen(open === r.id ? null : r.id)}>
-                <span className={`badge-status ${r.status}`} data-testid="auto-status">
-                  {r.status === 'running' ? <span className="spinner" /> : statusLabel(r.status)}
-                </span>
-                {r.replayed && (
-                  <span className="badge-status replay" data-testid="auto-replayed" title={t('LLM 없이 저장된 단계를 재실행했습니다', 'Replayed saved steps without LLM')}>
-                    ⚡ {t('재실행', 'Replay')}
-                  </span>
-                )}
-                {!r.replayed && r.replayFallback && (
-                  <span className="badge-status changed" data-testid="auto-fallback" title={r.replayFallback}>
-                    ↩ {t('LLM 폴백', 'LLM fallback')}
-                  </span>
-                )}
-                {previousStatus(r, compareWith) && (
-                  <span className={`badge-status changed ${r.status}`} data-testid="auto-changed" title={t('이전 실행과 결과가 다릅니다', 'Differs from the previous run')}>
-                    {t('이전', 'was')} {statusLabel(previousStatus(r, compareWith)!)}
-                  </span>
-                )}
-                <span className="case-title">
-                  {i + 1}. {r.title}
-                </span>
-                <small className="muted">
-                  {r.steps ? t(`${r.steps}단계`, `${r.steps} steps`) : ''}
-                  {r.secs ? ` · ${r.secs}s` : ''}
-                </small>
-              </button>
-              {!running && viewing == null && r.status !== 'pending' && cases.some((c) => c.id === r.id && c.text === r.text) && (
-                <button className="ghost rerun" data-testid="auto-rerun" onClick={() => start(r)} disabled={busy} title={t('이 케이스만 다시 실행', 'Rerun this case only')}>
-                  ↻
+              {replayableCount > 0 && (
+                <button
+                  className="ghost"
+                  data-testid="auto-replay"
+                  onClick={() => start(undefined, true)}
+                  disabled={busy || !cases.length}
+                  title={t(
+                    `이전에 통과한 단계(${replayableCount}/${cases.length}개)를 LLM 없이 바로 재실행합니다. 요소를 찾지 못하면 LLM으로 자동 폴백합니다.`,
+                    `Replay previously passed steps (${replayableCount}/${cases.length}) without calling the LLM. Automatically falls back to the LLM if an element is missing.`,
+                  )}
+                >
+                  {t('모델 없이 재실행', 'Replay without a model')}
                 </button>
               )}
-            </div>
-            {(r.verdict || r.error || r.status === 'unknown') && (
-              <div className="case-verdict">{r.verdict || r.error || t('모델이 "결과: PASS/FAIL" 줄을 적지 않았습니다. 답변을 펼쳐서 확인하세요.', 'The model did not write a "Result: PASS/FAIL" line. Expand the answer to check.')}</div>
-            )}
-            {r.screenshot && (
-              <img
-                className="case-shot"
-                data-testid="auto-shot"
-                src={r.screenshot}
-                alt={t('마지막 화면', 'final screen')}
-                title={t('실패 시점의 화면 — 클릭하면 크게 보기', 'The page when the case ended — click to enlarge')}
-                onClick={() => openImage(r.screenshot!)}
-              />
-            )}
-            {(r.netErrors.length > 0 || r.jsErrors.length > 0) && (
-              <div className="case-evidence" data-testid="auto-evidence">
-                {r.netErrors.length > 0 && <div>⚠ {t('실패한 요청', 'Failed requests')}: {r.netErrors.slice(0, 3).join(' / ')}{r.netErrors.length > 3 ? ` (+${r.netErrors.length - 3})` : ''}</div>}
-                {r.jsErrors.length > 0 && <div>⚠ {t('JavaScript 오류', 'JavaScript errors')}: {r.jsErrors.slice(0, 2).join(' / ')}{r.jsErrors.length > 2 ? ` (+${r.jsErrors.length - 2})` : ''}</div>}
-              </div>
-            )}
-            {open === r.id && (
-              <div className="case-detail">
-                <pre>{shownText(r)}</pre>
-                {r.tools.length > 0 && <div className="muted small">{t('동작', 'Actions')}: {r.tools.join(' → ')}</div>}
-                {r.toolErrors.length > 0 && <div className="small fail">{t('동작 오류', 'Action errors')}: {r.toolErrors.join(' / ')}</div>}
-                {r.answer && <pre className="answer">{r.answer}</pre>}
-              </div>
-            )}
-          </div>
-        ))}
+            </>
+          )}
+        </div>
+        <div className="muted small ell">
+          {tab ? `${t('대상', 'Target')}: ${tab.title || tab.url || ''}` : t('대상 탭 없음', 'No target tab')}
+          {busy && !running ? ` · ${t('채팅 실행 중', 'chat is running')}` : ''}
+        </div>
       </div>
     </div>
   );

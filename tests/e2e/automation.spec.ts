@@ -1,4 +1,4 @@
-import { expect, mockSettings, openSettings, test } from './fixtures';
+import { expect, mockSettings, openAutoOptions, openSettings, test } from './fixtures';
 import { startMockLLM, startSite } from './servers';
 
 let site: Awaited<ReturnType<typeof startSite>>;
@@ -28,6 +28,7 @@ test('automation tab runs each case in a fresh conversation, judges PASS/FAIL an
   await page.getByTestId('tab-auto').click();
   await page.getByTestId('auto-cases').fill(CASES);
   await expect(page.getByTestId('auto-run')).toContainText('3개 케이스');
+  await openAutoOptions(page);
   await page.getByTestId('auto-use-url').check();
   await page.getByTestId('auto-url').fill(site.url + '/');
   await page.getByTestId('auto-run').click();
@@ -35,8 +36,8 @@ test('automation tab runs each case in a fresh conversation, judges PASS/FAIL an
 
   const statuses = await page.getByTestId('auto-status').allInnerTexts();
   expect(statuses).toEqual(['PASS', 'FAIL', '판정 없음']);
-  await expect(page.getByTestId('auto-summary')).toContainText('PASS 1');
-  await expect(page.getByTestId('auto-summary')).toContainText('FAIL 1');
+  await expect(page.getByTestId('auto-summary')).toContainText('1개 통과');
+  await expect(page.getByTestId('auto-summary')).toContainText('1개 실패');
   const cases = page.getByTestId('auto-case');
   await expect(cases.nth(0)).toContainText('저장 버튼 알림');
   await expect(cases.nth(0)).not.toContainText('1. 1.');
@@ -63,6 +64,9 @@ test('automation tab runs each case in a fresh conversation, judges PASS/FAIL an
   await page.reload();
   await page.getByTestId('tab-auto').click();
   await expect(page.getByTestId('auto-status')).toHaveCount(3);
+  // The tab opens on the cases; the results of the last run are one press away.
+  await expect(page.getByTestId('auto-cases')).toBeVisible();
+  await page.getByTestId('auto-view-results').click();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: '.md' }).click();
   const md = await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8');
@@ -91,6 +95,7 @@ test('variables are substituted and "stop at the first failure" leaves the rest 
   await page.getByTestId('tab-auto').click();
   await page.getByTestId('auto-cases').fill('@who = tester\n\n저장 {{who}} scenario:qa-pass\n\nBreak scenario:qa-fail\n\n판정 없음 scenario:qa-noverdict');
   await expect(page.getByTestId('auto-run')).toContainText('3개 케이스');
+  await openAutoOptions(page);
   await page.getByTestId('auto-stop-on-fail').check();
   await page.getByTestId('auto-run').click();
   await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
@@ -103,6 +108,7 @@ test('run history keeps earlier runs and flags cases whose result changed', asyn
   const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
   await page.getByTestId('tab-auto').click();
   await page.getByTestId('auto-cases').fill('저장 scenario:qa-pass\n\nBreak scenario:qa-fail');
+  await openAutoOptions(page);
   await page.getByTestId('auto-use-url').check();
   await page.getByTestId('auto-url').fill(site.url + '/');
   await page.getByTestId('auto-run').click();
@@ -110,12 +116,13 @@ test('run history keeps earlier runs and flags cases whose result changed', asyn
   expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS', 'FAIL']);
   await expect(page.getByTestId('auto-changed')).toHaveCount(0);
   // The site gets "fixed" (the button no longer throws): the same case now passes and is flagged as changed.
+  await openAutoOptions(page);
   await page.getByTestId('auto-url').fill(site.url + '/?fixed=1');
   await page.getByTestId('auto-run').click();
   await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
   expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS', 'PASS']);
   await expect(page.getByTestId('auto-changed')).toHaveCount(1);
-  await expect(page.getByTestId('auto-changed')).toContainText('이전 FAIL');
+  await expect(page.getByTestId('auto-changed')).toContainText('지난번엔 실패');
   const history = page.getByTestId('auto-history');
   await expect(history.locator('option')).toHaveCount(3);
   await history.selectOption({ index: 2 });
@@ -146,6 +153,8 @@ test('automation and chat do not run at the same time', async ({ openPanel }) =>
   await page.getByTestId('tab-auto').click();
   await page.getByTestId('auto-cases').fill('scenario:far');
   await page.getByTestId('auto-run').click();
+  // A run brings up the results, and the running case shows the step it is on.
+  await expect(page.getByTestId('auto-live-steps')).toContainText('클릭');
   await page.getByTestId('tab-chat').click();
   await page.getByTestId('chat-input').fill('hello');
   await expect(page.getByTestId('send')).toBeDisabled();
@@ -161,6 +170,7 @@ test('cases export as a text file and load back from one', async ({ openPanel })
   await page.getByTestId('tab-auto').click();
   await page.getByTestId('auto-cases').fill('@who = tester\n\n첫 케이스 {{who}}\n\n둘째 케이스');
   const download = page.waitForEvent('download');
+  await page.getByTestId('suite-menu').click();
   await page.getByTestId('cases-export').click();
   const path = (await (await download).path())!;
   const fs = await import('node:fs/promises');
@@ -200,6 +210,7 @@ test('a run, its results and unsent drafts survive a look at another tab', async
   expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS']);
   await expect(page.getByTestId('auto-history')).toBeVisible();
   // A case typed right before leaving is kept too.
+  await page.getByTestId('auto-view-cases').click();
   await page.getByTestId('auto-cases').fill('새로 쓴 케이스');
   await page.getByTestId('tab-network').click();
   await page.getByTestId('tab-auto').click();
@@ -224,6 +235,7 @@ test('a PASS is overruled when the page threw during the case', async ({ openPan
 test('case setup overrides the suite start page and explicit checks run and export', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/page2.html', mockSettings(llm.url));
   await page.getByTestId('tab-auto').click();
+  await openAutoOptions(page);
   await page.getByTestId('auto-use-url').check();
   await page.getByTestId('auto-url').fill(site.url + '/page2.html');
   await page.getByTestId('auto-cases').fill([
@@ -262,6 +274,7 @@ for (const fromChromePage of [false, true]) {
     const { page } = await openPanel(fromChromePage ? 'chrome://version/' : site.url + '/', mockSettings(llm.url));
     await page.getByTestId('tab-auto').click();
     await page.getByTestId('auto-cases').fill('첫 화면 확인 scenario:qa-glance');
+    await openAutoOptions(page);
     await page.getByTestId('auto-use-url').check();
     await page.getByTestId('auto-url').fill(site.url + '/status/503');
     await page.getByTestId('auto-run').click();
@@ -316,6 +329,7 @@ test('a password named in the request or the case is masked in what is exported'
   // Automation: the same in a case, its report and its script.
   await page.getByTestId('tab-auto').click();
   await page.getByTestId('auto-cases').fill('Password 칸에 hunter2 입력해서 로그인 scenario:login');
+  await openAutoOptions(page);
   await page.getByTestId('auto-use-url').check();
   await page.getByTestId('auto-url').fill(site.url + '/');
   await page.getByTestId('auto-run').click();

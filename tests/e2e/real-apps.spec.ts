@@ -4,7 +4,7 @@
  *   REAL_APPS=1 PROVIDER=openai BASE_URL=http://localhost:8888/v1 API_KEY=… MODEL=… npx playwright test real-apps
  * Every case is written so that a working site yields PASS (negative cases expect the error).
  */
-import { expect, test } from './fixtures';
+import { expect, openAutoOptions, test } from './fixtures';
 
 test.skip(!process.env.REAL_APPS, 'set REAL_APPS=1');
 test.setTimeout(1_800_000);
@@ -34,6 +34,7 @@ const settings = {
 async function runCases(page: import('@playwright/test').Page, url: string, cases: string[]) {
   await page.getByTestId('tab-auto').click();
   await page.getByTestId('auto-cases').fill(cases.join('\n\n'));
+  await openAutoOptions(page);
   await page.getByTestId('auto-use-url').check();
   await page.getByTestId('auto-url').fill(url);
   const t0 = Date.now();

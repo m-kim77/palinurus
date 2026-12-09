@@ -102,3 +102,10 @@ export async function openSettings(panel: Page, section: keyof typeof SETTINGS_G
     if ((await fold.getAttribute('open')) === null) await fold.locator('summary').click();
   }
 }
+
+/** Automation tab: unfolds "Run options" (start URL, stop at a failure, reset) on the cases screen. */
+export async function openAutoOptions(panel: Page) {
+  await panel.getByTestId('auto-view-cases').click();
+  const fold = panel.getByTestId('auto-options');
+  if ((await fold.getAttribute('open')) === null) await fold.locator('summary').click();
+}

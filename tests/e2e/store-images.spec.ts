@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Page } from '@playwright/test';
-import { ask, expect, openSettings, test } from './fixtures';
+import { ask, expect, openAutoOptions, openSettings, test } from './fixtures';
 
 test.skip(!process.env.STORE_IMAGES, 'set STORE_IMAGES=1');
 const OUT = join(import.meta.dirname, '../../store/images');
@@ -257,10 +257,11 @@ test('store screenshots', async ({ context, openPanel }) => {
   // 3) Plain-language test cases with PASS/FAIL and evidence.
   await panel.getByTestId('tab-auto').click();
   await panel.getByTestId('auto-cases').fill(CASES);
+  await openAutoOptions(panel);
   await panel.getByTestId('auto-use-url').check();
   await panel.getByTestId('auto-url').fill(`${site.cloud}/`);
   await panel.getByTestId('auto-run').click();
-  await expect(panel.getByTestId('auto-summary')).toContainText('FAIL 1', { timeout: 120_000 });
+  await expect(panel.getByTestId('auto-summary')).toContainText('1개 실패', { timeout: 120_000 });
   await panel.getByTestId('auto-summary').evaluate((e) => e.scrollIntoView({ block: 'start' }));
   await compose(helper, '3-automation', target, panel);
 
