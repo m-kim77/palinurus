@@ -5,7 +5,8 @@
  * Profiles live inside the encrypted vault. Their values are never given to a model: a model
  * names a profile by its label, and the extension writes the values into the page itself.
  */
-import { isAllowedSecretOrigin, normalizeOrigin } from '../vault/store';
+import { normalizeOrigin } from '../vault/store';
+import { adaptersForOrigin } from './adapters';
 
 export type Carrier = 'SKT' | 'KT' | 'LGU' | 'SKT_MVNO' | 'KT_MVNO' | 'LGU_MVNO';
 export const CARRIERS: readonly Carrier[] = ['SKT', 'KT', 'LGU', 'SKT_MVNO', 'KT_MVNO', 'LGU_MVNO'];
@@ -64,9 +65,7 @@ export interface IdentityProfile {
   /** Certificates to use in 간편인증, most preferred first. */
   simpleAuthProviders: SimpleAuthProvider[];
   passMethod?: PassMethod;
-  /** Sites this profile may be filled on. */
-  origins: string[];
-  /** Sites it is filled on without asking (each also in `origins`). */
+  /** Sites it is filled on without asking. Which sites can be filled at all is the adapters' decision, not the profile's. */
   autoFill: AutoFillGrant[];
   /** The one the user uses unless they pick another: offered first, and filled by the fill button without choosing. */
   isDefault?: boolean;
@@ -98,11 +97,6 @@ export function profileError(p: IdentityProfile, others: readonly IdentityProfil
   if (label.includes(p.name.trim()) || inLabel(p.phone) || inLabel(p.phone.slice(-8)) || inLabel(p.birthDate) || inLabel(p.birthDate.slice(2))) return 'The label is shown to the AI: do not put the name, birth date or phone number in the label.';
   if (!isRealDate(p.birthDate)) return 'Birth date must be a real date as 8 digits (YYYYMMDD).';
   if (!PHONE_RE.test(p.phone)) return 'Phone number must be 10 or 11 digits starting with 01.';
-  if (!p.origins.length) return 'At least one allowed site is required.';
-  const bad = p.origins.find((o) => !isAllowedSecretOrigin(o));
-  if (bad !== undefined) return `Allowed sites must be https:// (http:// only for localhost); rejected "${bad}".`;
-  const stray = p.autoFill.find((g) => !p.origins.includes(g.origin));
-  if (stray) return `"${stray.origin}" is pre-approved but not an allowed site.`;
   return undefined;
 }
 
@@ -116,13 +110,12 @@ export function sanitizeProfile(raw: unknown): IdentityProfile | null {
   const r = raw as Record<string, unknown>;
   if (typeof r.id !== 'string' || typeof r.label !== 'string' || typeof r.name !== 'string') return null;
   if (typeof r.birthDate !== 'string' || typeof r.phone !== 'string') return null;
-  const origins = [...new Set(strings(r.origins).map(normalizeOrigin).filter((o) => o && isAllowedSecretOrigin(o)))];
   const autoFill = (Array.isArray(r.autoFill) ? r.autoFill : [])
     .map((g): AutoFillGrant | null => {
       if (!g || typeof g !== 'object') return null;
       const origin = normalizeOrigin(String((g as AutoFillGrant).origin ?? ''));
       const hash = (g as AutoFillGrant).consentHash;
-      return origin && origins.includes(origin) && typeof hash === 'string' ? { origin, consentHash: hash } : null;
+      return origin && adaptersForOrigin(origin).length > 0 && typeof hash === 'string' ? { origin, consentHash: hash } : null;
     })
     .filter((g): g is AutoFillGrant => !!g);
   const profile: IdentityProfile = {
@@ -135,7 +128,6 @@ export function sanitizeProfile(raw: unknown): IdentityProfile | null {
     gender: r.gender === 'M' || r.gender === 'F' ? r.gender : undefined,
     simpleAuthProviders: strings(r.simpleAuthProviders).filter((x): x is SimpleAuthProvider => SIMPLE_AUTH_PROVIDERS.includes(x as SimpleAuthProvider)),
     passMethod: r.passMethod === 'app' || r.passMethod === 'sms' ? r.passMethod : undefined,
-    origins,
     autoFill,
     ...(r.isDefault === true ? { isDefault: true } : {}),
   };
@@ -226,17 +218,12 @@ export function consentHash(labels: readonly string[]): string {
   return h.toString(16).padStart(8, '0');
 }
 
-export function profilesForOrigin(profiles: readonly IdentityProfile[], origin: string): IdentityProfile[] {
-  const o = normalizeOrigin(origin);
-  return o ? profiles.filter((p) => p.origins.includes(o)) : [];
-}
-
 /** The profile pre-approved on this site and its grant. Only one profile can be pre-approved per site. */
 export function grantedProfile(profiles: readonly IdentityProfile[], origin: string): { profile: IdentityProfile; grant: AutoFillGrant } | undefined {
   const o = normalizeOrigin(origin);
   for (const profile of profiles) {
     const grant = profile.autoFill.find((g) => g.origin === o);
-    if (o && grant && profile.origins.includes(o)) return { profile, grant };
+    if (o && grant) return { profile, grant };
   }
   return undefined;
 }
@@ -256,7 +243,7 @@ export function withGrant(profiles: readonly IdentityProfile[], profileId: strin
   const o = normalizeOrigin(origin);
   return profiles.map((p) => {
     const rest = p.autoFill.filter((g) => g.origin !== o);
-    return p.id === profileId && o && p.origins.includes(o) ? { ...p, autoFill: [...rest, { origin: o, consentHash: hash }] } : { ...p, autoFill: rest };
+    return p.id === profileId && o && adaptersForOrigin(o).length > 0 ? { ...p, autoFill: [...rest, { origin: o, consentHash: hash }] } : { ...p, autoFill: rest };
   });
 }
 
@@ -265,12 +252,11 @@ export function withoutGrant(profiles: readonly IdentityProfile[], profileId: st
   return profiles.map((p) => (p.id === profileId ? { ...p, autoFill: p.autoFill.filter((g) => g.origin !== o) } : p));
 }
 
-/** What a model may know about the stored profiles: labels and sites, never values. */
+/** What a model may know about the stored profiles: labels, never values. */
 export interface IdentityHint {
   label: string;
-  origins: string[];
 }
 
 export function identityHints(profiles: readonly IdentityProfile[]): IdentityHint[] {
-  return profiles.map((p) => ({ label: p.label, origins: [...p.origins] }));
+  return profiles.map((p) => ({ label: p.label }));
 }

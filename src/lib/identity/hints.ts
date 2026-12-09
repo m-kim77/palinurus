@@ -1,10 +1,10 @@
 import { normalizeOrigin } from '../vault/store';
-import { IDENTITY_ADAPTERS, type IdentityAdapter } from './adapters';
+import { IDENTITY_ADAPTERS, adapterAllows, type IdentityAdapter } from './adapters';
 import type { IdentityHint } from './profile';
 
 /**
- * A line for the model when the page is an identity form some profile may be filled on:
- * labels only, never values. A form inside another site's frame gets no hint; the tool still
+ * A line for the model on a site where an identity form can be filled: labels only, never values.
+ * The site, not the form, is what is known here, so the line is conditional. A form inside another site's frame gets no hint; the tool still
  * finds it when called.
  */
 /**
@@ -15,14 +15,13 @@ export function isIdentitySubmit(url: string | undefined, label: string | undefi
   const origin = url ? normalizeOrigin(url) : '';
   const squeezed = (label ?? '').replace(/\s/g, '');
   if (!origin || !squeezed) return false;
-  return adapters.some((a) => a.submit && a.origins.includes(origin) && squeezed === a.submit.text.replace(/\s/g, ''));
+  return adapters.some((a) => a.submit && adapterAllows(a, origin) && squeezed === a.submit.text.replace(/\s/g, ''));
 }
 
 export function identityHintForUrl(hints: readonly IdentityHint[] | undefined, url?: string, adapters: readonly IdentityAdapter[] = IDENTITY_ADAPTERS): string {
   if (!hints?.length || !url) return '';
   const origin = normalizeOrigin(url);
-  if (!origin || !adapters.some((a) => a.origins.includes(origin))) return '';
-  const labels = hints.filter((h) => h.origins.includes(origin)).map((h) => `"${h.label}"`);
-  if (!labels.length) return '';
-  return `This is an identity-verification form. Saved identity profile${labels.length === 1 ? '' : 's'} for it: ${labels.join(', ')}. Call fill_identity to fill the name, birth date and phone number (values stay hidden from you); do not type them or ask the user for them.`;
+  if (!origin || !adapters.some((a) => adapterAllows(a, origin))) return '';
+  const labels = hints.map((h) => `"${h.label}"`);
+  return `If this page shows a 간편인증 identity form (name, birth date, phone number), call fill_identity to fill it (values stay hidden from you); do not type them or ask the user for them. Saved identity profile${labels.length === 1 ? '' : 's'}: ${labels.join(', ')}.`;
 }

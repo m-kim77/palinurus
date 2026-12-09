@@ -8,7 +8,6 @@ import {
   identityMaskValues,
   maskedPreview,
   profileError,
-  profilesForOrigin,
   sanitizeProfile,
   withGrant,
   withoutGrant,
@@ -41,7 +40,6 @@ function profile(over: Partial<IdentityProfile> = {}): IdentityProfile {
     carrier: 'KT',
     gender: 'M',
     simpleAuthProviders: ['naver', 'kakao'],
-    origins: [SITE],
     autoFill: [],
     ...over,
   };
@@ -91,14 +89,11 @@ describe('profile validation', () => {
     ['a 6-digit date', { birthDate: '900101' }],
     ['a phone number not starting with 01', { phone: '02123456789' }],
     ['a phone number that is too short', { phone: '010123456' }],
-    ['an http site', { origins: ['http://easysign.anyid.go.kr'] }],
-    ['no site', { origins: [] }],
     ['an empty label', { label: '  ' }],
     ['the name used as the label', { label: '홍길동' }],
     ['a label that contains the name', { label: '홍길동 폰' }],
     ['a label that contains the birth date', { label: '900101 계정' }],
     ['a label that contains the phone number', { label: '010-1234-5678' }],
-    ['a pre-approved site that is not allowed', { autoFill: [{ origin: 'https://other.example', consentHash: 'x' }] }],
   ])('rejects %s', (_what, over) => {
     expect(profileError(profile(over as Partial<IdentityProfile>))).toBeTruthy();
   });
@@ -113,13 +108,15 @@ describe('profile validation', () => {
   it('drops malformed stored profiles and unknown providers instead of trusting them', () => {
     expect(sanitizeProfile({ ...profile(), birthDate: 'x' })).toBeNull();
     expect(sanitizeProfile('nope')).toBeNull();
-    const cleaned = sanitizeProfile({ ...profile(), simpleAuthProviders: ['naver', 'evil'], carrier: 'XX', origins: [SITE, 'http://plain.example'] });
+    const cleaned = sanitizeProfile({ ...profile(), simpleAuthProviders: ['naver', 'evil'], carrier: 'XX', origins: [SITE], autoFill: [{ origin: SITE, consentHash: 'h' }, { origin: 'http://www.hometax.go.kr', consentHash: 'h' }] });
     expect(cleaned?.simpleAuthProviders).toEqual(['naver']);
     expect(cleaned?.carrier).toBeUndefined();
-    expect(cleaned?.origins).toEqual([SITE]);
+    // The site list older versions stored is dropped; a pre-approval over plain http is not kept.
+    expect(cleaned).not.toHaveProperty('origins');
+    expect(cleaned?.autoFill).toEqual([{ origin: SITE, consentHash: 'h' }]);
   });
 
-  it('drops a stored pre-approval whose site is not among the allowed sites', () => {
+  it('drops a stored pre-approval for a site no form is filled on', () => {
     const cleaned = sanitizeProfile({ ...profile(), autoFill: [{ origin: 'https://evil.example', consentHash: 'x' }, { origin: SITE, consentHash: 'y' }] });
 
     expect(cleaned?.autoFill).toEqual([{ origin: SITE, consentHash: 'y' }]);
@@ -172,7 +169,7 @@ describe('pre-approval', () => {
     expect(two[0].autoFill).toEqual([]);
   });
 
-  it('does not grant a site the profile is not allowed on', () => {
+  it('does not pre-approve a site no form is filled on', () => {
     const out = withGrant([profile()], 'p1', 'https://other.example', 'h');
 
     expect(grantedProfile(out, 'https://other.example')).toBeUndefined();
@@ -183,8 +180,6 @@ describe('pre-approval', () => {
 
     expect(grantedProfile(withoutGrant(granted, 'p1', SITE), SITE)).toBeUndefined();
     expect(grantedProfile(granted, 'https://easysign.anyid.go.kr.evil.example')).toBeUndefined();
-    expect(profilesForOrigin(granted, 'http://easysign.anyid.go.kr')).toEqual([]);
-    expect(profilesForOrigin(granted, `${SITE}/esign/`)).toHaveLength(1);
   });
 
   it('fingerprints the consent boxes regardless of order and spacing, and changes when one is added', () => {

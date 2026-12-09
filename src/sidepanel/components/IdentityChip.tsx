@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
 import { BrowserController } from '../../lib/browser/actions';
-import { adapterOrigins } from '../../lib/identity/adapters';
+import { adaptersForOrigin } from '../../lib/identity/adapters';
 import { findIdentityForm, runIdentityFill } from '../../lib/identity/fill';
-import { defaultProfile, profilesForOrigin, type IdentityProfile } from '../../lib/identity/profile';
+import { defaultProfile, type IdentityProfile } from '../../lib/identity/profile';
 import { loadIdentityProfiles } from '../../lib/identity/store';
 import { t } from '../../lib/i18n';
-import { normalizeOrigin } from '../../lib/vault/store';
 
 interface FoundForm {
   tabId: number;
@@ -21,9 +20,8 @@ const RECHECK_MS = 2000;
  * have no side panel of their own.
  */
 async function candidateTabs(viewingId: number | undefined): Promise<number[]> {
-  const sites = new Set(adapterOrigins());
   const all = await chrome.tabs.query({}).catch(() => [] as chrome.tabs.Tab[]);
-  const onSite = all.filter((tab) => tab.id != null && tab.url && sites.has(normalizeOrigin(tab.url))).map((tab) => tab.id as number);
+  const onSite = all.filter((tab) => tab.id != null && tab.url && adaptersForOrigin(tab.url).length > 0).map((tab) => tab.id as number);
   // The viewed tab first: with two forms open, the chip stays on the one in front of the user.
   return [...new Set([...(viewingId != null ? [viewingId] : []), ...onSite])];
 }
@@ -106,9 +104,9 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
       setNeedsSettings(true);
       return;
     }
-    const fitting = profilesForOrigin(profiles, form.origin);
+    const fitting = profiles;
     if (!fitting.length) {
-      setNote(t(`${form.origin}에 쓸 본인정보 프로필이 없습니다. 설정 → 보관함에서 프로필을 추가하거나, 프로필의 수정에서 허용 사이트에 이 주소를 넣으세요.`, `No identity profile for ${form.origin}. In Settings → Vault, add one or add this site to a profile's allowed sites.`));
+      setNote(t('저장된 본인정보 프로필이 없습니다. 설정 → 보관함에서 추가하세요.', 'No identity profile is stored. Add one in Settings → Vault.'));
       setNeedsSettings(true);
       return;
     }

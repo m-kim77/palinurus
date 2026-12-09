@@ -8,7 +8,7 @@
 import { sessionActiveSecrets } from '../vault/store';
 import { IDENTITY_ADAPTERS, providerNames, type IdentityAdapter } from './adapters';
 import type { IdentityFillPlan, IdentityFillResult, IdentityProbe } from './injected';
-import { defaultProfile, consentHash, deriveValues, grantedProfile, identityMaskValues, maskedPreview, profilesForOrigin, type IdentityProfile } from './profile';
+import { defaultProfile, consentHash, deriveValues, grantedProfile, identityMaskValues, maskedPreview, type IdentityProfile } from './profile';
 import { grantAutoFill, loadIdentityProfiles } from './store';
 
 /** What the approval card shows. Values appear only as hints (홍*동). */
@@ -113,7 +113,7 @@ export interface IdentityFillOptions {
 }
 
 /** One message for "no such profile here", so a model cannot probe which sites or labels are stored. */
-const NO_PROFILE = 'No identity profile is available for this form. The user can add one, or add this site to a profile\'s allowed sites, in Settings → Vault.';
+const NO_PROFILE = 'No identity profile is available for this form. The user can add one in Settings → Vault.';
 
 const LOCKED = 'The vault is locked. Ask the user to unlock it in Settings → Vault.';
 
@@ -169,7 +169,8 @@ export async function runIdentityFill(opts: IdentityFillOptions, deps: IdentityD
 
   const profiles = await deps.loadProfiles();
   if (!profiles) return { ok: false, locked: true, message: LOCKED };
-  const candidates = profilesForOrigin(profiles, probe.origin);
+  // Every profile may go on every supported site: the adapter, not the profile, decided this site is one.
+  const candidates = profiles;
   if (!candidates.length) return { ok: false, message: NO_PROFILE };
 
   const hash = consentHash(requiredLabels(probe));
@@ -199,7 +200,7 @@ export async function runIdentityFill(opts: IdentityFillOptions, deps: IdentityD
       // The card may have stood open for minutes: the vault may be locked, or the profile gone, by now.
       const fresh = await deps.loadProfiles();
       if (!fresh) return { ok: false, locked: true, message: LOCKED };
-      profile = profilesForOrigin(fresh, probe.origin).find((p) => p.id === decision.profileId);
+      profile = fresh.find((p) => p.id === decision.profileId);
       if (!profile) return { ok: false, message: NO_PROFILE };
       // Not pre-approvable (see canPreApprove): "always" then means this once, and nothing is stored.
       if (decision.choice === 'always' && canPreApprove(probe)) {

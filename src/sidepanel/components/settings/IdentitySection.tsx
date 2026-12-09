@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { adapterOrigins, identitySiteName } from '../../../lib/identity/adapters';
 import { CARRIERS, maskedPreview, profileError, SIMPLE_AUTH_PROVIDERS, type Carrier, type Gender, type IdentityProfile, type PassMethod, type SimpleAuthProvider } from '../../../lib/identity/profile';
 import { deleteIdentityProfile, loadIdentityProfiles, revokeAutoFill, saveIdentityProfile, setDefaultIdentityProfile } from '../../../lib/identity/store';
 import { getLang, t } from '../../../lib/i18n';
@@ -31,14 +30,12 @@ interface Draft {
   gender: Gender | '';
   passMethod: PassMethod;
   providers: SimpleAuthProvider[];
-  origins: string[];
 }
 
-const emptyDraft = (): Draft => ({ label: '', name: '', birthDate: '', phone: '', carrier: '', gender: '', passMethod: 'app', providers: [], origins: adapterOrigins() });
+const emptyDraft = (): Draft => ({ label: '', name: '', birthDate: '', phone: '', carrier: '', gender: '', passMethod: 'app', providers: [] });
 
-/** `editing`: the stored profile being changed. Its id stays, and its pre-approvals stay for the sites still allowed. */
+/** `editing`: the stored profile being changed. Its id and its pre-approvals stay. */
 function toProfile(d: Draft, editing?: IdentityProfile): IdentityProfile {
-  const origins = [...d.origins];
   return {
     id: editing?.id ?? crypto.randomUUID(),
     label: d.label.trim(),
@@ -49,8 +46,7 @@ function toProfile(d: Draft, editing?: IdentityProfile): IdentityProfile {
     gender: d.gender || undefined,
     passMethod: d.passMethod,
     simpleAuthProviders: d.providers,
-    origins,
-    autoFill: (editing?.autoFill ?? []).filter((g) => origins.includes(g.origin)),
+    autoFill: [...(editing?.autoFill ?? [])],
   };
 }
 
@@ -111,7 +107,7 @@ export function IdentitySection() {
   const onEdit = (p: IdentityProfile) => {
     setErr('');
     setEditingId(p.id);
-    setDraft({ label: p.label, name: p.name, birthDate: p.birthDate, phone: p.phone, carrier: p.carrier ?? '', gender: p.gender ?? '', passMethod: p.passMethod ?? 'app', providers: p.simpleAuthProviders, origins: [...p.origins] });
+    setDraft({ label: p.label, name: p.name, birthDate: p.birthDate, phone: p.phone, carrier: p.carrier ?? '', gender: p.gender ?? '', passMethod: p.passMethod ?? 'app', providers: p.simpleAuthProviders });
   };
 
   const onDelete = async (id: string) => {
@@ -130,7 +126,7 @@ export function IdentitySection() {
       <h4>{t('본인정보 프로필 (간편인증)', 'Identity profiles (simple auth)')}</h4>
       <p className="hint small">
         {t(
-          '간편인증 창에 넣을 이름·생년월일·휴대폰 번호입니다. 보관함 안에 암호화되어 저장되고, AI는 프로필 이름만 알 뿐 값은 볼 수 없습니다. 주민등록번호 뒷자리와 인증서 비밀번호는 저장하지 않습니다.',
+          '간편인증 창에 넣을 이름·생년월일·휴대폰 번호입니다. 정부 사이트(주소가 go.kr로 끝나는 곳과 정부24)의 간편인증에서만 입력됩니다. 보관함 안에 암호화되어 저장되고, AI는 프로필 이름만 알 뿐 값은 볼 수 없습니다. 주민등록번호 뒷자리와 인증서 비밀번호는 저장하지 않습니다.',
           'The name, birth date and phone number for identity-verification forms. Stored encrypted in the vault; the AI knows only the profile label, never the values. Resident-number digits and certificate passwords are not stored.',
         )}
       </p>
@@ -175,8 +171,6 @@ export function IdentitySection() {
               {p.simpleAuthProviders.map((id) => PROVIDER_NAMES[id]).join(' → ') || t('인증서 미지정', 'No certificate chosen')}
               {p.carrier ? ` · ${CARRIER_NAMES[p.carrier]}` : ''}
             </small>
-            <br />
-            <small className="muted">{p.origins.map(identitySiteName).join(', ')}</small>
             {p.autoFill.map((g) => (
               <div key={g.origin} className="row tight" data-testid="identity-grant">
                 <small>{t(`묻지 않고 입력·동의·인증 요청: ${g.origin}`, `Fills, consents and requests without asking: ${g.origin}`)}</small>
@@ -223,22 +217,6 @@ export function IdentitySection() {
               </button>
             );
           })}
-        </div>
-        <small className="muted" style={{ display: 'block', marginTop: 8 }}>
-          {t('채워도 되는 사이트 (여기서만 입력됩니다)', 'Sites it may be filled on (nowhere else)')}
-        </small>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 4 }}>
-          {adapterOrigins().map((origin) => (
-            <label key={origin} className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <input
-                type="checkbox"
-                data-testid={`identity-site-${new URL(origin).hostname}`}
-                checked={draft.origins.includes(origin)}
-                onChange={(e) => set('origins', e.target.checked ? [...draft.origins, origin] : draft.origins.filter((o) => o !== origin))}
-              />
-              {identitySiteName(origin)}
-            </label>
-          ))}
         </div>
         <div className="row tight" style={{ marginTop: 6, justifyContent: 'flex-end' }}>
           <button data-testid="identity-add-btn" onClick={onSave}>

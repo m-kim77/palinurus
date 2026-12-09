@@ -114,7 +114,7 @@ test('"keep open" turns the idle lock off and back on', async ({ openPanel }) =>
   await expect(page.getByTestId('vault-autolock')).toHaveValue('30');
 });
 
-test('identity profiles are a Korean-only section, picked by site name instead of typed addresses', async ({ openPanel }) => {
+test('identity profiles are a Korean-only section with no site to type', async ({ openPanel }) => {
   const english = await openPanel(site.url, { ...mockSettings(llm.url), language: 'en' });
   await english.page.getByTestId('tab-settings').click();
   await english.page.getByTestId('vault-passphrase').fill('correct horse battery');
@@ -125,15 +125,12 @@ test('identity profiles are a Korean-only section, picked by site name instead o
   const { page } = await openPanel(site.url, mockSettings(llm.url));
   await page.getByTestId('tab-settings').click();
   await expect(page.getByTestId('identity-label')).toBeVisible();
-  await expect(page.getByTestId('identity-site-plus.gov.kr')).toBeChecked();
-  await page.getByTestId('identity-site-easysign.anyid.go.kr').uncheck();
+  await expect(page.getByTestId('identity-origins')).toHaveCount(0);
   await page.getByTestId('identity-label').fill('내 정보');
   await page.getByTestId('identity-name').fill('홍길동');
   await page.getByTestId('identity-birth').fill('19900101');
   await page.getByTestId('identity-phone').fill('01012345678');
   await page.getByTestId('identity-add-btn').click();
 
-  const card = page.getByTestId('identity-profile');
-  await expect(card).toContainText('정부24');
-  await expect(card).not.toContainText('간편인증 창');
+  await expect(page.getByTestId('identity-profile')).toContainText('홍*동');
 });

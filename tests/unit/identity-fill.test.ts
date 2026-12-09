@@ -11,7 +11,7 @@ const REQUIRED = ['개인정보 수집ㆍ이용 동의', '개인정보 제3자 �
 const HASH = consentHash(REQUIRED);
 
 function profile(over: Partial<IdentityProfile> = {}): IdentityProfile {
-  return { id: 'p1', label: '내 정보', name: '홍길동', birthDate: '19900101', phone: '01012345678', simpleAuthProviders: ['naver'], origins: [SITE], autoFill: [], ...over };
+  return { id: 'p1', label: '내 정보', name: '홍길동', birthDate: '19900101', phone: '01012345678', simpleAuthProviders: ['naver'], autoFill: [], ...over };
 }
 
 function probe(over: Partial<IdentityProbe> = {}): IdentityProbe {
@@ -72,8 +72,8 @@ describe('finding the form and the profile', () => {
     expect(s.browser.identityFill).not.toHaveBeenCalled();
   });
 
-  it('gives the same answer for a site with no profile and for an unknown label', async () => {
-    const elsewhere = setup({ profiles: [profile({ origins: ['https://other.example'] })] });
+  it('gives the same answer with no profile stored and for an unknown label', async () => {
+    const elsewhere = setup({ profiles: [] });
     const wrongLabel = setup();
 
     const a = await runIdentityFill({ browser: elsewhere.browser, mode: 'agent', confirm: answer({ choice: 'deny' }) }, elsewhere.deps);

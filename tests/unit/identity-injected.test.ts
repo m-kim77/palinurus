@@ -16,7 +16,6 @@ const PROFILE: IdentityProfile = {
   phone: '01012345678',
   carrier: 'KT_MVNO',
   simpleAuthProviders: ['naver', 'kakao'],
-  origins: ['https://easysign.anyid.go.kr'],
   autoFill: [],
 };
 const REQUIRED = ['개인정보 수집ㆍ이용 동의', '개인정보 제3자 제공 동의', '서비스이용약관 동의'];
@@ -88,6 +87,27 @@ describe('identityProbe', () => {
     expect(identityProbe(EASYSIGN_ADAPTER).matched).toBe(false);
   });
 
+  it.each(['https://www.hometax.go.kr/login', 'https://sub.agency.go.kr:8443/a'])('matches on a government address: %s', (url) => {
+    load({}, url);
+
+    expect(identityProbe(EASYSIGN_ADAPTER).matched).toBe(true);
+  });
+
+  it.each([
+    'http://www.hometax.go.kr/login',
+    'https://hometax.go.kr.evil.example/login',
+    'https://evilgo.kr/login',
+    'https://www.gov.kr.evil.example/',
+    'https://bank.co.kr/',
+  ])('never matches elsewhere, even with the same form: %s', async (url) => {
+    load({}, url);
+
+    expect(identityProbe(EASYSIGN_ADAPTER).matched).toBe(false);
+    expect((await identityFill(EASYSIGN_ADAPTER, plan())).ok).toBe(false);
+    expect(value('#oacx_name')).toBe('');
+    expect(adaptersForOrigin(url)).toEqual([]);
+  });
+
   it('does not match while the form is hidden', () => {
     (document.getElementById('oacxDiv') as HTMLElement).style.display = 'none';
 
@@ -103,9 +123,11 @@ describe('identityProbe', () => {
     expect(probe.blockers).toEqual(['주민등록번호']);
   });
 
-  it('finds adapters by exact site only', () => {
+  it('finds the adapter on government sites and the listed exception only', () => {
     expect(adaptersForOrigin('https://easysign.anyid.go.kr/esign/')).toEqual([EASYSIGN_ADAPTER]);
-    expect(adaptersForOrigin('https://anyid.go.kr')).toEqual([]);
+    expect(adaptersForOrigin('https://plus.gov.kr/login')).toEqual([EASYSIGN_ADAPTER]);
+    expect(adaptersForOrigin('https://www.gov.kr')).toEqual([]);
+    expect(adaptersForOrigin('https://go.kr')).toEqual([]);
   });
 });
 

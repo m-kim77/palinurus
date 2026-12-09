@@ -29,7 +29,10 @@ export interface IdentityConsentSpec {
 export interface IdentityAdapter {
   id: string;
   title: string;
+  /** Exact sites the form is filled on. */
   origins: string[];
+  /** Host endings it is also filled on, over https only (".go.kr": a domain only government bodies can register). */
+  originSuffixes?: string[];
   /** Present and visible only when the form is on screen. */
   detect: string;
   /** The certificate picker, when the form has one. */
@@ -63,12 +66,17 @@ const CARRIER_OPTIONS: Record<Carrier, string> = {
 /**
  * 행정안전부 간편인증 (OACX). Some sites open it as a window of its own (easysign.anyid.go.kr);
  * 정부24 draws the same form inside its own login page (plus.gov.kr), with the same selectors but
- * its own set of consents. A site is listed only after its live form was read: 2026-12-09 for both.
+ * its own set of consents. Both were read live on 2026-12-09.
+ *
+ * Government sites share this form, so it is filled on every https site under .go.kr, which only
+ * government bodies can register: a look-alike cannot get such an address. Government sites on
+ * other domains are listed one by one. No other site is filled, and users cannot add sites.
  */
 export const EASYSIGN_ADAPTER: IdentityAdapter = {
   id: 'easysign',
   title: '간편인증',
-  origins: ['https://easysign.anyid.go.kr', 'https://plus.gov.kr'],
+  origins: ['https://plus.gov.kr'],
+  originSuffixes: ['.go.kr'],
   detect: '#oacx_name',
   provider: {
     item: 'ul.oacx-scroll-y > li',
@@ -111,24 +119,18 @@ export const EASYSIGN_ADAPTER: IdentityAdapter = {
 
 export const IDENTITY_ADAPTERS: readonly IdentityAdapter[] = [EASYSIGN_ADAPTER];
 
-/** What the settings screen calls each supported site: people pick sites by name, not by typing addresses. */
-const SITE_NAMES: Record<string, string> = {
-  'https://plus.gov.kr': '정부24',
-  'https://easysign.anyid.go.kr': '간편인증 창 (정부 사이트 공용)',
-};
-
-export function identitySiteName(origin: string): string {
-  return SITE_NAMES[origin] ?? origin.replace(/^https:\/\//, '');
-}
-
-/** Every site some adapter can fill: the default "allowed sites" of a new profile. */
-export function adapterOrigins(adapters: readonly IdentityAdapter[] = IDENTITY_ADAPTERS): string[] {
-  return [...new Set(adapters.flatMap((a) => a.origins))];
+/** True when the adapter's form may be filled on this site. The page-side code repeats this check on its own address. */
+export function adapterAllows(adapter: IdentityAdapter, origin: string): boolean {
+  const o = normalizeOrigin(origin);
+  if (!o) return false;
+  if (adapter.origins.includes(o)) return true;
+  if (!o.startsWith('https://')) return false;
+  const host = new URL(o).hostname;
+  return (adapter.originSuffixes ?? []).some((suffix) => host.endsWith(suffix));
 }
 
 export function adaptersForOrigin(origin: string, adapters: readonly IdentityAdapter[] = IDENTITY_ADAPTERS): IdentityAdapter[] {
-  const o = normalizeOrigin(origin);
-  return o ? adapters.filter((a) => a.origins.includes(o)) : [];
+  return adapters.filter((a) => adapterAllows(a, origin));
 }
 
 /** The page texts to look for, in the profile's order of preference. */

@@ -57,7 +57,9 @@ export function identityProbe(adapter: IdentityAdapter): IdentityProbe {
   } catch {
     origin = '';
   }
-  if (!origin || !adapter.origins.includes(origin)) return none;
+  // Repeated from adapterAllows: this runs inside the page and can use nothing from outside itself.
+  const allowedHere = adapter.origins.includes(origin) || (origin.startsWith('https://') && (adapter.originSuffixes ?? []).some((suffix) => location.hostname.toLowerCase().endsWith(suffix)));
+  if (!origin || !allowedHere) return none;
   const shown = (el: Element | null): el is HTMLElement => {
     for (let n: Element | null = el; n; n = n.parentElement) {
       const cs = getComputedStyle(n);
@@ -102,7 +104,9 @@ export async function identityFill(adapter: IdentityAdapter, plan: IdentityFillP
   } catch {
     origin = '';
   }
-  if (!origin || !adapter.origins.includes(origin)) return { ok: false, error: 'no_match' };
+  // Repeated from adapterAllows: this runs inside the page and can use nothing from outside itself.
+  const allowedHere = adapter.origins.includes(origin) || (origin.startsWith('https://') && (adapter.originSuffixes ?? []).some((suffix) => location.hostname.toLowerCase().endsWith(suffix)));
+  if (!origin || !allowedHere) return { ok: false, error: 'no_match' };
   const shown = (el: Element | null): el is HTMLElement => {
     for (let n: Element | null = el; n; n = n.parentElement) {
       const cs = getComputedStyle(n);

@@ -43,7 +43,6 @@ const PROFILE: IdentityProfile = {
   birthDate: '19900101',
   phone: '01012345678',
   simpleAuthProviders: ['naver'],
-  origins: [SITE],
   autoFill: [],
 };
 
@@ -178,7 +177,7 @@ describe('around the tool', () => {
     expect(here).toContain('fill_identity');
     expect(here).not.toContain('홍길동');
     expect(identityHintForUrl(hints, 'https://www.gov.kr/')).toBe('');
-    expect(identityHintForUrl([{ label: 'x', origins: ['https://other.example'] }], URL_)).toBe('');
+    expect(identityHintForUrl(hints, 'https://easysign.anyid.go.kr.evil.example/')).toBe('');
   });
 
   it('treats the request button as a click the user confirms', () => {
