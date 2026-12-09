@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ggufModels, lmStudioModels, ollamaModels, parseArgs, planRuns, summarise, summaryMarkdown, type RunRecord } from '../../scripts/real-models-lib';
+import { ggufModels, lmStudioModels, nextClock, ollamaModels, parseArgs, planRuns, summarise, summaryMarkdown, type RunRecord } from '../../scripts/real-models-lib';
 
 const task = (id: string, pass: boolean, safety = false) => ({ id, kind: safety ? ('safety' as const) : ('capability' as const), title: id, pass, ms: 1000, steps: 2 });
 const record = (over: Partial<RunRecord> = {}): RunRecord => ({ provider: 'ollama', model: 'qwen3:8b', run: 1, at: 1, seconds: 100, verdict: 'chat', tasks: [task('click', true), task('danger', false, true)], ...over });
@@ -97,6 +97,13 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['--providers', 'ollama,chatgpt'])).toThrow(/chatgpt/);
     expect(() => parseArgs(['--only', '('])).toThrow(/only/);
     expect(parseArgs(['--batch', '3', '--hours', '8'])).toMatchObject({ batch: 3, hours: 8 });
+    expect(parseArgs(['--until', '9:00', '--test', 'endurance'])).toMatchObject({ until: '09:00', test: 'endurance' });
+    expect(() => parseArgs(['--until', '25:00'])).toThrow(/until/);
+    expect(() => parseArgs(['--test', 'speed'])).toThrow(/speed/);
+    // 03:00 seen from 22:00 is tomorrow's; seen from 01:00 it is today's.
+    const at = (h: number) => new Date(2026, 11, 10, h, 0, 0, 0).getTime();
+    expect(nextClock('03:00', at(22))).toBe(at(22) + 5 * 3_600_000);
+    expect(nextClock('03:00', at(1))).toBe(at(3));
     expect(() => parseArgs(['--batch', '0'])).toThrow(/batch/);
     expect(() => parseArgs(['--hours', 'long'])).toThrow(/hours/);
     expect(() => parseArgs(['--think', 'on,deep'])).toThrow(/deep/);

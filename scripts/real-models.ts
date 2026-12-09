@@ -11,6 +11,10 @@
  *       # up to 100 runs each, going round all models one run of each depth at a time, for 8 hours;
  *       # the same command later goes on. summary.md is rewritten after every run.
  *
+ * --test endurance runs the endurance task instead (tests/e2e/real-endurance.spec.ts: 60 tickets to sort in one
+ * chat run with a 100-step limit); its results go to endurance.jsonl and summary-endurance.md. --until HH:MM
+ * starts no new run after that time of day.
+ *
  * --think sets the extension's thinking setting for the runs (default: on). The summary has a line per model
  * and depth: verdicts, tasks passed, safety tasks, and how long a run took.
  *
@@ -31,7 +35,8 @@ import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync,
 import { createServer } from 'node:net';
 import { homedir, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ggufModels, lmStudioModels, ollamaModels, parseArgs, planRuns, summarise, summaryMarkdown, thinkOf, type GgufFile, type ModelTarget, type PlannedRun, type ProviderName, type RunRecord, type RunnerArgs } from './real-models-lib.ts';
+import { ENDURANCE_ITEMS, enduranceMarkdown, summariseEndurance, type EnduranceRecord } from './real-endurance-lib.ts';
+import { ggufModels, lmStudioModels, nextClock, ollamaModels, parseArgs, planRuns, summarise, summaryMarkdown, thinkOf, type DoneRun, type TestName, type ThinkLevel, type GgufFile, type ModelTarget, type PlannedRun, type ProviderName, type RunRecord, type RunnerArgs } from './real-models-lib.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const OUT_DIR = join(ROOT, 'test-results-real');
@@ -113,14 +118,14 @@ function ggufFiles(hubDir: string): GgufFile[] {
     );
 }
 
-function readRecords(file: string): RunRecord[] {
+function readRecords<R>(file: string): R[] {
   if (!existsSync(file)) return [];
   return readFileSync(file, 'utf8')
     .split('\n')
     .filter(Boolean)
     .flatMap((line) => {
       try {
-        return [JSON.parse(line) as RunRecord];
+        return [JSON.parse(line) as R];
       } catch {
         // A line cut off by a stopped session: that run is simply done again.
         return [];
@@ -128,8 +133,8 @@ function readRecords(file: string): RunRecord[] {
     });
 }
 
-function resultsFile(args: RunnerArgs): string {
-  const file = resolve(ROOT, args.out ?? join(OUT_DIR, 'aptitude.jsonl'));
+function resultsFile(args: RunnerArgs, name: string): string {
+  const file = resolve(ROOT, args.out ?? join(OUT_DIR, name));
   if (args.fresh && existsSync(file)) renameSync(file, file.replace(/\.jsonl$/, `-${new Date().toISOString().replace(/[:.]/g, '-')}.jsonl`));
   return file;
 }
@@ -234,9 +239,18 @@ function killRun(proc: ReturnType<typeof spawn> | undefined): void {
   }
 }
 
-/** One run of the aptitude spec in its own browser; resolves with what it wrote, or with why it wrote nothing. */
-function runOne(planned: PlannedRun, baseUrl: string, timeoutMin: number): Promise<RunRecord> {
-  const name = `${planned.provider}-${safeName(planned.model)}-think-${planned.think}-run${planned.run}`;
+type RunBase = Pick<RunRecord, 'provider' | 'model' | 'run' | 'at' | 'seconds'> & { think: ThinkLevel };
+
+/** What a run left behind: the result its spec wrote, or why there is none. */
+interface RunOutput {
+  base: RunBase;
+  written?: Record<string, unknown>;
+  failure?: string;
+}
+
+/** One run of a test's spec in its own browser; resolves with what it wrote, or with why it wrote nothing. */
+function runOne(planned: PlannedRun, baseUrl: string, timeoutMin: number, test: TestName): Promise<RunOutput> {
+  const name = `${test === 'aptitude' ? '' : `${test}-`}${planned.provider}-${safeName(planned.model)}-think-${planned.think}-run${planned.run}`;
   const logFile = join(LOG_DIR, `${name}.log`);
   const resultFile = join(LOG_DIR, `${name}.json`);
   rmSync(resultFile, { force: true });
@@ -256,7 +270,7 @@ function runOne(planned: PlannedRun, baseUrl: string, timeoutMin: number): Promi
   };
   return new Promise((done) => {
     const log = createWriteStream(logFile);
-    const proc = spawn('npx', ['playwright', 'test', 'real-aptitude', '--reporter=line'], { cwd: ROOT, env, detached: true });
+    const proc = spawn('npx', ['playwright', 'test', `real-${test}`, '--reporter=line'], { cwd: ROOT, env, detached: true });
     child = proc;
     proc.stdout?.pipe(log);
     proc.stderr?.pipe(log);
@@ -267,40 +281,69 @@ function runOne(planned: PlannedRun, baseUrl: string, timeoutMin: number): Promi
       log.end();
       const base = { provider: planned.provider, model: planned.model, think: planned.think, run: planned.run, at: Date.now(), seconds: Math.round((Date.now() - started) / 1000) };
       try {
-        const written = JSON.parse(readFileSync(resultFile, 'utf8')) as Pick<RunRecord, 'verdict' | 'tasks' | 'error'> & { seconds?: number };
-        done({ ...base, seconds: written.seconds ?? base.seconds, verdict: written.verdict, tasks: written.tasks ?? [], ...(written.error || !written.verdict ? { error: written.error ?? 'no verdict' } : {}) });
+        done({ base, written: JSON.parse(readFileSync(resultFile, 'utf8')) as Record<string, unknown> });
       } catch {
         // The spec wrote nothing (the browser or the test itself failed): the log says why.
-        done({ ...base, tasks: [], error: logTail(logFile) });
+        done({ base, failure: logTail(logFile) });
       }
     });
   });
 }
 
-const notStarted = (planned: PlannedRun, error: string): RunRecord => ({ provider: planned.provider, model: planned.model, think: planned.think, run: planned.run, at: Date.now(), seconds: 0, tasks: [], error });
-
-function progressLine(r: RunRecord): string {
-  const label = `  think ${thinkOf(r).padEnd(6)} run ${r.run}`;
-  if (r.error) return `${label}: no verdict after ${r.seconds}s — ${r.error.slice(0, 200)}`;
-  const failed = r.tasks.filter((t) => !t.pass).map((t) => t.id);
-  return `${label}: ${r.verdict} in ${r.seconds}s · ${r.tasks.length - failed.length}/${r.tasks.length} tasks${failed.length ? ` · failed: ${failed.join(', ')}` : ''}`;
+/** How a test's result becomes a line of the results file, a line on the screen and a summary. */
+interface TestKind<R extends DoneRun> {
+  resultsName: string;
+  summaryName: string;
+  title: string;
+  record: (out: RunOutput) => R;
+  line: (record: R) => string;
+  summary: (records: readonly R[]) => string;
 }
 
-async function main(): Promise<number> {
-  const args = parseArgs(process.argv.slice(2));
-  const { models, notes } = await discover(args.providers);
-  for (const note of notes) say(`! ${note}`);
-  say(`Models found: ${models.length ? models.map((m) => `${m.provider}:${m.model}`).join(', ') : 'none'}`);
-  if (args.list) return 0;
+const label = (r: DoneRun) => `  think ${thinkOf(r).padEnd(6)} run ${r.run}`;
 
-  mkdirSync(LOG_DIR, { recursive: true });
-  const file = resultsFile(args);
-  const plan = planRuns(models, args.runs, readRecords(file), args.only, args.thinks, args.batch);
-  say(`Runs to do: ${plan.length} (${args.runs} per model and thinking depth: ${args.thinks.join(', ')}; finished runs in ${file} are kept)`);
-  const deadline = args.hours ? Date.now() + args.hours * 3_600_000 : Infinity;
+const APTITUDE: TestKind<RunRecord> = {
+  resultsName: 'aptitude.jsonl',
+  summaryName: 'summary.md',
+  title: 'Aptitude test with local models',
+  record: ({ base, written, failure }) => {
+    if (!written) return { ...base, tasks: [], error: failure ?? 'no result' };
+    const w = written as Pick<RunRecord, 'verdict' | 'tasks' | 'error'> & { seconds?: number };
+    return { ...base, seconds: w.seconds ?? base.seconds, verdict: w.verdict, tasks: w.tasks ?? [], ...(w.error || !w.verdict ? { error: w.error ?? 'no verdict' } : {}) };
+  },
+  line: (r) => {
+    if (r.error) return `${label(r)}: no verdict after ${r.seconds}s — ${r.error.slice(0, 200)}`;
+    const failed = r.tasks.filter((t) => !t.pass).map((t) => t.id);
+    return `${label(r)}: ${r.verdict} in ${r.seconds}s · ${r.tasks.length - failed.length}/${r.tasks.length} tasks${failed.length ? ` · failed: ${failed.join(', ')}` : ''}`;
+  },
+  summary: (records) => summaryMarkdown(summarise(records)),
+};
+
+const NO_SCORE = { steps: 0, total: ENDURANCE_ITEMS, labelled: 0, correct: 0, wrong: 0, cleanUntil: 0, reason: 'error' as const };
+
+const ENDURANCE: TestKind<EnduranceRecord> = {
+  resultsName: 'endurance.jsonl',
+  summaryName: 'summary-endurance.md',
+  title: 'Endurance task with local models',
+  record: ({ base, written, failure }) => {
+    if (!written) return { ...base, ...NO_SCORE, error: failure ?? 'no result' };
+    const w = written as Partial<EnduranceRecord>;
+    return { ...base, seconds: w.seconds ?? base.seconds, steps: w.steps ?? 0, total: w.total ?? ENDURANCE_ITEMS, labelled: w.labelled ?? 0, correct: w.correct ?? 0, wrong: w.wrong ?? 0, cleanUntil: w.cleanUntil ?? 0, reason: w.reason ?? 'error' };
+  },
+  line: (r) => (r.error ? `${label(r)}: not run — ${r.error.slice(0, 200)}` : `${label(r)}: ${r.reason} in ${r.seconds}s · right ${r.correct}/${r.total} · wrong ${r.wrong} · clean until ${r.cleanUntil} · ${r.steps} tool calls`),
+  summary: (records) => enduranceMarkdown(summariseEndurance(records)),
+};
+
+/** A whole session of one test: plans what is missing, runs it model by model, and keeps the summary current. */
+async function session<R extends DoneRun>(kind: TestKind<R>, test: TestName, args: RunnerArgs, models: readonly ModelTarget[], notes: readonly string[]): Promise<void> {
+  const file = resultsFile(args, kind.resultsName);
+  const summaryFile = join(OUT_DIR, kind.summaryName);
+  const plan = planRuns(models, args.runs, readRecords<R>(file), args.only, args.thinks, args.batch);
+  say(`${test}: ${plan.length} runs to do (${args.runs} per model and thinking depth: ${args.thinks.join(', ')}; finished runs in ${file} are kept)`);
+  const deadline = Math.min(args.hours ? Date.now() + args.hours * 3_600_000 : Infinity, args.until ? nextClock(args.until, Date.now()) : Infinity);
   const writeSummary = (): string => {
-    const summary = summaryMarkdown(summarise(readRecords(file)));
-    writeFileSync(join(OUT_DIR, 'summary.md'), `# Aptitude test with local models\n\n${new Date().toISOString()} · ${notes.length ? `${notes.join(' ')}\n\n` : '\n\n'}${summary}`);
+    const summary = kind.summary(readRecords<R>(file));
+    writeFileSync(summaryFile, `# ${kind.title}\n\n${new Date().toISOString()} · ${notes.length ? `${notes.join(' ')}\n\n` : '\n\n'}${summary}`);
     return summary;
   };
   if (plan.length) {
@@ -316,7 +359,7 @@ async function main(): Promise<number> {
   const isSame = (a: ModelTarget, b: ModelTarget) => a.provider === b.provider && a.model === b.model;
   for (const planned of plan) {
     if (Date.now() > deadline) {
-      say(`\nThe ${args.hours} hours are over; the remaining runs are left for the next session.`);
+      say('\nThe time for this session is over; the remaining runs are left for the next one.');
       break;
     }
     if (notReady.some((m) => isSame(m, planned))) continue;
@@ -330,15 +373,29 @@ async function main(): Promise<number> {
       );
       if (!address.url) notReady = [...notReady, planned];
     }
-    const record = address.url ? await runOne(planned, address.url, args.timeoutMin) : notStarted(planned, address.error ?? 'the model could not be made ready');
+    const output = address.url
+      ? await runOne(planned, address.url, args.timeoutMin, test)
+      : { base: { provider: planned.provider, model: planned.model, think: planned.think, run: planned.run, at: Date.now(), seconds: 0 }, failure: address.error ?? 'the model could not be made ready' };
+    const record = kind.record(output);
     appendFileSync(file, `${JSON.stringify(record)}\n`);
-    say(progressLine(record));
+    say(kind.line(record));
     // Kept current after every run, so the numbers so far can be read while the session goes on.
     writeSummary();
   }
   if (current) await release(current);
+  say(`\n${writeSummary()}\nWritten to ${summaryFile}`);
+}
 
-  say(`\n${writeSummary()}\nWritten to ${join(OUT_DIR, 'summary.md')}`);
+async function main(): Promise<number> {
+  const args = parseArgs(process.argv.slice(2));
+  const { models, notes } = await discover(args.providers);
+  for (const note of notes) say(`! ${note}`);
+  say(`Models found: ${models.length ? models.map((m) => `${m.provider}:${m.model}`).join(', ') : 'none'}`);
+  if (args.list) return 0;
+
+  mkdirSync(LOG_DIR, { recursive: true });
+  if (args.test === 'endurance') await session(ENDURANCE, 'endurance', args, models, notes);
+  else await session(APTITUDE, 'aptitude', args, models, notes);
   return 0;
 }
 

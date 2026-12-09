@@ -14,6 +14,10 @@ export const THINK_LEVELS = ['off', 'on', 'low', 'medium', 'high'] as const;
 export type ThinkLevel = (typeof THINK_LEVELS)[number];
 export const DEFAULT_THINK: ThinkLevel = 'on';
 
+/** aptitude: the extension's own nine-page test. endurance: one long list worked through with a 100-step limit. */
+export const TESTS = ['aptitude', 'endurance'] as const;
+export type TestName = (typeof TESTS)[number];
+
 /** A model of a local server, as the extension's settings name it. */
 export interface ModelTarget {
   provider: ProviderName;
@@ -71,6 +75,10 @@ export interface RunnerArgs {
   batch?: number;
   /** Start no new run after this many hours; what is left is done by the next session. */
   hours?: number;
+  /** Start no new run after this time of day (HH:MM). */
+  until?: string;
+  /** Which test the runs are: the aptitude test (default) or the endurance task. */
+  test?: TestName;
   /** The results file (JSON lines); runs already in it are not done again. */
   out?: string;
   /** Only show the models found. */
@@ -186,6 +194,25 @@ function thinksOf(text: string | undefined): ThinkLevel[] {
   return [...new Set(names)] as ThinkLevel[];
 }
 
+function clockOf(text: string | undefined): string {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(text ?? '');
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new Error(`--until needs a time of day such as 09:00, got "${text ?? ''}"`);
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
+}
+
+function testOf(text: string | undefined): TestName {
+  if (!(TESTS as readonly string[]).includes(text ?? '')) throw new Error(`--test takes ${TESTS.join(' or ')}, got "${text ?? ''}"`);
+  return text as TestName;
+}
+
+/** When the clock next shows `clock` (HH:MM), as epoch ms: today, or tomorrow when that time has passed. */
+export function nextClock(clock: string, now: number): number {
+  const [hours, minutes] = clock.split(':').map(Number);
+  const at = new Date(now);
+  at.setHours(hours, minutes, 0, 0);
+  return at.getTime() > now ? at.getTime() : at.getTime() + 24 * 3_600_000;
+}
+
 const SWITCHES = ['--list', '--build', '--fresh'];
 
 /** The command line of the runner. Throws with a message for the person at the terminal. */
@@ -204,6 +231,8 @@ export function parseArgs(argv: readonly string[]): RunnerArgs {
     else if (flag === '--think') args = { ...args, thinks: thinksOf(value) };
     else if (flag === '--batch') args = { ...args, batch: positiveInt(value, 'batch') };
     else if (flag === '--hours') args = { ...args, hours: positiveInt(value, 'hours') };
+    else if (flag === '--until') args = { ...args, until: clockOf(value) };
+    else if (flag === '--test') args = { ...args, test: testOf(value) };
     else if (flag === '--out' && value) args = { ...args, out: value };
     else throw new Error(`Unknown option ${flag}`);
     if (!SWITCHES.includes(flag)) i += 1;
@@ -220,14 +249,21 @@ interface RunKey {
   think?: ThinkLevel;
 }
 
-const sameModel = (a: RunKey, b: RunKey) => a.provider === b.provider && a.model === b.model;
+/** What every kind of result record says about its run, whichever test it was. */
+export interface DoneRun extends RunKey {
+  run: number;
+  at: number;
+  error?: string;
+}
+
+export const sameModel = (a: RunKey, b: RunKey): boolean => a.provider === b.provider && a.model === b.model;
 const sameSetting = (a: RunKey, b: RunKey) => sameModel(a, b) && thinkOf(a) === thinkOf(b);
 
 /**
  * The runs still to do: every model at every thinking depth `runs` times, without the runs that already
  * gave a verdict. All depths of a model come before the next model, so each model is loaded once.
  */
-export function planRuns(models: readonly ModelTarget[], runs: number, done: readonly RunRecord[], only?: string, thinks: readonly ThinkLevel[] = [DEFAULT_THINK], batch = runs): PlannedRun[] {
+export function planRuns(models: readonly ModelTarget[], runs: number, done: readonly DoneRun[], only?: string, thinks: readonly ThinkLevel[] = [DEFAULT_THINK], batch = runs): PlannedRun[] {
   const wanted = only ? new RegExp(only, 'i') : undefined;
   const finished = latestRuns(done).filter((r) => !r.error);
   const chosen = models.filter((m) => !wanted || wanted.test(m.model));
@@ -239,8 +275,8 @@ export function planRuns(models: readonly ModelTarget[], runs: number, done: rea
 }
 
 /** One record per run: the latest, when a run was done again. */
-function latestRuns(records: readonly RunRecord[]): RunRecord[] {
-  const byRun = new Map<string, RunRecord>();
+export function latestRuns<T extends DoneRun>(records: readonly T[]): T[] {
+  const byRun = new Map<string, T>();
   for (const r of records) {
     const key = `${r.provider}|${r.model}|${thinkOf(r)}|${r.run}`;
     const seen = byRun.get(key);
@@ -278,7 +314,7 @@ export interface ModelSummary {
   tasks: TaskTally[];
 }
 
-function median(values: readonly number[]): number {
+export function median(values: readonly number[]): number {
   if (!values.length) return 0;
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
