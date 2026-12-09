@@ -54,7 +54,16 @@ export function navTargetOf(ref: number): string {
   const link = el.closest('a[href], area[href]') as HTMLAnchorElement | null;
   if (link) return link.href;
   const btn = el.closest('button, input') as HTMLButtonElement | HTMLInputElement | null;
-  if (btn?.form && (btn.type === 'submit' || btn.type === 'image')) return btn.formAction || btn.form.action;
+  if (btn?.form && (btn.type === 'submit' || btn.type === 'image')) {
+    // Attributes, not properties: an <input name="action"> inside the form takes over `form.action`.
+    // And not `btn.formAction`: without a formaction attribute it is the page's own address, never empty.
+    const action = btn.getAttribute('formaction') || btn.form.getAttribute('action') || '';
+    try {
+      return new URL(action, document.baseURI).href;
+    } catch {
+      return '';
+    }
+  }
   return '';
 }
 
@@ -610,7 +619,8 @@ export function keepInTab(ref: number): boolean {
   }
   const form = (el as HTMLInputElement).form ?? el.closest('form');
   if (form && opensNew(form.getAttribute('target') || baseTarget)) {
-    form.target = '_self';
+    // setAttribute: an <input name="target"> inside the form takes over `form.target`.
+    form.setAttribute('target', '_self');
     changed = true;
   }
   return changed;
@@ -707,7 +717,8 @@ export function formSubmitLabel(ref: number, focusedOnly = false): string {
   if (!form) return '';
   const btn = form.querySelector('button[type=submit], input[type=submit], input[type=image], button:not([type])') as HTMLElement | null;
   const name = btn ? btn.getAttribute('aria-label') || (btn as HTMLInputElement).value || btn.textContent || btn.getAttribute('alt') || '' : '';
-  return [name, form.getAttribute('aria-label'), form.id, form.getAttribute('name'), form.getAttribute('action')]
+  // getAttribute('id'), not form.id: a login form with <input name="id"> (Naver's) returns that input for `form.id`.
+  return [name, form.getAttribute('aria-label'), form.getAttribute('id'), form.getAttribute('name'), form.getAttribute('action')]
     .map((x) => (x ?? '').replace(/\s+/g, ' ').trim())
     .filter(Boolean)
     .join(' · ')
