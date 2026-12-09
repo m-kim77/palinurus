@@ -333,3 +333,44 @@ describe('what the model can see afterwards', () => {
     expect(value('#oacx_phone2')).toBe('12345678');
   });
 });
+
+describe('정부24, which draws the form inside its own login page', () => {
+  const GOV24 = 'https://plus.gov.kr/login/login/';
+  /** The consents 정부24 showed on 2026-12-09: no #policy3, and #terms instead. */
+  function loadGov24() {
+    load({}, GOV24);
+    document.getElementById('policy3')!.closest('li')!.remove();
+    const li = document.createElement('li');
+    li.innerHTML = '<input id="terms" type="checkbox"> <label for="terms">고유식별정보처리동의</label>';
+    document.getElementById('policy4')!.closest('ul')!.appendChild(li);
+    layOut();
+  }
+
+  it('recognises the form there with every consent known', () => {
+    loadGov24();
+
+    const probe = identityProbe(EASYSIGN_ADAPTER);
+
+    expect(probe.matched).toBe(true);
+    expect(probe.origin).toBe('https://plus.gov.kr');
+    expect(probe.consents.map((c) => c.label)).toEqual(['개인정보 수집ㆍ이용 동의', '서비스이용약관 동의', '고유식별정보처리동의']);
+    expect(probe.unknownConsents).toBe(0);
+  });
+
+  it('fills the fields there', async () => {
+    loadGov24();
+
+    const r = await identityFill(EASYSIGN_ADAPTER, plan());
+
+    expect(r.ok).toBe(true);
+    expect(value('#oacx_name')).toBe('홍길동');
+    expect(value('#oacx_phone2')).toBe('12345678');
+    expect(checked('terms')).toBe(false);
+  });
+
+  it('is still refused on a look-alike address', () => {
+    load({}, 'https://plus.gov.kr.evil.example/login/');
+
+    expect(identityProbe(EASYSIGN_ADAPTER).matched).toBe(false);
+  });
+});

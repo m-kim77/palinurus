@@ -61,13 +61,14 @@ const CARRIER_OPTIONS: Record<Carrier, string> = {
 };
 
 /**
- * 행정안전부 간편인증 (the OACX window government sites open as a popup).
- * Selectors were read from the live window on 2026-12-09; certificate names are the ones it listed.
+ * 행정안전부 간편인증 (OACX). Some sites open it as a window of its own (easysign.anyid.go.kr);
+ * 정부24 draws the same form inside its own login page (plus.gov.kr), with the same selectors but
+ * its own set of consents. A site is listed only after its live form was read: 2026-12-09 for both.
  */
 export const EASYSIGN_ADAPTER: IdentityAdapter = {
   id: 'easysign',
   title: '간편인증',
-  origins: ['https://easysign.anyid.go.kr'],
+  origins: ['https://easysign.anyid.go.kr', 'https://plus.gov.kr'],
   detect: '#oacx_name',
   provider: {
     item: 'ul.oacx-scroll-y > li',
@@ -102,6 +103,7 @@ export const EASYSIGN_ADAPTER: IdentityAdapter = {
     { selector: '#privacy', label: '개인정보 수집ㆍ이용 동의', required: true },
     { selector: '#policy3', label: '개인정보 제3자 제공 동의', required: true },
     { selector: '#policy4', label: '서비스이용약관 동의', required: true },
+    { selector: '#terms', label: '고유식별정보처리동의', required: true },
   ],
   submit: { selector: '.btnArea button.sky', text: '인증 요청' },
   blockers: [{ selector: 'li.oacx-ssn', label: '주민등록번호' }],

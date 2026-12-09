@@ -108,7 +108,7 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
     }
     const fitting = profilesForOrigin(profiles, form.origin);
     if (!fitting.length) {
-      setNote(t('이 사이트에 쓸 본인정보 프로필이 없습니다. 설정 → 보관함에서 추가하세요.', 'No identity profile for this site. Add one in Settings → Vault.'));
+      setNote(t(`${form.origin}에 쓸 본인정보 프로필이 없습니다. 설정 → 보관함에서 프로필을 추가하거나, 프로필의 수정에서 허용 사이트에 이 주소를 넣으세요.`, `No identity profile for ${form.origin}. In Settings → Vault, add one or add this site to a profile's allowed sites.`));
       setNeedsSettings(true);
       return;
     }

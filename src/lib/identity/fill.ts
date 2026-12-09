@@ -113,7 +113,7 @@ export interface IdentityFillOptions {
 }
 
 /** One message for "no such profile here", so a model cannot probe which sites or labels are stored. */
-const NO_PROFILE = 'No identity profile is available for this form. The user can add one in Settings → Vault.';
+const NO_PROFILE = 'No identity profile is available for this form. The user can add one, or add this site to a profile\'s allowed sites, in Settings → Vault.';
 
 const LOCKED = 'The vault is locked. Ask the user to unlock it in Settings → Vault.';
 
