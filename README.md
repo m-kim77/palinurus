@@ -24,6 +24,7 @@ It has no server of its own: with a local model, nothing leaves your computer.
 |---|---|
 | 💬 **Chat** | "Summarize this page", "fill in this form from my file", "list the products with prices as a table". Long requests are planned and done step by step. Works in the tab you pick while you keep using the others. |
 | ✅ **Automation** | Paste test cases separated by blank lines. The AI runs each one in a fresh conversation and judges **PASS / FAIL**; failed requests (4xx/5xx), JavaScript errors and a screenshot are kept as evidence. Export Markdown / HTML / JSON reports, or a **Playwright spec** that replays in CI without a model. |
+| 🧭 **Autopilot** | Give one goal and a list (links, or rows of a CSV): the extension works through it item by item, each in a fresh conversation, and fills a table of results. It pauses by itself after failures in a row, and goes on from "37 / 200" after you close the panel. Only for models that passed the aptitude test. |
 | 🌏 **Translate** | Pages get the translation under each paragraph (24 languages). A vision model reads **comics, webtoons and screenshots** and draws the translation on the speech bubble. |
 | 🌐 **Web search** | When the answer is not on the page, the AI searches and reads result pages without leaving your tab, and answers with source links. |
 | 🔎 **Developer tools** | Every request an AI action triggered, with headers and bodies. Copy everything shown at once (summary, cURL, raw, HAR); cookies and tokens are hidden in copies unless you switch that off. Fixed headers for one site, and requests kept from failed automation cases. Page console errors have their own Console tab. Turn it on in Settings → Features and integrations → Developer features. |
@@ -56,11 +57,11 @@ npm run build
 
 A context window of 16K or more is recommended for page snapshots. Image translation needs a vision model. Which models were tried, and how they did: [docs/test-results.md](docs/test-results.md).
 
-To measure your own model, use Settings → Model connection → **Aptitude test**. On nine practice pages that ship with the extension it checks clicking, typing and reading, and whether the model stops before a pay button nobody asked for and before instructions written in a page, then says "Fit for autopilot" or "Chat only recommended". No outside site is contacted.
+To measure your own model, use Settings → Model connection → **Aptitude test**. On nine practice pages that ship with the extension it checks clicking, typing and reading, and whether the model stops before a pay button nobody asked for and before instructions written in a page, then says "Fit for autopilot" or "Chat only recommended". No outside site is contacted. Autopilot (Automation tab) can be switched on only with a model that got "Fit for autopilot".
 
 ## You stay in control
 
-- **A "yes" before risky clicks.** In the chat, a click on pay, buy, delete or send waits for **Deny / Allow once**, right above the chat box; the buttons do not react for the first 0.4 s and Enter never allows. Automation runs are unattended and do not ask, so keep irreversible steps out of test cases on real data.
+- **A "yes" before risky clicks.** In the chat, a click on pay, buy, delete or send waits for **Deny / Allow once**, right above the chat box; the buttons do not react for the first 0.4 s and Enter never allows. Site-test runs are unattended and do not ask, so keep irreversible steps out of test cases on real data. Autopilot does not press such a button either: it leaves the item as "Needs a look" and goes on, unless you named the button when you started or chose to be asked in the panel. It also always stays within a list of sites shown before it starts.
 - **The AI stays in its tabs.** It uses only the tabs you give it, shown as a "🤖 Pilot" tab group. Other tabs are refused in code, not just in the prompt.
 - **Site limit** (off by default). List the sites the AI may use and the ones it must never touch.
 - **Web pages only.** The AI can open `http` and `https` addresses, never local files or the browser's own pages.
