@@ -84,10 +84,10 @@ What goes where is spelled out in [PRIVACY.md](PRIVACY.md).
 Palinurus is free and open source. If it saves you time, you can support its development:
 
 - [Ko-fi](https://ko-fi.com/palinurusdev)
+- In Korea: [KakaoPay](https://qr.kakaopay.com/Ej7nODCVe) (mobile only)
 
 <!-- Not open yet. Add a line here once the account can receive money:
 - [GitHub Sponsors](https://github.com/sponsors/GITHUB_SPONSORS_USERNAME)
-- In Korea: [Toss](https://toss.me/TOSS_ID) · [KakaoPay](https://qr.kakaopay.com/KAKAOPAY_CODE)
 -->
 
 ## About the name

@@ -96,9 +96,11 @@ AI가 탭을 조작하는 동안 크롬 상단에 "디버깅 중" 표시줄이 �
 Palinurus는 무료 오픈소스입니다. 도움이 되었다면 개발을 후원할 수 있습니다.
 
 - [Ko-fi](https://ko-fi.com/palinurusdev)
+- 국내: [카카오페이](https://qr.kakaopay.com/Ej7nODCVe) (모바일에서만 열립니다. PC에서는 아래 QR을 휴대폰으로 스캔하세요)
+
+<img src="docs/images/kakaopay-qr.png" alt="카카오페이 송금 QR 코드" width="120">
 
 <!-- 아직 열리지 않았습니다. 계정이 열리면 여기에 줄을 추가하세요:
-- 국내: [토스](https://toss.me/TOSS_ID) · [카카오페이](https://qr.kakaopay.com/KAKAOPAY_CODE)
 - [GitHub Sponsors](https://github.com/sponsors/GITHUB_SPONSORS_USERNAME)
 -->
 
