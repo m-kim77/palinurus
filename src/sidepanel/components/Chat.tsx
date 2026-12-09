@@ -10,6 +10,8 @@ import { useTabList, type TargetTab } from '../hooks';
 import { chatToMarkdown, chatToPlaywright, downloadText } from './chatItems';
 import { Item } from './ChatItem';
 import { ConfirmButtons } from './ConfirmButtons';
+import { IdentityConfirm } from './IdentityConfirm';
+import { IdentityChip } from './IdentityChip';
 import { Files } from './Files';
 import type { ChatState } from './useChat';
 
@@ -435,6 +437,8 @@ export function Chat({
           <ConfirmButtons kind={chat.pending.kind} host={chat.pending.host} answer={(c) => chat.pending?.answer(c)} testPrefix="confirm" />
         </div>
       )}
+      {chat.identityPending && <IdentityConfirm pending={chat.identityPending} testPrefix="identity-confirm" />}
+      {!chat.running && <IdentityChip viewing={target.tab} openSettings={openSettings} />}
       <div className="messages" ref={listRef} data-testid="messages">
         {!chat.items.length && (
           <div className="empty">

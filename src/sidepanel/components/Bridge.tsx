@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { LinkStatus } from '../../lib/bridge/link';
 import { t } from '../../lib/i18n';
 import type { BridgeRecord, BridgeState } from '../bridge';
+import { IdentityConfirm } from './IdentityConfirm';
 import { ConfirmButtons } from './ConfirmButtons';
 
 /** Where the bridge script is; the panel cannot know the checkout's path. */
@@ -112,6 +113,7 @@ function Record({ r }: { r: BridgeRecord }) {
 /** Shown above every tab while an MCP client waits for the user's yes or no. */
 export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
   const p = bridge.pending;
+  if (bridge.identityPending) return <IdentityConfirm pending={bridge.identityPending} testPrefix="bridge-identity-confirm" />;
   if (!p) return null;
   return (
     <div className="confirm-bar" data-testid="bridge-confirm-bar" role="alertdialog">

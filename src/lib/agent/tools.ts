@@ -14,7 +14,7 @@ import { parseBool, parseRef } from './history';
 import { normalizeTable, type TableData } from './table';
 import { isSecretField, MASK, maskSecrets, type Step } from './steps';
 import { identityHintForUrl } from '../identity/hints';
-import { runIdentityFill, type IdentityConfirm } from '../identity/fill';
+import { defaultIdentityDeps, runIdentityFill, type IdentityConfirm } from '../identity/fill';
 import type { IdentityHint } from '../identity/profile';
 import { collectMaskSecrets, isAllowedSecretOrigin, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 import { originOfUrl } from './allow';
@@ -349,12 +349,22 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           break;
         }
         case 'fill_identity': {
-          const filled = await runIdentityFill({
-            browser: b,
-            mode: 'agent',
-            profileLabel: args.profile != null ? String(args.profile) : undefined,
-            confirm: ctx.confirmIdentity,
-          });
+          const filled = await runIdentityFill(
+            {
+              browser: b,
+              mode: 'agent',
+              profileLabel: args.profile != null ? String(args.profile) : undefined,
+              confirm: ctx.confirmIdentity,
+            },
+            {
+              ...defaultIdentityDeps,
+              // Also in the run's own set, which masks its reports and exported scripts.
+              registerSecrets: (values) => {
+                defaultIdentityDeps.registerSecrets(values);
+                for (const v of values) ctx.activeSecrets?.add(v);
+              },
+            },
+          );
           if (filled.declined) return { text: filled.message, error: true, declined: true };
           if (!filled.ok) throw new Error(filled.message);
           msg = filled.message;

@@ -16,6 +16,9 @@ import { servedNote, syncServedModel } from '../../lib/providers/served';
 import { t } from '../../lib/i18n';
 import { ChatSessionDeletedError, deleteChatSession, listChatSessions, loadChatSession, saveChatSession, truncateChatAtUserItem, type ChatSessionMeta } from '../../lib/chats/store';
 import { loadVaultEntries } from '../../lib/vault/store';
+import { identityHints } from '../../lib/identity/profile';
+import { loadIdentityProfiles } from '../../lib/identity/store';
+import { identityAsker, type IdentityPending } from '../identity-ask';
 import { activeProvider, sitePolicy, webToolOptions, type Settings } from '../../lib/settings';
 import type { TargetTab } from '../hooks';
 import type { UIItem } from './chatItems';
@@ -40,6 +43,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   /** Bumped on reset/openSession to ignore stale async saves or loads. */
   const chatGen = useRef(0);
   const [pending, setPending] = useState<{ what: string; kind: ConfirmKind; host?: string; answer: (c: ConfirmChoice) => void } | null>(null);
+  const [identityPending, setIdentityPending] = useState<IdentityPending | null>(null);
   const [pauseRequested, setPauseRequestedState] = useState(false);
   const pauseRequestedRef = useRef(false);
   const setPauseRequested = (v: boolean) => {
@@ -330,6 +334,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     }
     if (served.switched) push({ kind: 'info', text: servedNote(provider.name, served.switched.from, served.switched.to) });
     const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
+    // Labels and sites only: the profile values never enter the run's context.
+    const identity = identityHints((await loadIdentityProfiles().catch(() => null)) ?? []);
     const scope = new TabScope(ids, startId, aliases.current, {
       signal: ctrl.signal,
       closable: closableTabs.current,
@@ -367,6 +373,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       sites: sitePolicy(settings),
       toolGroups: settings.toolGroups,
       vault,
+      identity,
+      confirmIdentity: identityAsker(ctrl.signal, setIdentityPending),
       activeSecrets: secrets.current,
       requestUserAction: (reason, message) => waitForResume('tool', reason, message),
       confirmEval: (expression) => ask(expression, 'eval').then((c) => c !== 'deny'),
@@ -715,6 +723,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     editItem,
     rateItem,
     pending,
+    identityPending,
     alias,
     currentTab,
     secrets: secrets.current,

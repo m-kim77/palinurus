@@ -19,6 +19,7 @@ import {
   type VaultKind,
   type VaultStatus,
 } from '../../../lib/vault/store';
+import { IdentitySection } from './IdentitySection';
 
 export function VaultSection() {
   const [status, setStatus] = useState<VaultStatus>('empty');
@@ -262,6 +263,7 @@ export function VaultSection() {
               </button>
             </div>
           </div>
+          <IdentitySection />
         </>
       )}
       {err && <div className="attach-error">{err}</div>}

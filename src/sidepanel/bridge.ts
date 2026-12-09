@@ -12,6 +12,9 @@ import type { FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
 import { sitePolicy, type Settings } from '../lib/settings';
 import { loadVaultEntries, VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
+import { identityHints, type IdentityHint } from '../lib/identity/profile';
+import { loadIdentityProfiles } from '../lib/identity/store';
+import { identityAsker, type IdentityPending } from './identity-ask';
 import type { TargetTab } from './hooks';
 
 export interface BridgeRecord {
@@ -53,7 +56,9 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const [status, setStatus] = useState<LinkStatus>({ state: 'off' });
   const [records, setRecords] = useState<BridgeRecord[]>([]);
   const [pending, setPending] = useState<BridgePending | null>(null);
+  const [identityPending, setIdentityPending] = useState<IdentityPending | null>(null);
   const [hasVault, setHasVault] = useState(false);
+  const [identity, setIdentity] = useState<IdentityHint[]>([]);
   const latest = useRef({ settings, target, folders });
   latest.current = { settings, target, folders };
   const link = useRef<BridgeLink | null>(null);
@@ -62,6 +67,9 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       loadVaultEntries()
         .then((list) => setHasVault(!!list?.length))
         .catch(() => setHasVault(false));
+      loadIdentityProfiles()
+        .then((list) => setIdentity(identityHints(list ?? [])))
+        .catch(() => setIdentity([]));
     };
     refresh();
     const onChanged = (changes: Record<string, chrome.storage.StorageChange>) => {
@@ -85,7 +93,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const port = cfg?.port ?? DEFAULT_PORT;
   const token = cfg?.token ?? '';
   const sites = settings ? sitePolicy(settings) : undefined;
-  const tools = settings ? bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, hasVault }) : [];
+  const tools = settings ? bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, hasVault, identity }) : [];
   const toolsKey = JSON.stringify(tools);
 
   const push = (r: Omit<BridgeRecord, 'id' | 'at'>) => {
@@ -126,13 +134,29 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         .catch(() => {});
     });
 
+  /** The user is likely in the terminal: a notification points them to the approval card. Returns how to clear it. */
+  const notifyIdentity = (client: string) => {
+    const note = `bridge-identity-${uid++}`;
+    chrome.notifications
+      ?.create(note, {
+        type: 'basic',
+        iconUrl: chrome.runtime.getURL('icons/icon128.png'),
+        title: 'Palinurus',
+        message: t(`${client}가 본인정보를 입력하려고 합니다. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to fill your identity details. Allow or deny it in the side panel.`),
+        requireInteraction: true,
+      })
+      .catch(() => {});
+    return () => void chrome.notifications?.clear(note).catch(() => {});
+  };
+
   const run = async (call: BridgeCall, signal: AbortSignal): Promise<CallResult> => {
     const { settings, target, folders } = latest.current;
     if (!settings) return { text: 'Palinurus is still starting.', error: true };
     const sites = sitePolicy(settings);
     const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
+    const identityNow = identityHints((await loadIdentityProfiles().catch(() => null)) ?? []);
     // Enforced here, not only by the list: a client may call a tool it was not offered.
-    if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, vault }).some((d) => d.name === call.name)) {
+    if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, vault, identity: identityNow }).some((d) => d.name === call.name)) {
       return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected in its Files tab)' : ''}.`, error: true };
     }
     if (runLock.busy) return { text: BUSY, error: true };
@@ -172,6 +196,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         sites,
         toolGroups: settings.toolGroups,
         vault,
+        identity: identityNow,
+        confirmIdentity: identityAsker(signal, setIdentityPending, client, () => notifyIdentity(client)),
         activeSecrets: own.secrets,
         confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
         confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, host) => ask(what, kind, client, signal, host), own.allowance),
@@ -222,7 +248,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     link.current?.setTools(JSON.parse(toolsKey));
   }, [toolsKey]);
 
-  return { enabled, status, records, pending, port, clear: () => setRecords([]) };
+  return { enabled, status, records, pending, identityPending, port, clear: () => setRecords([]) };
 }
 
 export type BridgeState = ReturnType<typeof useBridge>;

@@ -30,6 +30,8 @@ import { t } from '../../lib/i18n';
 import { activeProvider, sitePolicy, type Settings } from '../../lib/settings';
 import { syncServedModel } from '../../lib/providers/served';
 import { loadVaultEntries } from '../../lib/vault/store';
+import { identityHints } from '../../lib/identity/profile';
+import { loadIdentityProfiles } from '../../lib/identity/store';
 import type { TargetTab } from '../hooks';
 import { suggestPrompt, templates } from './automationTemplates';
 import { SuiteManager } from './SuiteManager';
@@ -289,6 +291,7 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
         sites: sitePolicy(settings),
         toolGroups: { qa: true, dev: false },
         vault,
+        identity: identityHints((await loadIdentityProfiles().catch(() => null)) ?? []),
         // Skip suite-level setup-once when rerunning a single case.
         resetMode: only && suiteResetMode === 'setup-once' ? 'none' : suiteResetMode,
         setupCase: expandedSetup,

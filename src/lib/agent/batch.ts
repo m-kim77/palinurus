@@ -22,6 +22,7 @@ import { t } from '../i18n';
 import { hasKorean, buildUserTurn } from './prompt';
 import { describeCall } from './tools';
 import type { ToolGroupFlags } from './tool-defs';
+import type { IdentityHint } from '../identity/profile';
 import { expandSecretVariants, loadVaultEntries, rewriteVaultRefsForPrompt, type VaultEntry } from '../vault/store';
 import { siteRefusal, type SitePolicy } from './sites';
 import { readCaseDirectives } from './case-checks';
@@ -208,6 +209,8 @@ export interface BatchOptions {
   linkCheck?: boolean;
   /** Unlocked vault entries (available via fill_saved and {{vault:key}} references). */
   vault?: VaultEntry[];
+  /** Labels and sites of the identity profiles. A run has no one to ask, so fill_identity works only on pre-approved sites. */
+  identity?: IdentityHint[];
   /** Optional pre-case reset strategy for this suite. */
   resetMode?: ResetMode;
   /** Setup instruction run once before all cases when resetMode === 'setup-once'. */
@@ -352,6 +355,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           sites: opts.sites,
           toolGroups: { qa: opts.toolGroups?.qa ?? (opts.linkCheck !== false), dev: false },
           vault: opts.vault,
+          identity: opts.identity,
           activeSecrets: setupSecrets,
         },
         history: setupHistory,
@@ -680,6 +684,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
               sites: opts.sites,
               toolGroups: { qa: opts.toolGroups?.qa ?? (opts.linkCheck !== false), dev: false },
               vault: opts.vault,
+              identity: opts.identity,
               activeSecrets: secrets,
             },
             history,

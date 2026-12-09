@@ -1,0 +1,244 @@
+import type { BrowserContext, Page } from '@playwright/test';
+import { ask, expect, mockSettings, test } from './fixtures';
+import { EASYSIGN_ORIGIN, EASYSIGN_URL, easysignPage } from './fixtures/easysign';
+import { startMockLLM } from './servers';
+
+/**
+ * Identity autofill against a stand-in for the government simple-auth window, served at its real
+ * address by request interception: nothing reaches the real site, and no real identity is used.
+ */
+const NAME = '홍길동';
+const BIRTH = '19900101';
+const PHONE = '01012345678';
+const VALUES = [NAME, BIRTH, PHONE, '12345678', '010-1234-5678'];
+
+let llm: Awaited<ReturnType<typeof startMockLLM>>;
+
+test.beforeAll(async () => {
+  llm = await startMockLLM();
+});
+test.afterAll(() => llm.close());
+test.beforeEach(() => {
+  llm.requests.length = 0;
+});
+
+async function serveForm(context: BrowserContext, opts: Parameters<typeof easysignPage>[0] = {}) {
+  await context.route(`${EASYSIGN_ORIGIN}/**`, (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: easysignPage(opts) }));
+}
+
+/** Creates the vault and one profile through the settings screen, as a user would. */
+async function addProfile(page: Page, opts: { label?: string; phone?: string } = {}) {
+  await page.getByTestId('tab-settings').click();
+  if (await page.getByTestId('vault-passphrase').isVisible()) {
+    await page.getByTestId('vault-passphrase').fill('correct horse battery');
+    await page.getByTestId('vault-unlock-btn').click();
+  }
+  await page.getByTestId('identity-label').fill(opts.label ?? '내 정보');
+  await page.getByTestId('identity-name').fill(NAME);
+  await page.getByTestId('identity-birth').fill(BIRTH);
+  await page.getByTestId('identity-phone').fill(opts.phone ?? PHONE);
+  await page.getByTestId('identity-provider-naver').click();
+  await page.getByTestId('identity-add-btn').click();
+  await expect(page.getByTestId('identity-profile').filter({ hasText: opts.label ?? '내 정보' })).toBeVisible();
+  await page.getByTestId('tab-chat').click();
+}
+
+const sent = (target: Page) => target.evaluate(() => (window as unknown as { __requests: Record<string, unknown>[] }).__requests);
+
+test('the settings screen stores a profile and shows it only as hints', async ({ context, openPanel }) => {
+  await serveForm(context);
+  const { page } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
+
+  await addProfile(page);
+  await page.getByTestId('tab-settings').click();
+
+  const card = page.getByTestId('identity-profile');
+  await expect(card).toContainText('홍*동');
+  await expect(card).toContainText('010-****-5678');
+  await expect(card).not.toContainText(NAME);
+  await expect(card).toContainText('네이버');
+  const stored = await page.evaluate(async () => JSON.stringify(await chrome.storage.local.get(null)));
+  for (const v of VALUES) expect(stored).not.toContain(v);
+});
+
+test('the settings screen refuses a bad birth date and a label that is the name', async ({ context, openPanel }) => {
+  await serveForm(context);
+  const { page } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('vault-passphrase').fill('correct horse battery');
+  await page.getByTestId('vault-unlock-btn').click();
+
+  await page.getByTestId('identity-label').fill(NAME);
+  await page.getByTestId('identity-name').fill(NAME);
+  await page.getByTestId('identity-birth').fill('19900231');
+  await page.getByTestId('identity-phone').fill(PHONE);
+  await page.getByTestId('identity-add-btn').click();
+  await expect(page.getByTestId('identity-error')).toContainText('AI에게 보입니다');
+
+  await page.getByTestId('identity-label').fill('내 정보');
+  await page.getByTestId('identity-add-btn').click();
+  await expect(page.getByTestId('identity-error')).toContainText('생년월일');
+  await expect(page.getByTestId('identity-profile')).toHaveCount(0);
+});
+
+test('the fill button fills the fields without a model, and leaves consents and the request to the user', async ({ context, openPanel }) => {
+  await serveForm(context);
+  const { page, target } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
+  await addProfile(page);
+
+  await page.getByTestId('identity-chip-fill').click();
+
+  await expect(page.getByTestId('identity-chip-note')).toContainText('입력했습니다');
+  await expect(target.locator('#oacx_name')).toHaveValue(NAME);
+  await expect(target.locator('#oacx_birth')).toHaveValue(BIRTH);
+  await expect(target.locator('#oacx_phone2')).toHaveValue('12345678');
+  await expect(target.locator('ul.oacx-scroll-y > li.selected')).toContainText('네이버');
+  expect(await target.locator('#privacy').isChecked()).toBe(false);
+  expect(await sent(target)).toEqual([]);
+  expect(llm.requests).toHaveLength(0);
+});
+
+test('the fill button says so when the vault is locked', async ({ context, openPanel }) => {
+  await serveForm(context);
+  const { page, target } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
+  await addProfile(page);
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('vault-lock-btn').click();
+  await page.getByTestId('tab-chat').click();
+
+  await page.getByTestId('identity-chip-fill').click();
+
+  await expect(page.getByTestId('identity-chip-note')).toContainText('잠겨');
+  await expect(target.locator('#oacx_name')).toHaveValue('');
+});
+
+test('the AI fills after "allow once": fields only, and the model never sees a value', async ({ context, openPanel }) => {
+  await serveForm(context);
+  const { page, target } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
+  await addProfile(page);
+
+  await page.getByTestId('chat-input').fill('본인인증 정보 넣어줘 scenario:identity');
+  await page.getByTestId('send').click();
+  const bar = page.getByTestId('identity-confirm-bar');
+  await expect(bar).toBeVisible();
+  await expect(bar).toContainText(EASYSIGN_ORIGIN);
+  await expect(page.getByTestId('identity-confirm-preview')).toHaveText('홍*동 · 1990**** · 010-****-5678');
+  await expect(page.getByTestId('identity-confirm-always-note')).toContainText('개인정보 수집ㆍ이용 동의');
+  await expect(target.locator('#oacx_name')).toHaveValue('');
+  await page.getByTestId('identity-confirm-allow').click();
+  await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
+
+  await expect(target.locator('#oacx_name')).toHaveValue(NAME);
+  await expect(target.locator('#oacx_phone2')).toHaveValue('12345678');
+  expect(await target.locator('#privacy').isChecked()).toBe(false);
+  expect(await sent(target)).toEqual([]);
+  await expect(page.getByTestId('msg-assistant').last()).toContainText('Filled identity profile "내 정보"');
+  // Everything that went to the model, in any request: tool list, prompts, tool results, snapshots.
+  const wire = JSON.stringify(llm.requests.map((r) => r.body));
+  expect(wire).toContain('fill_identity');
+  expect(wire).toContain('내 정보');
+  for (const v of VALUES) expect(wire).not.toContain(v);
+  await expect(page.getByTestId('messages')).not.toContainText(NAME);
+});
+
+test('the AI fills nothing when the user denies', async ({ context, openPanel }) => {
+  await serveForm(context);
+  const { page, target } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
+  await addProfile(page);
+
+  await page.getByTestId('chat-input').fill('본인인증 정보 넣어줘 scenario:identity');
+  await page.getByTestId('send').click();
+  await page.getByTestId('identity-confirm-deny').click();
+  await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
+
+  await expect(target.locator('#oacx_name')).toHaveValue('');
+  await expect(target.locator('#oacx_birth')).toHaveValue('');
+  expect(await sent(target)).toEqual([]);
+});
+
+test('"always allow" fills, ticks the required consents and requests; next time it does not ask, and it can be revoked', async ({ context, openPanel }) => {
+  await serveForm(context);
+  const { page, target } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
+  await addProfile(page);
+
+  await page.getByTestId('chat-input').fill('본인인증 해줘 scenario:identity');
+  await page.getByTestId('send').click();
+  await page.getByTestId('identity-confirm-allow-always').click();
+  await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
+
+  expect(await sent(target)).toEqual([{ provider: '네이버', name: NAME, birth: BIRTH, telecom: '', phone: PHONE, agreed: ['privacy', 'policy3', 'policy4'] }]);
+  expect(await target.locator('#totalAgree').isChecked()).toBe(false);
+  await expect(page.getByTestId('msg-assistant').last()).toContainText('approve on their phone');
+
+  // A second visit within a minute: no question, filled and agreed, but no second push to the phone.
+  await target.reload();
+  await ask(page, '한 번 더 scenario:identity');
+  await expect(page.getByTestId('identity-confirm-bar')).toHaveCount(0);
+  await expect(target.locator('#oacx_name')).toHaveValue(NAME);
+  expect(await target.locator('#policy4').isChecked()).toBe(true);
+  expect(await sent(target)).toEqual([]);
+  await expect(page.getByTestId('msg-assistant').last()).toContainText('not pressed');
+  const wire = JSON.stringify(llm.requests.map((r) => r.body));
+  for (const v of VALUES) expect(wire).not.toContain(v);
+
+  // Revoked in settings: the question comes back.
+  await page.getByTestId('tab-settings').click();
+  await expect(page.getByTestId('identity-grant')).toContainText(EASYSIGN_ORIGIN);
+  await page.getByTestId('identity-revoke').click();
+  await expect(page.getByTestId('identity-grant')).toHaveCount(0);
+  await page.getByTestId('tab-chat').click();
+  await target.reload();
+  await page.getByTestId('chat-input').fill('다시 scenario:identity');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('identity-confirm-bar')).toBeVisible();
+  await page.getByTestId('identity-confirm-deny').click();
+  await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
+});
+
+test('a consent the adapter does not know: even "always allow" ticks nothing and sends nothing', async ({ context, openPanel }) => {
+  await serveForm(context, { extraConsent: true });
+  const { page, target } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
+  await addProfile(page);
+
+  await page.getByTestId('chat-input').fill('본인인증 해줘 scenario:identity');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('identity-confirm-always-note')).toContainText('직접');
+  await page.getByTestId('identity-confirm-allow-always').click();
+  await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
+
+  await expect(target.locator('#oacx_name')).toHaveValue(NAME);
+  expect(await target.locator('#privacy').isChecked()).toBe(false);
+  expect(await target.locator('#policy9').isChecked()).toBe(false);
+  expect(await sent(target)).toEqual([]);
+});
+
+test('a look-alike address is never filled, by the button or by the AI', async ({ context, openPanel }) => {
+  const fake = 'https://easysign.anyid.go.kr.login-check.test';
+  await context.route(`${fake}/**`, (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: easysignPage() }));
+  await serveForm(context);
+  const { page, target } = await openPanel(`${fake}/esign/`, mockSettings(llm.url));
+  await addProfile(page);
+
+  await expect(page.getByTestId('identity-chip')).toHaveCount(0);
+  await ask(page, '본인인증 정보 넣어줘 scenario:identity');
+
+  await expect(page.getByTestId('identity-confirm-bar')).toHaveCount(0);
+  await expect(target.locator('#oacx_name')).toHaveValue('');
+  await expect(page.getByTestId('msg-assistant').last()).toContainText('No supported identity-verification form');
+});
+
+test('the form inside a frame of another site is found and filled', async ({ context, openPanel }) => {
+  await serveForm(context);
+  const host = 'https://portal.example.test';
+  await context.route(`${host}/**`, (route) =>
+    route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><title>Portal</title><h1>민원 포털</h1><iframe src="${EASYSIGN_URL}" style="width:900px;height:700px"></iframe>` }),
+  );
+  const { page, target } = await openPanel(`${host}/`, mockSettings(llm.url));
+  await addProfile(page);
+
+  await page.getByTestId('identity-chip-fill').click();
+
+  const frame = target.frameLocator('iframe');
+  await expect(frame.locator('#oacx_name')).toHaveValue(NAME);
+  await expect(frame.locator('#oacx_phone2')).toHaveValue('12345678');
+});
