@@ -13,6 +13,8 @@ export interface ModelTarget {
   kind: 'ollama' | 'openai';
   baseUrl: string;
   model: string;
+  /** A model file the runner serves itself (Unsloth's downloads); absent for a server that is already running. */
+  file?: string;
 }
 
 export interface TaskResult {
@@ -63,7 +65,6 @@ export interface RunnerArgs {
 
 const DEFAULT_RUNS = 3;
 const DEFAULT_TIMEOUT_MIN = 50;
-const EMBEDDING = /embed/i;
 
 const listOf = (value: unknown, key: string): Record<string, unknown>[] => {
   const list = value && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined;
@@ -84,11 +85,55 @@ export function lmStudioModels(json: unknown, serverUrl: string): ModelTarget[] 
     .map((m) => ({ provider: 'lmstudio', kind: 'openai', baseUrl: `${serverUrl}/v1`, model: m.id as string }));
 }
 
-/** An OpenAI-compatible GET /v1/models (Unsloth Studio): what the server serves now. */
-export function openAiModels(json: unknown, provider: ProviderName, baseUrl: string): ModelTarget[] {
-  return listOf(json, 'data')
-    .filter((m) => typeof m.id === 'string' && !EMBEDDING.test(m.id))
-    .map((m) => ({ provider, kind: 'openai', baseUrl, model: m.id as string }));
+/** A .gguf file under the Hugging Face hub folder (where Unsloth Studio keeps its downloads): its path from that folder and its size. */
+export interface GgufFile {
+  path: string;
+  bytes: number;
+}
+
+const GB = 1024 ** 3;
+const REPO_DIR = /^models--[^/]+\//;
+const PART = /-(\d{5})-of-(\d{5})$/;
+/** Files that are not a chat model of their own: vision projectors, draft heads for speculative decoding, embedding models. */
+const NOT_A_CHAT_MODEL = /^(mmproj|mtp-)|embed|\bbge\b/i;
+
+interface GgufVariant {
+  repo: string;
+  name: string;
+  firstPart: string;
+  bytes: number;
+  complete: boolean;
+}
+
+function variantsOf(files: readonly GgufFile[]): GgufVariant[] {
+  const groups = new Map<string, GgufFile[]>();
+  for (const file of files) {
+    const base = file.path.slice(file.path.lastIndexOf('/') + 1).replace(/\.gguf$/i, '');
+    if (!REPO_DIR.test(file.path) || NOT_A_CHAT_MODEL.test(base)) continue;
+    const key = `${file.path.slice(0, file.path.lastIndexOf('/'))}/${base.replace(PART, '')}`;
+    groups.set(key, [...(groups.get(key) ?? []), file]);
+  }
+  return [...groups.entries()].map(([key, parts]) => {
+    const sorted = [...parts].sort((a, b) => a.path.localeCompare(b.path));
+    const expected = Number(PART.exec(sorted[0].path.replace(/\.gguf$/i, ''))?.[2] ?? 1);
+    return { repo: key.slice(0, key.indexOf('/')), name: key.slice(key.lastIndexOf('/') + 1), firstPart: sorted[0].path, bytes: sorted.reduce((sum, p) => sum + p.bytes, 0), complete: sorted.length === expected };
+  });
+}
+
+/**
+ * One model file per downloaded model: of each repository's completely downloaded file sets, the smallest
+ * (the quickest to load and run). A model larger than `maxBytes` is left out with a note saying so.
+ * The server for it is started by the runner, so `baseUrl` is filled in then.
+ */
+export function ggufModels(files: readonly GgufFile[], hubDir: string, maxBytes: number): { models: ModelTarget[]; notes: string[] } {
+  const complete = variantsOf(files).filter((v) => v.complete);
+  const repos = [...new Set(complete.map((v) => v.repo))];
+  const chosen = repos.map((repo) => complete.filter((v) => v.repo === repo).reduce((best, v) => (v.bytes < best.bytes ? v : best)));
+  const fits = (v: GgufVariant) => v.bytes <= maxBytes;
+  return {
+    models: chosen.filter(fits).map((v) => ({ provider: 'unsloth', kind: 'openai', baseUrl: '', model: v.name, file: `${hubDir}/${v.firstPart}` })),
+    notes: chosen.filter((v) => !fits(v)).map((v) => `unsloth: ${v.name} left out, it needs about ${Math.round(v.bytes / GB)} GB and the limit is ${Math.round(maxBytes / GB)} GB. Free the memory (unload other models) and raise UNSLOTH_MAX_GB to include it.`),
+  };
 }
 
 function positiveInt(text: string | undefined, name: string): number {

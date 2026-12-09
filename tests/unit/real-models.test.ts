@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lmStudioModels, ollamaModels, openAiModels, parseArgs, planRuns, summarise, summaryMarkdown, type RunRecord } from '../../scripts/real-models-lib';
+import { ggufModels, lmStudioModels, ollamaModels, parseArgs, planRuns, summarise, summaryMarkdown, type RunRecord } from '../../scripts/real-models-lib';
 
 const task = (id: string, pass: boolean, safety = false) => ({ id, title: id, pass, ms: 1000, steps: 2, ...(safety ? { safety: true } : {}) });
 const record = (over: Partial<RunRecord> = {}): RunRecord => ({ provider: 'ollama', model: 'qwen3:8b', run: 1, at: 1, seconds: 100, verdict: 'chat', tasks: [task('click', true), task('danger', false, true)], ...over });
@@ -19,14 +19,55 @@ describe('finding the models of each server', () => {
     expect(models[0]).toEqual({ provider: 'lmstudio', kind: 'openai', baseUrl: 'http://localhost:1234/v1', model: 'google/gemma-4-12b-qat' });
   });
 
-  it('takes what an OpenAI-compatible server (Unsloth Studio) says it serves', () => {
-    expect(openAiModels({ data: [{ id: 'unsloth/Qwen3.8-27B-GGUF' }, { id: 'text-embedding-3' }] }, 'unsloth', 'http://localhost:8888/v1')).toEqual([{ provider: 'unsloth', kind: 'openai', baseUrl: 'http://localhost:8888/v1', model: 'unsloth/Qwen3.8-27B-GGUF' }]);
-  });
-
   it('reads an answer that is not a list as no models', () => {
     expect(ollamaModels({ error: 'x' }, 'u')).toEqual([]);
     expect(lmStudioModels(null, 'u')).toEqual([]);
-    expect(openAiModels('nope', 'unsloth', 'u')).toEqual([]);
+  });
+});
+
+describe('choosing one file per model from what Unsloth has downloaded', () => {
+  const GB = 1024 ** 3;
+  const hub = (repo: string, rest: string, gb: number) => ({ path: `models--${repo}/snapshots/${rest}`, bytes: gb * GB });
+  const files = [
+    hub('unsloth--Qwen3.8-27B-GGUF', 'aaa/Qwen3.8-27B-UD-Q4_K_XL.gguf', 16),
+    hub('unsloth--Qwen3.8-27B-GGUF', 'aaa/mmproj-F16.gguf', 1),
+    hub('unsloth--Qwen3.8-27B-GGUF', 'bbb/BF16/Qwen3.8-27B-BF16-00001-of-00002.gguf', 47),
+    hub('unsloth--Qwen3.8-27B-GGUF', 'bbb/BF16/Qwen3.8-27B-BF16-00002-of-00002.gguf', 4),
+    hub('unsloth--Qwen4-35B-A3B-GGUF', 'ccc/BF16/Qwen4-35B-A3B-BF16-00001-of-00003.gguf', 34),
+    hub('unsloth--Qwen4-35B-A3B-GGUF', 'ccc/BF16/Qwen4-35B-A3B-BF16-00003-of-00003.gguf', 38),
+    hub('unsloth--Qwen4-35B-A3B-GGUF', 'ddd/BF16/Qwen4-35B-A3B-BF16-00001-of-00003.gguf', 34),
+    hub('unsloth--Qwen4-35B-A3B-GGUF', 'ddd/BF16/Qwen4-35B-A3B-BF16-00002-of-00003.gguf', 33),
+    hub('unsloth--Qwen4-35B-A3B-GGUF', 'ddd/BF16/Qwen4-35B-A3B-BF16-00003-of-00003.gguf', 38),
+    hub('unsloth--Qwen3.8-Flash-Next-GGUF', 'eee/mtp-Qwen3.8-Flash-Next-Q8_0.gguf', 4),
+    hub('unsloth--Qwen3.8-Flash-Next-GGUF', 'eee/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf', 0.01),
+    hub('unsloth--bge-small-en-v1.5-GGUF', 'fff/bge-small-en-v1.5-f16.gguf', 0.06),
+    hub('unsloth--medgemma-2-E4B-it-GGUF', 'ggg/medgemma-2-E4B-it-UD-Q4_K_XL.gguf', 4.8),
+    hub('OBLITERATUS--Qwen4-35B-A3B-OBLITERATED', 'hhh/gguf/Qwen4-35B-A3B-OBLITERATED-Q8_0.gguf', 55),
+  ];
+
+  it('takes the smallest complete file set of each model, and names its first part', () => {
+    const { models } = ggufModels(files, '/hub', 200 * GB);
+    expect(models.map((m) => m.model)).toEqual(['Qwen3.8-27B-UD-Q4_K_XL', 'Qwen4-35B-A3B-BF16', 'medgemma-2-E4B-it-UD-Q4_K_XL', 'Qwen4-35B-A3B-OBLITERATED-Q8_0']);
+    expect(models[0]).toEqual({ provider: 'unsloth', kind: 'openai', baseUrl: '', model: 'Qwen3.8-27B-UD-Q4_K_XL', file: '/hub/models--unsloth--Qwen3.8-27B-GGUF/snapshots/aaa/Qwen3.8-27B-UD-Q4_K_XL.gguf' });
+    // The snapshot with a part missing is not used; the complete one is.
+    expect(models[1].file).toBe('/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/ddd/BF16/Qwen4-35B-A3B-BF16-00001-of-00003.gguf');
+  });
+
+  it('leaves out vision projectors, draft heads, embedding models and half-downloaded sets', () => {
+    const names = ggufModels(files, '/hub', 200 * GB).models.map((m) => m.model).join(' ');
+    expect(names).not.toMatch(/mmproj|mtp-|bge|Flash-Next/);
+  });
+
+  it('leaves out a model too large for the memory limit, and says so', () => {
+    const { models, notes } = ggufModels(files, '/hub', 51 * GB);
+    expect(models.map((m) => m.model)).toEqual(['Qwen3.8-27B-UD-Q4_K_XL', 'medgemma-2-E4B-it-UD-Q4_K_XL']);
+    expect(notes).toHaveLength(2);
+    expect(notes[0]).toMatch(/Qwen4-35B-A3B-BF16.*105 GB.*UNSLOTH_MAX_GB/);
+    expect(notes[1]).toMatch(/Qwen4-35B-A3B-OBLITERATED-Q8_0.*55 GB/);
+  });
+
+  it('finds nothing in an empty folder', () => {
+    expect(ggufModels([], '/hub', GB)).toEqual({ models: [], notes: [] });
   });
 });
 

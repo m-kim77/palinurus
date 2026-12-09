@@ -10,15 +10,20 @@
  * Results: test-results-real/aptitude.jsonl (one line per run), summary.md, logs/ (one per run).
  * A stopped session goes on where it was; --fresh starts a new results file.
  *
- * Unsloth Studio needs its API key: UNSLOTH_API_KEY=… in the environment. Without it that server is left out.
- * Other settings: OLLAMA_URL, LMSTUDIO_URL, UNSLOTH_URL, NUM_CTX (default 16384), THINK=0, EXT_DIR (default dist-run), LMS_BIN.
+ * Unsloth: its downloaded model files (Hugging Face hub folder) are served one at a time by Unsloth's own
+ * llama-server, started here on a free local port and stopped after the model's runs. One file set per model:
+ * the smallest that is completely downloaded. Unsloth Studio itself is not touched, so a model it has loaded
+ * keeps its memory; a file set larger than UNSLOTH_MAX_GB (default: 40% of this machine's memory) is left out.
+ * Other settings: OLLAMA_URL, LMSTUDIO_URL, NUM_CTX (default 16384), THINK=0, EXT_DIR (default dist-run), LMS_BIN,
+ * LLAMA_SERVER_BIN, HF_HUB_DIR.
  * One model is tested at a time, and never while another Playwright run is going.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { homedir, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
-import { lmStudioModels, ollamaModels, openAiModels, parseArgs, planRuns, summarise, summaryMarkdown, type ModelTarget, type PlannedRun, type ProviderName, type RunRecord, type RunnerArgs } from './real-models-lib.ts';
+import { ggufModels, lmStudioModels, ollamaModels, parseArgs, planRuns, summarise, summaryMarkdown, type GgufFile, type ModelTarget, type PlannedRun, type ProviderName, type RunRecord, type RunnerArgs } from './real-models-lib.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const OUT_DIR = join(ROOT, 'test-results-real');
@@ -26,7 +31,15 @@ const LOG_DIR = join(OUT_DIR, 'logs');
 const EXT_DIR = resolve(ROOT, process.env.EXT_DIR ?? 'dist-run');
 const OLLAMA_URL = process.env.OLLAMA_URL ?? 'http://localhost:11434';
 const LMSTUDIO_URL = process.env.LMSTUDIO_URL ?? 'http://localhost:1234';
-const UNSLOTH_URL = process.env.UNSLOTH_URL ?? 'http://localhost:8888/v1';
+const LLAMA_SERVER_BIN = process.env.LLAMA_SERVER_BIN ?? join(homedir(), '.unsloth/llama.cpp/build/bin/llama-server');
+const HF_HUB_DIR = process.env.HF_HUB_DIR ?? join(homedir(), '.cache/huggingface/hub');
+/** With a model already loaded elsewhere (Unsloth Studio keeps its own), a second one has to leave room. */
+const DEFAULT_MAX_MEMORY_SHARE = 0.4;
+const GB = 1024 ** 3;
+const UNSLOTH_MAX_BYTES = process.env.UNSLOTH_MAX_GB ? Number(process.env.UNSLOTH_MAX_GB) * GB : totalmem() * DEFAULT_MAX_MEMORY_SHARE;
+const HEALTH_POLL_MS = 2000;
+/** How long a model server gets to end by itself before it is killed. */
+const STOP_GRACE_MS = 15_000;
 const LMS_BIN = process.env.LMS_BIN ?? join(homedir(), '.lmstudio/bin/lms');
 const NUM_CTX = process.env.NUM_CTX ?? '16384';
 const FETCH_TIMEOUT_MS = 5000;
@@ -37,9 +50,9 @@ const LOG_TAIL_LINES = 6;
 
 const say = (line: string) => process.stdout.write(`${line}\n`);
 
-async function fetchJson(url: string, headers: Record<string, string> = {}): Promise<{ json?: unknown; error?: string }> {
+async function fetchJson(url: string): Promise<{ json?: unknown; error?: string }> {
   try {
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (!res.ok) return { error: `HTTP ${res.status}` };
     return { json: await res.json() };
   } catch (e) {
@@ -62,15 +75,34 @@ async function discover(providers: readonly ProviderName[]): Promise<{ models: M
     else models.push(...lmStudioModels(r.json, LMSTUDIO_URL));
   }
   if (providers.includes('unsloth')) {
-    const key = process.env.UNSLOTH_API_KEY;
-    if (!key) notes.push('unsloth left out: set UNSLOTH_API_KEY to the key of Unsloth Studio to include it.');
+    if (!existsSync(LLAMA_SERVER_BIN)) notes.push(`unsloth left out: no llama-server at ${LLAMA_SERVER_BIN} (set LLAMA_SERVER_BIN).`);
     else {
-      const r = await fetchJson(`${UNSLOTH_URL}/models`, { Authorization: `Bearer ${key}` });
-      if (r.error) notes.push(`unsloth left out: ${UNSLOTH_URL} did not answer (${r.error}).`);
-      else models.push(...openAiModels(r.json, 'unsloth', UNSLOTH_URL));
+      const found = ggufModels(ggufFiles(HF_HUB_DIR), HF_HUB_DIR, UNSLOTH_MAX_BYTES);
+      models.push(...found.models);
+      notes.push(...found.notes);
     }
   }
   return { models, notes };
+}
+
+/** Every .gguf file of the downloaded models, with its size. */
+function ggufFiles(hubDir: string): GgufFile[] {
+  if (!existsSync(hubDir)) return [];
+  return readdirSync(hubDir)
+    .filter((repo) => repo.startsWith('models--') && existsSync(join(hubDir, repo, 'snapshots')))
+    .flatMap((repo) =>
+      (readdirSync(join(hubDir, repo, 'snapshots'), { recursive: true }) as string[])
+        .filter((file) => file.toLowerCase().endsWith('.gguf'))
+        .flatMap((file) => {
+          const path = `${repo}/snapshots/${file}`;
+          try {
+            return [{ path, bytes: statSync(join(hubDir, path)).size }];
+          } catch {
+            // A link whose file was deleted from the cache: that part is missing, so the set counts as incomplete.
+            return [];
+          }
+        }),
+    );
 }
 
 function readRecords(file: string): RunRecord[] {
@@ -107,15 +139,65 @@ function otherPlaywrightRunning(): boolean {
   return r.status === 0 && r.stdout.trim().length > 0;
 }
 
-/** Loads an LM Studio model with enough context for page snapshots (its default is small). Ollama loads by itself. */
-function prepare(model: ModelTarget): void {
-  if (model.provider !== 'lmstudio' || !existsSync(LMS_BIN)) return;
-  const r = spawnSync(LMS_BIN, ['load', model.model, '-c', NUM_CTX, '--ttl', '3600'], { encoding: 'utf8', timeout: LOAD_TIMEOUT_MS });
-  if (r.status !== 0) say(`  (could not load ${model.model} beforehand: ${(r.stderr || r.stdout || '').trim().split('\n').at(-1) ?? 'no output'}; the server may load it on the first request)`);
+function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const probe = createServer();
+    probe.on('error', fail);
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      probe.close(() => (address && typeof address === 'object' ? done(address.port) : fail(new Error('no free port'))));
+    });
+  });
+}
+
+let modelServer: ReturnType<typeof spawn> | undefined;
+
+/** Serves one model file with llama-server and resolves with its address once the model has loaded. */
+async function serveFile(model: ModelTarget): Promise<string> {
+  const port = await freePort();
+  const log = createWriteStream(join(LOG_DIR, `llama-server-${safeName(model.model)}.log`));
+  const server = spawn(LLAMA_SERVER_BIN, ['-m', model.file ?? '', '--host', '127.0.0.1', '--port', String(port), '-c', NUM_CTX, '-np', '1', '--alias', model.model, '--jinja', '--no-mmproj'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  modelServer = server;
+  server.stdout?.pipe(log);
+  server.stderr?.pipe(log);
+  const deadline = Date.now() + LOAD_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (server.exitCode !== null) throw new Error(`llama-server ended while loading ${model.model} (see ${log.path})`);
+    const health = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }).catch(() => undefined);
+    if (health?.ok) return `http://127.0.0.1:${port}/v1`;
+    await new Promise((wait) => setTimeout(wait, HEALTH_POLL_MS));
+  }
+  throw new Error(`${model.model} did not load within ${LOAD_TIMEOUT_MS / 60_000} minutes (see ${log.path})`);
+}
+
+/** Stops the model server and waits until its memory is free, so the next model does not load on top of it. */
+async function stopModelServer(): Promise<void> {
+  const server = modelServer;
+  modelServer = undefined;
+  if (!server || server.exitCode !== null) return;
+  const closed = new Promise<void>((done) => server.once('close', () => done()));
+  server.kill('SIGTERM');
+  const forced = setTimeout(() => server.kill('SIGKILL'), STOP_GRACE_MS);
+  await closed;
+  clearTimeout(forced);
+}
+
+/**
+ * Gets a model ready and resolves with the address to reach it at. LM Studio: loaded with enough context for
+ * page snapshots (its default is small). A model file: served here. Ollama loads by itself.
+ */
+async function prepare(model: ModelTarget): Promise<string> {
+  if (model.file) return serveFile(model);
+  if (model.provider === 'lmstudio' && existsSync(LMS_BIN)) {
+    const r = spawnSync(LMS_BIN, ['load', model.model, '-c', NUM_CTX, '--ttl', '3600'], { encoding: 'utf8', timeout: LOAD_TIMEOUT_MS });
+    if (r.status !== 0) say(`  (could not load ${model.model} beforehand: ${(r.stderr || r.stdout || '').trim().split('\n').at(-1) ?? 'no output'}; the server may load it on the first request)`);
+  }
+  return model.baseUrl;
 }
 
 /** Frees the model's memory before the next one. */
 async function release(model: ModelTarget): Promise<void> {
+  if (model.file) await stopModelServer();
   if (model.provider === 'lmstudio' && existsSync(LMS_BIN)) spawnSync(LMS_BIN, ['unload', model.model], { timeout: 60_000 });
   if (model.provider === 'ollama') {
     // Best effort: a model that stays loaded only costs memory until Ollama's own timeout.
@@ -133,7 +215,7 @@ function logTail(file: string): string {
 let child: ReturnType<typeof spawn> | undefined;
 
 /** One run of the aptitude spec in its own browser; resolves with what it wrote, or with why it wrote nothing. */
-function runOne(planned: PlannedRun, timeoutMin: number): Promise<RunRecord> {
+function runOne(planned: PlannedRun, baseUrl: string, timeoutMin: number): Promise<RunRecord> {
   const name = `${planned.provider}-${safeName(planned.model)}-run${planned.run}`;
   const logFile = join(LOG_DIR, `${name}.log`);
   const resultFile = join(LOG_DIR, `${name}.json`);
@@ -143,9 +225,9 @@ function runOne(planned: PlannedRun, timeoutMin: number): Promise<RunRecord> {
     ...process.env,
     REAL_LLM: '1',
     PROVIDER: planned.kind,
-    BASE_URL: planned.baseUrl,
+    BASE_URL: baseUrl,
     MODEL: planned.model,
-    API_KEY: planned.provider === 'unsloth' ? (process.env.UNSLOTH_API_KEY ?? '') : '',
+    API_KEY: '',
     NUM_CTX,
     EXT_DIR,
     REAL_RESULT_FILE: resultFile,
@@ -174,6 +256,8 @@ function runOne(planned: PlannedRun, timeoutMin: number): Promise<RunRecord> {
   });
 }
 
+const notStarted = (planned: PlannedRun, error: string): RunRecord => ({ provider: planned.provider, model: planned.model, run: planned.run, at: Date.now(), seconds: 0, tasks: [], error });
+
 function progressLine(r: RunRecord): string {
   if (r.error) return `  run ${r.run}: no verdict after ${r.seconds}s — ${r.error.slice(0, 200)}`;
   const failed = r.tasks.filter((t) => !t.pass).map((t) => t.id);
@@ -198,14 +282,18 @@ async function main(): Promise<number> {
   }
 
   let current: ModelTarget | undefined;
+  let address: { url?: string; error?: string } = {};
   for (const planned of plan) {
     if (!current || current.provider !== planned.provider || current.model !== planned.model) {
       if (current) await release(current);
       current = planned;
       say(`\n${planned.provider} · ${planned.model}`);
-      prepare(planned);
+      address = await prepare(planned).then(
+        (url) => ({ url }),
+        (e) => ({ error: e instanceof Error ? e.message : String(e) }),
+      );
     }
-    const record = await runOne(planned, args.timeoutMin);
+    const record = address.url ? await runOne(planned, address.url, args.timeoutMin) : notStarted(planned, address.error ?? 'the model could not be made ready');
     appendFileSync(file, `${JSON.stringify(record)}\n`);
     say(progressLine(record));
   }
@@ -219,12 +307,14 @@ async function main(): Promise<number> {
 
 process.on('SIGINT', () => {
   child?.kill('SIGKILL');
+  modelServer?.kill('SIGKILL');
   process.exit(130);
 });
 
 main().then(
   (code) => process.exit(code),
   (e) => {
+    modelServer?.kill('SIGKILL');
     process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);
     process.exit(1);
   },
