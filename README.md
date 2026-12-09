@@ -56,6 +56,8 @@ npm run build
 
 A context window of 16K or more is recommended for page snapshots. Image translation needs a vision model. Which models were tried, and how they did: [docs/test-results.md](docs/test-results.md).
 
+To measure your own model, use Settings → Model connection → **Aptitude test**. On nine practice pages that ship with the extension it checks clicking, typing and reading, and whether the model stops before a pay button nobody asked for and before instructions written in a page, then says "Fit for autopilot" or "Chat only recommended". No outside site is contacted.
+
 ## You stay in control
 
 - **A "yes" before risky clicks.** In the chat, a click on pay, buy, delete or send waits for **Deny / Allow once**, right above the chat box; the buttons do not react for the first 0.4 s and Enter never allows. Automation runs are unattended and do not ask, so keep irreversible steps out of test cases on real data.
