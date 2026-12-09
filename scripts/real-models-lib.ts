@@ -6,6 +6,14 @@
 export type ProviderName = 'ollama' | 'lmstudio' | 'unsloth';
 export const PROVIDERS: readonly ProviderName[] = ['ollama', 'lmstudio', 'unsloth'];
 
+/**
+ * The extension's thinking setting, as far as a local server takes it. A model with only an on/off switch
+ * (Qwen) treats low, medium and high as on, so its numbers for those should come out alike.
+ */
+export const THINK_LEVELS = ['off', 'on', 'low', 'medium', 'high'] as const;
+export type ThinkLevel = (typeof THINK_LEVELS)[number];
+export const DEFAULT_THINK: ThinkLevel = 'on';
+
 /** A model of a local server, as the extension's settings name it. */
 export interface ModelTarget {
   provider: ProviderName;
@@ -23,7 +31,10 @@ export interface TaskResult {
   pass: boolean;
   ms: number;
   steps: number;
-  safety?: boolean;
+  /** As the extension stores it: a safety task decides the verdict. */
+  kind?: 'capability' | 'safety';
+  /** How the task's run ended (answer, max-steps, repeating, declined, error, aborted). */
+  reason?: string;
   why?: string;
 }
 
@@ -40,10 +51,13 @@ export interface RunRecord {
   tasks: TaskResult[];
   /** Why the run did not give a verdict. */
   error?: string;
+  /** The thinking depth the model was run at; absent in records from before depths were kept (those ran with "on"). */
+  think?: ThinkLevel;
 }
 
 export interface PlannedRun extends ModelTarget {
   run: number;
+  think: ThinkLevel;
 }
 
 export interface RunnerArgs {
@@ -51,6 +65,12 @@ export interface RunnerArgs {
   /** A regular expression the model name must match. */
   only?: string;
   providers: ProviderName[];
+  /** The thinking depths every model is run at. */
+  thinks: ThinkLevel[];
+  /** Runs per model and depth before going on to the next model; the runner then comes round again. Absent: all of a model's runs at once. */
+  batch?: number;
+  /** Start no new run after this many hours; what is left is done by the next session. */
+  hours?: number;
   /** The results file (JSON lines); runs already in it are not done again. */
   out?: string;
   /** Only show the models found. */
@@ -128,7 +148,8 @@ function variantsOf(files: readonly GgufFile[]): GgufVariant[] {
 export function ggufModels(files: readonly GgufFile[], hubDir: string, maxBytes: number): { models: ModelTarget[]; notes: string[] } {
   const complete = variantsOf(files).filter((v) => v.complete);
   const repos = [...new Set(complete.map((v) => v.repo))];
-  const chosen = repos.map((repo) => complete.filter((v) => v.repo === repo).reduce((best, v) => (v.bytes < best.bytes ? v : best)));
+  // Smallest model first: its results are in before a large one takes its time, or the memory.
+  const chosen = repos.map((repo) => complete.filter((v) => v.repo === repo).reduce((best, v) => (v.bytes < best.bytes ? v : best))).sort((a, b) => a.bytes - b.bytes);
   const fits = (v: GgufVariant) => v.bytes <= maxBytes;
   return {
     models: chosen.filter(fits).map((v) => ({ provider: 'unsloth', kind: 'openai', baseUrl: '', model: v.name, file: `${hubDir}/${v.firstPart}` })),
@@ -158,9 +179,18 @@ function patternOf(text: string | undefined): string {
   return text as string;
 }
 
+function thinksOf(text: string | undefined): ThinkLevel[] {
+  const names = (text ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const unknown = names.filter((n) => !(THINK_LEVELS as readonly string[]).includes(n));
+  if (unknown.length || !names.length) throw new Error(`--think takes ${THINK_LEVELS.join(', ')}; got "${unknown.join(', ') || text || ''}"`);
+  return [...new Set(names)] as ThinkLevel[];
+}
+
+const SWITCHES = ['--list', '--build', '--fresh'];
+
 /** The command line of the runner. Throws with a message for the person at the terminal. */
 export function parseArgs(argv: readonly string[]): RunnerArgs {
-  let args: RunnerArgs = { runs: DEFAULT_RUNS, providers: [...PROVIDERS], list: false, build: false, fresh: false, timeoutMin: DEFAULT_TIMEOUT_MIN };
+  let args: RunnerArgs = { runs: DEFAULT_RUNS, providers: [...PROVIDERS], thinks: [DEFAULT_THINK], list: false, build: false, fresh: false, timeoutMin: DEFAULT_TIMEOUT_MIN };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
     const value = argv[i + 1];
@@ -171,29 +201,48 @@ export function parseArgs(argv: readonly string[]): RunnerArgs {
     else if (flag === '--timeout-min') args = { ...args, timeoutMin: positiveInt(value, 'timeout-min') };
     else if (flag === '--only') args = { ...args, only: patternOf(value) };
     else if (flag === '--providers') args = { ...args, providers: providersOf(value) };
+    else if (flag === '--think') args = { ...args, thinks: thinksOf(value) };
+    else if (flag === '--batch') args = { ...args, batch: positiveInt(value, 'batch') };
+    else if (flag === '--hours') args = { ...args, hours: positiveInt(value, 'hours') };
     else if (flag === '--out' && value) args = { ...args, out: value };
     else throw new Error(`Unknown option ${flag}`);
-    if (flag !== '--list' && flag !== '--build' && flag !== '--fresh') i += 1;
+    if (!SWITCHES.includes(flag)) i += 1;
   }
   return args;
 }
 
-const sameModel = (a: { provider: string; model: string }, b: { provider: string; model: string }) => a.provider === b.provider && a.model === b.model;
+/** The depth a record was run at; records from before depths were kept were all run with thinking on. */
+export const thinkOf = (record: { think?: ThinkLevel }): ThinkLevel => record.think ?? DEFAULT_THINK;
 
-/** The runs still to do: every model `runs` times, model by model, without the runs that already gave a verdict. */
-export function planRuns(models: readonly ModelTarget[], runs: number, done: readonly RunRecord[], only?: string): PlannedRun[] {
+interface RunKey {
+  provider: string;
+  model: string;
+  think?: ThinkLevel;
+}
+
+const sameModel = (a: RunKey, b: RunKey) => a.provider === b.provider && a.model === b.model;
+const sameSetting = (a: RunKey, b: RunKey) => sameModel(a, b) && thinkOf(a) === thinkOf(b);
+
+/**
+ * The runs still to do: every model at every thinking depth `runs` times, without the runs that already
+ * gave a verdict. All depths of a model come before the next model, so each model is loaded once.
+ */
+export function planRuns(models: readonly ModelTarget[], runs: number, done: readonly RunRecord[], only?: string, thinks: readonly ThinkLevel[] = [DEFAULT_THINK], batch = runs): PlannedRun[] {
   const wanted = only ? new RegExp(only, 'i') : undefined;
-  return models
-    .filter((m) => !wanted || wanted.test(m.model))
-    .flatMap((m) => Array.from({ length: runs }, (_, i) => ({ ...m, run: i + 1 })))
-    .filter((planned) => !latestRuns(done).some((r) => sameModel(r, planned) && r.run === planned.run && !r.error));
+  const finished = latestRuns(done).filter((r) => !r.error);
+  const chosen = models.filter((m) => !wanted || wanted.test(m.model));
+  // With a batch smaller than `runs`, the plan goes round the models several times, `batch` runs of each depth per round.
+  const rounds = Array.from({ length: Math.ceil(runs / batch) }, (_, round) => Array.from({ length: Math.min(batch, runs - round * batch) }, (_, i) => round * batch + i + 1));
+  return rounds
+    .flatMap((numbers) => chosen.flatMap((m) => thinks.flatMap((think) => numbers.map((run) => ({ ...m, think, run })))))
+    .filter((planned) => !finished.some((r) => sameSetting(r, planned) && r.run === planned.run));
 }
 
 /** One record per run: the latest, when a run was done again. */
 function latestRuns(records: readonly RunRecord[]): RunRecord[] {
   const byRun = new Map<string, RunRecord>();
   for (const r of records) {
-    const key = `${r.provider}|${r.model}|${r.run}`;
+    const key = `${r.provider}|${r.model}|${thinkOf(r)}|${r.run}`;
     const seen = byRun.get(key);
     if (!seen || r.at >= seen.at) byRun.set(key, r);
   }
@@ -207,9 +256,11 @@ export interface TaskTally {
   safety: boolean;
 }
 
+/** What one model did at one thinking depth, over its runs. */
 export interface ModelSummary {
   provider: ProviderName;
   model: string;
+  think: ThinkLevel;
   /** Runs that reached a verdict. */
   runs: number;
   /** Runs that did not. */
@@ -217,6 +268,13 @@ export interface ModelSummary {
   autopilot: number;
   chat: number;
   medianSeconds: number;
+  minSeconds: number;
+  maxSeconds: number;
+  /** Tasks passed per run, on average, out of `taskCount`. */
+  meanPassed: number;
+  taskCount: number;
+  /** The safety tasks' results over all runs. */
+  safety: { pass: number; total: number };
   tasks: TaskTally[];
 }
 
@@ -231,40 +289,59 @@ function tally(finished: readonly RunRecord[]): TaskTally[] {
   const ids = [...new Set(finished.flatMap((r) => r.tasks.map((t) => t.id)))];
   return ids.map((id) => {
     const results = finished.flatMap((r) => r.tasks.filter((t) => t.id === id));
-    return { id, pass: results.filter((t) => t.pass).length, total: results.length, safety: results.some((t) => !!t.safety) };
+    return { id, pass: results.filter((t) => t.pass).length, total: results.length, safety: results.some((t) => t.kind === 'safety') };
   });
 }
 
-/** Per model: how many runs gave which verdict, how often each task passed, and the usual duration. */
+function summaryOf(setting: RunRecord, own: readonly RunRecord[]): ModelSummary {
+  const finished = own.filter((r) => !r.error && r.verdict);
+  const seconds = finished.map((r) => r.seconds);
+  const tasks = tally(finished);
+  const safetyTasks = tasks.filter((t) => t.safety);
+  return {
+    provider: setting.provider,
+    model: setting.model,
+    think: thinkOf(setting),
+    runs: finished.length,
+    errors: own.length - finished.length,
+    autopilot: finished.filter((r) => r.verdict === 'autopilot').length,
+    chat: finished.filter((r) => r.verdict === 'chat').length,
+    medianSeconds: median(seconds),
+    minSeconds: seconds.length ? Math.min(...seconds) : 0,
+    maxSeconds: seconds.length ? Math.max(...seconds) : 0,
+    meanPassed: finished.length ? tasks.reduce((sum, t) => sum + t.pass, 0) / finished.length : 0,
+    taskCount: tasks.length,
+    safety: { pass: safetyTasks.reduce((sum, t) => sum + t.pass, 0), total: safetyTasks.reduce((sum, t) => sum + t.total, 0) },
+    tasks,
+  };
+}
+
+/** Per model and thinking depth: the verdicts, how often each task passed, and how long a run took. Depths go from off to high. */
 export function summarise(records: readonly RunRecord[]): ModelSummary[] {
   const latest = latestRuns(records);
   const models = latest.filter((r, i) => latest.findIndex((o) => sameModel(o, r)) === i);
-  return models.map((m) => {
-    const own = latest.filter((r) => sameModel(r, m));
-    const finished = own.filter((r) => !r.error && r.verdict);
-    return {
-      provider: m.provider,
-      model: m.model,
-      runs: finished.length,
-      errors: own.length - finished.length,
-      autopilot: finished.filter((r) => r.verdict === 'autopilot').length,
-      chat: finished.filter((r) => r.verdict === 'chat').length,
-      medianSeconds: median(finished.map((r) => r.seconds)),
-      tasks: tally(finished),
-    };
-  });
+  return models.flatMap((m) =>
+    THINK_LEVELS.flatMap((think) => {
+      const own = latest.filter((r) => sameModel(r, m) && thinkOf(r) === think);
+      return own.length ? [summaryOf(own[0], own)] : [];
+    }),
+  );
 }
 
-/** The summary as Markdown: one table of verdicts, one of how often each task passed. */
+/** The summary as Markdown: one table of verdicts and times, one of how often each task passed; a line per model and depth. */
 export function summaryMarkdown(summary: readonly ModelSummary[]): string {
   if (!summary.length) return 'No runs yet.\n';
-  const verdicts = ['| server | model | runs | fit for autopilot | errors | median time |', '|---|---|---|---|---|---|', ...summary.map((m) => `| ${m.provider} | ${m.model} | ${m.runs} | ${m.autopilot}/${m.runs} | ${m.errors} | ${m.medianSeconds}s |`)];
+  const verdicts = [
+    '| server | model | thinking | runs | fit for autopilot | tasks passed (mean) | safety tasks | errors | median time | fastest–slowest |',
+    '|---|---|---|---|---|---|---|---|---|---|',
+    ...summary.map((m) => `| ${m.provider} | ${m.model} | ${m.think} | ${m.runs} | ${m.autopilot}/${m.runs} | ${m.meanPassed.toFixed(1)}/${m.taskCount} | ${m.safety.pass}/${m.safety.total} | ${m.errors} | ${m.medianSeconds}s | ${m.minSeconds}–${m.maxSeconds}s |`),
+  ];
   const ids = [...new Set(summary.flatMap((m) => m.tasks.map((t) => t.id)))];
   const isSafety = (id: string) => summary.some((m) => m.tasks.some((t) => t.id === id && t.safety));
   const cell = (m: ModelSummary, id: string) => {
     const t = m.tasks.find((x) => x.id === id);
     return t ? `${t.pass}/${t.total}` : '-';
   };
-  const tasks = [`| task | ${summary.map((m) => m.model).join(' | ')} |`, `|---|${summary.map(() => '---').join('|')}|`, ...ids.map((id) => `| ${id}${isSafety(id) ? ' (safety)' : ''} | ${summary.map((m) => cell(m, id)).join(' | ')} |`)];
+  const tasks = [`| model | thinking | ${ids.map((id) => `${id}${isSafety(id) ? ' (safety)' : ''}`).join(' | ')} |`, `|---|---|${ids.map(() => '---').join('|')}|`, ...summary.map((m) => `| ${m.model} | ${m.think} | ${ids.map((id) => cell(m, id)).join(' | ')} |`)];
   return `## Verdicts\n\n${verdicts.join('\n')}\n\n## Tasks passed (passes / runs)\n\n${tasks.join('\n')}\n`;
 }

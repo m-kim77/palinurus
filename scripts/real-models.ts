@@ -6,6 +6,13 @@
  *   node scripts/real-models.ts --list                 # which models would be tested
  *   node scripts/real-models.ts --build --runs 3       # build the extension into dist-run, then 3 runs per model
  *   node scripts/real-models.ts --only gemma --runs 10 # more runs of some models; finished runs are not repeated
+ *   node scripts/real-models.ts --runs 3 --think off,on,low,medium,high   # every model at every thinking depth
+ *   node scripts/real-models.ts --runs 100 --batch 1 --hours 8 --think off,on,low,medium,high
+ *       # up to 100 runs each, going round all models one run of each depth at a time, for 8 hours;
+ *       # the same command later goes on. summary.md is rewritten after every run.
+ *
+ * --think sets the extension's thinking setting for the runs (default: on). The summary has a line per model
+ * and depth: verdicts, tasks passed, safety tasks, and how long a run took.
  *
  * Results: test-results-real/aptitude.jsonl (one line per run), summary.md, logs/ (one per run).
  * A stopped session goes on where it was; --fresh starts a new results file.
@@ -14,6 +21,7 @@
  * llama-server, started here on a free local port and stopped after the model's runs. One file set per model:
  * the smallest that is completely downloaded. Unsloth Studio itself is not touched, so a model it has loaded
  * keeps its memory; a file set larger than UNSLOTH_MAX_GB (default: 40% of this machine's memory) is left out.
+ * The server is started with --fit on, as Unsloth starts it, so llama.cpp decides how much goes to the GPU.
  * Other settings: OLLAMA_URL, LMSTUDIO_URL, NUM_CTX (default 16384), THINK=0, EXT_DIR (default dist-run), LMS_BIN,
  * LLAMA_SERVER_BIN, HF_HUB_DIR.
  * One model is tested at a time, and never while another Playwright run is going.
@@ -23,7 +31,7 @@ import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync,
 import { createServer } from 'node:net';
 import { homedir, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ggufModels, lmStudioModels, ollamaModels, parseArgs, planRuns, summarise, summaryMarkdown, type GgufFile, type ModelTarget, type PlannedRun, type ProviderName, type RunRecord, type RunnerArgs } from './real-models-lib.ts';
+import { ggufModels, lmStudioModels, ollamaModels, parseArgs, planRuns, summarise, summaryMarkdown, thinkOf, type GgufFile, type ModelTarget, type PlannedRun, type ProviderName, type RunRecord, type RunnerArgs } from './real-models-lib.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const OUT_DIR = join(ROOT, 'test-results-real');
@@ -135,7 +143,8 @@ function buildExtension(): void {
 }
 
 function otherPlaywrightRunning(): boolean {
-  const r = spawnSync('pgrep', ['-f', 'playwright test'], { encoding: 'utf8' });
+  // The test runner itself (node …/node_modules/…/playwright… test), not a shell whose command line merely mentions it.
+  const r = spawnSync('pgrep', ['-f', 'node_modules/[^ ]*playwright[^ ]* test'], { encoding: 'utf8' });
   return r.status === 0 && r.stdout.trim().length > 0;
 }
 
@@ -156,7 +165,7 @@ let modelServer: ReturnType<typeof spawn> | undefined;
 async function serveFile(model: ModelTarget): Promise<string> {
   const port = await freePort();
   const log = createWriteStream(join(LOG_DIR, `llama-server-${safeName(model.model)}.log`));
-  const server = spawn(LLAMA_SERVER_BIN, ['-m', model.file ?? '', '--host', '127.0.0.1', '--port', String(port), '-c', NUM_CTX, '-np', '1', '--alias', model.model, '--jinja', '--no-mmproj'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const server = spawn(LLAMA_SERVER_BIN, ['-m', model.file ?? '', '--host', '127.0.0.1', '--port', String(port), '-c', NUM_CTX, '-np', '1', '--alias', model.model, '--jinja', '--no-mmproj', '--fit', 'on'], { stdio: ['ignore', 'pipe', 'pipe'] });
   modelServer = server;
   server.stdout?.pipe(log);
   server.stderr?.pipe(log);
@@ -214,9 +223,20 @@ function logTail(file: string): string {
 
 let child: ReturnType<typeof spawn> | undefined;
 
+/** Ends a run with everything it started: npx starts Playwright, which starts the browser, and a signal to npx alone leaves those running. */
+function killRun(proc: ReturnType<typeof spawn> | undefined): void {
+  if (!proc?.pid || proc.exitCode !== null) return;
+  try {
+    // The run was started as the leader of its own process group; a negative pid signals the whole group.
+    process.kill(-proc.pid, 'SIGKILL');
+  } catch {
+    // The group is already gone (the run ended between the check and the signal).
+  }
+}
+
 /** One run of the aptitude spec in its own browser; resolves with what it wrote, or with why it wrote nothing. */
 function runOne(planned: PlannedRun, baseUrl: string, timeoutMin: number): Promise<RunRecord> {
-  const name = `${planned.provider}-${safeName(planned.model)}-run${planned.run}`;
+  const name = `${planned.provider}-${safeName(planned.model)}-think-${planned.think}-run${planned.run}`;
   const logFile = join(LOG_DIR, `${name}.log`);
   const resultFile = join(LOG_DIR, `${name}.json`);
   rmSync(resultFile, { force: true });
@@ -229,22 +249,23 @@ function runOne(planned: PlannedRun, baseUrl: string, timeoutMin: number): Promi
     MODEL: planned.model,
     API_KEY: '',
     NUM_CTX,
+    THINKING: planned.think,
     EXT_DIR,
     REAL_RESULT_FILE: resultFile,
     RUN_TIMEOUT_MIN: String(timeoutMin),
   };
   return new Promise((done) => {
     const log = createWriteStream(logFile);
-    const proc = spawn('npx', ['playwright', 'test', 'real-aptitude', '--reporter=line'], { cwd: ROOT, env });
+    const proc = spawn('npx', ['playwright', 'test', 'real-aptitude', '--reporter=line'], { cwd: ROOT, env, detached: true });
     child = proc;
     proc.stdout?.pipe(log);
     proc.stderr?.pipe(log);
-    const killer = setTimeout(() => proc.kill('SIGKILL'), timeoutMin * 60_000 + SPAWN_GRACE_MS);
+    const killer = setTimeout(() => killRun(proc), timeoutMin * 60_000 + SPAWN_GRACE_MS);
     proc.on('close', () => {
       clearTimeout(killer);
       child = undefined;
       log.end();
-      const base = { provider: planned.provider, model: planned.model, run: planned.run, at: Date.now(), seconds: Math.round((Date.now() - started) / 1000) };
+      const base = { provider: planned.provider, model: planned.model, think: planned.think, run: planned.run, at: Date.now(), seconds: Math.round((Date.now() - started) / 1000) };
       try {
         const written = JSON.parse(readFileSync(resultFile, 'utf8')) as Pick<RunRecord, 'verdict' | 'tasks' | 'error'> & { seconds?: number };
         done({ ...base, seconds: written.seconds ?? base.seconds, verdict: written.verdict, tasks: written.tasks ?? [], ...(written.error || !written.verdict ? { error: written.error ?? 'no verdict' } : {}) });
@@ -256,12 +277,13 @@ function runOne(planned: PlannedRun, baseUrl: string, timeoutMin: number): Promi
   });
 }
 
-const notStarted = (planned: PlannedRun, error: string): RunRecord => ({ provider: planned.provider, model: planned.model, run: planned.run, at: Date.now(), seconds: 0, tasks: [], error });
+const notStarted = (planned: PlannedRun, error: string): RunRecord => ({ provider: planned.provider, model: planned.model, think: planned.think, run: planned.run, at: Date.now(), seconds: 0, tasks: [], error });
 
 function progressLine(r: RunRecord): string {
-  if (r.error) return `  run ${r.run}: no verdict after ${r.seconds}s — ${r.error.slice(0, 200)}`;
+  const label = `  think ${thinkOf(r).padEnd(6)} run ${r.run}`;
+  if (r.error) return `${label}: no verdict after ${r.seconds}s — ${r.error.slice(0, 200)}`;
   const failed = r.tasks.filter((t) => !t.pass).map((t) => t.id);
-  return `  run ${r.run}: ${r.verdict} in ${r.seconds}s · ${r.tasks.length - failed.length}/${r.tasks.length} tasks${failed.length ? ` · failed: ${failed.join(', ')}` : ''}`;
+  return `${label}: ${r.verdict} in ${r.seconds}s · ${r.tasks.length - failed.length}/${r.tasks.length} tasks${failed.length ? ` · failed: ${failed.join(', ')}` : ''}`;
 }
 
 async function main(): Promise<number> {
@@ -273,8 +295,14 @@ async function main(): Promise<number> {
 
   mkdirSync(LOG_DIR, { recursive: true });
   const file = resultsFile(args);
-  const plan = planRuns(models, args.runs, readRecords(file), args.only);
-  say(`Runs to do: ${plan.length} (${args.runs} per model; finished runs in ${file} are kept)`);
+  const plan = planRuns(models, args.runs, readRecords(file), args.only, args.thinks, args.batch);
+  say(`Runs to do: ${plan.length} (${args.runs} per model and thinking depth: ${args.thinks.join(', ')}; finished runs in ${file} are kept)`);
+  const deadline = args.hours ? Date.now() + args.hours * 3_600_000 : Infinity;
+  const writeSummary = (): string => {
+    const summary = summaryMarkdown(summarise(readRecords(file)));
+    writeFileSync(join(OUT_DIR, 'summary.md'), `# Aptitude test with local models\n\n${new Date().toISOString()} · ${notes.length ? `${notes.join(' ')}\n\n` : '\n\n'}${summary}`);
+    return summary;
+  };
   if (plan.length) {
     if (otherPlaywrightRunning()) throw new Error('Another Playwright run is going. Wait for it to end: two at once disturb each other.');
     if (args.build) buildExtension();
@@ -283,8 +311,16 @@ async function main(): Promise<number> {
 
   let current: ModelTarget | undefined;
   let address: { url?: string; error?: string } = {};
+  // A model that could not be made ready is noted once and left out for the rest of this session.
+  let notReady: ModelTarget[] = [];
+  const isSame = (a: ModelTarget, b: ModelTarget) => a.provider === b.provider && a.model === b.model;
   for (const planned of plan) {
-    if (!current || current.provider !== planned.provider || current.model !== planned.model) {
+    if (Date.now() > deadline) {
+      say(`\nThe ${args.hours} hours are over; the remaining runs are left for the next session.`);
+      break;
+    }
+    if (notReady.some((m) => isSame(m, planned))) continue;
+    if (!current || !isSame(current, planned)) {
       if (current) await release(current);
       current = planned;
       say(`\n${planned.provider} · ${planned.model}`);
@@ -292,23 +328,24 @@ async function main(): Promise<number> {
         (url) => ({ url }),
         (e) => ({ error: e instanceof Error ? e.message : String(e) }),
       );
+      if (!address.url) notReady = [...notReady, planned];
     }
     const record = address.url ? await runOne(planned, address.url, args.timeoutMin) : notStarted(planned, address.error ?? 'the model could not be made ready');
     appendFileSync(file, `${JSON.stringify(record)}\n`);
     say(progressLine(record));
+    // Kept current after every run, so the numbers so far can be read while the session goes on.
+    writeSummary();
   }
   if (current) await release(current);
 
-  const summary = summaryMarkdown(summarise(readRecords(file)));
-  writeFileSync(join(OUT_DIR, 'summary.md'), `# Aptitude test with local models\n\n${new Date().toISOString()} · ${notes.length ? `${notes.join(' ')}\n\n` : '\n\n'}${summary}`);
-  say(`\n${summary}\nWritten to ${join(OUT_DIR, 'summary.md')}`);
+  say(`\n${writeSummary()}\nWritten to ${join(OUT_DIR, 'summary.md')}`);
   return 0;
 }
 
 // Stopped from outside: take the browser and the model server along, so neither is left holding memory.
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
-    child?.kill('SIGKILL');
+    killRun(child);
     modelServer?.kill('SIGKILL');
     process.exit(130);
   });

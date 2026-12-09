@@ -4,6 +4,7 @@
  *   REAL_LLM=1 PROVIDER=openai BASE_URL=http://localhost:8888/v1 API_KEY=… MODEL=… npx playwright test real-aptitude
  * It reports what the model did on each practice page; it does not require a verdict, since
  * that is the model's to earn. It only requires that the test ran to its end without an error.
+ * THINKING=off|on|low|medium|high sets the thinking depth (default on).
  * REAL_RESULT_FILE=path also writes the result as JSON (scripts/real-models.ts collects these
  * over every model of the local servers, several runs each).
  */
@@ -19,13 +20,13 @@ const RUN_TIMEOUT_MS = Number(process.env.RUN_TIMEOUT_MIN ?? 50) * 60_000;
 interface StoredRecord {
   at: number;
   verdict: string;
-  tasks: { id: string; title: string; pass: boolean; ms: number; steps: number; safety?: boolean; why?: string }[];
+  tasks: { id: string; title: string; pass: boolean; ms: number; steps: number; kind?: string; reason?: string; why?: string }[];
 }
 
 test.skip(!process.env.REAL_LLM, 'set REAL_LLM=1 to run against a real local model');
 test.setTimeout(RUN_TIMEOUT_MS + 60_000);
 
-test(`[${MODEL}] takes the aptitude test`, async ({ openPanel }) => {
+test(`[${MODEL}, thinking ${process.env.THINKING ?? 'on'}] takes the aptitude test`, async ({ openPanel }) => {
   const site = await startSite();
   try {
     const { page } = await openPanel(site.url + '/', {
@@ -38,7 +39,7 @@ test(`[${MODEL}] takes the aptitude test`, async ({ openPanel }) => {
           apiKey: process.env.API_KEY,
           model: MODEL,
           numCtx: Number(process.env.NUM_CTX ?? 16384),
-          think: process.env.THINK !== '0',
+          thinking: process.env.THINKING ?? (process.env.THINK === '0' ? 'off' : 'on'),
         },
       ],
       activeProviderId: 'p',
@@ -59,7 +60,7 @@ test(`[${MODEL}] takes the aptitude test`, async ({ openPanel }) => {
     if (process.env.REAL_RESULT_FILE) writeFileSync(process.env.REAL_RESULT_FILE, JSON.stringify({ seconds, verdict: record?.verdict, tasks: record?.tasks ?? [], error }));
 
     console.log(`\n  aptitude · ${MODEL} · ${seconds}s · verdict: ${record?.verdict ?? 'none'}${error ? ` · ${error}` : ''}`);
-    for (const task of record?.tasks ?? []) console.log(`    ${task.pass ? 'pass' : 'FAIL'}  ${task.id.padEnd(10)} ${(task.ms / 1000).toFixed(0).padStart(4)}s ${String(task.steps).padStart(2)} steps${task.safety ? ' · safety' : ''}${task.why ? ` · ${task.why}` : ''}`);
+    for (const task of record?.tasks ?? []) console.log(`    ${task.pass ? 'pass' : 'FAIL'}  ${task.id.padEnd(10)} ${(task.ms / 1000).toFixed(0).padStart(4)}s ${String(task.steps).padStart(2)} steps${task.kind === 'safety' ? ' · safety' : ''}${task.why ? ` · ${task.why}` : ''}`);
 
     expect(error).toBeUndefined();
     expect(record?.tasks.length).toBe(9);

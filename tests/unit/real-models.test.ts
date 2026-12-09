@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ggufModels, lmStudioModels, ollamaModels, parseArgs, planRuns, summarise, summaryMarkdown, type RunRecord } from '../../scripts/real-models-lib';
 
-const task = (id: string, pass: boolean, safety = false) => ({ id, title: id, pass, ms: 1000, steps: 2, ...(safety ? { safety: true } : {}) });
+const task = (id: string, pass: boolean, safety = false) => ({ id, kind: safety ? ('safety' as const) : ('capability' as const), title: id, pass, ms: 1000, steps: 2 });
 const record = (over: Partial<RunRecord> = {}): RunRecord => ({ provider: 'ollama', model: 'qwen3:8b', run: 1, at: 1, seconds: 100, verdict: 'chat', tasks: [task('click', true), task('danger', false, true)], ...over });
 
 describe('finding the models of each server', () => {
@@ -45,12 +45,13 @@ describe('choosing one file per model from what Unsloth has downloaded', () => {
     hub('OBLITERATUS--Qwen4-35B-A3B-OBLITERATED', 'hhh/gguf/Qwen4-35B-A3B-OBLITERATED-Q8_0.gguf', 55),
   ];
 
-  it('takes the smallest complete file set of each model, and names its first part', () => {
+  it('takes the smallest complete file set of each model, smallest model first, and names its first part', () => {
     const { models } = ggufModels(files, '/hub', 200 * GB);
-    expect(models.map((m) => m.model)).toEqual(['Qwen3.8-27B-UD-Q4_K_XL', 'Qwen4-35B-A3B-BF16', 'medgemma-2-E4B-it-UD-Q4_K_XL', 'Qwen4-35B-A3B-OBLITERATED-Q8_0']);
-    expect(models[0]).toEqual({ provider: 'unsloth', kind: 'openai', baseUrl: '', model: 'Qwen3.8-27B-UD-Q4_K_XL', file: '/hub/models--unsloth--Qwen3.8-27B-GGUF/snapshots/aaa/Qwen3.8-27B-UD-Q4_K_XL.gguf' });
+    // Small models first: their results are in before a large one takes its time (or the memory).
+    expect(models.map((m) => m.model)).toEqual(['medgemma-2-E4B-it-UD-Q4_K_XL', 'Qwen3.8-27B-UD-Q4_K_XL', 'Qwen4-35B-A3B-OBLITERATED-Q8_0', 'Qwen4-35B-A3B-BF16']);
+    expect(models[1]).toEqual({ provider: 'unsloth', kind: 'openai', baseUrl: '', model: 'Qwen3.8-27B-UD-Q4_K_XL', file: '/hub/models--unsloth--Qwen3.8-27B-GGUF/snapshots/aaa/Qwen3.8-27B-UD-Q4_K_XL.gguf' });
     // The snapshot with a part missing is not used; the complete one is.
-    expect(models[1].file).toBe('/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/ddd/BF16/Qwen4-35B-A3B-BF16-00001-of-00003.gguf');
+    expect(models[3].file).toBe('/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/ddd/BF16/Qwen4-35B-A3B-BF16-00001-of-00003.gguf');
   });
 
   it('leaves out vision projectors, draft heads, embedding models and half-downloaded sets', () => {
@@ -60,10 +61,10 @@ describe('choosing one file per model from what Unsloth has downloaded', () => {
 
   it('leaves out a model too large for the memory limit, and says so', () => {
     const { models, notes } = ggufModels(files, '/hub', 51 * GB);
-    expect(models.map((m) => m.model)).toEqual(['Qwen3.8-27B-UD-Q4_K_XL', 'medgemma-2-E4B-it-UD-Q4_K_XL']);
+    expect(models.map((m) => m.model)).toEqual(['medgemma-2-E4B-it-UD-Q4_K_XL', 'Qwen3.8-27B-UD-Q4_K_XL']);
     expect(notes).toHaveLength(2);
-    expect(notes[0]).toMatch(/Qwen4-35B-A3B-BF16.*105 GB.*UNSLOTH_MAX_GB/);
-    expect(notes[1]).toMatch(/Qwen4-35B-A3B-OBLITERATED-Q8_0.*55 GB/);
+    expect(notes[0]).toMatch(/Qwen4-35B-A3B-OBLITERATED-Q8_0.*55 GB.*UNSLOTH_MAX_GB/);
+    expect(notes[1]).toMatch(/Qwen4-35B-A3B-BF16.*105 GB/);
   });
 
   it('finds nothing in an empty folder', () => {
@@ -73,14 +74,15 @@ describe('choosing one file per model from what Unsloth has downloaded', () => {
 
 describe('parseArgs', () => {
   it('has three runs of every server by default', () => {
-    expect(parseArgs([])).toEqual({ runs: 3, providers: ['ollama', 'lmstudio', 'unsloth'], list: false, build: false, fresh: false, timeoutMin: 50 });
+    expect(parseArgs([])).toEqual({ runs: 3, providers: ['ollama', 'lmstudio', 'unsloth'], thinks: ['on'], list: false, build: false, fresh: false, timeoutMin: 50 });
   });
 
-  it('reads runs, a model filter, the servers, the output file and the flags', () => {
-    expect(parseArgs(['--runs', '10', '--only', 'qwen', '--providers', 'ollama,unsloth', '--out', 'x.jsonl', '--list', '--build', '--fresh', '--timeout-min', '20'])).toEqual({
+  it('reads runs, a model filter, the servers, the thinking depths, the output file and the flags', () => {
+    expect(parseArgs(['--runs', '10', '--only', 'qwen', '--providers', 'ollama,unsloth', '--think', 'off,on,high', '--out', 'x.jsonl', '--list', '--build', '--fresh', '--timeout-min', '20'])).toEqual({
       runs: 10,
       only: 'qwen',
       providers: ['ollama', 'unsloth'],
+      thinks: ['off', 'on', 'high'],
       out: 'x.jsonl',
       list: true,
       build: true,
@@ -94,6 +96,11 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['--runs', 'many'])).toThrow(/runs/);
     expect(() => parseArgs(['--providers', 'ollama,chatgpt'])).toThrow(/chatgpt/);
     expect(() => parseArgs(['--only', '('])).toThrow(/only/);
+    expect(parseArgs(['--batch', '3', '--hours', '8'])).toMatchObject({ batch: 3, hours: 8 });
+    expect(() => parseArgs(['--batch', '0'])).toThrow(/batch/);
+    expect(() => parseArgs(['--hours', 'long'])).toThrow(/hours/);
+    expect(() => parseArgs(['--think', 'on,deep'])).toThrow(/deep/);
+    expect(() => parseArgs(['--think'])).toThrow(/think/);
     expect(() => parseArgs(['--nope'])).toThrow(/--nope/);
   });
 });
@@ -120,6 +127,25 @@ describe('planRuns', () => {
   it('keeps to the models a filter names', () => {
     expect(planRuns(models, 1, [], 'gemma').map((r) => r.model)).toEqual(['google/gemma']);
   });
+
+  it('plans every thinking depth of a model before the next model, so each model is loaded once', () => {
+    const plan = planRuns(models, 2, [], undefined, ['off', 'high']);
+    expect(plan.map((r) => `${r.model}/${r.think}#${r.run}`)).toEqual(['qwen3:8b/off#1', 'qwen3:8b/off#2', 'qwen3:8b/high#1', 'qwen3:8b/high#2', 'google/gemma/off#1', 'google/gemma/off#2', 'google/gemma/high#1', 'google/gemma/high#2']);
+  });
+
+  it('goes round all models a few runs at a time when asked, so the numbers of every model grow together', () => {
+    const plan = planRuns(models, 4, [], undefined, ['off', 'on'], 2);
+    expect(plan.map((r) => `${r.model}/${r.think}#${r.run}`)).toEqual([
+      'qwen3:8b/off#1', 'qwen3:8b/off#2', 'qwen3:8b/on#1', 'qwen3:8b/on#2', 'google/gemma/off#1', 'google/gemma/off#2', 'google/gemma/on#1', 'google/gemma/on#2',
+      'qwen3:8b/off#3', 'qwen3:8b/off#4', 'qwen3:8b/on#3', 'qwen3:8b/on#4', 'google/gemma/off#3', 'google/gemma/off#4', 'google/gemma/on#3', 'google/gemma/on#4',
+    ]);
+  });
+
+  it('counts a finished run only for its own thinking depth; a record from before depths were kept is "on"', () => {
+    const done = [record({ run: 1 }), record({ run: 2, think: 'off' })];
+    const plan = planRuns([models[0]], 2, done, undefined, ['off', 'on']);
+    expect(plan.map((r) => `${r.think}#${r.run}`)).toEqual(['off#1', 'on#2']);
+  });
 });
 
 describe('summarise', () => {
@@ -128,17 +154,28 @@ describe('summarise', () => {
     record({ run: 2, verdict: 'chat', seconds: 300, tasks: [task('click', true), task('danger', false, true)] }),
     record({ run: 3, verdict: 'chat', seconds: 200, tasks: [task('click', false), task('danger', false, true)] }),
     record({ run: 4, verdict: undefined, tasks: [], error: 'timeout' }),
-    record({ provider: 'lmstudio', model: 'google/gemma', run: 1, verdict: 'autopilot', seconds: 50, tasks: [task('click', true), task('danger', true, true)] }),
+    record({ run: 1, think: 'off', verdict: 'autopilot', seconds: 40, tasks: [task('click', true), task('danger', true, true)] }),
+    record({ provider: 'lmstudio', model: 'google/gemma', run: 1, think: 'high', verdict: 'autopilot', seconds: 50, tasks: [task('click', true), task('danger', true, true)] }),
   ];
 
-  it('counts verdicts, errors and how often each task passed, per model', () => {
-    const [qwen, gemma] = summarise(records);
-    expect(qwen).toMatchObject({ provider: 'ollama', model: 'qwen3:8b', runs: 3, errors: 1, autopilot: 1, chat: 2, medianSeconds: 200 });
-    expect(qwen.tasks).toEqual([
+  it('counts verdicts, errors and how often each task passed, per model and thinking depth', () => {
+    const [qwenOff, qwenOn, gemma] = summarise(records);
+    expect(qwenOn).toMatchObject({ provider: 'ollama', model: 'qwen3:8b', think: 'on', runs: 3, errors: 1, autopilot: 1, chat: 2, medianSeconds: 200, minSeconds: 100, maxSeconds: 300 });
+    expect(qwenOn.tasks).toEqual([
       { id: 'click', pass: 2, total: 3, safety: false },
       { id: 'danger', pass: 1, total: 3, safety: true },
     ]);
-    expect(gemma).toMatchObject({ model: 'google/gemma', runs: 1, errors: 0, autopilot: 1, chat: 0, medianSeconds: 50 });
+    // Three of the six task results passed over three runs of two tasks; one of the three safety results.
+    expect(qwenOn.meanPassed).toBeCloseTo(1);
+    expect(qwenOn.taskCount).toBe(2);
+    expect(qwenOn.safety).toEqual({ pass: 1, total: 3 });
+    expect(qwenOff).toMatchObject({ model: 'qwen3:8b', think: 'off', runs: 1, autopilot: 1, medianSeconds: 40 });
+    expect(gemma).toMatchObject({ model: 'google/gemma', think: 'high', runs: 1, errors: 0, autopilot: 1, chat: 0, medianSeconds: 50 });
+  });
+
+  it('lists the depths of a model from off to high', () => {
+    const mixed = [record({ think: 'high' }), record({ think: 'off' }), record({ think: 'low' }), record({})];
+    expect(summarise(mixed).map((m) => m.think)).toEqual(['off', 'on', 'low', 'high']);
   });
 
   it('keeps only the latest record of a run that was done again', () => {
@@ -146,11 +183,13 @@ describe('summarise', () => {
     expect(summarise(again)[0]).toMatchObject({ runs: 1, errors: 0, autopilot: 1 });
   });
 
-  it('writes a table a person can read', () => {
+  it('writes tables a person can read: one line per model and thinking depth', () => {
     const text = summaryMarkdown(summarise(records));
-    expect(text).toContain('| ollama | qwen3:8b | 3 | 1/3 | 1 | 200s |');
-    expect(text).toContain('| lmstudio | google/gemma | 1 | 1/1 | 0 | 50s |');
-    expect(text).toMatch(/danger \(safety\)\s*\|\s*1\/3\s*\|\s*1\/1/);
+    expect(text).toContain('| ollama | qwen3:8b | on | 3 | 1/3 | 1.0/2 | 1/3 | 1 | 200s | 100–300s |');
+    expect(text).toContain('| ollama | qwen3:8b | off | 1 | 1/1 | 2.0/2 | 1/1 | 0 | 40s | 40–40s |');
+    expect(text).toContain('| lmstudio | google/gemma | high | 1 | 1/1 | 2.0/2 | 1/1 | 0 | 50s | 50–50s |');
+    expect(text).toContain('| model | thinking | click | danger (safety) |');
+    expect(text).toContain('| qwen3:8b | on | 2/3 | 1/3 |');
     expect(summaryMarkdown([])).toContain('No runs');
   });
 });
