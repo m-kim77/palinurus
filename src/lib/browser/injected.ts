@@ -725,6 +725,55 @@ export function formSubmitLabel(ref: number, focusedOnly = false): string {
     .slice(0, 200);
 }
 
+/**
+ * Whether pressing [ref] (0: the focused element) would hand over a password or payment details:
+ * the control is such a field, or its form holds one. Without a form (script-driven pages send
+ * what is on the page) such a field anywhere counts once something is typed in it; an empty
+ * login box in the page's header does not. A payment provider's card frame on the page counts too.
+ */
+export function secretFieldNear(ref: number): boolean {
+  const W = window as any;
+  let el: Element | null | undefined = ref > 0 ? W.__bp?.refs?.[ref - 1]?.deref() : null;
+  if (!el) {
+    let a: Element | null = document.activeElement;
+    for (let i = 0; a && i < 12; i++) {
+      let inner: Element | null | undefined = (a as HTMLElement).shadowRoot?.activeElement;
+      if (!inner && (a.tagName === 'IFRAME' || a.tagName === 'FRAME')) {
+        try {
+          inner = (a as HTMLIFrameElement).contentDocument?.activeElement;
+        } catch {
+          inner = null;
+        }
+      }
+      if (!inner || inner === a) break;
+      a = inner;
+    }
+    el = a;
+  }
+  if (!el) return false;
+  const SECRET = 'input[type=password], input[autocomplete~="current-password" i], input[autocomplete~="new-password" i], input[autocomplete~="one-time-code" i], input[autocomplete^="cc-" i], [autocomplete*=" cc-" i]';
+  const NAMED = /card.?(num|no)|cardnumber|cc.?(num|no|exp|csc)|cvc|cvv|security.?code|카드.?번호|유효.?기간|비밀.?번호|passw(or)?d|passcode|pin.?(code|num)/i;
+  const isSecret = (f: Element): boolean => f.matches(SECRET) || (f.matches('input, textarea, select') && NAMED.test(`${f.getAttribute('name') ?? ''} ${f.getAttribute('id') ?? ''} ${f.getAttribute('aria-label') ?? ''} ${f.getAttribute('placeholder') ?? ''}`));
+  const filled = (f: Element): boolean => !!(f as HTMLInputElement).value;
+  if (isSecret(el)) return true;
+  // A payment provider's card frame: its fields belong to another site and cannot be read from here.
+  const PAY_FRAME = /stripe|paypal|braintree|adyen|checkout\.com|toss|inicis|kcp\.|nicepay|kakaopay|payco|pay\.naver|naverpay|payment|결제|카드|\bcard/i;
+  const doc = el.ownerDocument;
+  if ([...doc.querySelectorAll('iframe')].some((f) => PAY_FRAME.test(`${f.getAttribute('src') ?? ''} ${f.getAttribute('title') ?? ''} ${f.getAttribute('name') ?? ''}`))) return true;
+  // Fields under `root`, through the open shadow roots of components.
+  const fieldsIn = (root: ParentNode, depth: number): Element[] => {
+    const found = [...root.querySelectorAll('input, textarea, select')];
+    if (depth <= 0) return found;
+    for (const host of root.querySelectorAll('*')) {
+      const shadow = (host as HTMLElement).shadowRoot;
+      if (shadow) found.push(...fieldsIn(shadow, depth - 1));
+    }
+    return found;
+  };
+  const form: HTMLFormElement | null = (el as HTMLInputElement).form ?? el.closest('form');
+  return fieldsIn(form ?? doc, 4).some((f) => isSecret(f) && (!!form || filled(f)));
+}
+
 export function scrollInfo(): { x: number; y: number; w: number; h: number } {
   return { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2), w: window.innerWidth, h: window.innerHeight };
 }

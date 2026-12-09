@@ -342,6 +342,12 @@ button.rec.start { width: auto; padding: 0 8px; color: var(--fg); }
 .ic-editor { padding: 4px 10px 10px; border-top: 1px solid var(--border); }
 .ic-method { flex: none !important; width: 72px; }
 .intercept-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 5px 10px; background: var(--warn-bg); border-bottom: 1px solid var(--warn-border); color: var(--warn); font-size: 12px; }
+.aa-on { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; padding: 10px; border-radius: 8px; background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn); font-size: 12.5px; }
+.aa-log { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
+.aa-row { display: flex; flex-direction: column; gap: 1px; padding: 5px 0; border-top: 1px solid var(--border); min-width: 0; }
+.aa-what { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.aa-what b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.check.off { opacity: 0.55; cursor: not-allowed; }
 .mask-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); white-space: nowrap; cursor: pointer; }
 .mask-toggle input { margin: 0; accent-color: var(--accent); }
 .grid { flex: 1; min-height: 80px; overflow-y: auto; }

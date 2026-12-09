@@ -17,6 +17,7 @@ import {
   refOriginInfo,
   restoreDomSecrets,
   scrollInfo,
+  secretFieldNear,
   selectContents,
   selectOption,
   setFileInput,
@@ -289,6 +290,11 @@ export class BrowserController {
    */
   async submitLabel(ref: number, focusedOnly = false): Promise<string> {
     return (await exec(this.tabId, formSubmitLabel, [ref, focusedOnly]).catch(() => '')) ?? '';
+  }
+
+  /** Whether pressing [ref] (0: the focused element) would submit a password or payment field. Unknown counts as yes. */
+  async secretFieldNear(ref: number): Promise<boolean> {
+    return (await exec(this.tabId, secretFieldNear, [ref]).catch(() => true)) ?? true;
   }
 
   private async mouseClick(x: number, y: number, clickCount = 1) {

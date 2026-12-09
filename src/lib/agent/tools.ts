@@ -42,6 +42,25 @@ export interface UserActionResult {
   note?: string;
 }
 
+/** What a confirmer may want to know about the press beyond the button's name (auto-allow judges by it and records it). */
+export interface ConfirmDetail {
+  /** The page the control is on. */
+  url?: string;
+  tabId?: number;
+  tabTitle?: string;
+  /** Whatever else marked the press as risky besides the name shown: the control's test id, or its form's id and address. */
+  context?: string;
+  /** The press must be asked about whatever rule is on: a password or payment field is involved, or it is not a press of a named button. */
+  sensitive?: boolean;
+}
+
+/** Yes or no; or yes or no with a line for the tool result saying how the answer came about (auto-allowed, waited for the user). */
+export type ConfirmAnswer = boolean | { ok: boolean; note?: string };
+
+function answerOf(answer: ConfirmAnswer): { ok: boolean; note: string } {
+  return typeof answer === 'boolean' ? { ok: answer, note: '' } : { ok: answer.ok === true, note: answer.note ?? '' };
+}
+
 export interface ToolContext {
   /** The tab actions apply to; with `tabs`, the scope's current tab (switch_tab and open_tab change it). */
   browser: BrowserController;
@@ -56,7 +75,7 @@ export interface ToolContext {
    * Asks the user before a click on a pay/buy/delete/send control, and before any file upload
    * (kind 'upload'); absent in unattended runs. `host` is the current page's host, so a click can be allowed per site.
    */
-  confirm?: (what: string, kind: ConfirmKind, host?: string) => Promise<boolean>;
+  confirm?: (what: string, kind: ConfirmKind, host?: string, detail?: ConfirmDetail) => Promise<ConfirmAnswer>;
   /** Autopilot runs: the result columns of the item in hand and where finish_item hands its result. */
   finishItem?: { columns: readonly ResultColumn[]; submit: (finish: FinishCall) => void };
   /** Always asks before evaluate_js runs, showing the expression (even when confirmRisky is off). */
@@ -65,7 +84,7 @@ export interface ToolContext {
    * Always asks before upload_file sends a local file to a page (even when confirmRisky is off);
    * wins over `confirm` for uploads. Absent with `confirm` in unattended runs, which upload unasked.
    */
-  confirmUpload?: (what: string, host?: string) => Promise<boolean>;
+  confirmUpload?: (what: string, host?: string, detail?: ConfirmDetail) => Promise<ConfirmAnswer>;
   /**
    * Interactive chat only: pauses the run so the user can log in, solve a CAPTCHA, complete 2FA, etc.
    * Absent in automation and MCP bridge runs, so request_user_action is not offered there.
@@ -340,11 +359,14 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       if (refused) return { text: refused, error: true };
     }
     const confirm = confirmerFor(name, ctx);
+    let confirmNote = '';
     if (confirm) {
       const risky = await riskyAction(name, args, b, !!ctx.unattended);
-      const origin = risky ? originOfUrl((await b.tab().catch(() => undefined))?.url) : undefined;
-      if (risky && !(await confirm(risky.what, risky.kind, origin))) {
-        return { text: `The user declined "${risky.what}". The run was stopped; nothing was done.`, error: true, declined: true };
+      if (risky) {
+        const tab = await b.tab().catch(() => undefined);
+        const answer = answerOf(await confirm(risky.what, risky.kind, originOfUrl(tab?.url), { url: tab?.url, tabId: b.tabId, tabTitle: tab?.title, sensitive: risky.sensitive, context: risky.context ?? '' }));
+        if (!answer.ok) return { text: `The user declined "${risky.what}". The run was stopped; nothing was done.${answer.note ? ` ${answer.note}` : ''}`, error: true, declined: true };
+        confirmNote = answer.note;
       }
     }
     const label = describeCall(name, args);
@@ -535,7 +557,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     const tabs = opened.length
       ? `\nThe page opened ${opened.length === 1 ? 'a new tab' : 'new tabs'}, now among your tabs: ${opened.join('; ')}. You are still in ${ctx.tabs!.alias(b.tabId)}; use switch_tab to work in ${opened.length === 1 ? 'it' : 'one'}.`
       : '';
-    const out = await withPage(ctx, msg + (notes.length ? `\n${notes.join('\n')}` : '') + tabs + (net ? `\n${net}` : '') + (js ? `\n${js}` : ''), true);
+    const out = await withPage(ctx, msg + (confirmNote ? `\n${confirmNote}` : '') + (notes.length ? `\n${notes.join('\n')}` : '') + tabs + (net ? `\n${net}` : '') + (js ? `\n${js}` : ''), true);
     return {
       ...out,
       step,
@@ -554,7 +576,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
 /** Who asks the user before this action: an upload has its own question, asked even with risky-click confirmation off. */
 function confirmerFor(name: string, ctx: ToolContext): ToolContext['confirm'] {
   const ask = name === 'upload_file' ? ctx.confirmUpload : undefined;
-  return ask ? (what, _kind, host) => ask(what, host) : ctx.confirm;
+  return ask ? (what, _kind, host, detail) => ask(what, host, detail) : ctx.confirm;
 }
 
 /** Why the site limit refuses this action before it runs, or undefined. */
@@ -619,7 +641,7 @@ async function evaluateJs(args: Record<string, unknown>, ctx: ToolContext): Prom
     const refused = await siteLimitRefusal('evaluate_js', args, b, ctx.sites);
     if (refused) return { text: refused, error: true };
   }
-  const ask = ctx.confirmEval ?? (ctx.confirm ? (expr: string) => ctx.confirm!(expr, 'eval') : undefined);
+  const ask = ctx.confirmEval ?? (ctx.confirm ? async (expr: string) => answerOf(await ctx.confirm!(expr, 'eval')).ok : undefined);
   if (!ask) return { text: 'evaluate_js requires interactive user confirmation and cannot run unattended.', error: true };
   if (!(await ask(expression))) {
     return { text: 'The user declined running this JavaScript expression. The run was stopped; nothing was run.', error: true, declined: true };
@@ -643,30 +665,40 @@ function safeOrigin(url?: string) {
   }
 }
 
+interface RiskyAction {
+  what: string;
+  kind: ConfirmKind;
+  sensitive: boolean;
+  /** The rest of the text the risk was read from (see ConfirmDetail.context). */
+  context?: string;
+}
+
 /**
  * The control a pay/buy/delete/send action would trigger, when the user should say yes first:
  * a click on such a button, a drag that starts or ends on one, Space on a focused one, or
  * submitting a form whose button or action is one (Enter, type with submit). Also every upload.
+ * `sensitive`: no standing rule may answer for the user (see ConfirmDetail).
  */
-async function riskyAction(name: string, args: Record<string, unknown>, b: BrowserController, unattended = false): Promise<{ what: string; kind: ConfirmKind } | undefined> {
+async function riskyAction(name: string, args: Record<string, unknown>, b: BrowserController, unattended = false): Promise<RiskyAction | undefined> {
   if (name === 'click') {
-    const el = await b.describe(parseRef(args.ref));
-    if (el && isRiskyLabel(el.name, el.hint)) return { what: el.name || el.hint || `[${args.ref}]`, kind: 'click' };
+    const ref = parseRef(args.ref);
+    const el = await b.describe(ref);
+    if (el && isRiskyLabel(el.name, el.hint)) return { what: el.name || el.hint || `[${args.ref}]`, kind: 'click', sensitive: await b.secretFieldNear(ref), context: el.hint };
     // A link named "Continue" can still lead to /account/delete.
-    const to = unattended ? await b.navTarget(parseRef(args.ref)) : '';
-    return to && isRiskyUrl(to) ? { what: `${el?.name || `[${args.ref}]`} → ${addressLabel(to)}`, kind: 'click' } : undefined;
+    const to = unattended ? await b.navTarget(ref) : '';
+    return to && isRiskyUrl(to) ? { what: `${el?.name || `[${args.ref}]`} → ${addressLabel(to)}`, kind: 'click', sensitive: true } : undefined;
   }
   if (name === 'navigate') {
     const url = String(args.url ?? '').trim();
     const target = /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `https://${url}`;
-    return unattended && isRiskyUrl(target) ? { what: addressLabel(target), kind: 'click' } : undefined;
+    return unattended && isRiskyUrl(target) ? { what: addressLabel(target), kind: 'click', sensitive: true } : undefined;
   }
   if (name === 'drag') {
     // Both ends: pressing on a "Delete" button and letting go elsewhere can still trigger it.
     for (const ref of [args.from_ref, args.to_ref]) {
       if (ref == null) continue;
       const el = await b.describe(parseRef(ref));
-      if (el && isRiskyLabel(el.name, el.hint)) return { what: el.name || el.hint || `[${ref}]`, kind: 'click' };
+      if (el && isRiskyLabel(el.name, el.hint)) return { what: el.name || el.hint || `[${ref}]`, kind: 'click', sensitive: true };
     }
     return undefined;
   }
@@ -675,15 +707,18 @@ async function riskyAction(name: string, args: Record<string, unknown>, b: Brows
   if (key && isSpaceCombo(key)) {
     // Space activates a focused button but only types in a field: it never submits a form.
     const label = await b.submitLabel(0, true);
-    return label && isRiskyLabel(label) ? { what: `${label} (Space)`, kind: 'click' } : undefined;
+    return label && isRiskyLabel(label) ? { what: `${label} (Space)`, kind: 'click', sensitive: await b.secretFieldNear(0) } : undefined;
   }
   const enter = !!key && isEnterCombo(key);
   if (enter || ((name === 'type' || name === 'fill_saved') && parseBool(args.submit, false))) {
-    const label = await b.submitLabel(enter ? 0 : parseRef(args.ref));
-    return label && isRiskyLabel(label) ? { what: `${label.split(' · ')[0]} (Enter)`, kind: 'click' } : undefined;
+    const ref = enter ? 0 : parseRef(args.ref);
+    const label = await b.submitLabel(ref);
+    if (!label || !isRiskyLabel(label)) return undefined;
+    // A saved login is a password on its way to the page.
+    return { what: `${label.split(' · ')[0]} (Enter)`, kind: 'click', sensitive: name === 'fill_saved' || (await b.secretFieldNear(ref)), context: label };
   }
   // A page's text can talk the model into handing it a local file: every upload is asked about.
-  if (name === 'upload_file') return { what: uploadWhat(String(args.path ?? ''), (await b.tab().catch(() => undefined))?.url), kind: 'upload' };
+  if (name === 'upload_file') return { what: uploadWhat(String(args.path ?? ''), (await b.tab().catch(() => undefined))?.url), kind: 'upload', sensitive: true };
   return undefined;
 }
 

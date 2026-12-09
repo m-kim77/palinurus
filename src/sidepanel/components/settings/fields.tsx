@@ -83,10 +83,10 @@ export function CommitText({
 }
 
 /** A checkbox with a short label and, under it, the fine print. */
-export function Check({ label, desc, testId, checked, onChange }: { label: string; desc?: string; testId?: string; checked: boolean; onChange: (on: boolean) => void }) {
+export function Check({ label, desc, testId, checked, disabled, onChange }: { label: string; desc?: string; testId?: string; checked: boolean; disabled?: boolean; onChange: (on: boolean) => void }) {
   return (
-    <label className="check">
-      <input type="checkbox" data-testid={testId} checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className={`check${disabled ? ' off' : ''}`}>
+      <input type="checkbox" data-testid={testId} checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       <span className="check-text">
         {label}
         {desc && <small>{desc}</small>}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { clientLabel, DEFAULT_PORT, type CallResult } from '../../mcp-bridge/src/protocol';
-import { allowingConfirm, newSessionAllowance, type ConfirmChoice, type SessionAllowance } from '../lib/agent/allow';
+import { autoAllow } from '../lib/autoallow/store';
+import { allowingConfirm, allowingUpload, newSessionAllowance, type ConfirmChoice, type SessionAllowance } from '../lib/agent/allow';
 import { runLock } from '../lib/agent/runlock';
 import { describeCall, executeTool, type ConfirmKind, type ToolContext } from '../lib/agent/tools';
 import { MASK } from '../lib/agent/steps';
@@ -201,9 +202,9 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         confirmIdentity: identityAsker(signal, setIdentityPending, client, () => notifyIdentity(client)),
         activeSecrets: own.secrets,
         confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
-        confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, host) => ask(what, kind, client, signal, host), own.allowance),
+        confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, host) => ask(what, kind, client, signal, host), own.allowance, undefined, { by: client, check: (action) => autoAllow.check(action) }),
         // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
-        confirmUpload: (what, host) => ask(what, 'upload', client, signal, host).then((c) => c !== 'deny'),
+        confirmUpload: allowingUpload((what, host) => ask(what, 'upload', client, signal, host).then((c) => c !== 'deny'), { by: client, check: (action) => autoAllow.check(action) }),
       };
       const out = await executeTool(call.name, call.args, ctx);
       patch(id, {

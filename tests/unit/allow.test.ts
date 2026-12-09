@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   allowingConfirm,
+  allowingUpload,
   canAllowBeyondOnce,
   hostOfUrl,
   newSessionAllowance,
@@ -189,5 +190,105 @@ describe('siteAllowed with bare-label entries', () => {
     expect(siteAllowed('http://localhost:5173', ['http://localhost:5173'])).toBe(true);
     expect(siteAllowed('https://[::1]:8080', ['https://[::1]:8080'])).toBe(true);
     expect(siteAllowed('http://[::1]:8080', ['https://[::1]:8080'])).toBe(false);
+  });
+});
+
+describe('allowingConfirm with auto-allow', () => {
+  const allowDecision = { allow: true as const, pattern: 'blog.naver.com', category: 'send' as const, until: new Date(2027, 0, 5, 18, 30).getTime() };
+  const detail = { url: 'https://blog.naver.com/write', tabId: 7, tabTitle: '글쓰기', sensitive: false, context: 'btn-publish' };
+  const origin = 'https://blog.naver.com';
+
+  it('answers yes without asking when the rule covers the press, and says which rule did', async () => {
+    const ask = vi.fn(async (): Promise<ConfirmChoice> => 'deny');
+    const check = vi.fn(async () => allowDecision);
+    const answer = await allowingConfirm(ask, newSessionAllowance(), makeDeps(), { by: 'Claude Code', check })('발행', 'click', origin, detail);
+    expect(ask).not.toHaveBeenCalled();
+    expect(check).toHaveBeenCalledWith({ url: detail.url, what: '발행', context: 'btn-publish', sensitive: false, tabId: 7, tabTitle: '글쓰기', by: 'Claude Code' });
+    expect(answer).toMatchObject({ ok: true });
+    expect((answer as { note: string }).note).toContain('Auto-allowed');
+    expect((answer as { note: string }).note).toContain('rule: blog.naver.com · publish/send · until 18:30');
+  });
+
+  it('asks as before when the rule does not cover it, and says that it waited and why', async () => {
+    const check = vi.fn(async () => ({ allow: false as const, reason: 'pay' as const }));
+    const allowed = await allowingConfirm(async () => 'once', newSessionAllowance(), makeDeps(), { by: 'chat', check })('결제하기', 'click', origin, detail);
+    expect(allowed).toMatchObject({ ok: true });
+    expect((allowed as { note: string }).note).toMatch(/waited for the user/i);
+    expect((allowed as { note: string }).note).toMatch(/never auto-allowed/i);
+    const denied = await allowingConfirm(async () => 'deny', newSessionAllowance(), makeDeps(), { by: 'chat', check })('결제하기', 'click', origin, detail);
+    expect(denied).toMatchObject({ ok: false });
+    expect((denied as { note: string }).note).toMatch(/never auto-allowed/i);
+  });
+
+  it('gives a reason for each way the rule can fall short, and none when auto-allow is simply off', async () => {
+    const noteFor = async (reason: string) => {
+      const answer = await allowingConfirm(async () => 'once', newSessionAllowance(), makeDeps(), { by: 'chat', check: async () => ({ allow: false, reason }) as never })('전송', 'click', origin, detail);
+      return (answer as { note: string }).note;
+    };
+    const plain = await noteFor('off');
+    for (const reason of ['site', 'kind', 'pay', 'sensitive', 'burst', 'expired']) expect((await noteFor(reason)).length, reason).toBeGreaterThan(plain.length);
+  });
+
+  it('treats a press as sensitive when it was not told otherwise', async () => {
+    const check = vi.fn(async () => ({ allow: false as const, reason: 'sensitive' as const }));
+    await allowingConfirm(async () => 'once', newSessionAllowance(), makeDeps(), { by: 'chat', check })('전송', 'click', origin);
+    await allowingConfirm(async () => 'once', newSessionAllowance(), makeDeps(), { by: 'chat', check })('전송', 'click', origin, { url: detail.url });
+    expect(check.mock.calls.map((c) => (c as unknown as [{ sensitive: boolean }])[0].sensitive)).toEqual([true, true]);
+  });
+
+  it('is never consulted for an upload or for JavaScript', async () => {
+    const check = vi.fn(async () => allowDecision);
+    const ask = vi.fn(async (): Promise<ConfirmChoice> => 'once');
+    const confirm = allowingConfirm(ask, newSessionAllowance(), makeDeps(), { by: 'chat', check });
+    await confirm('a.pdf', 'upload', origin, detail);
+    await confirm('1+1', 'eval', origin, detail);
+    expect(check).not.toHaveBeenCalled();
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks the user when the rule cannot be checked', async () => {
+    const ask = vi.fn(async (): Promise<ConfirmChoice> => 'deny');
+    const answer = await allowingConfirm(ask, newSessionAllowance(), makeDeps(), { by: 'chat', check: async () => Promise.reject(new Error('storage')) })('발행', 'click', origin, detail);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(answer).toMatchObject({ ok: false });
+  });
+
+  it('leaves an answer the user already gave for the session or the site as it is', async () => {
+    const check = vi.fn(async () => allowDecision);
+    const session = newSessionAllowance();
+    session.clicksAllowed = true;
+    expect(await allowingConfirm(async () => 'deny', session, makeDeps(), { by: 'chat', check })('발행', 'click', origin, detail)).toBe(true);
+    expect(await allowingConfirm(async () => 'deny', newSessionAllowance(), makeDeps([origin]), { by: 'chat', check })('발행', 'click', origin, detail)).toBe(true);
+    expect(check).not.toHaveBeenCalled();
+  });
+});
+
+describe('allowingUpload', () => {
+  const allowDecision = { allow: true as const, pattern: 'blog.naver.com', category: 'upload' as const, until: new Date(2027, 0, 5, 18, 30).getTime() };
+  const detail = { url: 'https://blog.naver.com/write', tabId: 7, tabTitle: '글쓰기', sensitive: true };
+
+  it('asks every time without a rule, as before', async () => {
+    const ask = vi.fn(async () => true);
+    expect(await allowingUpload(ask)('a.png → blog.naver.com', 'https://blog.naver.com', detail)).toBe(true);
+    expect(await allowingUpload(async () => false)('a.png → blog.naver.com')).toBe(false);
+    expect(ask).toHaveBeenCalledWith('a.png → blog.naver.com', 'https://blog.naver.com');
+  });
+
+  it('lets the file through unasked when the rule covers uploads, and says which rule did', async () => {
+    const ask = vi.fn(async () => false);
+    const check = vi.fn(async () => allowDecision);
+    const answer = await allowingUpload(ask, { by: 'Claude Code', check })('a.png → blog.naver.com', 'https://blog.naver.com', detail);
+    expect(ask).not.toHaveBeenCalled();
+    expect(check).toHaveBeenCalledWith(expect.objectContaining({ upload: true, url: detail.url, what: 'a.png → blog.naver.com', by: 'Claude Code' }));
+    expect(answer).toEqual({ ok: true, note: 'Auto-allowed without asking the user (rule: blog.naver.com · file upload · until 18:30).' });
+  });
+
+  it('asks when the rule does not cover it, and a no stays a no', async () => {
+    const check = vi.fn(async () => ({ allow: false as const, reason: 'kind' as const }));
+    const denied = await allowingUpload(async () => false, { by: 'chat', check })('a.png → blog.naver.com', 'https://blog.naver.com', detail);
+    expect(denied).toMatchObject({ ok: false });
+    const allowed = await allowingUpload(async () => true, { by: 'chat', check })('a.png → blog.naver.com', 'https://blog.naver.com', detail);
+    expect(allowed).toMatchObject({ ok: true });
+    expect((allowed as { note: string }).note).toMatch(/waited for the user/i);
   });
 });

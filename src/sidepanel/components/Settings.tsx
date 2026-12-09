@@ -8,6 +8,7 @@ import type { TargetTab } from '../hooks';
 import { Files } from './Files';
 import { Translate } from './Translate';
 import { AllowedSitesList } from './settings/AllowedSitesList';
+import { AutoAllowSection } from './autoallow/AutoAllow';
 import { BackupButtons } from './settings/BackupButtons';
 import { BridgeSection } from './settings/BridgeSection';
 import { ChatSection, ConfirmRiskySetting } from './settings/ChatSection';
@@ -31,6 +32,7 @@ const SECTION_GROUP: Record<string, SettingsGroup> = {
   quick: 'chat',
   vault: 'safety',
   sites: 'safety',
+  autoallow: 'safety',
   translate: 'tools',
   web: 'tools',
   files: 'tools',
@@ -214,6 +216,7 @@ export function SettingsView({ settings, save, bridge, target, folders = [], rel
               <ConfirmRiskySetting settings={settings} save={save} />
               <AllowedSitesList settings={settings} save={save} />
             </section>
+            <AutoAllowSection asks={settings.confirmRisky !== false} pageUrl={target?.tab?.url} />
             <SiteLimitSection settings={settings} save={save} />
             <VaultSection />
           </>

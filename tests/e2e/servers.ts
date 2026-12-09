@@ -56,6 +56,17 @@ export async function startSite() {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
     log.push({ path: url.pathname, headers: req.headers });
+    if (url.pathname === '/autoallow') {
+      // Buttons of each kind auto-allow tells apart; each press is counted on the page.
+      return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>Auto-allow test</title></head><body>
+        <h1>Blog admin</h1>
+        <button onclick="bump('sent')">Send message</button> <span id="sent">0</span>
+        <button onclick="bump('deleted')">Delete post</button> <span id="deleted">0</span>
+        <button onclick="bump('paid')">Pay now</button> <span id="paid">0</span>
+        <form onsubmit="bump('logged');return false"><label>Password <input type="password" name="pw"></label><button type="submit">Send login</button></form> <span id="logged">0</span>
+        <script>function bump(id){var e=document.getElementById(id);e.textContent=String(Number(e.textContent)+1)}</script>
+        </body></html>`);
+    }
     const img = /^\/img\/(\d+)x(\d+)\.png$/.exec(url.pathname);
     if (img) {
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
@@ -405,6 +416,12 @@ export async function startMockLLM() {
         // Submits the form by Enter: the form's button is a risky one.
         if (step === 0) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Amount'), text: '100', submit: true })]);
         return reply(snap.includes('Sent 100') ? '송금했습니다.' : `송금 안 됨: ${textOf(messages[messages.length - 1]).slice(0, 200)}`);
+      }
+      if (firstUser.includes('scenario:press:')) {
+        // Presses the named button `times` times, then says what the last tool result was (auto-allow.spec.ts).
+        const [, name, times] = /scenario:press:([^|]+)(?:\|(\d+))?/.exec(firstUser)!;
+        if (step < Number(times ?? 1)) return reply('', [call('click', { ref: refFor(snap, 'button', name.trim()) })]);
+        return reply(`last: ${textOf(messages[messages.length - 1]).slice(0, 400)}`);
       }
       if (firstUser.includes('scenario:pay')) {
         if (step === 0) return reply('', [call('click', { ref: refFor(snap, 'button', 'Pay now') })]);

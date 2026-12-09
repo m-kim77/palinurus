@@ -84,6 +84,7 @@ const SETTINGS_GROUP: Record<string, string> = {
   agent: 'chat',
   quick: 'chat',
   confirm: 'safety',
+  autoallow: 'safety',
   sites: 'safety',
   vault: 'safety',
   web: 'tools',

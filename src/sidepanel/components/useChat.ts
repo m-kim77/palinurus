@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { AgentEvent, StepStatus } from '../../lib/agent/agent';
 import { runTask } from '../../lib/agent/split';
 import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
-import { allowingConfirm, newSessionAllowance, type ConfirmChoice } from '../../lib/agent/allow';
+import { autoAllow } from '../../lib/autoallow/store';
+import { allowingConfirm, allowingUpload, newSessionAllowance, type ConfirmChoice } from '../../lib/agent/allow';
 import { runLock } from '../../lib/agent/runlock';
 import { describeCall } from '../../lib/agent/tools';
 import type { SnapshotMemo } from '../../lib/browser/delta';
@@ -379,9 +380,9 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       activeSecrets: secrets.current,
       requestUserAction: (reason, message) => waitForResume('tool', reason, message),
       confirmEval: (expression) => ask(expression, 'eval').then((c) => c !== 'deny'),
-      confirm: settings.confirmRisky === false ? undefined : allowingConfirm(ask, allowance.current),
+      confirm: settings.confirmRisky === false ? undefined : allowingConfirm(ask, allowance.current, undefined, { by: 'chat', check: (action) => autoAllow.check(action) }),
       // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
-      confirmUpload: (what, host) => ask(what, 'upload', host).then((c) => c !== 'deny'),
+      confirmUpload: allowingUpload((what, host) => ask(what, 'upload', host).then((c) => c !== 'deny'), { by: 'chat', check: (action) => autoAllow.check(action) }),
     };
 
     // The user's own images are reference material and must survive screenshot pruning.

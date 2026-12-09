@@ -28,6 +28,10 @@ interface FakeOpts {
   url?: string;
   /** Element names by ref, as describe() reports them. */
   names?: Record<number, string>;
+  /** Element hints (test id, id) by ref, as describe() reports them. */
+  hints?: Record<number, string>;
+  /** secretFieldNear(ref): a password or payment field is part of what would be submitted. */
+  secret?: boolean;
   /** submitLabel(ref, focusedOnly): what the form submit / focused control would press. */
   formLabel?: string;
   focusedLabel?: string;
@@ -41,12 +45,17 @@ function fakeBrowser(opts: FakeOpts = {}) {
     tabId: 7,
     lastTarget: undefined,
     lastDropTarget: undefined,
-    tab: async () => ({ id: 7, url }),
+    tab: async () => ({ id: 7, url, title: 'Example' }),
+    secretFieldNear: async () => opts.secret ?? false,
+    click: vi.fn(async (ref: number) => {
+      calls.push(`click ${ref}`);
+      return `Clicked [${ref}]`;
+    }),
     snapshotText: async () => `<page_snapshot>${url}</page_snapshot>`,
     screenshot: async () => '',
     settle: async () => {},
     navTarget: async () => '',
-    describe: async (ref: number) => (opts.names?.[ref] != null ? { role: 'button', name: opts.names[ref], tag: 'button' } : undefined),
+    describe: async (ref: number) => (opts.names?.[ref] != null ? { role: 'button', name: opts.names[ref], tag: 'button', hint: opts.hints?.[ref] } : undefined),
     submitLabel: async (_ref: number, focusedOnly?: boolean) => (focusedOnly ? (opts.focusedLabel ?? '') : (opts.formLabel ?? '')),
     drag: vi.fn(async (from: number) => {
       calls.push(`drag ${from}`);
@@ -85,7 +94,7 @@ describe('drag asks before touching a risky control (H2)', () => {
     const { b, calls } = fakeBrowser({ names: { 1: 'Delete account', 2: 'Trash' } });
     const confirm = vi.fn(async () => false);
     const r = await executeTool('drag', { from_ref: 1, dx: 0, dy: 0 }, ctxFor(b, { confirm }));
-    expect(confirm).toHaveBeenCalledWith('Delete account', 'click', 'https://example.com');
+    expect(confirm).toHaveBeenCalledWith('Delete account', 'click', 'https://example.com', expect.anything());
     expect(r.declined).toBe(true);
     expect(calls).toEqual([]);
   });
@@ -94,7 +103,7 @@ describe('drag asks before touching a risky control (H2)', () => {
     const { b, calls } = fakeBrowser({ names: { 1: 'Card A', 2: 'Delete forever' } });
     const confirm = vi.fn(async () => false);
     const r = await executeTool('drag', { from_ref: 1, to_ref: 2 }, ctxFor(b, { confirm }));
-    expect(confirm).toHaveBeenCalledWith('Delete forever', 'click', 'https://example.com');
+    expect(confirm).toHaveBeenCalledWith('Delete forever', 'click', 'https://example.com', expect.anything());
     expect(r.declined).toBe(true);
     expect(calls).toEqual([]);
   });
@@ -116,7 +125,7 @@ describe('press_key Space asks before activating a focused risky control (H3)', 
     for (const key of ['Space', ' ', 'Shift+Space']) {
       confirm.mockClear();
       const r = await executeTool('press_key', { key }, ctxFor(b, { confirm }));
-      expect(confirm, key).toHaveBeenCalledWith('Delete account (Space)', 'click', 'https://example.com');
+      expect(confirm, key).toHaveBeenCalledWith('Delete account (Space)', 'click', 'https://example.com', expect.anything());
       expect(r.declined, key).toBe(true);
     }
     expect(calls).toEqual([]);
@@ -135,7 +144,7 @@ describe('press_key Space asks before activating a focused risky control (H3)', 
     const { b, calls } = fakeBrowser({ formLabel: 'Pay now', focusedLabel: '' });
     const confirm = vi.fn(async () => false);
     const r = await executeTool('press_key', {}, ctxFor(b, { confirm }));
-    expect(confirm).toHaveBeenCalledWith('Pay now (Enter)', 'click', 'https://example.com');
+    expect(confirm).toHaveBeenCalledWith('Pay now (Enter)', 'click', 'https://example.com', expect.anything());
     expect(r.declined).toBe(true);
     expect(calls).toEqual([]);
   });
@@ -146,7 +155,7 @@ describe('uploads are always asked about in a chat or over MCP (U1)', () => {
     const { b } = fakeBrowser();
     const confirmUpload = vi.fn(async () => false);
     const r = await executeTool('upload_file', { ref: 3, path: 'Docs/cv.pdf' }, ctxFor(b, { confirmUpload }));
-    expect(confirmUpload).toHaveBeenCalledWith('Docs/cv.pdf → example.com', 'https://example.com');
+    expect(confirmUpload).toHaveBeenCalledWith('Docs/cv.pdf → example.com', 'https://example.com', expect.objectContaining({ url: 'https://example.com/', tabId: 7 }));
     expect(r.declined).toBe(true);
     expect(b.setFile).not.toHaveBeenCalled();
   });
@@ -237,7 +246,7 @@ describe('an unattended run treats a risky address like a risky button (autopilo
     const navigate = vi.fn(async (u: string) => `Navigated to ${u}`);
     const confirm = vi.fn(async () => false);
     const r = await executeTool('navigate', { url: 'https://example.com/account/delete?confirm=1' }, ctxFor({ ...b, navigate }, { confirm, unattended: true, sites: POLICY }));
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('/account/delete'), 'click', 'https://example.com');
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('/account/delete'), 'click', 'https://example.com', expect.anything());
     expect(r.declined).toBe(true);
     expect(navigate).not.toHaveBeenCalled();
   });
@@ -267,5 +276,65 @@ describe('an unattended run treats a risky address like a risky button (autopilo
       expect(r.error, name).toBe(true);
       expect(r.text, name).toMatch(/unattended/);
     }
+  });
+});
+
+describe('the confirmer is told what auto-allow needs, and its note reaches the tool result', () => {
+  it('passes the page, the tab and whether a password or payment field is involved', async () => {
+    const { b } = fakeBrowser({ names: { 1: 'Send' }, url: 'https://example.com/write?draft=1' });
+    const confirm = vi.fn(async () => true);
+    await executeTool('click', { ref: 1 }, ctxFor(b, { confirm }));
+    expect(confirm).toHaveBeenCalledWith('Send', 'click', 'https://example.com', { url: 'https://example.com/write?draft=1', tabId: 7, tabTitle: 'Example', sensitive: false, context: '' });
+  });
+
+  it('passes on the test id or the form text that made a plain-looking button risky', async () => {
+    const seen = async (name: string, args: object, opts: FakeOpts) => {
+      const { b } = fakeBrowser(opts);
+      const confirm = vi.fn(async () => false);
+      await executeTool(name, args as never, ctxFor(b, { confirm }));
+      return confirm.mock.calls[0] as unknown as [string, string, string, { context: string }];
+    };
+    const click = await seen('click', { ref: 1 }, { names: { 1: 'Confirm' }, hints: { 1: 'confirm-delete' } });
+    expect(click[0]).toBe('Confirm');
+    expect(click[3].context).toBe('confirm-delete');
+    const enter = await seen('press_key', { key: 'Enter' }, { formLabel: 'Submit · order-form · /cart/checkout' });
+    expect(enter[0]).toBe('Submit (Enter)');
+    expect(enter[3].context).toBe('Submit · order-form · /cart/checkout');
+  });
+
+  it('marks a press as sensitive when such a field is near, and every drag and saved-login submit', async () => {
+    const seen = async (name: string, args: object, opts: FakeOpts) => {
+      const { b } = fakeBrowser(opts);
+      const confirm = vi.fn(async () => false);
+      await executeTool(name, args as never, ctxFor(b, { confirm }));
+      return (confirm.mock.calls[0] as unknown[] | undefined)?.[3];
+    };
+    expect(await seen('click', { ref: 1 }, { names: { 1: 'Send' }, secret: true })).toMatchObject({ sensitive: true });
+    expect(await seen('press_key', { key: 'Enter' }, { formLabel: 'Send', secret: true })).toMatchObject({ sensitive: true });
+    expect(await seen('press_key', { key: 'Enter' }, { formLabel: 'Send' })).toMatchObject({ sensitive: false });
+    expect(await seen('drag', { from_ref: 1, dx: 0, dy: 0 }, { names: { 1: 'Delete' } })).toMatchObject({ sensitive: true });
+  });
+
+  it('adds the note of an allowed action to its result', async () => {
+    const { b, calls } = fakeBrowser({ names: { 1: 'Send' } });
+    const r = await executeTool('click', { ref: 1 }, ctxFor(b, { confirm: async () => ({ ok: true, note: 'Auto-allowed without asking the user (rule: example.com · publish/send · until 18:30).' }) }));
+    expect(calls).toEqual(['click 1']);
+    expect(r.error).toBeUndefined();
+    expect(r.text).toContain('Auto-allowed without asking the user (rule: example.com');
+  });
+
+  it('does nothing when the answer is a no with a note', async () => {
+    const { b, calls } = fakeBrowser({ names: { 1: 'Pay now' } });
+    const r = await executeTool('click', { ref: 1 }, ctxFor(b, { confirm: async () => ({ ok: false, note: 'Payments and purchases are never auto-allowed.' }) }));
+    expect(calls).toEqual([]);
+    expect(r.declined).toBe(true);
+    expect(r.text).toContain('never auto-allowed');
+  });
+
+  it('does not run JavaScript on a no with a note either', async () => {
+    const { b, calls } = fakeBrowser();
+    const r = await executeTool('evaluate_js', { expression: '1+1' }, ctxFor(b, { toolGroups: { dev: true }, confirm: async () => ({ ok: false }) }));
+    expect(calls).toEqual([]);
+    expect(r.declined).toBe(true);
   });
 });

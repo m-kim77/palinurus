@@ -1,5 +1,7 @@
 import { loadSettings, saveSettings } from '../settings-store';
-import type { ConfirmKind } from './tools';
+import { ruleLabel, type Decision } from '../autoallow/rules';
+import type { PressedAction } from '../autoallow/store';
+import type { ConfirmAnswer, ConfirmDetail, ConfirmKind } from './tools';
 
 /** The user's answer to a risky-action question. Only clicks can be allowed beyond 'once'. */
 export type ConfirmChoice = 'deny' | 'once' | 'session' | 'site';
@@ -130,22 +132,80 @@ async function rememberSite(deps: AllowDeps, host: string): Promise<void> {
   }
 }
 
-/** Wraps a question to the user so that "session" and "site" answers are remembered for later clicks. */
+/** The auto-allow rule, as a confirmer consults it. */
+export interface AutoAllowHook {
+  /** Who is pressing, for the record: 'chat', or the MCP client's name. */
+  by: string;
+  check(action: PressedAction): Promise<Decision>;
+}
+
+type RefusedReason = Extract<Decision, { allow: false }>['reason'];
+
+/** Why a rule that is on did not answer, for the agent reading the tool result. */
+const NOT_COVERED: Record<RefusedReason, string> = {
+  off: '',
+  expired: " Auto-allow's time is over.",
+  site: ' Auto-allow is on, but not for this site.',
+  kind: ' Auto-allow is on, but not for this kind of action.',
+  pay: ' Payments and purchases are never auto-allowed.',
+  sensitive: ' A password or payment field is involved, so auto-allow does not apply.',
+  burst: ' Auto-allow switched itself off: the same button was pressed more than 10 times within a minute.',
+};
+
+async function autoDecision(auto: AutoAllowHook, what: string, detail?: ConfirmDetail, upload = false): Promise<Decision> {
+  try {
+    // Sensitive unless the caller said otherwise: a press nobody looked at is not waved through.
+    return await auto.check({ url: detail?.url, what, context: detail?.context, sensitive: detail?.sensitive !== false, tabId: detail?.tabId, tabTitle: detail?.tabTitle, by: auto.by, ...(upload ? { upload: true } : {}) });
+  } catch {
+    // The rule could not be read: the user is asked, as without one.
+    return { allow: false, reason: 'off' };
+  }
+}
+
+const autoNote = (decision: Extract<Decision, { allow: true }>): string => `Auto-allowed without asking the user (rule: ${ruleLabel(decision.pattern, decision.category, decision.until)}).`;
+const WAITED_NO = "It waited for the user's confirmation in the Palinurus side panel and was not allowed.";
+const WAITED_YES = "This action waited for the user's confirmation in the Palinurus side panel; the user allowed it.";
+
+/**
+ * Wraps a question to the user so that "session" and "site" answers are remembered for later clicks.
+ * With `auto`, a click the auto-allow rule covers is answered yes without asking, and every answer
+ * carries a note for the tool result: the agent reads there whether it was auto-allowed or had to wait.
+ */
 export function allowingConfirm(
   ask: AskChoice,
   session: SessionAllowance,
   deps: AllowDeps = settingsSites,
-): (what: string, kind: ConfirmKind, host?: string) => Promise<boolean> {
-  return async (what, kind, host) => {
+  auto?: AutoAllowHook,
+): (what: string, kind: ConfirmKind, host?: string, detail?: ConfirmDetail) => Promise<ConfirmAnswer> {
+  return async (what, kind, host, detail) => {
     const beyondOnce = canAllowBeyondOnce(kind);
     if (beyondOnce) {
       if (session.clicksAllowed) return true;
       if (siteAllowed(host, await siteListOrEmpty(deps))) return true;
     }
+    // Clicks only: JavaScript is always the user's to answer, and uploads have their own confirmer (allowingUpload).
+    const decision = auto && beyondOnce ? await autoDecision(auto, what, detail) : undefined;
+    if (decision?.allow) return { ok: true, note: autoNote(decision) };
     const choice = await ask(what, kind, host);
-    if (choice === 'deny') return false;
+    const why = decision ? NOT_COVERED[decision.reason] : '';
+    if (choice === 'deny') return auto ? { ok: false, note: `${WAITED_NO}${why}` } : false;
     if (beyondOnce && choice === 'session') session.clicksAllowed = true;
     if (beyondOnce && choice === 'site' && siteKey(host)) await rememberSite(deps, host as string);
-    return true;
+    return auto ? { ok: true, note: `${WAITED_YES}${why}` } : true;
+  };
+}
+
+/**
+ * The question before a local file goes to a page. With `auto`, an upload to a listed site is let
+ * through unasked when the user ticked "file upload" in the rule; otherwise it is asked every time.
+ */
+export function allowingUpload(ask: (what: string, host?: string) => Promise<boolean>, auto?: AutoAllowHook): (what: string, host?: string, detail?: ConfirmDetail) => Promise<ConfirmAnswer> {
+  return async (what, host, detail) => {
+    const decision = auto ? await autoDecision(auto, what, detail, true) : undefined;
+    if (decision?.allow) return { ok: true, note: autoNote(decision) };
+    const ok = await ask(what, host);
+    if (!auto) return ok;
+    const why = decision ? NOT_COVERED[decision.reason] : '';
+    return { ok, note: `${ok ? WAITED_YES : WAITED_NO}${why}` };
   };
 }

@@ -4,6 +4,8 @@ import { syncAllServed } from '../lib/providers/served';
 import { loadSavedRequests, type SavedRequests } from '../lib/netruns/store';
 import { useSettings } from '../lib/settings';
 import { AutomationTab } from './components/AutomationTab';
+import { AutoAllowBar } from './components/autoallow/AutoAllow';
+import { autoAllow } from '../lib/autoallow/store';
 import { BridgeConfirmBar } from './components/Bridge';
 import { useBridge } from './bridge';
 import { Chat, useChat } from './components/Chat';
@@ -35,6 +37,11 @@ export function App() {
   // Kept by the panel, not the service worker (which Chrome stops when idle): runs while the panel is open.
   const bridge = useBridge(settings, target, folders);
   useDetachOnClose();
+  // The auto-allow rule another panel (or this one, before it was closed) switched on, and its countdown.
+  useEffect(() => {
+    // Unreadable storage leaves auto-allow off: everything is asked about, as without a rule.
+    autoAllow.init().catch(() => undefined);
+  }, []);
   useInterceptGuard(target.tab?.id, !!settings?.showDevtools);
   useScopeGroup(target, !!settings && settings.groupTabs !== false);
   // Local servers serve what is loaded in their own app (Unsloth Studio, LM Studio, Ollama):
@@ -119,6 +126,7 @@ export function App() {
           setTab('network');
         }}
       />
+      <AutoAllowBar onOpen={() => openSettingsAt('autoallow')} />
       <main className="content">
         {/* Chat and Automation stay mounted while hidden: a run in progress, its results and an unsent draft must survive a look at another tab. */}
         <div className="panel" style={{ display: tab === 'chat' ? 'contents' : 'none' }}>
