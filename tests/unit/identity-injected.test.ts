@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from 'vitest';
-import { EASYSIGN_ADAPTER, adaptersForOrigin, providerNames } from '../../src/lib/identity/adapters';
+import { EASYSIGN_ADAPTER, adaptersForConfirmedSite, adaptersForOrigin, providerNames } from '../../src/lib/identity/adapters';
 import { identityFill, identityProbe, type IdentityFillPlan } from '../../src/lib/identity/injected';
 import { deriveValues, type IdentityProfile } from '../../src/lib/identity/profile';
 import { domSnapshot } from '../../src/lib/browser/injected-snapshot';
@@ -394,5 +394,42 @@ describe('정부24, which draws the form inside its own login page', () => {
     load({}, 'https://plus.gov.kr.evil.example/login/');
 
     expect(identityProbe(EASYSIGN_ADAPTER).matched).toBe(false);
+  });
+});
+
+describe('a site the user confirmed themselves', () => {
+  const BANK = 'https://www.bank.co.kr/cert';
+
+  it('is filled as that exact site only', async () => {
+    const [confirmed] = adaptersForConfirmedSite(BANK);
+    load({}, BANK);
+
+    const r = await identityFill(confirmed, plan());
+
+    expect(r.ok).toBe(true);
+    expect(value('#oacx_name')).toBe('홍길동');
+  });
+
+  it('is not filled once the page is another site, government ones included', async () => {
+    const [confirmed] = adaptersForConfirmedSite(BANK);
+    load({}, 'https://www.other-bank.co.kr/cert');
+    expect((await identityFill(confirmed, plan())).ok).toBe(false);
+
+    load({}, 'https://www.hometax.go.kr/');
+    expect(identityProbe(confirmed).matched).toBe(false);
+    expect(value('#oacx_name')).toBe('');
+  });
+
+  it('is never offered over plain http or for a page that is not a site', () => {
+    expect(adaptersForConfirmedSite('http://www.bank.co.kr/cert')).toEqual([]);
+    expect(adaptersForConfirmedSite('chrome://newtab/')).toEqual([]);
+    expect(adaptersForConfirmedSite('')).toEqual([]);
+  });
+
+  it('leaves the built-in adapter as it was', () => {
+    adaptersForConfirmedSite(BANK);
+
+    expect(adaptersForOrigin(BANK)).toEqual([]);
+    expect(EASYSIGN_ADAPTER.origins).toEqual(['https://plus.gov.kr']);
   });
 });

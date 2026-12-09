@@ -129,6 +129,17 @@ export function adapterAllows(adapter: IdentityAdapter, origin: string): boolean
   return (adapter.originSuffixes ?? []).some((suffix) => host.endsWith(suffix));
 }
 
+/**
+ * The adapters narrowed to one site the user themselves confirmed, for a site that is not a
+ * government one. Only the fill button uses this, after showing the address: a model never can.
+ * The page-side check then accepts exactly that site, so a page that moved on is not filled.
+ */
+export function adaptersForConfirmedSite(origin: string, adapters: readonly IdentityAdapter[] = IDENTITY_ADAPTERS): IdentityAdapter[] {
+  const o = normalizeOrigin(origin);
+  if (!o.startsWith('https://')) return [];
+  return adapters.map((a) => ({ ...a, origins: [o], originSuffixes: [] }));
+}
+
 export function adaptersForOrigin(origin: string, adapters: readonly IdentityAdapter[] = IDENTITY_ADAPTERS): IdentityAdapter[] {
   return adapters.filter((a) => adapterAllows(a, origin));
 }

@@ -248,19 +248,38 @@ test('a consent the adapter does not know: "always allow" is not offered, nothin
   await expect(page.getByTestId('identity-grant')).toHaveCount(0);
 });
 
-test('a look-alike address is never filled, by the button or by the AI', async ({ context, openPanel }) => {
+test('a site that is not a government one: the AI is refused, and the button fills only after the user confirms the address', async ({ context, openPanel }) => {
   const fake = 'https://easysign.anyid.go.kr.login-check.test';
   await context.route(`${fake}/**`, (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: easysignPage() }));
   await serveForm(context);
   const { page, target } = await openPanel(`${fake}/esign/`, mockSettings(llm.url));
   await addProfile(page);
 
-  await expect(page.getByTestId('identity-chip')).toHaveCount(0);
   await ask(page, '본인인증 정보 넣어줘 scenario:identity');
 
   await expect(page.getByTestId('identity-confirm-bar')).toHaveCount(0);
   await expect(target.locator('#oacx_name')).toHaveValue('');
   await expect(page.getByTestId('msg-assistant').last()).toContainText('No supported identity-verification form');
+
+  // The button: no one-click fill here, the address first.
+  await expect(page.getByTestId('identity-chip-fill')).toHaveCount(0);
+  await page.getByTestId('identity-chip-unverified').click();
+  await expect(page.getByTestId('identity-chip-warning')).toContainText(fake);
+  await expect(target.locator('#oacx_name')).toHaveValue('');
+
+  await page.getByTestId('identity-chip-cancel').click();
+  await expect(page.getByTestId('identity-chip-warning')).toHaveCount(0);
+  await expect(target.locator('#oacx_name')).toHaveValue('');
+
+  await page.getByTestId('identity-chip-unverified').click();
+  await page.getByTestId('identity-chip-fill').click();
+  await expect(page.getByTestId('identity-chip-note')).toContainText('입력했습니다');
+  await expect(target.locator('#oacx_name')).toHaveValue(NAME);
+  expect(await target.locator('#privacy').isChecked()).toBe(false);
+  expect(await sent(target)).toEqual([]);
+  // Filled by the user's own click: no approval for the site is kept.
+  await page.getByTestId('tab-settings').click();
+  await expect(page.getByTestId('identity-grant')).toHaveCount(0);
 });
 
 test('the form inside a frame of another site is found and filled', async ({ context, openPanel }) => {
