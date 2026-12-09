@@ -117,7 +117,7 @@ export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
   if (!p) return null;
   return (
     <div className="confirm-bar" data-testid="bridge-confirm-bar" role="alertdialog">
-      <span>
+      <span className="confirm-text">
         {p.kind === 'upload'
           ? t(`${p.client}가 내 파일을 이 사이트에 올리려고 합니다`, `${p.client} is about to upload your file to this site`)
           : p.kind === 'eval'

@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from '@playwright/test';
-import { ask, expect, mockSettings, test } from './fixtures';
+import { ask, expect, mockSettings, openSettings, test } from './fixtures';
 import { EASYSIGN_ORIGIN, EASYSIGN_URL, easysignPage } from './fixtures/easysign';
 import { startMockLLM } from './servers';
 
@@ -28,7 +28,7 @@ async function serveForm(context: BrowserContext, opts: Parameters<typeof easysi
 
 /** Creates the vault and one profile through the settings screen, as a user would. */
 async function addProfile(page: Page, opts: { label?: string; phone?: string } = {}) {
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
   await expect(page.getByTestId('vault-passphrase').or(page.getByTestId('identity-label'))).toBeVisible();
   if (await page.getByTestId('vault-passphrase').isVisible()) {
     await page.getByTestId('vault-passphrase').fill('correct horse battery');
@@ -51,7 +51,7 @@ test('the settings screen stores a profile and shows it only as hints', async ({
   const { page } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
 
   await addProfile(page);
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
 
   const card = page.getByTestId('identity-profile');
   await expect(card).toContainText('홍*동');
@@ -65,7 +65,7 @@ test('the settings screen stores a profile and shows it only as hints', async ({
 test('the settings screen refuses a bad birth date and a label that is the name', async ({ context, openPanel }) => {
   await serveForm(context);
   const { page } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
   await page.getByTestId('vault-passphrase').fill('correct horse battery');
   await page.getByTestId('vault-unlock-btn').click();
 
@@ -111,7 +111,7 @@ test('with two numbers saved, the fill button uses the default profile and keeps
   await expect(page.getByTestId('identity-chip-profile')).toHaveCount(2);
   await expect(target.locator('#oacx_phone2')).toHaveValue('');
 
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
   await page.getByTestId('identity-profile').filter({ hasText: '회사폰' }).getByTestId('identity-default').click();
   await expect(page.getByTestId('identity-default-tag')).toHaveCount(1);
   await page.getByTestId('tab-chat').click();
@@ -135,7 +135,7 @@ test('the fill button says so when the vault is locked', async ({ context, openP
   await serveForm(context);
   const { page, target } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
   await addProfile(page);
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
   await page.getByTestId('vault-lock-btn').click();
   await page.getByTestId('tab-chat').click();
 
@@ -215,7 +215,7 @@ test('"always allow" fills, ticks the required consents and requests; next time 
   for (const v of VALUES) expect(wire).not.toContain(v);
 
   // Revoked in settings: the question comes back.
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
   await expect(page.getByTestId('identity-grant')).toContainText(EASYSIGN_ORIGIN);
   await page.getByTestId('identity-revoke').click();
   await expect(page.getByTestId('identity-grant')).toHaveCount(0);
@@ -244,7 +244,7 @@ test('a consent the adapter does not know: "always allow" is not offered, nothin
   expect(await target.locator('#privacy').isChecked()).toBe(false);
   expect(await target.locator('#policy9').isChecked()).toBe(false);
   expect(await sent(target)).toEqual([]);
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
   await expect(page.getByTestId('identity-profile')).toBeVisible();
   await expect(page.getByTestId('identity-grant')).toHaveCount(0);
 });
@@ -279,7 +279,7 @@ test('a site that is not a government one: the AI is refused, and the button fil
   expect(await target.locator('#privacy').isChecked()).toBe(false);
   expect(await sent(target)).toEqual([]);
   // Filled by the user's own click: no approval for the site is kept.
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
   await expect(page.getByTestId('identity-grant')).toHaveCount(0);
 });
 

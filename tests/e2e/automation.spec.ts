@@ -1,4 +1,4 @@
-import { expect, mockSettings, test } from './fixtures';
+import { expect, mockSettings, openSettings, test } from './fixtures';
 import { startMockLLM, startSite } from './servers';
 
 let site: Awaited<ReturnType<typeof startSite>>;
@@ -275,7 +275,7 @@ test('cases imported from a settings backup show up in the open automation tab a
   const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
   await page.getByTestId('tab-auto').click();
   await page.getByTestId('auto-cases').fill('기존 케이스');
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'backup');
   const fs = await import('node:fs/promises');
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
@@ -303,11 +303,13 @@ test('a password named in the request or the case is masked in what is exported'
   await page.getByTestId('send').click();
   await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
   let download = page.waitForEvent('download');
+  await page.getByTestId('chat-more-btn').click();
   await page.getByTestId('export-chat').click();
   const md = await read(download);
   expect(md).toContain('비밀번호 •••• 로 로그인');
   expect(md).not.toContain('hunter2');
   download = page.waitForEvent('download');
+  await page.getByTestId('chat-more-btn').click();
   await page.getByTestId('export-playwright').click();
   expect(await read(download)).not.toContain('hunter2');
 

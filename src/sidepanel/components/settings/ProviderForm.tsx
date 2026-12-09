@@ -40,7 +40,17 @@ function thinkingHint(p: ProviderConfig): string {
   );
 }
 
-export function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderConfig; onSave: (p: ProviderConfig) => void; onCancel: () => void }) {
+interface ProviderFormProps {
+  initial: ProviderConfig;
+  onSave: (p: ProviderConfig) => void;
+  onCancel: () => void;
+  /** Present for a saved connection: removes it (and its API key). */
+  onDelete?: () => void;
+}
+
+export function ProviderForm({ initial, onSave, onCancel, onDelete }: ProviderFormProps) {
+  /** Deleting drops the API key too: the first press only arms the button. */
+  const [removing, setRemoving] = useState(false);
   const [p, setP] = useState(initial);
   const [models, setModels] = useState<string[]>([]);
   /** What the server has in memory now (null: it does not say). */
@@ -94,7 +104,12 @@ export function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderC
 
   return (
     <div className="settings form" data-testid="provider-form">
-      <h3>{t(`${initial.name} 설정`, `${initial.name} settings`)}</h3>
+      <div className="sub-head">
+        <button className="back" onClick={onCancel}>
+          ‹ {t('모델 연결', 'Models')}
+        </button>
+        <h3 className="sub-title">{initial.name}</h3>
+      </div>
       {preset?.note && <p className="hint">{t(preset.note.ko, preset.note.en)}</p>}
       <label className="field">
         <span>{t('이름', 'Name')}</span>
@@ -249,6 +264,26 @@ export function ProviderForm({ initial, onSave, onCancel }: { initial: ProviderC
           {t('저장', 'Save')}
         </button>
       </div>
+      {onDelete && (
+        <div className="danger-zone">
+          <div className="zone-label">{t('되돌릴 수 없는 작업', 'Cannot be undone')}</div>
+          {removing ? (
+            <div className="row tight">
+              <button className="ghost" onClick={() => setRemoving(false)}>
+                {t('취소', 'Cancel')}
+              </button>
+              <button className="danger" data-testid="provider-remove-confirm" onClick={onDelete}>
+                {t('정말 삭제', 'Delete for good')}
+              </button>
+            </div>
+          ) : (
+            <button className="danger" data-testid="provider-remove" onClick={() => setRemoving(true)}>
+              {t('이 연결 삭제', 'Delete this connection')}
+            </button>
+          )}
+          <span className="hint small">{t('저장된 API 키도 함께 지워집니다.', 'Its saved API key is removed too.')}</span>
+        </div>
+      )}
     </div>
   );
 }

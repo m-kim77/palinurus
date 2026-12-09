@@ -54,6 +54,7 @@ export function Chat({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [translateOpen, setTranslateOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [trStatus, setTrStatus] = useState<TranslateStatus | undefined>();
   const [trBusy, setTrBusy] = useState(false);
   const [trError, setTrError] = useState('');
@@ -71,6 +72,7 @@ export function Chat({
     if (!active) {
       setFilesOpen(false);
       setTranslateOpen(false);
+      setMoreOpen(false);
     }
   }, [active]);
 
@@ -202,24 +204,6 @@ export function Chat({
           ))}
         </select>
         <button
-          className="ghost"
-          title={t('대화를 Markdown 파일로 저장', 'Save the chat as a Markdown file')}
-          data-testid="export-chat"
-          disabled={!chat.items.length}
-          onClick={() => downloadText(`palinurus-chat-${Date.now()}.md`, chatToMarkdown(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/markdown')}
-        >
-          {t('내보내기', 'Export')}
-        </button>
-        <button
-          className="ghost"
-          title={t('이 대화에서 수행한 동작을 Playwright 테스트 코드로 저장 (모델 없이 재실행)', 'Save the actions of this chat as a Playwright test (replay without a model)')}
-          data-testid="export-playwright"
-          disabled={!chat.items.some((it) => it.kind === 'tool' && it.step)}
-          onClick={() => downloadText(`palinurus-chat-${Date.now()}.spec.ts`, chatToPlaywright(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/plain')}
-        >
-          Playwright
-        </button>
-        <button
           className={`ghost${translateOpen ? ' active-btn' : ''}`}
           title={t('페이지·이미지 번역', 'Translate page & images')}
           data-testid="chat-translate-btn"
@@ -240,7 +224,47 @@ export function Chat({
         <button className="ghost" onClick={() => { setHistoryOpen(false); setEditingItemId(null); chat.reset(); }} title={t('새 대화', 'New chat')} data-testid="new-chat" disabled={chat.running}>
           {t('새 대화', 'New chat')}
         </button>
+        <button
+          className={`ghost${moreOpen ? ' active-btn' : ''}`}
+          title={t('내보내기', 'Export')}
+          aria-label={t('내보내기', 'Export')}
+          aria-expanded={moreOpen}
+          data-testid="chat-more-btn"
+          onClick={() => setMoreOpen((v) => !v)}
+        >
+          ⋯
+        </button>
       </div>
+      {moreOpen && (
+        <div className="popover-panel" data-testid="chat-more-popover">
+          <div className="row tight">
+          <button
+              className="ghost"
+            title={t('대화를 Markdown 파일로 저장', 'Save the chat as a Markdown file')}
+            data-testid="export-chat"
+            disabled={!chat.items.length}
+            onClick={() => {
+              setMoreOpen(false);
+              downloadText(`palinurus-chat-${Date.now()}.md`, chatToMarkdown(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/markdown');
+            }}
+          >
+            {t('대화를 Markdown으로', 'Chat as Markdown')}
+          </button>
+            <button
+              className="ghost"
+            title={t('이 대화에서 수행한 동작을 Playwright 테스트 코드로 저장 (모델 없이 재실행)', 'Save the actions of this chat as a Playwright test (replay without a model)')}
+            data-testid="export-playwright"
+            disabled={!chat.items.some((it) => it.kind === 'tool' && it.step)}
+            onClick={() => {
+              setMoreOpen(false);
+              downloadText(`palinurus-chat-${Date.now()}.spec.ts`, chatToPlaywright(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/plain');
+            }}
+          >
+            {t('동작을 Playwright 코드로', 'Actions as Playwright')}
+          </button>
+          </div>
+        </div>
+      )}
       {translateOpen && (
         <div className="popover-panel" data-testid="chat-translate-popover">
           <div className="row tight">
@@ -319,7 +343,7 @@ export function Chat({
           {scope.length ? (
             <>
               <span className="target-prefix">
-                <span className="dot" /> 📌 {controllable ? t('AI가 보는 탭', 'AI tabs') : t('제어 불가 탭', 'Uncontrollable tab')}:{' '}
+                <span className={`pill ${controllable ? 'ok' : 'bad'}`}>{controllable ? t('📌 AI 탭', '📌 AI tabs') : t('제어 불가', 'No access')}</span>
               </span>
               {scope.map((x) => (
                 <span key={x.id} className={`scope-tab ${x.id === tab?.id ? 'current' : ''}`} data-testid="scope-tab" title={x.url}>
@@ -339,7 +363,7 @@ export function Chat({
             </>
           ) : tab ? (
             <>
-              <span className="dot" /> {controllable ? t('대상 탭', 'Target tab') : t('제어 불가 탭', 'Uncontrollable tab')}: {tab.title || tab.url}
+              <span className={`pill ${controllable ? 'ok' : 'bad'}`}>{controllable ? t('✓ 대상 탭', '✓ Target') : t('제어 불가', 'No access')}</span> {tab.title || tab.url}
             </>
           ) : (
             t('대상 탭 없음', 'No target tab')
@@ -373,71 +397,6 @@ export function Chat({
         </div>
       )}
 
-      {chat.paused && (
-        <div className="pause-bar" data-testid="pause-bar" role="alertdialog">
-          <div className="pause-head">
-            <b>
-              {chat.paused.source === 'tool'
-                ? t(
-                    `⏸ 사용자 작업 필요 (${chat.paused.reason ?? 'other'})`,
-                    `⏸ User action needed (${chat.paused.reason ?? 'other'})`,
-                  )
-                : t('⏸ 일시정지됨', '⏸ Paused')}
-            </b>
-            {chat.paused.message && <span className="pause-msg">{chat.paused.message}</span>}
-          </div>
-          <div className="row tight">
-            <input
-              data-testid="pause-note"
-              value={pauseNote}
-              onChange={(e) => setPauseNote(e.target.value)}
-              placeholder={t('AI에게 남길 메모 (선택: 예: 로그인 완료했어요)', 'Optional note for the AI (e.g. finished logging in)')}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  const note = pauseNote;
-                  setPauseNote('');
-                  chat.paused?.resume(note);
-                }
-              }}
-            />
-            <button
-              data-testid="pause-resume"
-              onClick={() => {
-                const note = pauseNote;
-                setPauseNote('');
-                chat.paused?.resume(note);
-              }}
-            >
-              {t('계속', 'Continue')}
-            </button>
-            <button
-              className="danger"
-              data-testid="pause-stop"
-              onClick={() => {
-                setPauseNote('');
-                chat.paused?.stop();
-              }}
-            >
-              {t('중지', 'Stop')}
-            </button>
-          </div>
-        </div>
-      )}
-      {chat.pending && (
-        <div className="confirm-bar" data-testid="confirm-bar" role="alertdialog">
-          <span>
-            {chat.pending.kind === 'upload'
-              ? t('AI가 내 파일을 이 사이트에 올리려고 합니다', 'The AI is about to upload your file to this site')
-              : chat.pending.kind === 'eval'
-                ? t('AI가 페이지에서 JavaScript를 실행하려고 합니다', 'The AI wants to run JavaScript on this page')
-                : t('AI가 누르려고 합니다', 'The AI is about to click')}
-            : {chat.pending.kind === 'eval' ? <pre className="eval-code">{chat.pending.what}</pre> : <b>{chat.pending.what}</b>}
-          </span>
-          <ConfirmButtons kind={chat.pending.kind} host={chat.pending.host} answer={(c) => chat.pending?.answer(c)} testPrefix="confirm" />
-        </div>
-      )}
-      {chat.identityPending && <IdentityConfirm key={`${chat.identityPending.request.origin} ${chat.identityPending.request.suggestedId}`} pending={chat.identityPending} testPrefix="identity-confirm" />}
       {/* Korean verification windows only: not offered in other languages. */}
       {!chat.running && getLang() === 'ko' && <IdentityChip viewing={target.tab} openSettings={openSettings} />}
       <div className="messages" ref={listRef} data-testid="messages">
@@ -550,11 +509,77 @@ export function Chat({
           </button>
         </div>
       )}
+      {chat.paused && (
+        <div className="pause-bar" data-testid="pause-bar" role="alertdialog">
+          <div className="pause-head">
+            <b>
+              {chat.paused.source === 'tool'
+                ? t(
+                    `⏸ 사용자 작업 필요 (${chat.paused.reason ?? 'other'})`,
+                    `⏸ User action needed (${chat.paused.reason ?? 'other'})`,
+                  )
+                : t('⏸ 일시정지됨', '⏸ Paused')}
+            </b>
+            {chat.paused.message && <span className="pause-msg">{chat.paused.message}</span>}
+          </div>
+          <div className="row tight">
+            <input
+              data-testid="pause-note"
+              value={pauseNote}
+              onChange={(e) => setPauseNote(e.target.value)}
+              placeholder={t('AI에게 남길 메모 (선택: 예: 로그인 완료했어요)', 'Optional note for the AI (e.g. finished logging in)')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  const note = pauseNote;
+                  setPauseNote('');
+                  chat.paused?.resume(note);
+                }
+              }}
+            />
+            <button
+              data-testid="pause-resume"
+              onClick={() => {
+                const note = pauseNote;
+                setPauseNote('');
+                chat.paused?.resume(note);
+              }}
+            >
+              {t('계속', 'Continue')}
+            </button>
+            <button
+              className="danger"
+              data-testid="pause-stop"
+              onClick={() => {
+                setPauseNote('');
+                chat.paused?.stop();
+              }}
+            >
+              {t('중지', 'Stop')}
+            </button>
+          </div>
+        </div>
+      )}
+      {chat.pending && (
+        <div className="confirm-bar" data-testid="confirm-bar" role="alertdialog">
+          <span className="confirm-text">
+            {chat.pending.kind === 'upload'
+              ? t('AI가 내 파일을 이 사이트에 올리려고 합니다', 'The AI is about to upload your file to this site')
+              : chat.pending.kind === 'eval'
+                ? t('AI가 페이지에서 JavaScript를 실행하려고 합니다', 'The AI wants to run JavaScript on this page')
+                : t('AI가 누르려고 합니다', 'The AI is about to click')}
+            : {chat.pending.kind === 'eval' ? <pre className="eval-code">{chat.pending.what}</pre> : <b>{chat.pending.what}</b>}
+          </span>
+          <ConfirmButtons kind={chat.pending.kind} host={chat.pending.host} answer={(c) => chat.pending?.answer(c)} testPrefix="confirm" />
+        </div>
+      )}
+      {chat.identityPending && <IdentityConfirm key={`${chat.identityPending.request.origin} ${chat.identityPending.request.suggestedId}`} pending={chat.identityPending} testPrefix="identity-confirm" />}
       <div className="composer">
         <textarea
           data-testid="chat-input"
           value={input}
-          placeholder={t('무엇을 할까요? (Enter 전송, Shift+Enter 줄바꿈, 파일은 끌어다 놓기)', 'What should I do? (Enter to send, Shift+Enter for a new line, drop files to attach)')}
+          placeholder={t('무엇을 할까요?', 'What should I do?')}
+          title={t('Enter 전송, Shift+Enter 줄바꿈, 파일은 끌어다 놓기', 'Enter to send, Shift+Enter for a new line, drop files to attach')}
           onChange={(e) => setInput(e.target.value)}
           onPaste={(e) => {
             const files = Array.from(e.clipboardData.files);
@@ -569,39 +594,40 @@ export function Chat({
               submit();
             }
           }}
-          rows={3}
+          rows={2}
         />
         <div className="composer-actions">
           <input ref={fileRef} type="file" multiple hidden data-testid="attach-input" onChange={(e) => e.target.files && addFiles(e.target.files)} />
-          <button className="ghost" onClick={() => fileRef.current?.click()} title={t('파일 첨부', 'Attach a file')}>
-            📎
+          <button className="ghost tool-btn" onClick={() => fileRef.current?.click()} title={t('파일 첨부', 'Attach a file')} aria-label={t('파일 첨부', 'Attach a file')}>
+            ＋
           </button>
           {reloadFolders && (
             <button
-              className={`ghost${filesOpen ? ' active-btn' : ''}`}
+              className={`ghost tool-btn${filesOpen ? ' active-btn' : ''}`}
               data-testid="chat-files-btn"
               onClick={() => setFilesOpen((v) => !v)}
               title={t('로컬 폴더 연결', 'Connect local folders')}
             >
-              📁{folders.length > 0 ? <span className="badge">{folders.length}</span> : null}
+              {t('폴더', 'Folders')}{folders.length > 0 ? <span className="badge">{folders.length}</span> : null}
             </button>
           )}
           <button
-            className={`ghost web-toggle ${webOn ? 'on' : ''}`}
+            className={`ghost tool-btn web-toggle ${webOn ? 'on' : ''}`}
             data-testid="web-toggle"
             aria-pressed={webOn}
             disabled={chat.running || siteLimited}
             onClick={() => saveSettings({ ...settings, web: { ...settings.web, enabled: !webOn } })}
             title={
               siteLimited
-                ? t('사이트 제한이 켜져 있어 웹 검색은 쓰지 않습니다 (설정 → 사이트 제한).', 'Web search is off while the site limit is on (Settings → Site limit).')
+                ? t('사이트 제한이 켜져 있어 웹 검색은 쓰지 않습니다 (설정 → 안전과 통제).', 'Web search is off while the site limit is on (Settings → Safety).')
                 : webOn
                 ? t('웹 검색 켜짐: AI가 필요하면 인터넷을 검색하고 페이지를 읽습니다. 누르면 끕니다.', 'Web search on: the AI may search the internet and read pages when it needs to. Click to turn off.')
                 : t('웹 검색 꺼짐: AI는 현재 탭과 파일만 봅니다. 누르면 켭니다.', 'Web search off: the AI only sees the current tab and your files. Click to turn on.')
             }
           >
-            🌐
+            {t('웹 검색', 'Web search')}
           </button>
+          <span className="spacer" />
           {chat.running ? (
             <>
               {!chat.paused && (

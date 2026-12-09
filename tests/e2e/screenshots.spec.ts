@@ -1,6 +1,6 @@
 /** Opt-in UI screenshots (also usable for the Chrome Web Store): SCREENSHOTS=1 npx playwright test screenshots */
 import { mkdirSync } from 'node:fs';
-import { ask, expect, mockSettings, test } from './fixtures';
+import { ask, expect, mockSettings, openSettings, test } from './fixtures';
 import { startMockLLM, startSite, startWebSite } from './servers';
 
 test.skip(!process.env.SCREENSHOTS, 'set SCREENSHOTS=1');
@@ -19,7 +19,7 @@ test('capture panel screens', async ({ openPanel }) => {
   await page.getByTestId('net-row').filter({ hasText: '/api/login' }).click();
   await expect(page.getByTestId('net-request')).toBeVisible();
   await page.screenshot({ path: `${OUT}/2-network.png` });
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'models');
   await page.getByTestId('detect').click();
   await page.waitForTimeout(3000);
   await page.screenshot({ path: `${OUT}/3-settings.png` });
@@ -34,8 +34,7 @@ test('capture translation screens', async ({ openPanel }) => {
   const site = await startSite();
   const llm = await startMockLLM();
   const { page, target } = await openPanel(site.url + '/comic.html', mockSettings(llm.url, { name: 'Unsloth', model: 'Qwen3-VL', vision: true }));
-  await page.getByTestId('tab-settings').click();
-  await page.getByTestId('settings-nav-translate').click();
+  await openSettings(page, 'translate');
   await page.getByTestId('tr-text').click();
   await page.getByTestId('tr-images').click();
   await expect(target.locator('bp-root .it').first()).toBeVisible();
@@ -55,7 +54,7 @@ test('capture web search screens', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url, { name: 'LM Studio', model: 'gemma-4-12b' }), web: { engine: 'searxng', searxngUrl: web.url } });
   await ask(page, '브라우저 파일럿 2.0 소식 찾아줘 scenario:web');
   await page.screenshot({ path: `${OUT}/7-web-search.png` });
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'web');
   await page.getByTestId('web-settings').scrollIntoViewIfNeeded();
   await page.getByTestId('web-settings').screenshot({ path: `${OUT}/8-web-settings.png` });
   site.close();

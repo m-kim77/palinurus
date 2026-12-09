@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { t } from '../../lib/i18n';
 import type { IdentityPending } from '../identity-ask';
+import { blockEnter, useClickGuard } from './ConfirmButtons';
 
 interface IdentityConfirmProps {
   pending: IdentityPending;
@@ -17,6 +18,7 @@ export function IdentityConfirm({ pending, testPrefix }: IdentityConfirmProps) {
   const chosen = request.profiles.find((p) => p.id === profileId) ?? request.profiles[0];
   const replaced = request.grantedId && request.grantedId !== chosen.id ? request.profiles.find((p) => p.id === request.grantedId) : undefined;
   const who = client ?? 'AI';
+  const armed = useClickGuard();
   return (
     <div className="confirm-bar identity-confirm" data-testid={`${testPrefix}-bar`} role="alertdialog">
       <div className="identity-confirm-body">
@@ -59,19 +61,30 @@ export function IdentityConfirm({ pending, testPrefix }: IdentityConfirmProps) {
           {replaced && ` ${t(`현재 사전 승인된 "${replaced.label}" 프로필은 해제됩니다.`, `The profile "${replaced.label}" pre-approved here now will no longer be.`)}`}
         </div>
       </div>
-      <span className="confirm-actions">
-        <button data-testid={`${testPrefix}-allow`} onClick={() => answer({ choice: 'once', profileId: chosen.id })}>
-          {t('이번만 허용', 'Allow once')}
-        </button>
-        {request.canAutoConsent && (
-          <button data-testid={`${testPrefix}-allow-always`} title={t('설정 → 보관함에서 해제할 수 있습니다', 'You can undo it in Settings → Vault')} onClick={() => answer({ choice: 'always', profileId: chosen.id })}>
-            {t('이 사이트에서 항상 허용', 'Always allow on this site')}
+      <div className="confirm-actions">
+        <div className="confirm-main">
+          <button className="ghost" data-testid={`${testPrefix}-deny`} disabled={!armed} onClick={() => answer({ choice: 'deny' })}>
+            {t('거절', 'Deny')}
           </button>
+          <button className="ghost allow" data-testid={`${testPrefix}-allow`} disabled={!armed} onKeyDown={blockEnter} onClick={() => answer({ choice: 'once', profileId: chosen.id })}>
+            {t('이번만 허용', 'Allow once')}
+          </button>
+        </div>
+        {request.canAutoConsent && (
+          <div className="confirm-more">
+            <button
+              className="link"
+              data-testid={`${testPrefix}-allow-always`}
+              disabled={!armed}
+              onKeyDown={blockEnter}
+              title={t('설정 → 안전과 통제 → 보관함에서 해제할 수 있습니다', 'You can undo it in Settings → Safety → Vault')}
+              onClick={() => answer({ choice: 'always', profileId: chosen.id })}
+            >
+              {t('이 사이트에서 항상 허용', 'Always allow on this site')}
+            </button>
+          </div>
         )}
-        <button className="ghost" data-testid={`${testPrefix}-deny`} onClick={() => answer({ choice: 'deny' })}>
-          {t('거부', 'Deny')}
-        </button>
-      </span>
+      </div>
     </div>
   );
 }

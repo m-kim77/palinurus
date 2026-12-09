@@ -139,14 +139,7 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
               <li key={`${c.kind}-${idx}`}>{c.summary}</li>
             ))}
           </ul>
-          <div className="row tight">
-            <button
-              className="danger small-btn"
-              data-testid="backup-confirm-apply-all"
-              onClick={() => void applyImport(pending.review, pending.automation, true)}
-            >
-              {t('보안 변경 포함 적용', 'Apply all changes')}
-            </button>
+          <div className="row backup-confirm-actions">
             <button
               className="ghost small-btn"
               data-testid="backup-confirm-safe-only"
@@ -156,6 +149,13 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
             </button>
             <button className="ghost small-btn" data-testid="backup-confirm-cancel" onClick={() => setPending(null)}>
               {t('취소', 'Cancel')}
+            </button>
+            <button
+              className="danger small-btn"
+              data-testid="backup-confirm-apply-all"
+              onClick={() => void applyImport(pending.review, pending.automation, true)}
+            >
+              {t('보안 변경 포함 적용', 'Apply all changes')}
             </button>
           </div>
         </div>

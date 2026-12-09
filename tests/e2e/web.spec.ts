@@ -1,4 +1,4 @@
-import { ask, expect, mockSettings, test } from './fixtures';
+import { ask, expect, mockSettings, openSettings, test } from './fixtures';
 import { startMockLLM, startSite, startWebSite } from './servers';
 
 let site: Awaited<ReturnType<typeof startSite>>;
@@ -107,7 +107,7 @@ test('the 🌐 button turns web search off and on', async ({ openPanel }) => {
   expect(stored).toMatchObject({ enabled: false, engine: 'searxng' });
 
   // Settings shows the same switch, and its options only while it is on.
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'web');
   const section = page.getByTestId('web-settings');
   await expect(section.getByTestId('web-enabled')).not.toBeChecked();
   await expect(section.getByTestId('web-engine')).toHaveCount(0);
@@ -127,7 +127,7 @@ test('the 🌐 button turns web search off and on', async ({ openPanel }) => {
 test('on by default, with the auto engine', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/', settingsWithWeb());
   await expect(page.getByTestId('web-toggle')).toHaveAttribute('aria-pressed', 'true');
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'web');
   await expect(page.getByTestId('web-engine')).toHaveValue('auto');
   await expect(page.getByTestId('web-region')).toHaveValue('auto');
 });

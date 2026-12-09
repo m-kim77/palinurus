@@ -20,5 +20,5 @@ export default defineConfig(({ mode }) => ({
       },
     },
   },
-  test: { include: ['tests/unit/**/*.test.ts'] },
+  test: { include: ['tests/unit/**/*.test.{ts,tsx}'] },
 }));

@@ -1,4 +1,4 @@
-import { expect, mockSettings, test } from './fixtures';
+import { expect, mockSettings, openSettings, test } from './fixtures';
 import { startMockLLM, startSite } from './servers';
 
 let site: Awaited<ReturnType<typeof startSite>>;
@@ -43,7 +43,7 @@ test('the AI tabs show as a "🤖 Pilot" tab group; dragging a tab in or out add
   await expect(panel.getByTestId('scope-tab')).toHaveCount(1);
 
   // Turning the setting off ungroups the tabs and keeps the AI's tab.
-  await panel.getByTestId('tab-settings').click();
+  await openSettings(panel, 'agent');
   await panel.getByTestId('group-tabs').uncheck();
   await expect.poll(() => groupOf(tabId)).toBe(-1);
   await panel.getByTestId('tab-chat').click();

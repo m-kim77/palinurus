@@ -1,4 +1,4 @@
-import { expect, mockSettings, test } from './fixtures';
+import { expect, mockSettings, openSettings, test } from './fixtures';
 import { startMockLLM, startSite } from './servers';
 
 /** Saving, showing and editing logins and identity profiles in Settings → Vault. Made-up values only. */
@@ -16,7 +16,7 @@ test.afterAll(() => {
 
 test('a login is saved in one step, hidden until shown, and can be edited', async ({ openPanel }) => {
   const { page } = await openPanel(site.url, mockSettings(llm.url));
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
   await page.getByTestId('vault-passphrase').fill('correct horse battery');
   await page.getByTestId('vault-unlock-btn').click();
 
@@ -52,7 +52,7 @@ test('a login is saved in one step, hidden until shown, and can be edited', asyn
 
 test('a login is refused for an http site or a name that shows the id', async ({ openPanel }) => {
   const { page } = await openPanel(site.url, mockSettings(llm.url));
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
   await page.getByTestId('vault-passphrase').fill('correct horse battery');
   await page.getByTestId('vault-unlock-btn').click();
 
@@ -71,7 +71,7 @@ test('a login is refused for an http site or a name that shows the id', async ({
 
 test('an identity profile can be shown in full and edited, keeping its id', async ({ openPanel }) => {
   const { page } = await openPanel(site.url, mockSettings(llm.url));
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
   await page.getByTestId('vault-passphrase').fill('correct horse battery');
   await page.getByTestId('vault-unlock-btn').click();
   await page.getByTestId('identity-label').fill('내 정보');
@@ -97,7 +97,7 @@ test('an identity profile can be shown in full and edited, keeping its id', asyn
 
 test('"keep open" turns the idle lock off and back on', async ({ openPanel }) => {
   const { page } = await openPanel(site.url, mockSettings(llm.url));
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
   await page.getByTestId('vault-passphrase').fill('correct horse battery');
   await page.getByTestId('vault-unlock-btn').click();
   await expect(page.getByTestId('vault-autolock')).toHaveValue('30');
@@ -106,7 +106,7 @@ test('"keep open" turns the idle lock off and back on', async ({ openPanel }) =>
   await expect(page.getByTestId('vault-autolock')).toHaveCount(0);
   // Remembered: still on after the panel is opened again, and the vault is still unlocked.
   await page.reload();
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
   await expect(page.getByTestId('vault-keep-open')).toBeChecked();
   await expect(page.getByTestId('login-section')).toBeVisible();
 
@@ -116,14 +116,14 @@ test('"keep open" turns the idle lock off and back on', async ({ openPanel }) =>
 
 test('identity profiles are a Korean-only section with no site to type', async ({ openPanel }) => {
   const english = await openPanel(site.url, { ...mockSettings(llm.url), language: 'en' });
-  await english.page.getByTestId('tab-settings').click();
+  await openSettings(english.page, 'vault');
   await english.page.getByTestId('vault-passphrase').fill('correct horse battery');
   await english.page.getByTestId('vault-unlock-btn').click();
   await expect(english.page.getByTestId('login-name')).toBeVisible();
   await expect(english.page.getByTestId('identity-label')).toHaveCount(0);
 
   const { page } = await openPanel(site.url, mockSettings(llm.url));
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'vault');
   await expect(page.getByTestId('identity-label')).toBeVisible();
   await expect(page.getByTestId('identity-origins')).toHaveCount(0);
   await page.getByTestId('identity-label').fill('내 정보');

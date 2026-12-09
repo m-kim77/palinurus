@@ -61,7 +61,6 @@ export function UsageSection() {
           <>
             <button
               className="danger"
-              autoFocus
               data-testid="usage-clear-confirm"
               onClick={async () => {
                 await clearUsageRecords();

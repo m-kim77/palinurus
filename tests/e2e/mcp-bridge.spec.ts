@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { WebSocketServer } from 'ws';
-import { expect, test } from './fixtures';
+import { expect, openSettings, test } from './fixtures';
 import { startSite } from './servers';
 
 // The MCP path end to end: real bridge processes on stdio (as Claude Code and Codex start them),
@@ -107,7 +107,7 @@ test('Claude Code and Codex share one bridge port and drive the panel under its 
     await claude.close();
   }
   // Both clients gone: the panel waits for the next one.
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'mcp');
   await expect(page.getByTestId('bridge-status')).toContainText('브릿지를 기다리는 중', { timeout: 15_000 });
 });
 
@@ -127,7 +127,7 @@ test('the panel runs nothing for a program on the port that cannot prove the tok
   });
   try {
     const { page, target } = await openPanel(site.url + '/', { bridge: { enabled: true, port, token } });
-    await page.getByTestId('tab-settings').click();
+    await openSettings(page, 'mcp');
     await expect(page.getByTestId('bridge-status')).toContainText('토큰을 증명하지 못해', { timeout: 15_000 });
     expect(got.length).toBeGreaterThan(0);
     expect(got.every((m) => JSON.parse(m).type === 'auth' && !m.includes(token))).toBe(true);
@@ -143,7 +143,7 @@ test('the panel runs nothing for a program on the port that cannot prove the tok
   const stranger = await mcpClient('claude-code', other, randomBytes(32).toString('hex'));
   try {
     const { page } = await openPanel(site.url + '/', { bridge: { enabled: true, port: other, token } });
-    await page.getByTestId('tab-settings').click();
+    await openSettings(page, 'mcp');
     await expect(page.getByTestId('bridge-status')).toContainText('브릿지의 토큰이 다릅니다', { timeout: 15_000 });
   } finally {
     await stranger.close();
@@ -153,7 +153,7 @@ test('the panel runs nothing for a program on the port that cannot prove the tok
 test('settings: the connection is off by default; turning it on makes a token and shows both client configs', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/');
   await expect(page.getByTestId('bridge-indicator')).toHaveCount(0);
-  await page.getByTestId('tab-settings').click();
+  await openSettings(page, 'mcp');
   await expect(page.getByTestId('bridge-enabled')).not.toBeChecked();
   await page.getByTestId('bridge-enabled').check();
   await expect(page.getByTestId('bridge-indicator')).toBeVisible();
@@ -184,7 +184,7 @@ test('an MCP client is offered fill_identity once an identity profile is stored,
     await expect.poll(names, { timeout: 10_000 }).not.toContain('list_files');
     expect(await names()).not.toContain('fill_identity');
 
-    await page.getByTestId('tab-settings').click();
+    await openSettings(page, 'vault');
     await page.getByTestId('vault-passphrase').fill('correct horse battery');
     await page.getByTestId('vault-unlock-btn').click();
     await page.getByTestId('identity-label').fill('내 정보');

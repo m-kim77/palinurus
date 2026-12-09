@@ -71,3 +71,34 @@ export async function ask(panel: Page, text: string) {
   // Wait until the run finishes (send button returns).
   await expect(panel.getByTestId('send')).toBeVisible({ timeout: 80_000 });
 }
+
+/** The settings group each section lives in (the same ids the panel links to). */
+const SETTINGS_GROUP: Record<string, string> = {
+  models: 'model',
+  agent: 'chat',
+  quick: 'chat',
+  confirm: 'safety',
+  sites: 'safety',
+  vault: 'safety',
+  web: 'tools',
+  files: 'tools',
+  translate: 'tools',
+  mcp: 'tools',
+  dev: 'tools',
+  general: 'data',
+  usage: 'data',
+  backup: 'data',
+};
+
+/** Opens the Settings tab on the screen that holds `section`, unfolding the developer block when it is inside. */
+export async function openSettings(panel: Page, section: keyof typeof SETTINGS_GROUP | string) {
+  const group = SETTINGS_GROUP[section];
+  if (!group) throw new Error(`unknown settings section: ${section}`);
+  await panel.getByTestId('tab-settings').click();
+  if (await panel.getByTestId('settings-back').count()) await panel.getByTestId('settings-back').click();
+  await panel.getByTestId(`settings-group-${group}`).click();
+  if (section === 'mcp' || section === 'dev') {
+    const fold = panel.getByTestId('settings-dev-fold');
+    if ((await fold.getAttribute('open')) === null) await fold.locator('summary').click();
+  }
+}

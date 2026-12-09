@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Page } from '@playwright/test';
-import { ask, expect, test } from './fixtures';
+import { ask, expect, openSettings, test } from './fixtures';
 
 test.skip(!process.env.STORE_IMAGES, 'set STORE_IMAGES=1');
 const OUT = join(import.meta.dirname, '../../store/images');
@@ -273,8 +273,7 @@ test('store screenshots', async ({ context, openPanel }) => {
 
   // 5) Page translation in place.
   await target.goto(`${site.notes}/article`);
-  await panel.getByTestId('tab-settings').click();
-  await panel.getByTestId('settings-nav-translate').click();
+  await openSettings(panel, 'translate');
   await panel.getByTestId('tr-text').click();
   await expect(target.locator('bp-tr').filter({ hasText: 'Han River' }).first()).toBeVisible();
   await expect(target.locator('bp-tr').filter({ hasText: 'dinner' })).toBeVisible();

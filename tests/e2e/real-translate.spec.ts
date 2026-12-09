@@ -6,7 +6,7 @@
  * model must find each one, translate it to Korean and put the box on it.
  * SHOT_DIR=<folder> saves a screenshot of the translated page.
  */
-import { expect, test } from './fixtures';
+import { expect, openSettings, test } from './fixtures';
 import { startSite } from './servers';
 
 test.skip(!process.env.TRANSLATE, 'set TRANSLATE=1');
@@ -38,8 +38,7 @@ const HANGUL = /[가-힯]/;
 test(`[${MODEL}] page text and comic bubbles are translated to Korean`, async ({ openPanel }) => {
   const site = await startSite();
   const { page, target } = await openPanel(site.url + '/comic.html', settings);
-  await page.getByTestId('tab-settings').click();
-  await page.getByTestId('settings-nav-translate').click();
+  await openSettings(page, 'translate');
 
   const t0 = Date.now();
   await page.getByTestId('tr-text').click();
@@ -83,8 +82,7 @@ test(`[${MODEL}] page text and comic bubbles are translated to Korean`, async ({
 test(`[${MODEL}] a long Wikipedia article translates from the top as you scroll`, async ({ openPanel }) => {
   test.skip(!process.env.TRANSLATE_SITE, 'set TRANSLATE_SITE=1 (visits ja.wikipedia.org)');
   const { page, target } = await openPanel('https://ja.wikipedia.org/wiki/%E6%BC%AB%E7%94%BB', settings);
-  await page.getByTestId('tab-settings').click();
-  await page.getByTestId('settings-nav-translate').click();
+  await openSettings(page, 'translate');
   const t0 = Date.now();
   await page.getByTestId('tr-text').click();
   await expect(target.locator('bp-tr').first()).toHaveText(HANGUL, { timeout: 180_000 });
@@ -105,8 +103,7 @@ test(`[${MODEL}] a long Wikipedia article translates from the top as you scroll`
 test(`[${MODEL}] a webtoon strip is read piece by piece while scrolling`, async ({ openPanel }) => {
   const site = await startSite();
   const { page, target } = await openPanel(site.url + '/webtoon.html', settings);
-  await page.getByTestId('tab-settings').click();
-  await page.getByTestId('settings-nav-translate').click();
+  await openSettings(page, 'translate');
   const t0 = Date.now();
   await page.getByTestId('tr-images').click();
   const items = target.locator('bp-root .it');

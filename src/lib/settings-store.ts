@@ -132,6 +132,10 @@ export interface Settings {
   /** Legacy flag migrated to toolGroups.qa. */
   linkCheck?: boolean;
   bridge?: BridgeSettings;
+  /** Show the Developer tools tab (network, console). Off on a new install; on for settings saved before the switch existed. */
+  showDevtools?: boolean;
+  /** Developer tools: show requests under the AI action that caused them (default on). */
+  groupNetworkByAction?: boolean;
 }
 
 const lines = (v: string | undefined) =>
@@ -205,6 +209,7 @@ export const DEFAULT_SETTINGS: Settings = {
   quickPrompts: DEFAULT_QUICK_PROMPTS,
   language: 'auto',
   confirmRisky: true,
+  showDevtools: false,
 };
 
 export const SETTINGS_KEY = 'settings';
@@ -333,6 +338,8 @@ export function normalizeSettings(raw: unknown): Settings {
   const migratedSites = normalizeAllowedRiskySites(v.allowedRiskySites, true);
   return {
     ...DEFAULT_SETTINGS,
+    // Settings saved before the Developer tools switch existed: the Network tab was always there, so it stays.
+    ...(isObj(raw) ? { showDevtools: true } : {}),
     ...fields,
     ...(migratedSites !== undefined ? { allowedRiskySites: migratedSites } : {}),
   };
@@ -365,6 +372,8 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     siteLimit: normalizeSiteLimit(v.siteLimit),
     toolGroups: normalizeToolGroups(v.toolGroups, bool(v.linkCheck)),
     bridge: normalizeBridge(v.bridge),
+    showDevtools: bool(v.showDevtools),
+    groupNetworkByAction: bool(v.groupNetworkByAction),
   });
 }
 
