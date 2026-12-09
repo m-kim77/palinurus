@@ -12,6 +12,8 @@ interface FoundForm {
   origin: string;
   /** Not a government site: the form looks right, but only the user can say the site is. */
   unverified: boolean;
+  /** In a tab other than the one in front of the user (a verification popup, or a tab left open). */
+  elsewhere: boolean;
 }
 
 const RECHECK_MS = 2000;
@@ -31,7 +33,7 @@ async function candidateTabs(viewingId: number | undefined): Promise<number[]> {
 async function findForm(viewingId: number | undefined): Promise<FoundForm | null> {
   for (const tabId of await candidateTabs(viewingId)) {
     const form = await findIdentityForm(new BrowserController(tabId)).catch(() => undefined);
-    if (form) return { tabId, title: form.adapter.title, origin: form.probe.origin, unverified: false };
+    if (form) return { tabId, title: form.adapter.title, origin: form.probe.origin, unverified: false, elsewhere: tabId !== viewingId };
   }
   return viewingId == null ? null : findUnverifiedForm(viewingId);
 }
@@ -47,7 +49,7 @@ async function findUnverifiedForm(tabId: number): Promise<FoundForm | null> {
   if (!adapters.length) return null;
   const form = await findIdentityForm(new BrowserController(tabId), adapters).catch(() => undefined);
   if (!form || form.probe.embeddedIn) return null;
-  return { tabId, title: form.adapter.title, origin: form.probe.origin, unverified: true };
+  return { tabId, title: form.adapter.title, origin: form.probe.origin, unverified: true, elsewhere: false };
 }
 
 /** The fill's own reasons are written for the model, in English: the user gets a sentence around them. */
@@ -102,8 +104,8 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
     setBusy(true);
     setChoices(null);
     try {
-      // An unverified site is filled only as the exact address the user was shown.
-      const deps = form.unverified ? { ...defaultIdentityDeps, adapters: adaptersForConfirmedSite(form.origin) } : defaultIdentityDeps;
+      // Only the tab and the exact address the button showed: a tab that moved to another site since is not filled.
+      const deps = { ...defaultIdentityDeps, adapters: adaptersForConfirmedSite(form.origin) };
       const out = await runIdentityFill({ browser: new BrowserController(form.tabId), mode: 'manual', profileId }, deps);
       const which = out.profileLabel ?? '';
       setNote(out.ok ? t(`"${which}" 프로필로 입력했습니다. 약관 동의와 인증 요청은 직접 눌러 주세요.`, `Filled from "${which}". Tick the consents and send the request yourself.`) : failed(out.message));
@@ -157,6 +159,12 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
         <button data-testid="identity-chip-fill" disabled={busy} onClick={onClick}>
           {form.unverified ? t('이 주소가 맞습니다, 채우기', 'The address is right, fill') : t(`${form.title} 창에 본인정보 채우기`, `Fill my details into the ${form.title} form`)}
         </button>
+      )}
+      {!form.unverified && (
+        <small className="muted" data-testid="identity-chip-site">
+          {form.origin.replace(/^https:\/\//, '')}
+          {form.elsewhere ? t(' · 다른 탭에 열려 있음', ' · open in another tab') : ''}
+        </small>
       )}
       {form.unverified && confirming && (
         <button className="ghost" data-testid="identity-chip-cancel" disabled={busy} onClick={() => setConfirming(false)}>

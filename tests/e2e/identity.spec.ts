@@ -87,6 +87,7 @@ test('the fill button fills the fields without a model, and leaves consents and 
   const { page, target } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
   await addProfile(page);
 
+  await expect(page.getByTestId('identity-chip-site')).toHaveText('easysign.anyid.go.kr');
   await page.getByTestId('identity-chip-fill').click();
 
   await expect(page.getByTestId('identity-chip-note')).toContainText('입력했습니다');
@@ -327,4 +328,22 @@ test('a site that frames its own form (as 홈택스 does) is not treated as anot
   await page.getByTestId('identity-confirm-allow').click();
   await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
   await expect(target.frameLocator('iframe').locator('#oacx_name')).toHaveValue(NAME);
+});
+
+test('the button says which site it fills when the form is in another tab, and fills that tab only', async ({ context, openPanel }) => {
+  await serveForm(context);
+  const plain = 'https://plain.example.test';
+  await context.route(`${plain}/**`, (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><title>Plain</title><input id="oacx_name_like" name="name">' }));
+  const { page, target: viewed } = await openPanel(`${plain}/`, mockSettings(llm.url));
+  await addProfile(page);
+  const formTab = await context.newPage();
+  await formTab.goto(EASYSIGN_URL);
+
+  await expect(page.getByTestId('identity-chip-site')).toContainText('easysign.anyid.go.kr');
+  await expect(page.getByTestId('identity-chip-site')).toContainText('다른 탭');
+  await page.getByTestId('identity-chip-fill').click();
+
+  await expect(page.getByTestId('identity-chip-note')).toContainText('입력했습니다');
+  await expect(formTab.locator('#oacx_name')).toHaveValue(NAME);
+  await expect(viewed.locator('#oacx_name_like')).toHaveValue('');
 });
