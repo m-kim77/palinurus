@@ -129,6 +129,11 @@ export function VaultSection() {
     }
   };
 
+  const changeAutoLock = async (minutes: number) => {
+    setAutoLockMinutes(minutes);
+    await setVaultAutoLockMinutes(minutes).catch(() => {});
+  };
+
   const onEdit = (e: VaultEntry) => {
     setErr('');
     setKey(e.key);
@@ -203,24 +208,30 @@ export function VaultSection() {
           <div className="row">
             <span className="status ok">{t(`🔓 잠금 해제됨 (${entries.length}개)`, `🔓 Unlocked (${entries.length})`)}</span>
             <span className="spacer" />
+            <label className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} title={t('Chrome을 끄거나 확장을 새로고침하면 다시 잠깁니다. 열쇠는 디스크에 저장하지 않습니다.', 'Locks again when Chrome quits or the extension reloads. The key is never written to disk.')}>
+              <input
+                type="checkbox"
+                data-testid="vault-keep-open"
+                checked={autoLockMinutes === 0}
+                onChange={(e) => changeAutoLock(e.target.checked ? 0 : DEFAULT_AUTO_LOCK_MINUTES)}
+              />
+              {t('항상 열어두기', 'Keep open')}
+            </label>
+            {autoLockMinutes !== 0 && (
             <label className="small muted" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               {t('자동 잠금', 'Auto-lock')}
               <select
                 data-testid="vault-autolock"
                 value={autoLockMinutes}
-                onChange={async (e) => {
-                  const next = Number(e.target.value);
-                  setAutoLockMinutes(next);
-                  await setVaultAutoLockMinutes(next).catch(() => {});
-                }}
+                onChange={(e) => changeAutoLock(Number(e.target.value))}
               >
                 <option value={5}>{t('5분', '5 min')}</option>
                 <option value={15}>{t('15분', '15 min')}</option>
                 <option value={30}>{t('30분 (기본)', '30 min (default)')}</option>
                 <option value={60}>{t('60분', '60 min')}</option>
-                <option value={0}>{t('사용 안 함', 'Off')}</option>
               </select>
             </label>
+            )}
             <button
               className="ghost small-btn"
               data-testid="vault-lock-btn"

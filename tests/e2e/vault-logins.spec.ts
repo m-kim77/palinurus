@@ -94,3 +94,22 @@ test('an identity profile can be shown in full and edited, keeping its id', asyn
   await expect(card).toHaveCount(1);
   await expect(card).toContainText('01099998888');
 });
+
+test('"keep open" turns the idle lock off and back on', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url, mockSettings(llm.url));
+  await page.getByTestId('tab-settings').click();
+  await page.getByTestId('vault-passphrase').fill('correct horse battery');
+  await page.getByTestId('vault-unlock-btn').click();
+  await expect(page.getByTestId('vault-autolock')).toHaveValue('30');
+
+  await page.getByTestId('vault-keep-open').check();
+  await expect(page.getByTestId('vault-autolock')).toHaveCount(0);
+  // Remembered: still on after the panel is opened again, and the vault is still unlocked.
+  await page.reload();
+  await page.getByTestId('tab-settings').click();
+  await expect(page.getByTestId('vault-keep-open')).toBeChecked();
+  await expect(page.getByTestId('login-section')).toBeVisible();
+
+  await page.getByTestId('vault-keep-open').uncheck();
+  await expect(page.getByTestId('vault-autolock')).toHaveValue('30');
+});
