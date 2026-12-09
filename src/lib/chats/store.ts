@@ -1,10 +1,18 @@
 import { pruneHistory } from '../agent/history';
 import { MASK, maskSecrets } from '../agent/steps';
+import { expandSecretVariants, sessionActiveSecrets } from '../vault/store';
 import type { ChatMessage, ToolCall } from '../providers/types';
 import type { UIItem } from '../../sidepanel/components/chatItems';
 
 export const CHATS_INDEX_KEY = 'chats:index';
 export const MAX_SAVED_CHATS = 50;
+/** Same per-action detail cap as session chatStore.ts. */
+export const DETAIL_CHARS = 8_000;
+/** Same per-chat byte cap as session chatStore.ts. */
+export const MAX_CHAT_BYTES = 2 * 1024 * 1024;
+const TOOL_HISTORY_CHARS = 2_000;
+const WEB_SAVED_CHARS = 500;
+const SMALL_TOOL_CHARS = 400;
 export const chatItemKey = (id: string) => `chats:item:${id}`;
 
 export interface ChatSessionMeta {
@@ -33,6 +41,20 @@ export interface SaveSessionInput {
 const IMAGE_OMITTED = '(screenshot omitted when saved)';
 const SNAPSHOT_OMITTED = '(earlier page snapshot omitted)';
 const SNAPSHOT_RE = /<page_(?:snapshot|changes)>[\s\S]*?<\/page_(?:snapshot|changes)>/g;
+const WEB_RE = /<web_content>([\s\S]*?)<\/web_content>/g;
+
+const byteSize = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
+
+function clipText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}\n…(trimmed when the chat was saved)`;
+}
+
+function trimWebContent(content: string, maxInner = WEB_SAVED_CHARS): string {
+  return content.replace(WEB_RE, (whole, inner: string) =>
+    inner.length <= maxInner ? whole : `<web_content>${inner.slice(0, maxInner)}\n…(web content trimmed when saved)\n</web_content>`,
+  );
+}
 
 function maskAny(value: unknown, secretList: string[]): unknown {
   if (!secretList.length) return value;
@@ -89,11 +111,12 @@ function sanitizeMessage(m: ChatMessage, secretList: string[]): ChatMessage {
   }
   if (m.role === 'tool') {
     const hadImages = !!m.images?.length;
+    const trimmed = clipText(trimWebContent(maskedContent), TOOL_HISTORY_CHARS);
     return {
       role: 'tool',
       toolCallId: m.toolCallId,
       name: m.name,
-      content: hadImages ? `${maskedContent}\n${IMAGE_OMITTED}` : maskedContent,
+      content: hadImages ? `${trimmed}\n${IMAGE_OMITTED}` : trimmed,
     };
   }
   if (m.role === 'assistant') {
@@ -132,7 +155,7 @@ function sanitizeItem(item: UIItem, secretList: string[]): UIItem {
         ...item,
         status: item.status === 'running' ? 'error' : item.status,
         label: mask(item.label),
-        detail: item.detail ? mask(item.detail) : undefined,
+        detail: item.detail ? clipText(trimWebContent(mask(stripSnapshots(item.detail))), DETAIL_CHARS) : undefined,
         sources: item.sources?.map((s) => ({ ...s, title: mask(s.title), url: mask(s.url) })),
         step: item.step ? (maskAny(item.step, secretList) as UIItem extends { step?: infer S } ? S : never) : undefined,
       };
@@ -165,9 +188,106 @@ export function deriveTitle(items: UIItem[]): string {
   return raw.length > 60 ? `${raw.slice(0, 59)}…` : raw;
 }
 
+export class ChatSizeLimitError extends Error {
+  constructor(bytes: number, limit: number) {
+    super(`Chat exceeds storage size limit (${Math.ceil(bytes / 1024)} KiB > ${Math.floor(limit / 1024)} KiB).`);
+    this.name = 'ChatSizeLimitError';
+  }
+}
+
+function firstTwoIndices<T>(list: readonly T[], pred: (item: T) => boolean): [number, number] {
+  let first = -1;
+  for (let i = 0; i < list.length; i++) {
+    if (!pred(list[i])) continue;
+    if (first < 0) first = i;
+    else return [first, i];
+  }
+  return [first, -1];
+}
+
+function fitSessionBytes(session: StoredChatSession, maxBytes: number): StoredChatSession {
+  if (byteSize(session) <= maxBytes) return session;
+  const items = session.items.map((it) => ({ ...it }));
+  const history = session.history.map((m) => ({ ...m }));
+  const out: StoredChatSession = { ...session, items, history };
+
+  // Pass 1: shrink oldest tool details and history tool messages first.
+  const toolItemIndices = items.map((it, i) => (it.kind === 'tool' ? i : -1)).filter((i) => i >= 0);
+  const toolMsgIndices = history.map((m, i) => (m.role === 'tool' ? i : -1)).filter((i) => i >= 0);
+  const maxLen = Math.max(toolItemIndices.length, toolMsgIndices.length);
+
+  for (let k = 0; k < maxLen && byteSize(out) > maxBytes; k++) {
+    const ti = toolItemIndices[k];
+    if (ti != null) {
+      const it = items[ti];
+      if (it.kind === 'tool' && it.detail && it.detail.length > SMALL_TOOL_CHARS) {
+        items[ti] = { ...it, detail: clipText(it.detail, SMALL_TOOL_CHARS) };
+      }
+    }
+    if (byteSize(out) <= maxBytes) return out;
+    const mi = toolMsgIndices[k];
+    if (mi != null) {
+      const m = history[mi];
+      if (m.role === 'tool' && m.content.length > SMALL_TOOL_CHARS) {
+        history[mi] = { ...m, content: clipText(m.content, SMALL_TOOL_CHARS) };
+      }
+    }
+  }
+
+  // Pass 2: if still over cap, omit oldest tool details/outputs altogether.
+  for (let k = 0; k < maxLen && byteSize(out) > maxBytes; k++) {
+    const ti = toolItemIndices[k];
+    if (ti != null) {
+      const it = items[ti];
+      if (it.kind === 'tool') {
+        items[ti] = { ...it, detail: it.detail ? '(trimmed to fit storage limit)' : undefined, sources: undefined };
+      }
+    }
+    if (byteSize(out) <= maxBytes) return out;
+    const mi = toolMsgIndices[k];
+    if (mi != null) {
+      const m = history[mi];
+      if (m.role === 'tool') {
+        history[mi] = { ...m, content: '(tool output omitted to fit storage limit)' };
+      }
+    }
+  }
+
+  // Pass 3: drop the oldest whole user turns (never splitting assistant toolCalls from their tool results).
+  while (byteSize(out) > maxBytes) {
+    const [, nextUiTurn] = firstTwoIndices(out.items, (it) => it.kind === 'user');
+    const [firstHistTurn, nextHistTurn] = firstTwoIndices(out.history, (m) => m.role === 'user');
+    if (nextUiTurn < 0 && nextHistTurn < 0) break;
+    let droppedHist = 0;
+    if (nextHistTurn >= 0) {
+      droppedHist = nextHistTurn - firstHistTurn;
+      out.history = [...out.history.slice(0, firstHistTurn), ...out.history.slice(nextHistTurn)];
+    }
+    if (nextUiTurn >= 0) {
+      out.items = out.items.slice(nextUiTurn);
+    }
+    if (droppedHist > 0) {
+      out.items = out.items.map((it) =>
+        it.kind === 'user' && typeof it.historyIndex === 'number'
+          ? { ...it, historyIndex: Math.max(0, it.historyIndex - droppedHist) }
+          : it,
+      );
+    }
+    out.messageCount = out.items.filter((it) => it.kind === 'user').length;
+  }
+
+  const finalSize = byteSize(out);
+  if (finalSize > maxBytes) {
+    throw new ChatSizeLimitError(finalSize, maxBytes);
+  }
+  return out;
+}
+
 /** Prepares a chat session for persistent storage: strips images/tabs/secrets and masks sensitive values. */
-export function prepareSessionForSave(input: SaveSessionInput, now = Date.now()): StoredChatSession {
-  const secretList = [...(input.secrets ?? [])].filter(Boolean);
+export function prepareSessionForSave(input: SaveSessionInput, now = Date.now(), maxBytes = MAX_CHAT_BYTES): StoredChatSession {
+  const rawSecrets = new Set<string>(sessionActiveSecrets);
+  if (input.secrets) for (const s of input.secrets) if (s) rawSecrets.add(s);
+  const secretList = expandSecretVariants(rawSecrets);
   const items = input.items
     .filter((it) => !(it.kind === 'assistant' && it.streaming))
     .map((it) => {
@@ -180,16 +300,77 @@ export function prepareSessionForSave(input: SaveSessionInput, now = Date.now())
   const id = input.id || `chat_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   const createdAt = input.createdAt || now;
   const messageCount = items.filter((it) => it.kind === 'user').length;
-  return {
-    id,
-    title,
-    createdAt,
-    updatedAt: now,
-    messageCount,
-    ...(input.model ? { model: input.model } : {}),
-    items,
-    history,
-  };
+  return fitSessionBytes(
+    {
+      id,
+      title,
+      createdAt,
+      updatedAt: now,
+      messageCount,
+      ...(input.model ? { model: input.model } : {}),
+      items,
+      history,
+    },
+    maxBytes,
+  );
+}
+
+const VALID_ITEM_KINDS = new Set(['user', 'assistant', 'tool', 'error', 'info', 'plan', 'table']);
+const VALID_ROLES = new Set(['system', 'user', 'assistant', 'tool']);
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+export function isValidStoredItem(v: unknown): v is UIItem {
+  if (!isRecord(v) || !Number.isInteger(v.id) || typeof v.kind !== 'string' || !VALID_ITEM_KINDS.has(v.kind)) return false;
+  switch (v.kind) {
+    case 'user':
+      return typeof v.text === 'string' && Array.isArray(v.attachments);
+    case 'assistant':
+    case 'error':
+    case 'info':
+      return typeof v.text === 'string';
+    case 'tool':
+      return typeof v.label === 'string' && (v.status === 'running' || v.status === 'ok' || v.status === 'error');
+    case 'plan':
+      return Array.isArray(v.steps);
+    case 'table':
+      return Array.isArray(v.columns) && Array.isArray(v.rows);
+    default:
+      return false;
+  }
+}
+
+export function isValidStoredMessage(v: unknown): v is ChatMessage {
+  if (!isRecord(v) || typeof v.role !== 'string' || !VALID_ROLES.has(v.role) || typeof v.content !== 'string') return false;
+  if (v.role === 'tool' && (typeof v.toolCallId !== 'string' || typeof v.name !== 'string')) return false;
+  if (v.toolCalls !== undefined && !Array.isArray(v.toolCalls)) return false;
+  return true;
+}
+
+export class ChatSessionDeletedError extends Error {
+  constructor(id: string) {
+    super(`Chat session "${id}" was deleted.`);
+    this.name = 'ChatSessionDeletedError';
+  }
+}
+
+const CHATS_LOCK_NAME = 'palinurus:chats';
+
+/** Serializes save/delete read-modify-write across side-panel windows via Web Locks, falling back to an in-module queue. */
+let chatWriteQueue: Promise<void> = Promise.resolve();
+function enqueueChatWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (locks && typeof locks.request === 'function') {
+    return locks.request(CHATS_LOCK_NAME, () => fn());
+  }
+  const next = chatWriteQueue.then(fn, fn);
+  chatWriteQueue = next.then(
+    () => {},
+    () => {},
+  );
+  return next;
 }
 
 export async function listChatSessions(): Promise<ChatSessionMeta[]> {
@@ -203,11 +384,13 @@ export async function loadChatSession(id: string): Promise<StoredChatSession | n
   const key = chatItemKey(id);
   const r = await chrome.storage.local.get(key);
   const raw = r[key] as Record<string, unknown> | undefined;
-  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items) || !Array.isArray(raw.history)) return null;
+  if (!isRecord(raw) || typeof raw.id !== 'string' || !Array.isArray(raw.items) || !Array.isArray(raw.history)) return null;
+  if (!raw.items.every(isValidStoredItem) || !raw.history.every(isValidStoredMessage)) return null;
   return raw as unknown as StoredChatSession;
 }
 
 export async function saveChatSession(input: SaveSessionInput, now = Date.now()): Promise<StoredChatSession> {
+  const isExisting = Boolean(input.id && input.createdAt);
   const session = prepareSessionForSave(input, now);
   const meta: ChatSessionMeta = {
     id: session.id,
@@ -217,26 +400,33 @@ export async function saveChatSession(input: SaveSessionInput, now = Date.now())
     messageCount: session.messageCount,
     ...(session.model ? { model: session.model } : {}),
   };
-  const prev = await listChatSessions();
-  const next = [meta, ...prev.filter((x) => x.id !== session.id)];
-  const kept = next.slice(0, MAX_SAVED_CHATS);
-  const evicted = next.slice(MAX_SAVED_CHATS);
-  await chrome.storage.local.set({
-    [chatItemKey(session.id)]: session,
-    [CHATS_INDEX_KEY]: kept,
+  return enqueueChatWrite(async () => {
+    const prev = await listChatSessions();
+    if (isExisting && !prev.some((x) => x.id === session.id)) {
+      throw new ChatSessionDeletedError(session.id);
+    }
+    const next = [meta, ...prev.filter((x) => x.id !== session.id)];
+    const kept = next.slice(0, MAX_SAVED_CHATS);
+    const evicted = next.slice(MAX_SAVED_CHATS);
+    await chrome.storage.local.set({
+      [chatItemKey(session.id)]: session,
+      [CHATS_INDEX_KEY]: kept,
+    });
+    if (evicted.length) {
+      await chrome.storage.local.remove(evicted.map((x) => chatItemKey(x.id)));
+    }
+    return session;
   });
-  if (evicted.length) {
-    await chrome.storage.local.remove(evicted.map((x) => chatItemKey(x.id)));
-  }
-  return session;
 }
 
 export async function deleteChatSession(id: string): Promise<ChatSessionMeta[]> {
-  const prev = await listChatSessions();
-  const next = prev.filter((x) => x.id !== id);
-  await chrome.storage.local.set({ [CHATS_INDEX_KEY]: next });
-  await chrome.storage.local.remove(chatItemKey(id));
-  return next;
+  return enqueueChatWrite(async () => {
+    const prev = await listChatSessions();
+    const next = prev.filter((x) => x.id !== id);
+    await chrome.storage.local.set({ [CHATS_INDEX_KEY]: next });
+    await chrome.storage.local.remove(chatItemKey(id));
+    return next;
+  });
 }
 
 /**

@@ -59,7 +59,7 @@ describe('bridge tools', () => {
   });
 
   it("the bridge's list for before the panel connects is the full list (vitest run -u rewrites it)", async () => {
-    const full = JSON.stringify(bridgeToolDefs({ folders: [FOLDER], toolGroups: { qa: true, dev: true }, hasVault: true }), null, 2) + '\n';
+    const full = JSON.stringify(bridgeToolDefs({ folders: [FOLDER], toolGroups: { qa: true, dev: true }, hasVault: true, identity: [{ label: 'x' }] }), null, 2) + '\n';
     await expect(full).toMatchFileSnapshot('../../mcp-bridge/src/tools.json');
   });
 });

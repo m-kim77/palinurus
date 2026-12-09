@@ -104,6 +104,23 @@ describe('usage store (ring buffer, PII stripping, ratings)', () => {
     await clearUsageRecords();
     expect(await loadUsageRecords()).toEqual([]);
   });
+
+  it('uses navigator.locks.request for cross-window serialization when available', async () => {
+    const lockNames: string[] = [];
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: vi.fn(async (name: string, cb: () => Promise<unknown>) => {
+          lockNames.push(name);
+          return await cb();
+        }),
+      },
+    });
+    await appendUsageRecord(makeRecord({ id: 'l1' }));
+    await rateUsageRecord('l1', 'up');
+    await clearUsageRecords();
+    expect(lockNames).toHaveLength(3);
+    expect(new Set(lockNames).size).toBe(1);
+  });
 });
 
 describe('usage aggregation & CSV export', () => {
@@ -150,5 +167,55 @@ describe('usage aggregation & CSV export', () => {
     expect(lines[1]).toContain('qwen3:8b,on,2,2,1000,200,false,2000');
     expect(lines[1].endsWith(',up')).toBe(true);
     expect(lines[5]).toContain('"\'=CMD(""calc"")"');
+  });
+
+  it('excludes aborted/declined runs from completionRate and autoPassRate denominators (5 answers + 5 aborted = 100%)', () => {
+    const records: RunRecord[] = [
+      ...Array.from({ length: 5 }, (_, i) => makeRecord({ id: `a-${i}`, source: 'chat', reason: 'answer' })),
+      ...Array.from({ length: 3 }, (_, i) => makeRecord({ id: `s-${i}`, source: 'chat', reason: 'aborted' })),
+      ...Array.from({ length: 2 }, (_, i) => makeRecord({ id: `d-${i}`, source: 'chat', reason: 'declined' })),
+    ];
+    const summary = aggregateUsage(records);
+    expect(summary.totalRuns).toBe(10);
+    expect(summary.overallCompletionRate).toBe(100);
+    expect(summary.rows[0].completionRate).toBe(100);
+    // Unrated chat answers do not count as verified success.
+    expect(summary.overallSuccessRate).toBeNull();
+    expect(summary.rows[0].successRate).toBeNull();
+
+    // Automation stopped cases must not be counted as failures.
+    const autoRecords: RunRecord[] = [
+      makeRecord({ id: 'au-1', source: 'automation', reason: 'answer', passed: true }),
+      makeRecord({ id: 'au-2', source: 'automation', reason: 'aborted', passed: false }),
+    ];
+    const autoSummary = aggregateUsage(autoRecords);
+    expect(autoSummary.overallCompletionRate).toBe(100);
+    expect(autoSummary.rows[0].autoPassRate).toBe(100);
+    expect(autoSummary.rows[0].successRate).toBe(100);
+  });
+
+  it('computes successRate separately from rated chats and automation pass/fail, and excludes estimatedOutput from real averages', () => {
+    const records: RunRecord[] = [
+      // Real measured tokens & tok/s, rated up
+      makeRecord({ id: 'm1', source: 'chat', reason: 'answer', rating: 'up', promptTokens: 500, outputTokens: 100, tokPerSec: 40 }),
+      // Real measured tokens & tok/s, unrated
+      makeRecord({ id: 'm2', source: 'chat', reason: 'answer', promptTokens: 700, outputTokens: 100, tokPerSec: 20 }),
+      // Estimated output tokens (should NOT be averaged into real avgTokens or avgTokPerSec)
+      makeRecord({ id: 'e1', source: 'chat', reason: 'answer', estimatedOutput: true, promptTokens: 9000, outputTokens: 9000, tokPerSec: 999 }),
+      // Automation failure
+      makeRecord({ id: 'a1', source: 'automation', reason: 'answer', passed: false, promptTokens: 600, outputTokens: 200, tokPerSec: 30 }),
+    ];
+    const summary = aggregateUsage(records);
+    const row = summary.rows[0];
+    // Success rate: 1 chat thumbs-up + 1 automation fail = 1/2 = 50% (m2 & e1 are unrated chats, excluded)
+    expect(row.successRate).toBe(50);
+    expect(summary.overallSuccessRate).toBe(50);
+    // Real averages ignore e1 (estimatedOutput: true):
+    // avgTokens of m1(600), m2(800), a1(800) = 733
+    expect(row.avgTokens).toBe(733);
+    // avgTokPerSec of m1(40), m2(20), a1(30) = 30 (e1's 999 excluded!)
+    expect(row.avgTokPerSec).toBe(30);
+    expect(row.estimatedRuns).toBe(1);
+    expect(row.avgEstimatedTokPerSec).toBe(999);
   });
 });

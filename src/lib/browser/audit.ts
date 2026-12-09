@@ -66,7 +66,9 @@ export function a11yAudit(): A11yReport {
   };
   const describe = (el: Element) => {
     const tag = el.tagName.toLowerCase();
-    const id = el.id ? `#${el.id}` : '';
+    // The attribute: on a form, `el.id` can be an <input name="id"> inside it.
+    const idAttr = el.getAttribute('id');
+    const id = idAttr ? `#${idAttr}` : '';
     const cls = typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : '';
     const text = clean((el as HTMLElement).innerText || el.getAttribute('alt') || el.getAttribute('placeholder') || '', 30);
     return `<${tag}${id}${cls}>${text ? ` "${text}"` : ''}`;

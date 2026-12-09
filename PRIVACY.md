@@ -1,6 +1,6 @@
 # Privacy Policy
 
-_Last updated: 2026-12-04_ · [한국어는 아래에 있습니다](#개인정보처리방침)
+_Last updated: 2026-12-08_ · [한국어는 아래에 있습니다](#개인정보처리방침)
 
 Palinurus is a Chrome extension that lets an AI model **you choose** read and operate your browser tabs, run test cases, and translate pages and images. The extension's developer runs **no server** for it: no account, no analytics, no advertising, and no data is sent to the developer.
 
@@ -12,8 +12,8 @@ Data leaves your computer only when you use a feature that needs it, and only to
 |---|---|---|
 | Text and structure of the page, screenshots of the tab, the page's network requests (headers and bodies, with cookies, authorization headers and token-like values hidden) and its JavaScript errors | You ask the AI something in Chat, run an automation case, or an MCP client calls a tool | The model server you configured |
 | Text you select, files you attach, files the AI reads from a folder you connected | You use those features | The model server you configured; with your approval, a file the AI uploads goes to the site you are on |
-| Page text and images to translate | You turn on translation | The model server you configured |
-| Search queries | The AI's web search (when turned on) | The search engine selected in Settings (DuckDuckGo, Bing, Google, Wikipedia, a SearXNG server, or the Brave Search API). Google is opened in a background tab of your own Chrome, so your normal Google settings apply |
+| Page text and images to translate | You turn on translation | In Auto (default), page text tries Chrome's on-device built-in translator first and sends paragraphs it cannot translate (and images) to the model server you configured; in Chrome built-in mode nothing is sent to the model server; in Connected model mode all text and images go to the model server you configured |
+| Search queries | The AI's web search (when turned on) | The search engine selected in Settings (Google in a background tab, a SearXNG server, or the Brave Search API). Google runs in a background tab of your own signed-in Chrome, so your normal Google settings apply and queries can enter your Google search history (can be turned off in Settings) |
 | Results of tool calls | The MCP connection is turned on and a local MCP client (e.g. Claude Code, Codex) calls a tool | That client on your computer, which may pass them to its own AI provider |
 
 **The model server is your choice.** With a local model (Ollama, LM Studio, llama.cpp, …) the data stays on your computer or network. With an API provider (OpenAI, Anthropic, Google Gemini, OpenRouter, xAI, DeepSeek, Groq, Mistral, …) the data is sent to that company and handled under **its** privacy policy and terms; you supply your own API key.
@@ -22,7 +22,8 @@ Data leaves your computer only when you use a feature that needs it, and only to
 
 Settings (including the API keys you enter), quick prompts, automation cases, recent run history with screenshots, a translation cache, and access handles to folders you connect are stored in Chrome's local extension storage on this device. They are not synced and are not sent to the developer. Removing the extension deletes them.
 
-The current chat of each window (its messages, the page text and screenshots the AI read, and what it typed) is kept in Chrome's session storage so it survives closing the side panel. Session storage lives in memory: the chat is not written to disk, and it is cleared when you press New chat or close the window or the browser.
+Up to 50 recent chats are saved locally on disk in Chrome's extension storage (`chrome.storage.local`) so you can reopen past conversations. When a chat is saved, passwords and secret values are masked, screenshots are omitted, and long page/web snapshots are trimmed; you can delete any saved chat at any time from the chat list. The active side panel's in-progress state is also kept in Chrome's in-memory session storage (`chrome.storage.session`) while the browser is open.
+If you save an identity profile (name, birth date, mobile number) for identity-verification forms, it is stored only on this device, encrypted with your vault passphrase. It is written into a verification form only on the sites you allow, when you press the fill button or approve the request; the AI model is given the profile's label, never its values. It is excluded from settings backups.
 
 ## What the extension does not do
 
@@ -44,7 +45,7 @@ Changes to this policy will be published at this address with a new date.
 
 # 개인정보처리방침
 
-_최종 수정: 2026-12-04_
+_최종 수정: 2026-12-08_
 
 Palinurus는 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조작하고, 테스트 케이스를 실행하고, 페이지와 이미지를 번역하게 해 주는 크롬 확장 프로그램입니다. 개발자는 이 확장을 위한 **서버를 운영하지 않습니다.** 계정, 분석 도구, 광고가 없으며 어떤 데이터도 개발자에게 전송되지 않습니다.
 
@@ -56,8 +57,8 @@ Palinurus는 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조
 |---|---|---|
 | 페이지의 글과 구조, 탭 스크린샷, 페이지의 네트워크 요청(헤더·본문, 쿠키·인증 헤더·토큰 같은 값은 가림), JavaScript 오류 | 채팅에서 AI에게 묻거나, 자동화 케이스를 실행하거나, MCP 클라이언트가 도구를 호출할 때 | 사용자가 설정한 모델 서버 |
 | 선택한 글, 첨부한 파일, 연결한 폴더에서 AI가 읽은 파일 | 해당 기능을 쓸 때 | 사용자가 설정한 모델 서버. AI가 올리는 파일은 사용자가 허용한 경우에만 현재 사이트로 전송 |
-| 번역할 페이지 글과 이미지 | 번역을 켰을 때 | 사용자가 설정한 모델 서버 |
-| 검색어 | AI의 웹 검색(켰을 때) | 설정에서 고른 검색 엔진(DuckDuckGo, Bing, Google, Wikipedia, SearXNG 서버, Brave Search API). Google은 사용자의 Chrome 백그라운드 탭에서 열리므로 평소 Google 설정이 적용됨 |
+| 번역할 페이지 글과 이미지 | 번역을 켰을 때 | 자동 모드(기본)에서는 페이지 글을 Chrome 기기 내 내장 번역으로 먼저 시도하고, 번역하지 못한 문단(및 이미지)만 사용자가 설정한 모델 서버로 전송합니다. Chrome 내장 전용 모드에서는 모델 서버로 보내지 않으며, 연결한 모델 모드에서는 모든 글과 이미지를 설정한 모델 서버로 전송합니다 |
+| 검색어 | AI의 웹 검색(켰을 때) | 설정에서 고른 검색 엔진(Google 백그라운드 탭, SearXNG 서버, Brave Search API). Google 검색은 사용자가 로그인한 Chrome의 백그라운드 탭에서 실행되므로 평소 Google 설정이 적용되며 검색어가 Google 검색 기록에 남을 수 있습니다(설정에서 끌 수 있음) |
 | 도구 실행 결과 | MCP 연결을 켜고 로컬 MCP 클라이언트(예: Claude Code, Codex)가 도구를 호출할 때 | 사용자 컴퓨터의 해당 클라이언트(그 클라이언트가 자신의 AI 제공자에게 전달할 수 있음) |
 
 **모델 서버는 사용자가 고릅니다.** 로컬 모델(Ollama, LM Studio, llama.cpp 등)을 쓰면 데이터는 사용자 컴퓨터나 네트워크 밖으로 나가지 않습니다. API 제공자(OpenAI, Anthropic, Google Gemini, OpenRouter, xAI, DeepSeek, Groq, Mistral 등)를 쓰면 데이터가 그 회사로 전송되며 **그 회사의** 개인정보처리방침과 약관이 적용됩니다. API 키는 사용자가 직접 입력합니다.
@@ -65,6 +66,9 @@ Palinurus는 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조
 ## 사용자 컴퓨터에 저장되는 것
 
 설정(입력한 API 키 포함), 빠른 프롬프트, 자동화 케이스, 스크린샷이 포함된 최근 실행 기록, 번역 캐시, 연결한 폴더의 접근 권한은 이 기기의 Chrome 확장 저장소에만 저장됩니다. 동기화되지 않으며 개발자에게 전송되지 않습니다. 확장을 삭제하면 함께 지워집니다.
+
+최근 채팅은 최대 50개까지 이 기기의 디스크(`chrome.storage.local`)에 저장되어 이전 대화를 다시 열 수 있습니다. 저장할 때 비밀번호 등 민감한 값은 가려지고 스크린샷은 제외되며 긴 페이지·웹 본문은 줄여 저장합니다. 저장된 대화는 채팅의 대화 목록에서 언제든지 삭제할 수 있습니다. 진행 중인 현재 패널의 임시 상태는 브라우저가 열려 있는 동안 메모리 전용 세션 저장소(`chrome.storage.session`)에 유지됩니다.
+본인확인 창에 쓸 본인정보 프로필(이름·생년월일·휴대폰 번호)을 저장하면, 이 기기에만 보관함 암호로 암호화되어 저장됩니다. 허용한 사이트의 본인확인 창에서, 채우기 버튼을 누르거나 요청을 승인했을 때만 입력됩니다. AI 모델에는 프로필 이름만 전달되고 값은 전달되지 않습니다. 설정 백업에도 포함되지 않습니다.
 
 ## 하지 않는 것
 

@@ -226,11 +226,19 @@ export function Translate({ settings, save, target }: { settings: Settings; save
           <option value="chrome">{t('Chrome 내장 번역 (아주 빠름, 기기 안에서 동작)', 'Chrome built-in (very fast, on device)')}</option>
         </select>
       </label>
-      {(tr.engine ?? 'auto') !== 'llm' && (
+      {(tr.engine ?? 'auto') === 'auto' && (
         <p className="hint small">
           {t(
             'Chrome 138 이상에서 이미 내려받은 언어 쌍을 먼저 씁니다. 미지원 언어·여러 언어가 섞인 문단·이미지는 연결한 LLM으로 자동 번역되며, Chrome이 번역한 문단은 "↻ LLM" 버튼으로 다시 번역할 수 있습니다. "번역만" 모드에서는 Chrome 번역 시 링크 안 글자를 따로 맞추지 않습니다.',
             'Uses downloaded Chrome 138+ language pairs first. Unsupported pairs, mixed-language paragraphs and images fall back to the connected LLM, and any Chrome-translated paragraph has a "↻ LLM" re-translate button. In translation-only mode Chrome translation does not preserve separate link segments.',
+          )}
+        </p>
+      )}
+      {tr.engine === 'chrome' && (
+        <p className="hint small">
+          {t(
+            'Chrome 138 이상에서 기기 안에 내려받은 언어 팩만 사용하며, 연결한 모델로 글이나 페이지 제목을 보내지 않습니다. 지원하지 않거나 내려받지 않은 언어의 문단은 원문 그대로 남습니다. "번역만" 모드에서는 링크 안 글자를 따로 맞추지 않습니다.',
+            'Uses only on-device Chrome 138+ language packs and never sends page text or titles to the connected model. Paragraphs in unsupported or not-yet-downloaded languages stay untranslated. In translation-only mode, separate link segments are not preserved.',
           )}
         </p>
       )}

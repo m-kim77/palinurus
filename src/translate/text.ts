@@ -350,6 +350,14 @@ export class TextTranslator {
       this.error = undefined;
       return;
     }
+    if (engine === 'chrome') {
+      for (const i of missing) batch[i].state = 'failed';
+      this.error = t(
+        'Chrome 내장 번역으로 처리할 수 없는 문단이 있습니다 (언어 팩 미지원 또는 미설치). 연결한 모델로 보내지 않았습니다.',
+        'Some paragraphs could not be translated by Chrome built-in translator (unsupported or not downloaded). Nothing was sent to the model.',
+      );
+      return;
+    }
     try {
       const res = await this.bridge.request<'text'>(
         { kind: 'text', texts: missing.map((i) => texts[i]), target, markers, context: document.title },
@@ -407,7 +415,7 @@ export class TextTranslator {
 
   /** Re-translates a Chrome-translated paragraph with the connected LLM, bypassing & replacing the cache entry. */
   async retranslateWithLlm(u: Unit) {
-    if (!this.on || u.retranslating || !u.el.isConnected || this.units.get(u.el) !== u) return;
+    if (!this.on || this.opts.engine === 'chrome' || u.retranslating || !u.el.isConnected || this.units.get(u.el) !== u) return;
     u.retranslating = true;
     const btn = u.btnEl;
     if (btn) {
@@ -460,7 +468,7 @@ export class TextTranslator {
   }
 
   private attachRetranslateBtn(u: Unit, afterNode: Node) {
-    if (u.usedEngine !== 'chrome') {
+    if (u.usedEngine !== 'chrome' || this.opts.engine === 'chrome') {
       u.btnEl?.remove();
       u.btnEl = undefined;
       return;

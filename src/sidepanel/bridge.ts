@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { clientLabel, DEFAULT_PORT, type CallResult } from '../../mcp-bridge/src/protocol';
+import { allowingConfirm, newSessionAllowance, type ConfirmChoice, type SessionAllowance } from '../lib/agent/allow';
 import { runLock } from '../lib/agent/runlock';
 import { describeCall, executeTool, type ConfirmKind, type ToolContext } from '../lib/agent/tools';
 import { MASK } from '../lib/agent/steps';
@@ -11,6 +12,9 @@ import type { FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
 import { sitePolicy, type Settings } from '../lib/settings';
 import { loadVaultEntries, VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
+import { identityHints, type IdentityHint } from '../lib/identity/profile';
+import { loadIdentityProfiles } from '../lib/identity/store';
+import { identityAsker, type IdentityPending } from './identity-ask';
 import type { TargetTab } from './hooks';
 
 export interface BridgeRecord {
@@ -32,7 +36,9 @@ export interface BridgePending {
   what: string;
   kind: ConfirmKind;
   client: string;
-  answer: (ok: boolean) => void;
+  /** The page's host, offered for "always allow on this site". */
+  host?: string;
+  answer: (c: ConfirmChoice) => void;
 }
 
 const MAX_RECORDS = 300;
@@ -50,7 +56,9 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const [status, setStatus] = useState<LinkStatus>({ state: 'off' });
   const [records, setRecords] = useState<BridgeRecord[]>([]);
   const [pending, setPending] = useState<BridgePending | null>(null);
+  const [identityPending, setIdentityPending] = useState<IdentityPending | null>(null);
   const [hasVault, setHasVault] = useState(false);
+  const [identity, setIdentity] = useState<IdentityHint[]>([]);
   const latest = useRef({ settings, target, folders });
   latest.current = { settings, target, folders };
   const link = useRef<BridgeLink | null>(null);
@@ -59,6 +67,9 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       loadVaultEntries()
         .then((list) => setHasVault(!!list?.length))
         .catch(() => setHasVault(false));
+      loadIdentityProfiles()
+        .then((list) => setIdentity(identityHints(list ?? [])))
+        .catch(() => setIdentity([]));
     };
     refresh();
     const onChanged = (changes: Record<string, chrome.storage.StorageChange>) => {
@@ -69,9 +80,9 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   }, []);
   /**
    * Per client process: the last full snapshot it got (so action results can send only what
-   * changed), the tab it last worked in, and any active secret values to mask from tool outputs.
+   * changed), the tab it last worked in, any active secret values to mask from tool outputs, and its own "allow this session".
    */
-  const sessions = useRef(new Map<string, { memo: SnapshotMemo; current: number | null; secrets: Set<string> }>());
+  const sessions = useRef(new Map<string, { memo: SnapshotMemo; current: number | null; secrets: Set<string>; allowance: SessionAllowance }>());
   /** T1, T2… for the clients' tabs, shared by all clients while the panel is open. */
   const aliases = useRef(new Map<number, number>());
   /** Tabs opened by MCP clients or pages while the panel is open (allowed for close_tab across calls). */
@@ -82,7 +93,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const port = cfg?.port ?? DEFAULT_PORT;
   const token = cfg?.token ?? '';
   const sites = settings ? sitePolicy(settings) : undefined;
-  const tools = settings ? bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, hasVault }) : [];
+  const tools = settings ? bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, hasVault, identity }) : [];
   const toolsKey = JSON.stringify(tools);
 
   const push = (r: Omit<BridgeRecord, 'id' | 'at'>) => {
@@ -92,18 +103,20 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   };
   const patch = (id: number, p: Partial<BridgeRecord>) => setRecords((xs) => xs.map((x) => (x.id === id ? { ...x, ...p } : x)));
 
-  const ask = (what: string, kind: ConfirmKind, client: string, signal: AbortSignal) =>
-    new Promise<boolean>((resolve) => {
+  const ask = (what: string, kind: ConfirmKind, client: string, signal: AbortSignal, host?: string) =>
+    new Promise<ConfirmChoice>((resolve) => {
+      // Stopped while the allowed sites were read: an abort listener added now would never fire.
+      if (signal.aborted) return resolve('deny');
       const note = `bridge-confirm-${uid++}`;
-      const done = (ok: boolean) => {
+      const done = (c: ConfirmChoice) => {
         setPending(null);
         signal.removeEventListener('abort', onAbort);
         chrome.notifications?.clear(note).catch(() => {});
-        resolve(ok);
+        resolve(c);
       };
-      const onAbort = () => done(false);
+      const onAbort = () => done('deny');
       signal.addEventListener('abort', onAbort);
-      setPending({ what, kind, client, answer: done });
+      setPending({ what, kind, client, host, answer: done });
       // The user is likely in the terminal, not looking at the panel.
       chrome.notifications
         ?.create(note, {
@@ -121,13 +134,29 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         .catch(() => {});
     });
 
+  /** The user is likely in the terminal: a notification points them to the approval card. Returns how to clear it. */
+  const notifyIdentity = (client: string) => {
+    const note = `bridge-identity-${uid++}`;
+    chrome.notifications
+      ?.create(note, {
+        type: 'basic',
+        iconUrl: chrome.runtime.getURL('icons/icon128.png'),
+        title: 'Palinurus',
+        message: t(`${client}가 본인정보를 입력하려고 합니다. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to fill your identity details. Allow or deny it in the side panel.`),
+        requireInteraction: true,
+      })
+      .catch(() => {});
+    return () => void chrome.notifications?.clear(note).catch(() => {});
+  };
+
   const run = async (call: BridgeCall, signal: AbortSignal): Promise<CallResult> => {
     const { settings, target, folders } = latest.current;
     if (!settings) return { text: 'Palinurus is still starting.', error: true };
     const sites = sitePolicy(settings);
     const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
+    const identityNow = identityHints((await loadIdentityProfiles().catch(() => null)) ?? []);
     // Enforced here, not only by the list: a client may call a tool it was not offered.
-    if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, vault }).some((d) => d.name === call.name)) {
+    if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, vault, identity: identityNow }).some((d) => d.name === call.name)) {
       return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected in its Files tab)' : ''}.`, error: true };
     }
     if (runLock.busy) return { text: BUSY, error: true };
@@ -144,7 +173,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     const label = describeCall(call.name, call.name === 'type' ? { ...call.args, text: MASK } : call.args);
     const id = push({ client, name: call.name, label, status: 'running' });
     let session = sessions.current.get(call.session);
-    if (!session) sessions.current.set(call.session, (session = { memo: {}, current: null, secrets: new Set() }));
+    if (!session) sessions.current.set(call.session, (session = { memo: {}, current: null, secrets: new Set(), allowance: newSessionAllowance() }));
     const own = session;
     runLock.set(true);
     const scope = new TabScope(ids, own.current ?? ids[0], aliases.current, {
@@ -167,9 +196,13 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         sites,
         toolGroups: settings.toolGroups,
         vault,
+        identity: identityNow,
+        confirmIdentity: identityAsker(signal, setIdentityPending, client, () => notifyIdentity(client)),
         activeSecrets: own.secrets,
-        confirmEval: (expression) => ask(expression, 'eval', client, signal),
-        confirm: settings.confirmRisky === false ? undefined : (what, kind) => ask(what, kind, client, signal),
+        confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
+        confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, host) => ask(what, kind, client, signal, host), own.allowance),
+        // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
+        confirmUpload: (what, host) => ask(what, 'upload', client, signal, host).then((c) => c !== 'deny'),
       };
       const out = await executeTool(call.name, call.args, ctx);
       patch(id, {
@@ -215,7 +248,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     link.current?.setTools(JSON.parse(toolsKey));
   }, [toolsKey]);
 
-  return { enabled, status, records, pending, port, clear: () => setRecords([]) };
+  return { enabled, status, records, pending, identityPending, port, clear: () => setRecords([]) };
 }
 
 export type BridgeState = ReturnType<typeof useBridge>;

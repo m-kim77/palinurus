@@ -1,7 +1,7 @@
 import type { ChatDelta, ChatMessage, ChatResult, LLMClient, ProviderConfig, ToolCall, ToolDef } from './types';
 import { LLMError } from './types';
 import { depth, thinkingOf } from './thinking';
-import { CHAT_TIMEOUT_MS, errorText, fetchJson, genId, iterStreamLines, parseArgs, parseDataUrl, trimSlash, withIdleFetch } from './util';
+import { CHAT_TIMEOUT_MS, errorText, fetchJson, genId, iterSseEvents, parseArgs, parseDataUrl, STREAM_IDLE_TIMEOUT_MS, trimSlash, withIdleFetch } from './util';
 import { t } from '../i18n';
 
 function imageBlock(dataUrl: string) {
@@ -46,6 +46,10 @@ function anthropicInputTokens(usage: any): number | undefined {
   return parts.length ? parts.reduce((a, b) => a + b, 0) : undefined;
 }
 
+/** Stop reasons that mean the reply was cut off before the model finished it. */
+const CUT_OFF_STOPS = new Set(['max_tokens', 'model_context_window_exceeded']);
+const isCutOff = (stopReason: unknown) => typeof stopReason === 'string' && CUT_OFF_STOPS.has(stopReason);
+
 export function parseAnthropicResponse(body: any): ChatResult {
   const blocks: any[] = body?.content ?? [];
   return {
@@ -54,6 +58,7 @@ export function parseAnthropicResponse(body: any): ChatResult {
     toolCalls: blocks.filter((b) => b.type === 'tool_use').map((b) => ({ id: b.id, name: b.name, arguments: b.input ?? {} })),
     promptTokens: anthropicInputTokens(body?.usage),
     outputTokens: typeof body?.usage?.output_tokens === 'number' ? body.usage.output_tokens : undefined,
+    truncated: isCutOff(body?.stop_reason) || undefined,
   };
 }
 
@@ -66,28 +71,18 @@ export async function parseAnthropicStream(
 ): Promise<ChatResult> {
   type Block = { type: string; text: string; thinking: string; id?: string; name?: string; inputJson: string; input?: Record<string, unknown> };
   const blocks = new Map<number, Block>();
-  let eventName = '';
   let promptTokens: number | undefined;
   let outputTokens: number | undefined;
   let stopReason: string | undefined;
   let stopDetails: unknown;
+  let sawStop = false;
   let firstTokenAt: number | undefined;
   const markFirst = () => {
     if (firstTokenAt == null) firstTokenAt = Date.now();
   };
 
-  for await (const line of iterStreamLines(body, onActivity)) {
-    if (!line) {
-      eventName = '';
-      continue;
-    }
-    if (line.startsWith(':')) continue;
-    if (line.startsWith('event:')) {
-      eventName = line.slice(6).trim();
-      continue;
-    }
-    if (!line.startsWith('data:')) continue;
-    const payload = line.slice(5).trim();
+  for await (const sse of iterSseEvents(body, onActivity)) {
+    const payload = sse.data.trim();
     if (!payload) continue;
     let ev: any;
     try {
@@ -95,9 +90,11 @@ export async function parseAnthropicStream(
     } catch {
       continue;
     }
-    const type = ev?.type || eventName;
+    const type = ev?.type || sse.event;
     if (type === 'error') throw new LLMError(errorText(ev) || 'Anthropic stream error');
-    if (type === 'message_start') {
+    if (type === 'message_stop') {
+      sawStop = true;
+    } else if (type === 'message_start') {
       promptTokens = anthropicInputTokens(ev?.message?.usage) ?? promptTokens;
     } else if (type === 'content_block_start') {
       const idx = typeof ev.index === 'number' ? ev.index : blocks.size;
@@ -147,6 +144,7 @@ export async function parseAnthropicStream(
 
   const refusal = refusalError({ stop_reason: stopReason, stop_details: stopDetails });
   if (refusal) throw refusal;
+  if (!sawStop) throw new LLMError('stream ended early');
 
   const ordered = [...blocks.entries()].sort((a, b) => a[0] - b[0]).map(([, b]) => b);
   const toolCalls: ToolCall[] = ordered
@@ -167,6 +165,7 @@ export async function parseAnthropicStream(
     outputTokens,
     ttftMs,
     evalMs,
+    truncated: isCutOff(stopReason) || undefined,
   };
 }
 
@@ -244,6 +243,7 @@ export class AnthropicClient implements LLMClient {
             body: JSON.stringify(body),
             signal,
             timeoutMs: CHAT_TIMEOUT_MS,
+            idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
           },
           async (res, touch) => {
             const ct = (res.headers.get('content-type') ?? '').toLowerCase();

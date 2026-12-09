@@ -265,20 +265,21 @@ export class NetworkLog {
   }
 
   /** One request with headers and body excerpts, as text for the model. Secrets are left out (the Network tab shows them in full). */
-  describe(e: NetEntry, maxBody = 1500): string {
+  describe(e: NetEntry, maxBody = 1500, mask?: (s: string) => string): string {
+    const applyMask = (s: string) => (mask ? mask(s) : s);
     const pick = (h: Record<string, string> | undefined, names: string[]) =>
       Object.entries(h ?? {})
         .filter(([k]) => names.includes(k.toLowerCase()))
-        .map(([k, v]) => `${k}: ${redactHeader(k, String(v)).slice(0, 200)}`)
+        .map(([k, v]) => `${k}: ${applyMask(redactHeader(k, String(v))).slice(0, 200)}`)
         .join('\n');
     const body = (raw?: string, b64?: boolean) => {
       if (raw == null) return '';
       if (b64) return `(binary, ${raw.length} base64 chars)`;
-      const b = redactBody(raw);
+      const b = applyMask(redactBody(raw));
       return b.length > maxBody ? b.slice(0, maxBody) + `… (${b.length} chars)` : b;
     };
     const lines = [
-      `${e.method} ${redactUrl(e.url)}`,
+      `${e.method} ${applyMask(redactUrl(e.url))}`,
       `Status: ${e.failed ? `FAILED ${e.errorText ?? ''}` : `${e.status ?? 'pending'} ${e.statusText ?? ''}`.trim()}${e.actionLabel ? ` (during: ${e.actionLabel})` : ''}`,
     ];
     const reqH = pick(e.requestHeaders, ['content-type', 'authorization', 'cookie', 'referer']);

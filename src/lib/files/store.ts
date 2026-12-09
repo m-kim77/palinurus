@@ -137,16 +137,34 @@ function splitPath(path: string) {
   return path.replace(/\\/g, '/').split('/').map((p) => p.trim()).filter((p) => p && p !== '.');
 }
 
+/** macOS stores Korean (and accented) names decomposed, while typed paths arrive composed: compare them normalized. */
+function sameName(a: string, b: string) {
+  return a.normalize('NFC') === b.normalize('NFC');
+}
+
 function findFolder(folders: FolderSource[], name: string) {
-  const f = folders.find((x) => x.name === name) ?? folders.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  const f =
+    folders.find((x) => x.name === name) ??
+    folders.find((x) => sameName(x.name, name)) ??
+    folders.find((x) => x.name.normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase());
   if (!f) throw new Error(`Folder "${name}" is not connected. Connected folders: ${folders.map((x) => x.name).join(', ') || '(none)'}`);
   if (f.permission !== 'granted') throw new Error(`Folder "${f.name}" needs permission again — ask the user to click "${t('허용', 'Allow')}" in the Files tab.`);
   return f;
 }
 
+/** The entry name as stored on disk: `name` itself, or the one that only differs in Unicode form. */
+async function storedName(dir: FileSystemDirectoryHandle, name: string, kind: 'file' | 'directory'): Promise<string> {
+  for await (const h of (dir as PermHandle).values()) {
+    if (h.kind === kind && sameName(h.name, name)) return h.name;
+  }
+  return name;
+}
+
 async function dirHandleAt(root: FileSystemDirectoryHandle, parts: string[]) {
   let dir = root;
-  for (const p of parts) dir = await dir.getDirectoryHandle(p);
+  for (const p of parts) {
+    dir = await dir.getDirectoryHandle(p).catch(async () => dir.getDirectoryHandle(await storedName(dir, p, 'directory')));
+  }
   return dir;
 }
 
@@ -210,12 +228,14 @@ export async function getFile(folders: FolderSource[], path: string): Promise<Fi
   const folder = findFolder(folders, parts[0]);
   const rel = parts.slice(1);
   if (folder.kind === 'memory') {
-    const f = folder.files!.get(rel.join('/'));
+    const wanted = rel.join('/');
+    const f = folder.files!.get(wanted) ?? [...folder.files!].find(([p]) => sameName(p, wanted))?.[1];
     if (!f) throw new Error(`File not found: ${path}`);
     return f;
   }
   const dir = await dirHandleAt(folder.handle!, rel.slice(0, -1));
-  const fh = await dir.getFileHandle(rel[rel.length - 1]).catch(() => {
+  const fileName = rel[rel.length - 1];
+  const fh = await dir.getFileHandle(fileName).catch(async () => dir.getFileHandle(await storedName(dir, fileName, 'file'))).catch(() => {
     throw new Error(`File not found: ${path}`);
   });
   return fh.getFile();

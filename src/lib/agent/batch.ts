@@ -22,7 +22,8 @@ import { t } from '../i18n';
 import { hasKorean, buildUserTurn } from './prompt';
 import { describeCall } from './tools';
 import type { ToolGroupFlags } from './tool-defs';
-import { expandSecretVariants, rewriteVaultRefsForPrompt, type VaultEntry } from '../vault/store';
+import type { IdentityHint } from '../identity/profile';
+import { expandSecretVariants, loadVaultEntries, rewriteVaultRefsForPrompt, type VaultEntry } from '../vault/store';
 import { siteRefusal, type SitePolicy } from './sites';
 import { readCaseDirectives } from './case-checks';
 import { replaySteps } from './replay';
@@ -64,10 +65,12 @@ export interface CaseResult {
   script?: Step[];
   /** Where values typed into password-like fields occur in `text`; reports and exports show them masked. */
   textMask?: [number, number][];
-  /** True when the case completed via LLM-free step replay. */
+  /** True when all saved steps were replayed. The verdict may still use a model. */
   replayed?: boolean;
   /** Set when step replay could not complete and fell back to the LLM. */
   replayFallback?: string;
+  /** Non-fatal warning recorded for the case (e.g. clear-site-data could not clear an uncontrollable start tab). */
+  warning?: string;
 }
 
 const VAR_LINE = /^\s*@([\w.-]+)\s*=\s*(.*)$/;
@@ -206,6 +209,8 @@ export interface BatchOptions {
   linkCheck?: boolean;
   /** Unlocked vault entries (available via fill_saved and {{vault:key}} references). */
   vault?: VaultEntry[];
+  /** Labels and sites of the identity profiles. A run has no one to ask, so fill_identity works only on pre-approved sites. */
+  identity?: IdentityHint[];
   /** Optional pre-case reset strategy for this suite. */
   resetMode?: ResetMode;
   /** Setup instruction run once before all cases when resetMode === 'setup-once'. */
@@ -350,6 +355,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           sites: opts.sites,
           toolGroups: { qa: opts.toolGroups?.qa ?? (opts.linkCheck !== false), dev: false },
           vault: opts.vault,
+          identity: opts.identity,
           activeSecrets: setupSecrets,
         },
         history: setupHistory,
@@ -395,13 +401,14 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       }
     }
     emit();
-    const prepareStartPage = async (startUrl: string | undefined): Promise<{ startResponse?: { url: string; status: number }; landedUrl?: string }> => {
+    const prepareStartPage = async (startUrl: string | undefined): Promise<{ startResponse?: { url: string; status: number }; landedUrl?: string; resetWarning?: string }> => {
       await debuggerManager.attach(opts.tabId).catch(() => {});
       if (startUrl) {
         const why = opts.sites && siteRefusal(startUrl, opts.sites);
         if (why) throw new Error(`${t('시작 주소가 사이트 제한 밖입니다', 'The start URL is outside the site limit')}: ${why}`);
       }
       let startResponse: { url: string; status: number } | undefined;
+      let resetWarning: string | undefined;
       if (opts.resetMode === 'clear-site-data') {
         const currentUrl = (await browser.tab().catch(() => ({ url: undefined }))).url;
         const resetTarget = startUrl ?? currentUrl;
@@ -410,6 +417,12 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         const canAttachNow = !startUrl || isControllableUrl(currentUrl) || !!opts.clearSiteData;
         if (canAttachNow) {
           const cleared = await clearOriginData(opts.tabId, resetTarget, opts.clearSiteData);
+          if (!cleared) {
+            resetWarning = t(
+              `사이트 데이터를 지우지 못했습니다: 현재 탭(${currentUrl || '빈 탭'})은 제어할 수 없는 페이지입니다.`,
+              `Could not clear site data: current tab (${currentUrl || 'empty tab'}) cannot be controlled.`,
+            );
+          }
           if (startUrl) {
             startResponse = await loadStartPage(browser, startUrl);
           } else if (cleared) {
@@ -430,7 +443,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       if (landedWhy) throw new Error(`${t('시작 주소가 사이트 제한 밖으로 이동했습니다', 'The start URL went outside the site limit')}: ${landedWhy}`);
       await debuggerManager.attach(opts.tabId).catch(() => {});
       await debuggerManager.setFocusEmulation(opts.tabId, true);
-      return { startResponse, landedUrl };
+      return { startResponse, landedUrl, resetWarning };
     };
 
     for (let i = 0; i < opts.cases.length; i++) {
@@ -450,6 +463,8 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       let caseLlmCalls = 0;
       let casePromptTokens = 0;
       let caseOutputTokens = 0;
+      let caseMeasuredOutput = 0;
+      let caseMeasuredEvalMs = 0;
       let caseOutputEst = false;
       let caseFirstTtftMs: number | undefined;
       let caseEvalMs = 0;
@@ -457,8 +472,9 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         const rawDirectives = readCaseDirectives(c.text);
         if (rawDirectives.error) throw new Error(rawDirectives.error);
         const startUrl = rawDirectives.startUrl ?? opts.startUrl;
-        let { startResponse, landedUrl } = await prepareStartPage(startUrl);
+        let { startResponse, landedUrl, resetWarning } = await prepareStartPage(startUrl);
         r.startUrl = landedUrl;
+        if (resetWarning) r.warning = resetWarning;
         // Rewrite {{vault:key}} BEFORE parsing directives so both replay and LLM get expanded snippets in checks.
         let safeText = rewriteVaultRefsForPrompt(c.text, opts.vault, r.startUrl);
         let directives = readCaseDirectives(safeText);
@@ -467,15 +483,54 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         let runError: string | undefined;
         let v: { status: 'pass' | 'fail' | 'unknown'; line: string } = { status: 'unknown', line: '' };
         let checks = directives.checks;
+        let replayChecksDone = false;
+        let replayProgressNote = '';
+        const savedScript = opts.replayScripts?.get(c.text);
+        const fallbackStartUrl = startUrl ?? (opts.resetMode === 'clear-site-data' && !resetWarning ? landedUrl : undefined);
+        let fallbackRecording: Step[] | undefined;
+
+        const fallbackToLlm = async (fallbackReason: string, completedSteps: number) => {
+          if (!client || !opts.provider) {
+            throw new Error(
+              t(
+                `재실행 실패 (${fallbackReason}) — 폴백할 LLM 모델이 연결되어 있지 않습니다.`,
+                `Replay failed (${fallbackReason}) and no LLM model is connected for fallback.`,
+              ),
+            );
+          }
+          r.replayFallback = fallbackReason;
+          r.tools = [];
+          r.steps = 0;
+          r.script = savedScript;
+          t0 = Date.now();
+          if (fallbackStartUrl) {
+            ({ startResponse, landedUrl, resetWarning } = await prepareStartPage(fallbackStartUrl));
+            r.startUrl = landedUrl;
+            if (resetWarning) r.warning = resetWarning;
+            fallbackRecording = [];
+            replayProgressNote = hasKorean(c.text)
+              ? `\n\n(자동 재실행에서 ${completedSteps}단계 진행 후 실패했습니다(${fallbackReason}). 시작 페이지를 다시 열었습니다. 전체 케이스를 처음부터 수행하세요.)`
+              : `\n\n(Replay completed ${completedSteps} step(s) before failing (${fallbackReason}). The start page was reopened. Run the whole case from the beginning.)`;
+          } else {
+            r.startUrl = (await browser.tab().catch(() => ({ url: r.startUrl }))).url;
+            replayProgressNote = hasKorean(c.text)
+              ? `\n\n(자동 재실행에서 ${completedSteps}단계 진행 후 실패했습니다(${fallbackReason}). 현재 페이지 상태를 확인하고 남은 단계를 완료하세요.)`
+              : `\n\n(Replay completed ${completedSteps} step(s) before failing (${fallbackReason}). Check the current page state and finish the remaining steps.)`;
+          }
+          safeText = rewriteVaultRefsForPrompt(c.text, opts.vault, r.startUrl);
+          directives = readCaseDirectives(safeText);
+          checks = directives.checks;
+        };
 
         if (opts.replayScripts) {
-          const savedScript = opts.replayScripts.get(c.text);
           if (savedScript?.length) {
             const outcome = await replaySteps({
               browser,
               steps: savedScript,
               sites: opts.sites,
               vault: opts.vault,
+              // Filling a saved value is vault use: it reads the live vault and counts as activity.
+              resolveVault: () => loadVaultEntries(Date.now(), { touch: true }),
               signal: opts.signal,
               locateTimeoutMs: opts.replayLocateTimeoutMs,
               onStep: (label) => {
@@ -491,36 +546,103 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             } else if (outcome.siteViolation) {
               // Never fall back to LLM after a site-policy escape.
               throw new Error(outcome.fallbackReason ?? t('사이트 제한 밖으로 이동했습니다.', 'Navigation left the allowed sites.'));
-            } else if (outcome.ok) {
+            } else if (outcome.riskyBlocked) {
+              // Unattended replay cannot ask confirmation: stop this case and report why.
               handledByReplay = true;
-              r.replayed = true;
-              r.script = savedScript;
-              reason = 'answer';
-              v = { status: 'pass', line: t('PASS - 재실행 통과 (LLM 미사용)', 'PASS - Replayed without LLM') };
+              reason = 'error';
+              v = { status: 'fail', line: `FAIL - ${outcome.fallbackReason ?? t('무인 재생 중 위험 동작을 건너뛰었습니다.', 'Skipped a risky action during unattended replay.')}` };
+            } else if (outcome.ok) {
+              if (checks.length > 0) {
+                const failed: number[] = [];
+                for (const [index, check] of checks.entries()) {
+                  if ((await browser.checkCase(check)) === false) failed.push(index + 1);
+                }
+                if (opts.signal.aborted) {
+                  handledByReplay = true;
+                  reason = 'aborted';
+                } else if (failed.length) {
+                  const summary = t(`검증 실패 (${failed.join(', ')}번)`, `Checks failed (${failed.join(', ')})`);
+                  if (fallbackStartUrl && client && opts.provider) {
+                    await fallbackToLlm(summary, outcome.completedSteps);
+                  } else {
+                    handledByReplay = true;
+                    replayChecksDone = true;
+                    r.replayed = true;
+                    r.script = savedScript;
+                    reason = 'answer';
+                    v = { status: 'fail', line: `FAIL - ${summary}` };
+                  }
+                } else {
+                  handledByReplay = true;
+                  replayChecksDone = true;
+                  r.replayed = true;
+                  r.script = savedScript;
+                  reason = 'answer';
+                  v = {
+                    status: 'pass',
+                    line: `${t('PASS - 재실행 통과 (LLM 미사용)', 'PASS - Replayed without LLM')} · ${t(`검증 ${checks.length}개 통과`, `${checks.length} checks passed`)}`,
+                  };
+                }
+              } else if (client && opts.provider) {
+                // No Check: lines — ask the LLM once to judge the resulting page against the case text.
+                handledByReplay = true;
+                r.replayed = true;
+                r.script = savedScript;
+                reason = 'answer';
+                const rawSnap = await browser.snapshotText().catch(() => '');
+                const maskSet = new Set<string>(secrets);
+                if (opts.vault) for (const e of opts.vault) if (e.kind === 'secret' && e.value) maskSet.add(e.value);
+                const maskList = expandSecretVariants(maskSet);
+                const safeSnap = maskList.length ? maskSecrets(rawSnap, maskList) : rawSnap;
+                const verifyPrompt = hasKorean(c.text)
+                  ? `다음 테스트 케이스의 저장된 단계를 재실행했습니다. 현재 페이지 상태를 보고 케이스가 통과했는지 판정하세요.\n\n테스트 케이스:\n${safeText}\n\n현재 페이지:\n${safeSnap}\n\n마지막 줄에 "결과: PASS" 또는 "결과: FAIL - 이유" 형식으로 적어줘.`
+                  : `Recorded steps for the following test case were replayed. Judge from the current page whether the test passed.\n\nTest case:\n${safeText}\n\nCurrent page:\n${safeSnap}\n\nEnd with a last line: "Result: PASS" or "Result: FAIL - reason".`;
+                const v0 = Date.now();
+                caseLlmCalls += 1;
+                const res = await client
+                  .chat(
+                    [
+                      { role: 'system', content: buildSystemPrompt({ folders: opts.folders, vision: false }) },
+                      { role: 'user', content: verifyPrompt },
+                    ],
+                    [],
+                    opts.signal,
+                  )
+                  .catch(() => null);
+                if (res) {
+                  if (res.promptTokens != null) casePromptTokens += res.promptTokens;
+                  const vGenMs = res.evalMs ?? (res.ttftMs != null ? Math.max(1, Date.now() - v0 - res.ttftMs) : undefined);
+                  if (res.outputTokens != null) {
+                    caseOutputTokens += res.outputTokens;
+                    if (vGenMs != null && vGenMs > 0) {
+                      caseMeasuredOutput += res.outputTokens;
+                      caseMeasuredEvalMs += vGenMs;
+                    }
+                  } else if (res.content.length) {
+                    caseOutputTokens += Math.max(1, Math.round(res.content.length / 4));
+                    caseOutputEst = true;
+                  }
+                  if (vGenMs != null && vGenMs > 0) caseEvalMs += vGenMs;
+                  r.answer = res.content;
+                  v = parseVerdict(res.content);
+                }
+                if (v.status === 'unknown') {
+                  v = { status: 'unknown', line: t('UNVERIFIED - 모델이 PASS/FAIL 판정을 내리지 못했습니다.', 'UNVERIFIED - Model did not return a PASS/FAIL verdict.') };
+                }
+              } else {
+                // No Check: lines and no LLM connected: never auto-PASS without verification.
+                handledByReplay = true;
+                r.replayed = true;
+                r.script = savedScript;
+                reason = 'answer';
+                v = {
+                  status: 'unknown',
+                  line: t('UNVERIFIED - Check 조건이 없고 판정할 LLM 모델이 연결되어 있지 않습니다.', 'UNVERIFIED - No Check assertions and no LLM model connected to verify.'),
+                };
+              }
             } else {
               // Replay failed mechanically (UI changed / missing element / unreplayable step): fall back to LLM.
-              if (!client || !opts.provider) {
-                throw new Error(
-                  t(
-                    `재실행 실패 (${outcome.fallbackReason ?? '오류'}) — 폴백할 LLM 모델이 연결되어 있지 않습니다.`,
-                    `Replay failed (${outcome.fallbackReason ?? 'error'}) and no LLM model is connected for fallback.`,
-                  ),
-                );
-              }
-              r.replayFallback = outcome.fallbackReason;
-              r.tools = [];
-              r.steps = 0;
-              r.script = undefined;
-              t0 = Date.now();
-              if (startUrl || opts.resetMode === 'clear-site-data') {
-                ({ startResponse, landedUrl } = await prepareStartPage(startUrl));
-                r.startUrl = landedUrl;
-              } else {
-                r.startUrl = (await browser.tab().catch(() => ({ url: r.startUrl }))).url;
-              }
-              safeText = rewriteVaultRefsForPrompt(c.text, opts.vault, r.startUrl);
-              directives = readCaseDirectives(safeText);
-              checks = directives.checks;
+              await fallbackToLlm(outcome.fallbackReason ?? 'error', outcome.completedSteps);
             }
           } else {
             if (!client || !opts.provider) {
@@ -542,7 +664,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             attachPage: opts.attachPage,
             vision,
             attachments: [],
-            text: casePrompt(safeCase, directives),
+            text: casePrompt(safeCase, directives) + replayProgressNote,
             memo,
             vault: opts.vault,
             activeSecrets: secrets,
@@ -562,6 +684,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
               sites: opts.sites,
               toolGroups: { qa: opts.toolGroups?.qa ?? (opts.linkCheck !== false), dev: false },
               vault: opts.vault,
+              identity: opts.identity,
               activeSecrets: secrets,
             },
             history,
@@ -571,8 +694,14 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
               if (e.type === 'assistant') {
                 caseLlmCalls += 1;
                 if (e.promptTokens != null) casePromptTokens += e.promptTokens;
-                if (e.outputTokens != null) caseOutputTokens += e.outputTokens;
-                else {
+                const genMs = e.evalMs ?? (e.ttftMs != null ? Math.max(1, e.ms - e.ttftMs) : undefined);
+                if (e.outputTokens != null) {
+                  caseOutputTokens += e.outputTokens;
+                  if (genMs != null && genMs > 0) {
+                    caseMeasuredOutput += e.outputTokens;
+                    caseMeasuredEvalMs += genMs;
+                  }
+                } else {
                   const chars = e.content.length + (e.reasoning?.length ?? 0) + (e.toolCalls.length ? JSON.stringify(e.toolCalls).length : 0);
                   if (chars > 0) {
                     caseOutputTokens += Math.max(1, Math.round(chars / 4));
@@ -580,7 +709,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
                   }
                 }
                 if (e.ttftMs != null && caseFirstTtftMs == null) caseFirstTtftMs = e.ttftMs;
-                caseEvalMs += e.evalMs ?? (e.ttftMs != null ? Math.max(1, e.ms - e.ttftMs) : e.ms);
+                if (genMs != null && genMs > 0) caseEvalMs += genMs;
                 if (e.content) finalText = e.content;
               }
               if (e.type === 'tool-start') {
@@ -593,7 +722,10 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
               if (e.type === 'tool-end' && e.output.label && toolIndex.has(e.call.id)) r.tools[toolIndex.get(e.call.id)!] = e.output.label;
               if (e.type === 'tool-end' && e.output.secretValue) secrets.add(e.output.secretValue);
               if (e.type === 'tool-end' && e.output.error) r.toolErrors.push(`${e.output.label ?? describeCall(e.call.name, e.call.arguments)}: ${e.output.text.split('\n')[0].slice(0, 160)}`);
-              if (e.type === 'tool-end' && !e.output.error && e.output.step) (r.script ??= []).push(e.output.step);
+              if (e.type === 'tool-end' && !e.output.error && e.output.step) {
+                if (fallbackRecording) fallbackRecording.push(e.output.step);
+                else if (!savedScript?.length) (r.script ??= []).push(e.output.step);
+              }
               if (e.type === 'done') {
                 reason = e.reason;
                 if (e.reason === 'error') runError = e.error;
@@ -612,12 +744,18 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             if (res) {
               caseLlmCalls += 1;
               if (res.promptTokens != null) casePromptTokens += res.promptTokens;
-              if (res.outputTokens != null) caseOutputTokens += res.outputTokens;
-              else if (res.content.length) {
+              const fGenMs = res.evalMs ?? (res.ttftMs != null ? Math.max(1, Date.now() - f0 - res.ttftMs) : undefined);
+              if (res.outputTokens != null) {
+                caseOutputTokens += res.outputTokens;
+                if (fGenMs != null && fGenMs > 0) {
+                  caseMeasuredOutput += res.outputTokens;
+                  caseMeasuredEvalMs += fGenMs;
+                }
+              } else if (res.content.length) {
                 caseOutputTokens += Math.max(1, Math.round(res.content.length / 4));
                 caseOutputEst = true;
               }
-              caseEvalMs += res.evalMs ?? Math.max(1, Date.now() - f0);
+              if (fGenMs != null && fGenMs > 0) caseEvalMs += fGenMs;
             }
             if (res?.content) {
               const again = parseVerdict(res.content);
@@ -628,7 +766,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             }
           }
         }
-        if (checks.length && !runError && (reason === 'answer' || reason === 'max-steps' || reason === 'repeating')) {
+        if (!replayChecksDone && checks.length && !runError && (reason === 'answer' || reason === 'max-steps' || reason === 'repeating')) {
           const failed: number[] = [];
           for (const [index, check] of checks.entries()) {
             if (await browser.checkCase(check) === false) failed.push(index + 1);
@@ -656,10 +794,11 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         r.jsErrors = [...new Set(errors.map((e) => e.text))];
         const aborted = (e: (typeof bad)[number]) => !!e.failed && /^(net::ERR_ABORTED|canceled)$/i.test((e.errorText ?? '').trim());
         const seriousNet = bad.filter((e) => (e.failed && !aborted(e)) || (e.status ?? 0) >= 500).map(describeNet);
-        if (startResponse && startResponse.status >= 400 && !bad.some((e) => e.resourceType === 'Document' && e.url === startResponse.url && e.status === startResponse.status)) {
-          const evidence = `GET ${shortUrl(redactUrl(startResponse.url), 80)} → ${startResponse.status}`;
+        const sr = startResponse;
+        if (sr && sr.status >= 400 && !bad.some((e) => e.resourceType === 'Document' && e.url === sr.url && e.status === sr.status)) {
+          const evidence = `GET ${shortUrl(redactUrl(sr.url), 80)} → ${sr.status}`;
           r.netErrors.unshift(evidence);
-          if (startResponse.status >= 500) seriousNet.unshift(evidence);
+          if (sr.status >= 500) seriousNet.unshift(evidence);
         }
         const exceptions = [...new Set(errors.filter((e) => e.source === 'exception').map((e) => e.text))];
         v = applyEvidence(v, {
@@ -678,12 +817,15 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           r.status = 'error';
           r.error = t('AI가 같은 동작을 같은 결과로 반복해서 멈췄고, 판정하지 못했습니다.', 'Stopped without a verdict: the AI kept doing the same thing with the same result.');
         } else r.status = v.status;
+        if (r.status === 'pass' && reason === 'answer' && !r.toolErrors.length && fallbackRecording?.length) {
+          r.script = fallbackRecording;
+        }
       } catch (e) {
         r.status = opts.signal.aborted ? 'stopped' : 'error';
         r.error = (e as Error).message;
       }
       // Record usage for every attempted case (including thrown errors and aborted replays).
-      const usedReplayOnly = !!(r.replayed || (handledByReplay && caseLlmCalls === 0) || (opts.replayScripts && !opts.provider && caseLlmCalls === 0));
+      const usedReplayOnly = caseLlmCalls === 0 && (handledByReplay || (opts.replayScripts && !opts.provider));
       const caseTotalMs = Date.now() - t0;
       const caseReason: RunReason = r.replayed
         ? 'replay'
@@ -694,7 +836,12 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             : reason === 'max-steps' || reason === 'repeating' || reason === 'aborted' || reason === 'error' || reason === 'declined'
               ? reason
               : 'answer';
-      const tps = caseOutputTokens > 0 && caseEvalMs > 0 ? caseOutputTokens / (caseEvalMs / 1000) : undefined;
+      const tps =
+        caseMeasuredOutput > 0 && caseMeasuredEvalMs > 0
+          ? caseMeasuredOutput / (caseMeasuredEvalMs / 1000)
+          : caseOutputEst && caseOutputTokens > 0 && caseEvalMs > 0
+            ? caseOutputTokens / (caseEvalMs / 1000)
+            : undefined;
       appendUsageRecord({
         id: typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `auto-${Date.now()}-${i}`,
         at: Date.now(),
@@ -711,7 +858,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         ...(caseFirstTtftMs != null ? { ttftMs: caseFirstTtftMs } : {}),
         ...(tps != null ? { tokPerSec: tps } : {}),
         reason: caseReason,
-        passed: r.status === 'pass',
+        ...(r.status !== 'stopped' ? { passed: r.status === 'pass' } : {}),
       }).catch(() => {});
       // Keep the original case for reruns and mask the report even when the run ends with an error.
       const rawSecrets = new Set<string>(secrets);
@@ -731,6 +878,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         r.jsErrors = r.jsErrors.map(mask);
         if (r.error) r.error = mask(r.error);
         if (r.replayFallback) r.replayFallback = mask(r.replayFallback);
+        if (r.warning) r.warning = mask(r.warning);
       }
       r.startUrl = r.startUrl && redactUrl(r.startUrl);
       r.endUrl = r.endUrl && redactUrl(r.endUrl);

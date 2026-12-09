@@ -37,6 +37,8 @@ export interface ElementPoint {
   covered?: string;
   draggable?: boolean;
   inView?: boolean;
+  /** The top window's viewport size, to tell whether a point computed from x/y is on the screen. */
+  viewport?: { w: number; h: number };
   target?: ElementMeta;
 }
 
@@ -52,7 +54,16 @@ export function navTargetOf(ref: number): string {
   const link = el.closest('a[href], area[href]') as HTMLAnchorElement | null;
   if (link) return link.href;
   const btn = el.closest('button, input') as HTMLButtonElement | HTMLInputElement | null;
-  if (btn?.form && (btn.type === 'submit' || btn.type === 'image')) return btn.formAction || btn.form.action;
+  if (btn?.form && (btn.type === 'submit' || btn.type === 'image')) {
+    // Attributes, not properties: an <input name="action"> inside the form takes over `form.action`.
+    // And not `btn.formAction`: without a formaction attribute it is the page's own address, never empty.
+    const action = btn.getAttribute('formaction') || btn.form.getAttribute('action') || '';
+    try {
+      return new URL(action, document.baseURI).href;
+    } catch {
+      return '';
+    }
+  }
   return '';
 }
 
@@ -152,7 +163,7 @@ export function locateRef(ref: number, highlight: boolean, scroll = true): Eleme
   }
   const draggable = (el as HTMLElement).draggable === true || el.getAttribute('draggable') === 'true';
   const inView = x >= 0 && y >= 0 && x <= window.innerWidth && y <= window.innerHeight;
-  return { ok: true, x, y, tag: el.tagName.toLowerCase(), covered, draggable, inView, target: W.__bp?.meta?.[ref - 1] };
+  return { ok: true, x, y, tag: el.tagName.toLowerCase(), covered, draggable, inView, viewport: { w: window.innerWidth, h: window.innerHeight }, target: W.__bp?.meta?.[ref - 1] };
 }
 
 /**
@@ -262,7 +273,9 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
       const name = nameOf(el);
       const { hint, hintAttr } = hintOf(el);
       const href = el.getAttribute('href') ?? '';
-      const val = isInput(el) ? ((el as HTMLInputElement).type === 'password' ? '' : (el as HTMLInputElement).value ?? '') : '';
+      // A field filled from the vault is never searched by value: hit-or-miss answers would spell the value out.
+      const hidden = (el as HTMLInputElement).type === 'password' || !!(window as any).__bpSecretEls?.has(el);
+      const val = isInput(el) && !hidden ? ((el as HTMLInputElement).value ?? '') : '';
       const hay = `${name} ${hint ?? ''} ${href} ${val}`.toLowerCase();
       if (!hay.includes(q)) continue;
       seen.add(el);
@@ -317,10 +330,60 @@ export function fillSavedDirect(
   if (!origin || !normalizedAllowed.includes(origin)) {
     return { ok: false, error: 'origin_mismatch' };
   }
+  if (requirePassword && !origin.startsWith('https://')) {
+    let isLoopback = false;
+    try {
+      const u = new URL(origin);
+      const h = u.hostname.toLowerCase();
+      isLoopback = u.protocol === 'http:' && (h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1');
+    } catch {
+      isLoopback = false;
+    }
+    if (!isLoopback) {
+      return { ok: false, error: `Refused: secrets require HTTPS (or loopback HTTP), not ${origin}.` };
+    }
+  }
   const tag = el.tagName.toLowerCase();
   const inputType = tag === 'input' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : undefined;
   if (requirePassword && (tag !== 'input' || inputType !== 'password')) {
     return { ok: false, error: `Target is not a password field (<${tag}${inputType ? ` type="${inputType}"` : ''}>).` };
+  }
+  if (requirePassword) {
+    const form: HTMLFormElement | null = (el as HTMLInputElement).form ?? el.closest('form');
+    if (form) {
+      const baseHref =
+        (el.ownerDocument.baseURI && /^https?:\/\//i.test(el.ownerDocument.baseURI)
+          ? el.ownerDocument.baseURI
+          : el.ownerDocument.location?.href) || origin;
+      const checkActionUrl = (raw: string | null | undefined, label: string): string | undefined => {
+        const trimmed = (raw ?? '').trim();
+        if (!trimmed) return undefined;
+        try {
+          const resolved = new URL(trimmed, baseHref);
+          if ((resolved.protocol !== 'http:' && resolved.protocol !== 'https:') || resolved.origin.toLowerCase() !== origin) {
+            return `Refused: ${label} submits to another origin (${resolved.origin && resolved.origin !== 'null' ? resolved.origin : resolved.protocol}).`;
+          }
+        } catch {
+          return `Refused: ${label} has an invalid URL.`;
+        }
+        return undefined;
+      };
+      const formErr = checkActionUrl(form.getAttribute('action'), 'form action');
+      if (formErr) return { ok: false, error: formErr };
+      const submits = Array.from(
+        el.ownerDocument.querySelectorAll('button[formaction], input[type=submit][formaction], input[type=image][formaction]'),
+      );
+      for (const btn of submits) {
+        if (btn.tagName === 'BUTTON') {
+          const bt = (btn.getAttribute('type') ?? '').toLowerCase();
+          if (bt === 'button' || bt === 'reset') continue;
+        }
+        const ownerForm = (btn as HTMLButtonElement).form ?? btn.closest('form');
+        if (ownerForm !== form) continue;
+        const btnErr = checkActionUrl(btn.getAttribute('formaction'), 'submit button formAction');
+        if (btnErr) return { ok: false, error: btnErr };
+      }
+    }
   }
   if (tag !== 'input' && tag !== 'textarea' && !(el as HTMLElement).isContentEditable) {
     return { ok: false, error: `[${ref}] is not an editable field (<${tag}>).` };
@@ -380,6 +443,10 @@ export function fillSavedDirect(
   } else {
     (el as HTMLElement).textContent = value;
   }
+  if (requirePassword) {
+    const secretEls: WeakSet<Element> = W.__bpSecretEls ?? (W.__bpSecretEls = new WeakSet<Element>());
+    secretEls.add(el);
+  }
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
   (el as HTMLElement).focus?.();
@@ -390,7 +457,7 @@ export function fillSavedDirect(
  * Returns the actual frame origin (`ownerDocument.location.origin`) and input type of [ref],
  * used by fill_saved to enforce origin matching and password-only secret entry.
  */
-export function refOriginInfo(ref: number): { ok: boolean; origin?: string; inputType?: string; tag?: string; error?: string } {
+export function refOriginInfo(ref: number): { ok: boolean; origin?: string; inputType?: string; tag?: string; formActionError?: string; error?: string } {
   const W = window as any;
   const el: Element | undefined = W.__bp?.refs?.[ref - 1]?.deref();
   if (!el || !el.isConnected) {
@@ -399,20 +466,62 @@ export function refOriginInfo(ref: number): { ok: boolean; origin?: string; inpu
   let origin = '';
   try {
     const raw = el.ownerDocument.location?.origin;
-    origin = typeof raw === 'string' && /^https?:\/\//i.test(raw) ? raw : '';
+    origin = typeof raw === 'string' && /^https?:\/\//i.test(raw) ? raw.toLowerCase() : '';
   } catch {
     origin = '';
   }
   const tag = el.tagName.toLowerCase();
   const inputType = tag === 'input' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : undefined;
-  return { ok: true, origin, inputType, tag };
+  let formActionError: string | undefined;
+  if (origin) {
+    const form: HTMLFormElement | null = (el as HTMLInputElement).form ?? el.closest('form');
+    if (form) {
+      const baseHref =
+        (el.ownerDocument.baseURI && /^https?:\/\//i.test(el.ownerDocument.baseURI)
+          ? el.ownerDocument.baseURI
+          : el.ownerDocument.location?.href) || origin;
+      const checkActionUrl = (raw: string | null | undefined, label: string): string | undefined => {
+        const trimmed = (raw ?? '').trim();
+        if (!trimmed) return undefined;
+        try {
+          const resolved = new URL(trimmed, baseHref);
+          if ((resolved.protocol !== 'http:' && resolved.protocol !== 'https:') || resolved.origin.toLowerCase() !== origin) {
+            return `Refused: ${label} submits to another origin (${resolved.origin && resolved.origin !== 'null' ? resolved.origin : resolved.protocol}).`;
+          }
+        } catch {
+          return `Refused: ${label} has an invalid URL.`;
+        }
+        return undefined;
+      };
+      formActionError = checkActionUrl(form.getAttribute('action'), 'form action');
+      if (!formActionError) {
+        const submits = Array.from(
+          el.ownerDocument.querySelectorAll('button[formaction], input[type=submit][formaction], input[type=image][formaction]'),
+        );
+        for (const btn of submits) {
+          if (btn.tagName === 'BUTTON') {
+            const bt = (btn.getAttribute('type') ?? '').toLowerCase();
+            if (bt === 'button' || bt === 'reset') continue;
+          }
+          const ownerForm = (btn as HTMLButtonElement).form ?? btn.closest('form');
+          if (ownerForm !== form) continue;
+          formActionError = checkActionUrl(btn.getAttribute('formaction'), 'submit button formAction');
+          if (formActionError) break;
+        }
+      }
+    }
+  }
+  return { ok: true, origin, inputType, tag, ...(formActionError ? { formActionError } : {}) };
 }
 
 /** Temporarily hides active secret strings in DOM text, Shadow DOM, and visible inputs before taking a vision screenshot. */
 export function maskDomSecrets(secrets: string[]): number {
   const list = [...new Set(secrets.filter((s) => s.length >= 3))].sort((a, b) => b.length - a.length);
-  if (!list.length) return 0;
   const W = window as any;
+  // Fields filled from the vault (fill_saved, fill_identity) are hidden whole: a value too short
+  // to look for as text (a 2-character name) must not show up in a screenshot either.
+  const secretEls: WeakSet<Element> | undefined = W.__bpSecretEls;
+  if (!list.length && !secretEls) return 0;
   const saved: { kind: 'text' | 'input'; node: any; prev: string }[] = [];
   const maskText = (s: string) => {
     let out = s;
@@ -437,7 +546,7 @@ export function maskDomSecrets(secrets: string[]): number {
         const inp = el as HTMLInputElement | HTMLTextAreaElement;
         if (!(tag === 'INPUT' && (inp as HTMLInputElement).type === 'password')) {
           const cur = inp.value;
-          const masked = maskText(cur);
+          const masked = cur && secretEls?.has(inp) ? '••••' : maskText(cur);
           if (masked !== cur) {
             saved.push({ kind: 'input', node: inp, prev: cur });
             inp.value = masked;
@@ -510,7 +619,8 @@ export function keepInTab(ref: number): boolean {
   }
   const form = (el as HTMLInputElement).form ?? el.closest('form');
   if (form && opensNew(form.getAttribute('target') || baseTarget)) {
-    form.target = '_self';
+    // setAttribute: an <input name="target"> inside the form takes over `form.target`.
+    form.setAttribute('target', '_self');
     changed = true;
   }
   return changed;
@@ -574,8 +684,9 @@ export function selectOption(ref: number, option: string): { ok: boolean; error?
 /**
  * What submitting the form of [ref] (or of the focused element, for ref 0) would press: the default
  * submit button's name plus the form's own label, id and action. Empty outside a form.
+ * focusedOnly (Space): only a focused button or link counts; Space in a field types, it never submits.
  */
-export function formSubmitLabel(ref: number): string {
+export function formSubmitLabel(ref: number, focusedOnly = false): string {
   const W = window as any;
   let el: Element | null | undefined = ref > 0 ? W.__bp?.refs?.[ref - 1]?.deref() : null;
   if (!el) {
@@ -596,11 +707,18 @@ export function formSubmitLabel(ref: number): string {
     el = a;
   }
   if (!el) return '';
+  // Enter on a focused button or link presses that control itself, in a form or not.
+  if (ref <= 0 && el.matches('button, a[href], input[type=submit], input[type=button], input[type=image], [role=button], [role=link], [role=menuitem]')) {
+    const own = el.getAttribute('aria-label') || (el as HTMLInputElement).value || el.textContent || el.getAttribute('alt') || el.getAttribute('title') || '';
+    return own.replace(/\s+/g, ' ').trim().slice(0, 200);
+  }
+  if (focusedOnly) return '';
   const form: HTMLFormElement | null = (el as HTMLInputElement).form ?? el.closest('form');
   if (!form) return '';
   const btn = form.querySelector('button[type=submit], input[type=submit], input[type=image], button:not([type])') as HTMLElement | null;
   const name = btn ? btn.getAttribute('aria-label') || (btn as HTMLInputElement).value || btn.textContent || btn.getAttribute('alt') || '' : '';
-  return [name, form.getAttribute('aria-label'), form.id, form.getAttribute('name'), form.getAttribute('action')]
+  // getAttribute('id'), not form.id: a login form with <input name="id"> (Naver's) returns that input for `form.id`.
+  return [name, form.getAttribute('aria-label'), form.getAttribute('id'), form.getAttribute('name'), form.getAttribute('action')]
     .map((x) => (x ?? '').replace(/\s+/g, ' ').trim())
     .filter(Boolean)
     .join(' · ')
@@ -637,7 +755,7 @@ export function waitForDomQuiet(quietMs: number, maxMs: number, minMs = 0): Prom
 }
 
 /** Current value of an editable element (for verifying typing). */
-export function readValue(ref: number): { value: string; type: string; editable: boolean } | null {
+export function readValue(ref: number): { value: string; type: string; editable: boolean; secret?: boolean } | null {
   const W = window as any;
   let el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLElement | undefined;
   if (!el) return null;
@@ -654,13 +772,14 @@ export function readValue(ref: number): { value: string; type: string; editable:
     if (a && isField(a)) el = a as HTMLElement;
   }
   if (isText(el)) {
-    return { value: el.value, type: el.tagName === 'INPUT' ? (el as HTMLInputElement).type : 'textarea', editable: !el.readOnly && !el.disabled };
+    // `secret`: filled from the vault, so the caller must not repeat the value to the model.
+    return { value: el.value, type: el.tagName === 'INPUT' ? (el as HTMLInputElement).type : 'textarea', editable: !el.readOnly && !el.disabled, secret: !!W.__bpSecretEls?.has(el) };
   }
   if (el.isContentEditable) return { value: el.innerText, type: 'contenteditable', editable: true };
   const inner = el.querySelector('input,textarea,[contenteditable=true],[contenteditable=""]') as HTMLElement | null;
   if (inner) {
     const v = isText(inner) ? inner.value : inner.innerText;
-    return { value: v, type: 'nested', editable: true };
+    return { value: v, type: 'nested', editable: true, secret: !!W.__bpSecretEls?.has(inner) };
   }
   return { value: '', type: el.tagName.toLowerCase(), editable: false };
 }
@@ -724,7 +843,7 @@ export function pageText(offset: number, maxChars: number): { text: string; tota
     });
   };
   visit(document, 0);
-  return { text: full.slice(offset, offset + maxChars), total: full.length };
+  return { text: maxChars < 0 ? full.slice(offset) : full.slice(offset, offset + maxChars), total: full.length };
 }
 
 /** Puts a file (base64 bytes) into a file input, like choosing it in the file dialog. */
@@ -766,7 +885,7 @@ export function setFileInput(ref: number, name: string, type: string, base64: st
       tag: 'input',
       inputType: 'file',
       ...(hintAttr ? { hint: input.getAttribute(hintAttr)!, hintAttr } : {}),
-      nth: all.length > 1 ? all.indexOf(input) : undefined,
+      nth: all.indexOf(input),
       ...(own?.frames ? { frames: own.frames } : {}),
     };
   }

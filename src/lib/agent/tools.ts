@@ -5,6 +5,7 @@ import { t } from '../i18n';
 import { debuggerManager } from '../browser/debugger';
 import { diffSnapshot, type SnapshotMemo } from '../browser/delta';
 import { consoleLog } from '../browser/console';
+import { isEnterCombo, isSpaceCombo } from '../browser/keys';
 import { dialogs } from '../browser/dialogs';
 import { networkLog } from '../browser/network';
 import { sleep } from '../timers';
@@ -12,7 +13,11 @@ import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFi
 import { parseBool, parseRef } from './history';
 import { normalizeTable, type TableData } from './table';
 import { isSecretField, MASK, maskSecrets, type Step } from './steps';
-import { expandSecretVariants, originMatches, sessionActiveSecrets, vaultHintsForUrl, type VaultEntry } from '../vault/store';
+import { identityHintForUrl, isIdentitySubmit } from '../identity/hints';
+import { defaultIdentityDeps, runIdentityFill, type IdentityConfirm } from '../identity/fill';
+import type { IdentityHint } from '../identity/profile';
+import { collectMaskSecrets, isAllowedSecretOrigin, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
+import { originOfUrl } from './allow';
 import { isRiskyLabel, uploadWhat } from './risky';
 import type { WebOptions } from '../web/search';
 import { runWebTool } from '../web/tool';
@@ -44,11 +49,16 @@ export interface ToolContext {
   memo?: SnapshotMemo;
   /**
    * Asks the user before a click on a pay/buy/delete/send control, and before any file upload
-   * (kind 'upload'); absent in unattended runs.
+   * (kind 'upload'); absent in unattended runs. `host` is the current page's host, so a click can be allowed per site.
    */
-  confirm?: (what: string, kind: ConfirmKind) => Promise<boolean>;
+  confirm?: (what: string, kind: ConfirmKind, host?: string) => Promise<boolean>;
   /** Always asks before evaluate_js runs, showing the expression (even when confirmRisky is off). */
   confirmEval?: (expression: string) => Promise<boolean>;
+  /**
+   * Always asks before upload_file sends a local file to a page (even when confirmRisky is off);
+   * wins over `confirm` for uploads. Absent with `confirm` in unattended runs, which upload unasked.
+   */
+  confirmUpload?: (what: string, host?: string) => Promise<boolean>;
   /**
    * Interactive chat only: pauses the run so the user can log in, solve a CAPTCHA, complete 2FA, etc.
    * Absent in automation and MCP bridge runs, so request_user_action is not offered there.
@@ -68,6 +78,10 @@ export interface ToolContext {
   vault?: VaultEntry[];
   /** Explicit override for whether fill_saved is listed in tool definitions (e.g. MCP schema snapshot). */
   hasVault?: boolean;
+  /** Labels and sites of the stored identity profiles (never their values); present = fill_identity is offered. */
+  identity?: IdentityHint[];
+  /** Asks the user before fill_identity writes a profile into a form; absent in unattended runs, which fill only pre-approved sites. */
+  confirmIdentity?: IdentityConfirm;
   /** Secret values injected in this session; masked out of all subsequent tool outputs and screenshots. */
   activeSecrets?: Set<string>;
 }
@@ -96,14 +110,12 @@ export interface ToolOutput {
   secretValue?: string;
 }
 
-const ACTIONS = new Set(['click', 'type', 'fill_saved', 'select_option', 'hover', 'drag', 'press_key', 'scroll', 'navigate', 'go_back', 'go_forward', 'reload', 'wait', 'upload_file']);
+const ACTIONS = new Set(['click', 'type', 'fill_saved', 'fill_identity', 'select_option', 'hover', 'drag', 'press_key', 'scroll', 'navigate', 'go_back', 'go_forward', 'reload', 'wait', 'upload_file']);
 const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console']);
 
-function collectMaskSecrets(ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): string[] {
-  const all = new Set<string>(sessionActiveSecrets);
-  if (ctx.activeSecrets) for (const s of ctx.activeSecrets) all.add(s);
-  if (ctx.vault) for (const e of ctx.vault) if (e.kind === 'secret' && e.value) all.add(e.value);
-  return expandSecretVariants(all);
+function makeMaskFn(ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ((s: string) => string) | undefined {
+  const variants = collectMaskSecrets(ctx);
+  return variants.length ? (s: string) => maskSecrets(s, variants) : undefined;
 }
 
 function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ToolOutput {
@@ -140,7 +152,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'get_page') return withPage(ctx, '', false);
     if (name === 'get_page_text') {
       const offset = Number(args.offset) || 0;
-      const r = await b.fullText(offset);
+      const r = await b.fullText(offset, 12000, makeMaskFn(ctx));
       const end = offset + r.text.length;
       return { text: `Page text (${offset}-${end} of ${r.total} chars${end < r.total ? `; call again with offset=${end} for more` : ''}):\n${r.text}` };
     }
@@ -160,22 +172,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const limit = Number(args.limit) || 30;
       return { text: consoleLog.formatQuery(b.tabId, { level, query, limit }) };
     }
-    if (name === 'evaluate_js') {
-      const expression = String(args.expression ?? '').trim();
-      if (!expression) return { text: 'evaluate_js needs a JavaScript expression.', error: true };
-      if (ctx.sites) {
-        const refused = await siteLimitRefusal('evaluate_js', args, b, ctx.sites);
-        if (refused) return { text: refused, error: true };
-      }
-      const ask = ctx.confirmEval ?? (ctx.confirm ? (expr: string) => ctx.confirm!(expr, 'eval') : undefined);
-      if (!ask) return { text: 'evaluate_js requires interactive user confirmation and cannot run unattended.', error: true };
-      if (!(await ask(expression))) {
-        return { text: 'The user declined running this JavaScript expression. The run was stopped; nothing was run.', error: true, declined: true };
-      }
-      await debuggerManager.attach(b.tabId);
-      const result = await b.evaluateJs(expression);
-      return { text: `Result:\n${result}` };
-    }
+    if (name === 'evaluate_js') return await evaluateJs(args, ctx);
     if (name === 'screenshot') return { text: 'Screenshot attached.', images: [await b.screenshot(collectMaskSecrets(ctx))] };
     if (name === 'present_table') {
       const table = normalizeTable(args);
@@ -206,7 +203,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'inspect_request') {
       const found = networkLog.find(b.tabId, String(args.query ?? ''));
       if (!found.length) return { text: 'No matching requests recorded for this tab (the network log only covers actions made while this panel was open).' };
-      return { text: found.map((e) => networkLog.describe(e)).join('\n\n---\n\n') };
+      const maskFn = makeMaskFn(ctx);
+      return { text: found.map((e) => networkLog.describe(e, 1500, maskFn)).join('\n\n---\n\n') };
     }
     if (name === 'list_files') {
       const entries = await listFiles(ctx.folders, String(args.path ?? ''));
@@ -267,9 +265,11 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const refused = await siteLimitRefusal(name, args, b, ctx.sites);
       if (refused) return { text: refused, error: true };
     }
-    if (ctx.confirm) {
+    const confirm = confirmerFor(name, ctx);
+    if (confirm) {
       const risky = await riskyAction(name, args, b);
-      if (risky && !(await ctx.confirm(risky.what, risky.kind))) {
+      const origin = risky ? originOfUrl((await b.tab().catch(() => undefined))?.url) : undefined;
+      if (risky && !(await confirm(risky.what, risky.kind, origin))) {
         return { text: `The user declined "${risky.what}". The run was stopped; nothing was done.`, error: true, declined: true };
       }
     }
@@ -287,6 +287,10 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       switch (name) {
         case 'click': {
           const double = parseBool(args.double, false);
+          const clicked = await b.describe(parseRef(args.ref)).catch(() => undefined);
+          if (clicked && isIdentitySubmit((await b.tab().catch(() => undefined))?.url, clicked.name)) {
+            throw new Error('This button sends an identity-verification request to the user\'s phone. You cannot press it with click: call fill_identity (it presses it on sites the user pre-approved), or ask the user to press it.');
+          }
           msg = await b.click(parseRef(args.ref), double);
           step = { action: 'click', target: b.lastTarget, double, dialog };
           break;
@@ -310,15 +314,24 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           const key = String(args.key ?? '').trim();
           const ref = parseRef(args.ref);
           const submit = parseBool(args.submit, false);
-          if (!ctx.vault) throw new Error('The vault is locked or empty. Ask the user to unlock it in Settings.');
+          // Always resolve from live vault state so locking or idle-expiry stops in-flight fills.
+          const liveVault = await loadVaultEntries();
+          if (!liveVault) throw new Error('The vault is locked or empty. Ask the user to unlock it in Settings.');
           const info = await b.refOriginInfo(ref);
           if (!info?.ok) throw new Error(info?.error ?? `ref ${ref} not found.`);
-          const entry = ctx.vault.find((e) => e.key === key && originMatches(info.origin, e.origins));
+          const entry = liveVault.find((e) => e.key === key && originMatches(info.origin, e.origins));
           // Uniform error prevents cross-origin key existence probing.
           if (!entry) throw new Error(`Saved key "${key}" is not available for origin "${info.origin || '(unknown)'}".`);
+          if (entry.kind === 'secret' && (!info.origin || !isAllowedSecretOrigin(info.origin))) {
+            throw new Error(`Saved secret "${key}" requires HTTPS (http:// is only allowed for localhost, 127.0.0.1, or [::1]); refused on "${info.origin || '(unknown)'}".`);
+          }
           if (entry.kind === 'secret' && info.inputType !== 'password') {
             throw new Error(`Saved secret "${key}" can only be filled into a password field (target is <${info.tag ?? 'unknown'}${info.inputType ? ` type="${info.inputType}"` : ''}>).`);
           }
+          if (entry.kind === 'secret' && info.formActionError) {
+            throw new Error(info.formActionError);
+          }
+          await touchVaultActivity();
           // Register secret BEFORE injecting so downstream masking still applies even if injection throws.
           if (entry.kind === 'secret') {
             secretValue = entry.value;
@@ -337,6 +350,29 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
             msg = `Filled saved snippet "${entry.key}" into [${ref}]${submit ? ' and pressed Enter' : ''}`;
             step = { action: 'type', target: b.lastTarget, value: entry.value, submit, dialog };
           }
+          break;
+        }
+        case 'fill_identity': {
+          const filled = await runIdentityFill(
+            {
+              browser: b,
+              mode: 'agent',
+              profileLabel: args.profile != null ? String(args.profile) : undefined,
+              confirm: ctx.confirmIdentity,
+            },
+            {
+              ...defaultIdentityDeps,
+              // Also in the run's own set, which masks its reports and exported scripts.
+              registerSecrets: (values) => {
+                defaultIdentityDeps.registerSecrets(values);
+                for (const v of values) ctx.activeSecrets?.add(v);
+              },
+            },
+          );
+          if (filled.declined) return { text: filled.message, error: true, declined: true };
+          if (!filled.ok) throw new Error(filled.message);
+          msg = filled.message;
+          step = { action: 'identity', value: filled.profileLabel };
           break;
         }
         case 'select_option': {
@@ -416,10 +452,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       consoleLog.setAction(undefined);
       dialogs.setAccept(b.tabId, false);
     }
-    if (ctx.sites) {
-      const left = await leftSites(b, ctx.sites, name === 'go_back');
-      if (left) return { text: left, error: true, fatal: true, step };
-    }
+    const stop = await siteLimitStop(b, ctx, name === 'go_back');
+    if (stop) return { ...stop, step };
     const notes = dialogs.takeNotes(b.tabId);
     const net = networkLog.summarizeAction(actionId, b.tabId);
     const js = consoleLog.summarize(b.tabId, startedAt);
@@ -443,6 +477,12 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   }
 }
 
+/** Who asks the user before this action: an upload has its own question, asked even with risky-click confirmation off. */
+function confirmerFor(name: string, ctx: ToolContext): ToolContext['confirm'] {
+  const ask = name === 'upload_file' ? ctx.confirmUpload : undefined;
+  return ask ? (what, _kind, host) => ask(what, host) : ctx.confirm;
+}
+
 /** Why the site limit refuses this action before it runs, or undefined. */
 async function siteLimitRefusal(name: string, args: Record<string, unknown>, b: BrowserController, sites: SitePolicy): Promise<string | undefined> {
   if (name === 'navigate') {
@@ -462,22 +502,62 @@ async function siteLimitRefusal(name: string, args: Record<string, unknown>, b: 
   return undefined;
 }
 
+/** The tab's address and why the site limit refuses it, when it is outside the allowed sites. */
+async function offSite(b: BrowserController, sites: SitePolicy): Promise<{ url: string; why: string } | undefined> {
+  const tab = await b.tab().catch(() => null);
+  const url = tab?.pendingUrl || tab?.url || '';
+  const why = url ? siteRefusal(url, sites) : undefined;
+  return why ? { url, why: why.replace(/\.$/, '') } : undefined;
+}
+
 /**
  * After an action: a redirect, a script or a form can still take the page off the allowed sites.
  * The page is sent back once and the run stops, so the AI does not keep working there.
  */
 async function leftSites(b: BrowserController, sites: SitePolicy, wentBack: boolean): Promise<string | undefined> {
-  const tab = await b.tab().catch(() => null);
-  const url = tab?.pendingUrl || tab?.url || '';
-  const why = url && siteRefusal(url, sites);
-  if (!why) return undefined;
+  const off = await offSite(b, sites);
+  if (!off) return undefined;
   // go_back that left the sites is undone by going forward, anything else by going back.
   const undo = wentBack ? chrome.tabs.goForward(b.tabId).then(() => b.settle()) : b.back();
   const back = await undo.then(
     () => (wentBack ? ' and went forward again' : ' and went back'),
     () => '',
   );
-  return `Stopped: the page went to ${url}, outside the allowed sites (${why.replace(/\.$/, '')})${back}. The run ends here; tell the user what happened.`;
+  return `Stopped: the page went to ${off.url}, outside the allowed sites (${off.why})${back}. The run ends here; tell the user what happened.`;
+}
+
+/** The result that ends the run when an action (or evaluate_js) took the page off the allowed sites, or undefined. */
+async function siteLimitStop(b: BrowserController, ctx: ToolContext, wentBack = false): Promise<ToolOutput | undefined> {
+  if (!ctx.sites) return undefined;
+  const left = await leftSites(b, ctx.sites, wentBack);
+  return left ? { text: left, error: true, fatal: true } : undefined;
+}
+
+/**
+ * evaluate_js: always asked about first. Afterwards, failed or not, the page is checked against the
+ * site limit like after any action: a script can navigate, also when it throws or times out.
+ */
+async function evaluateJs(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  const b = ctx.browser;
+  const expression = String(args.expression ?? '').trim();
+  if (!expression) return { text: 'evaluate_js needs a JavaScript expression.', error: true };
+  if (ctx.sites) {
+    const refused = await siteLimitRefusal('evaluate_js', args, b, ctx.sites);
+    if (refused) return { text: refused, error: true };
+  }
+  const ask = ctx.confirmEval ?? (ctx.confirm ? (expr: string) => ctx.confirm!(expr, 'eval') : undefined);
+  if (!ask) return { text: 'evaluate_js requires interactive user confirmation and cannot run unattended.', error: true };
+  if (!(await ask(expression))) {
+    return { text: 'The user declined running this JavaScript expression. The run was stopped; nothing was run.', error: true, declined: true };
+  }
+  let out: ToolOutput;
+  try {
+    await debuggerManager.attach(b.tabId);
+    out = { text: `Result:\n${await b.evaluateJs(expression, 4000, makeMaskFn(ctx))}` };
+  } catch (e) {
+    out = { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
+  }
+  return (await siteLimitStop(b, ctx)) ?? out;
 }
 
 function safeOrigin(url?: string) {
@@ -491,14 +571,31 @@ function safeOrigin(url?: string) {
 
 /**
  * The control a pay/buy/delete/send action would trigger, when the user should say yes first:
- * a click on such a button, or submitting a form whose button or action is one (Enter, type with submit).
+ * a click on such a button, a drag that starts or ends on one, Space on a focused one, or
+ * submitting a form whose button or action is one (Enter, type with submit). Also every upload.
  */
 async function riskyAction(name: string, args: Record<string, unknown>, b: BrowserController): Promise<{ what: string; kind: ConfirmKind } | undefined> {
   if (name === 'click') {
     const el = await b.describe(parseRef(args.ref));
     return el && isRiskyLabel(el.name, el.hint) ? { what: el.name || el.hint || `[${args.ref}]`, kind: 'click' } : undefined;
   }
-  const enter = name === 'press_key' && /^(?:enter|numpadenter|return)$/i.test(String(args.key ?? '').trim());
+  if (name === 'drag') {
+    // Both ends: pressing on a "Delete" button and letting go elsewhere can still trigger it.
+    for (const ref of [args.from_ref, args.to_ref]) {
+      if (ref == null) continue;
+      const el = await b.describe(parseRef(ref));
+      if (el && isRiskyLabel(el.name, el.hint)) return { what: el.name || el.hint || `[${ref}]`, kind: 'click' };
+    }
+    return undefined;
+  }
+  // press_key without a key presses Enter (see executeToolInner).
+  const key = name === 'press_key' ? String(args.key ?? 'Enter') : '';
+  if (key && isSpaceCombo(key)) {
+    // Space activates a focused button but only types in a field: it never submits a form.
+    const label = await b.submitLabel(0, true);
+    return label && isRiskyLabel(label) ? { what: `${label} (Space)`, kind: 'click' } : undefined;
+  }
+  const enter = !!key && isEnterCombo(key);
   if (enter || ((name === 'type' || name === 'fill_saved') && parseBool(args.submit, false))) {
     const label = await b.submitLabel(enter ? 0 : parseRef(args.ref));
     return label && isRiskyLabel(label) ? { what: `${label.split(' · ')[0]} (Enter)`, kind: 'click' } : undefined;
@@ -549,7 +646,11 @@ async function tabTool(name: string, args: Record<string, unknown>, ctx: ToolCon
       if (!url) return { text: 'open_tab needs a url.', error: true };
       const why = ctx.sites && siteRefusal(url, ctx.sites);
       if (why) return { text: `Not opened: ${why} Only the allowed sites can be opened.`, error: true };
+      const before = scope.current;
       const id = await scope.open(url);
+      // An allowed address can redirect elsewhere: the new tab is checked like a page after navigate.
+      const off = ctx.sites && (await offSite(scope.browser(id), ctx.sites));
+      if (off) return await closeOffSiteTab(ctx, scope, id, before, off);
       step = { action: 'tab', value: scope.alias(id), url: (await chrome.tabs.get(id).catch(() => null))?.url ?? url, opened: true };
       prefix = `Opened ${scope.alias(id)} and working in it now.`;
     }
@@ -560,6 +661,21 @@ async function tabTool(name: string, args: Record<string, unknown>, ctx: ToolCon
   } catch (e) {
     return { text: `Error: ${(e as Error).message}`, error: true };
   }
+}
+
+/** open_tab landed outside the allowed sites: the tab is closed, work goes back to the tab before it, and the run stops. */
+async function closeOffSiteTab(ctx: ToolContext, scope: TabScope, id: number, before: number, off: { url: string; why: string }): Promise<ToolOutput> {
+  const closed = await scope.close(id).then(
+    () => ' and was closed',
+    () => '',
+  );
+  if (scope.has(before)) scope.switchTo(before);
+  ctx.browser = scope.browser();
+  return {
+    text: `Stopped: the new tab went to ${off.url}, outside the allowed sites (${off.why})${closed}. The run ends here; tell the user what happened.`,
+    error: true,
+    fatal: true,
+  };
 }
 
 /** The page after a tool call: a full snapshot, or (after an action, when allowed) only the lines that changed since the last full one. */
@@ -577,21 +693,22 @@ async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean): 
     pageUrl = /^URL:\s*(.+)$/m.exec(snap)?.[1]?.trim() ?? '';
   }
   const maskList = collectMaskSecrets(ctx);
-  if (maskList.length) snap = maskSecrets(snap, maskList);
   const images = ctx.vision ? [await ctx.browser.screenshot(maskList).catch(() => '')].filter(Boolean) : undefined;
   const memo = ctx.memo;
+  // Store raw unmasked snapshot in memo so future diff baselines stay accurate; mask only what goes to the model.
   const delta = allowDelta && memo?.text && memo.tabId === ctx.browser.tabId ? diffSnapshot(memo.text, snap) : null;
   if (!delta && memo) {
     memo.tabId = ctx.browser.tabId;
     memo.text = snap;
   }
-  const vaultHint = vaultHintsForUrl(ctx.vault, pageUrl);
+  const shown = maskList.length ? maskSecrets(delta ?? snap, maskList) : (delta ?? snap);
+  const vaultHint = [vaultHintsForUrl(ctx.vault, pageUrl), identityHintForUrl(ctx.identity, pageUrl)].filter(Boolean).join('\n');
   const captchaHint =
     captcha && ctx.requestUserAction
       ? '\n\nNote: a CAPTCHA widget is visible on this page. Call request_user_action with reason "captcha" so the user can solve it.'
       : '';
   return {
-    text: (prefix ? prefix + '\n\n' : '') + (vaultHint ? vaultHint + '\n\n' : '') + (delta ?? snap) + captchaHint,
+    text: (prefix ? prefix + '\n\n' : '') + (vaultHint ? vaultHint + '\n\n' : '') + shown + captchaHint,
     images,
   };
 }

@@ -4,8 +4,10 @@ import {
   deleteSuite,
   duplicateSuite,
   getActiveSuite,
+  mergeExternalStoreUpdate,
   mergeImportedSuites,
   migrateAutomationStore,
+  pendingSuiteWrite,
   renameSuite,
   sanitizeSuitesForBackup,
   selectSuite,
@@ -73,20 +75,79 @@ describe('automation suites migration & CRUD', () => {
     expect((backup[0] as any).history).toBeUndefined();
     expect((backup[0] as any).results).toBeUndefined();
 
+    const identical = mergeImportedSuites(store, { suites: backup });
+    expect(identical.suites).toEqual(store.suites);
+
     const imported = {
+      activeSuiteId: 'default',
       suites: [
         { id: 'default', name: 'Updated Default', text: 'Updated case', startUrl: 'https://a.test/', useStartUrl: true, stopOnFail: false, resetMode: 'clear-site-data', setupCase: '' },
         { id: 's2', name: 'Smoke', text: 'Smoke case', startUrl: '', useStartUrl: false, stopOnFail: false, resetMode: 'setup-once', setupCase: 'Login first' },
       ],
     };
     store = mergeImportedSuites(store, imported);
-    expect(store.suites).toHaveLength(2);
-    expect(store.suites[0].name).toBe('Updated Default');
-    expect(store.suites[0].text).toBe('Updated case');
-    expect(store.suites[0].history).toHaveLength(1); // preserved!
-    expect(store.suites[1].name).toBe('Smoke');
-    expect(store.suites[1].resetMode).toBe('setup-once');
-    expect(store.suites[1].setupCase).toBe('Login first');
+    // Independent installations both use "default". Its history belongs to the local case.
+    expect(store.suites).toHaveLength(3);
+    expect(store.suites[0]).toMatchObject({ id: 'default', text: 'Old case' });
+    expect(store.suites[0].history).toHaveLength(1);
+    expect(getActiveSuite(store)).toMatchObject({ name: 'Updated Default (imported)', text: 'Updated case' });
+    expect(store.activeSuiteId).not.toBe('default');
+    expect(getActiveSuite(store).history).toBeUndefined();
+    expect(store.suites[2]).toMatchObject({ name: 'Smoke', resetMode: 'setup-once', setupCase: 'Login first' });
+  });
+
+  it.each(['Checkout', 'Checkout (imported)'])('reuses the active suite when the same conflicting backup is imported twice (%s)', (name) => {
+    const local = migrateAutomationStore({ text: 'Local case' });
+    const backup = { activeSuiteId: 'default', suites: [{ id: 'default', name, text: 'Backup case' }] };
+    const first = mergeImportedSuites(local, backup);
+    const imported = getActiveSuite(first);
+    expect(imported.name).toBe('Checkout (imported)');
+    const second = mergeImportedSuites(selectSuite(first, 'default'), backup);
+    expect(second.suites).toHaveLength(2);
+    expect(second.suites).toEqual(first.suites);
+    expect(second.activeSuiteId).toBe(imported.id);
+  });
+
+  it('selects a matching local definition even when the incoming ID is unused', () => {
+    const local = createSuite(migrateAutomationStore({ text: 'Other case' }), 'Checkout');
+    const checkout = getActiveSuite(local);
+    const incoming = { ...checkout, id: 'unused', name: 'Checkout (imported)' };
+    const merged = mergeImportedSuites(selectSuite(local, 'default'), { activeSuiteId: incoming.id, suites: [incoming] });
+    expect(merged.suites).toEqual(local.suites);
+    expect(merged.activeSuiteId).toBe(checkout.id);
+  });
+
+  it('schedules runtime-only writes and clears a pending edit when the text is reverted', () => {
+    const saved = migrateAutomationStore({ text: 'Original' });
+    const id = saved.activeSuiteId;
+    const run = { meta: { model: 'm', startedAt: 123 }, results: [] };
+    for (const patch of [{ meta: run.meta }, { results: [] }, { history: [run] }]) {
+      const updated = updateSuite(saved, id, patch);
+      expect(pendingSuiteWrite(updated, saved)).toBe(updated);
+      expect(pendingSuiteWrite(updated, updated)).toBeNull();
+    }
+    const edit = updateSuite(saved, id, { text: 'Typing' });
+    expect(pendingSuiteWrite(edit, saved)).toBe(edit);
+    expect(pendingSuiteWrite(updateSuite(edit, id, { text: 'Original' }), saved)).toBeNull();
+  });
+
+  it('mergeExternalStoreUpdate preserves pending debounced edits in the active suite', () => {
+    const base = migrateAutomationStore({ text: 'Original case', startUrl: 'https://a.test' });
+    const activeId = base.activeSuiteId;
+    const edited = updateSuite(base, activeId, { text: 'Unsaved user typing' });
+    const incoming = {
+      ...base,
+      suites: [
+        { ...base.suites[0], text: 'External stale text' },
+        { ...base.suites[0], id: 'suite-new', name: 'Imported', text: 'New suite case' },
+      ],
+      activeSuiteId: 'suite-new',
+    };
+
+    const merged = mergeExternalStoreUpdate(edited, incoming, { hasPendingEdit: true, running: false });
+    expect(merged.activeSuiteId).toBe(activeId);
+    expect(getActiveSuite(merged).text).toBe('Unsaved user typing');
+    expect(merged.suites.some((s) => s.id === 'suite-new')).toBe(true);
   });
 });
 

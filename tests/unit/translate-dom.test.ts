@@ -1,0 +1,84 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resetChromeTranslators } from '../../src/translate/chrome-ai';
+import { TextTranslator } from '../../src/translate/text';
+import type { Bridge } from '../../src/translate/bridge';
+
+describe('TextTranslator engine=chrome never falls back to bridge (S4)', () => {
+  afterEach(() => {
+    resetChromeTranslators();
+    delete (globalThis as any).Translator;
+    delete (globalThis as any).LanguageDetector;
+    vi.unstubAllGlobals();
+  });
+
+  it('leaves untranslatable paragraphs untranslated with a clear status message and never calls bridge in chrome mode, while auto still falls back', async () => {
+    document.title = 'Private Internal Dashboard';
+    document.body.innerHTML = '<p id="p1">Hello world from the page</p><p id="p2">Bonjour le monde entier</p>';
+
+    const observed: Element[] = [];
+    let ioCb: ((entries: any[]) => void) | undefined;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: (entries: any[]) => void) {
+          ioCb = cb;
+        }
+        observe(el: Element) {
+          observed.push(el);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+
+    vi.stubGlobal('chrome', {
+      i18n: {
+        detectLanguage: (text: string, cb: (r: any) => void) => {
+          if (text.includes('Bonjour')) cb({ isReliable: true, languages: [{ language: 'fr', percentage: 100 }] });
+          else cb({ isReliable: true, languages: [{ language: 'en', percentage: 100 }] });
+        },
+      },
+    });
+
+    // Chrome supports en->ko, but NOT fr->ko
+    (globalThis as any).Translator = {
+      availability: async ({ sourceLanguage, targetLanguage }: { sourceLanguage: string; targetLanguage: string }) =>
+        sourceLanguage === 'en' && targetLanguage === 'ko' ? 'available' : 'downloadable',
+      create: async () => ({ translate: async (s: string) => `[CHROME-KO] ${s}` }),
+    };
+
+    const bridgeRequest = vi.fn(async () => ({ ok: true as const, texts: ['[LLM-KO] Bonjour le monde entier'] }));
+    const bridge = { request: bridgeRequest } as unknown as Bridge;
+
+    // 1) engine: 'chrome' -> must NEVER call bridge, must translate en via Chrome, leave fr untranslated with status error
+    const trChrome = new TextTranslator(bridge, () => {}, () => {});
+    trChrome.start({ target: 'ko', mode: 'dual', engine: 'chrome' });
+    await new Promise((r) => setTimeout(r, 80));
+    ioCb?.(observed.map((target) => ({ target, isIntersecting: true })));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(bridgeRequest).not.toHaveBeenCalled();
+    expect(document.getElementById('p1')?.textContent).toContain('[CHROME-KO]');
+    expect(document.getElementById('p2')?.textContent).toBe('Bonjour le monde entier');
+    expect(trChrome.stats().failed).toBe(1);
+    expect(trChrome.error).toBeTruthy();
+    // No "↻ LLM" button in chrome-only mode
+    expect(document.querySelector('bp-tr-btn')).toBeNull();
+    trChrome.stop();
+
+    // 2) engine: 'auto' -> translates en via Chrome and falls back to bridge LLM for fr
+    observed.length = 0;
+    const trAuto = new TextTranslator(bridge, () => {}, () => {});
+    trAuto.start({ target: 'ko', mode: 'dual', engine: 'auto' });
+    await new Promise((r) => setTimeout(r, 80));
+    ioCb?.(observed.map((target) => ({ target, isIntersecting: true })));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(bridgeRequest).toHaveBeenCalledTimes(1);
+    expect(document.getElementById('p1')?.textContent).toContain('[CHROME-KO]');
+    expect(document.getElementById('p2')?.textContent).toContain('[LLM-KO]');
+    expect(trAuto.error).toBeUndefined();
+    trAuto.stop();
+  });
+});

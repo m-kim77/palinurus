@@ -30,7 +30,7 @@ export function UsageSection() {
   }, []);
 
   const summary = aggregateUsage(records, { source });
-  const maxAvgTokens = Math.max(1, ...summary.rows.map((r) => r.avgTokens));
+  const maxAvgTokens = Math.max(1, ...summary.rows.map((r) => r.avgTokens ?? r.avgEstimatedTokens ?? 0));
 
   return (
     <section id="set-usage" data-testid="settings-usage">
@@ -98,8 +98,12 @@ export function UsageSection() {
               <b>{fmtTokens(summary.totalTokens)}</b>
             </div>
             <div className="card usage-kpi">
-              <small className="muted">{t('완료율', 'Completion')}</small>
-              <b>{summary.overallCompletionRate}%</b>
+              <small className="muted">{t('완료(모델 종료)', 'Finished')}</small>
+              <b>{summary.overallCompletionRate != null ? `${summary.overallCompletionRate}%` : '—'}</b>
+            </div>
+            <div className="card usage-kpi">
+              <small className="muted">{t('성공률(👍·자동화)', 'Success (👍·auto)')}</small>
+              <b>{summary.overallSuccessRate != null ? `${summary.overallSuccessRate}%` : '—'}</b>
             </div>
           </div>
 
@@ -109,7 +113,8 @@ export function UsageSection() {
                 <tr>
                   <th>{t('모델 × 생각', 'Model × thinking')}</th>
                   <th>{t('실행', 'Runs')}</th>
-                  <th>{t('완료율', 'Done')}</th>
+                  <th>{t('완료(모델 종료)', 'Finished')}</th>
+                  <th>{t('성공률', 'Success')}</th>
                   <th>{t('평균 토큰', 'Avg tok')}</th>
                   <th>{t('시간·단계·속도', 'Time / steps / speed')}</th>
                 </tr>
@@ -126,21 +131,44 @@ export function UsageSection() {
                     </td>
                     <td>{row.runs}</td>
                     <td>
-                      <div className="usage-metric">{row.completionRate}%</div>
+                      <div className="usage-metric">{row.completionRate != null ? `${row.completionRate}%` : '—'}</div>
                       <div className="usage-bar" aria-hidden="true">
-                        <div className="usage-bar-fill ok" style={{ width: `${row.completionRate}%` }} />
+                        <div className="usage-bar-fill ok" style={{ width: `${row.completionRate ?? 0}%` }} />
                       </div>
                     </td>
                     <td>
-                      <div className="usage-metric">{fmtTokens(row.avgTokens)}</div>
+                      <div className="usage-metric">
+                        {row.successRate != null ? `${row.successRate}%` : '—'}
+                      </div>
                       <div className="usage-bar" aria-hidden="true">
-                        <div className="usage-bar-fill" style={{ width: `${Math.min(100, Math.round((row.avgTokens / maxAvgTokens) * 100))}%` }} />
+                        <div className="usage-bar-fill ok" style={{ width: `${row.successRate ?? 0}%` }} />
+                      </div>
+                    </td>
+                    <td>
+                      <div className="usage-metric">
+                        {row.avgTokens != null
+                          ? fmtTokens(row.avgTokens)
+                          : row.avgEstimatedTokens != null
+                            ? `≈${fmtTokens(row.avgEstimatedTokens)}`
+                            : '—'}
+                      </div>
+                      <div className="usage-bar" aria-hidden="true">
+                        <div
+                          className="usage-bar-fill"
+                          style={{
+                            width: `${Math.min(100, Math.round(((row.avgTokens ?? row.avgEstimatedTokens ?? 0) / maxAvgTokens) * 100))}%`,
+                          }}
+                        />
                       </div>
                     </td>
                     <td className="small muted">
                       {(row.avgMs / 1000).toFixed(1)}s · {row.avgToolCalls}
                       {t('단계', 'st')}
-                      {row.avgTokPerSec != null ? ` · ${row.avgTokPerSec} tok/s` : ''}
+                      {row.avgTokPerSec != null
+                        ? ` · ${row.avgTokPerSec} tok/s`
+                        : row.avgEstimatedTokPerSec != null
+                          ? ` · ≈${row.avgEstimatedTokPerSec} tok/s`
+                          : ''}
                     </td>
                   </tr>
                 ))}

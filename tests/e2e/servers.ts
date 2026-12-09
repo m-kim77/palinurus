@@ -484,6 +484,11 @@ export async function startMockLLM() {
         await new Promise((r) => setTimeout(r, 5000));
         return reply('too late');
       }
+      if (firstUser.includes('scenario:identity')) {
+        // The model only names the tool; what comes back is echoed so the spec can check it holds no values.
+        if (step === 0) return reply('', [call('fill_identity', {})]);
+        return reply(`identity: ${textOf(messages[messages.length - 1]).slice(0, 600).replace(/\n/g, ' ')}`);
+      }
       if (firstUser.includes('scenario:bad-ref')) {
         if (step === 0) return reply('', [call('click', { ref: 9999 })]);
         return reply(textOf(messages[messages.length - 1]).includes('not found') ? 'recovered' : 'no error seen');

@@ -208,6 +208,18 @@ export function sanitizeSuitesForBackup(suites: AutomationSuite[]): Omit<Automat
   return suites.map(({ results: _r, meta: _m, history: _h, ...def }) => def);
 }
 
+function definitionFields(s: AutomationSuite, name: string) {
+  return [name, s.text, s.startUrl, s.useStartUrl, s.stopOnFail, s.resetMode, s.setupCase];
+}
+
+function importBaseName(name: string): string {
+  return name.replace(/ \(imported\)$/, '');
+}
+
+function importDefinitionKey(s: AutomationSuite): string {
+  return JSON.stringify(definitionFields(s, importBaseName(s.name)));
+}
+
 /** Merges imported backup automation data (suites[] or legacy text) into an existing store. */
 export function mergeImportedSuites(current: AutomationStore, rawAutomation: unknown): AutomationStore {
   if (!rawAutomation || typeof rawAutomation !== 'object') return current;
@@ -228,35 +240,23 @@ export function mergeImportedSuites(current: AutomationStore, rawAutomation: unk
     }
     if (!incoming.length) return current;
     const suites = [...current.suites];
-    for (const s of incoming) {
-      const idx = suites.findIndex((x) => x.id === s.id);
-      if (idx >= 0) {
-        // Keep existing run results/history while updating suite definition.
-        suites[idx] = {
-          ...suites[idx],
-          name: s.name,
-          text: s.text,
-          startUrl: s.startUrl,
-          useStartUrl: s.useStartUrl,
-          stopOnFail: s.stopOnFail,
-          resetMode: s.resetMode,
-          setupCase: s.setupCase,
-        };
-      } else {
-        suites.push({
-          id: s.id,
-          name: s.name,
-          text: s.text,
-          startUrl: s.startUrl,
-          useStartUrl: s.useStartUrl,
-          stopOnFail: s.stopOnFail,
-          resetMode: s.resetMode,
-          setupCase: s.setupCase,
-        });
+    const matchingIds = new Map(suites.map((s) => [importDefinitionKey(s), s.id]));
+    let requestedActiveId = a.activeSuiteId;
+    for (const s of sanitizeSuitesForBackup(incoming)) {
+      const key = importDefinitionKey(s);
+      const local = suites.find((x) => x.id === s.id);
+      if (local && importDefinitionKey(local) === key) continue;
+      let id = matchingIds.get(key);
+      if (id === undefined) {
+        const added = local ? { ...s, id: makeId(), name: `${importBaseName(s.name)} (imported)` } : s;
+        suites.push(added);
+        id = added.id;
+        matchingIds.set(key, id);
       }
+      if (s.id === a.activeSuiteId) requestedActiveId = id;
     }
-    const activeSuiteId = typeof a.activeSuiteId === 'string' && suites.some((s) => s.id === a.activeSuiteId)
-      ? a.activeSuiteId
+    const activeSuiteId = typeof requestedActiveId === 'string' && suites.some((s) => s.id === requestedActiveId)
+      ? requestedActiveId
       : current.activeSuiteId;
     return withMirrors({ suites, activeSuiteId });
   }
@@ -274,6 +274,48 @@ export function mergeImportedSuites(current: AutomationStore, rawAutomation: unk
 export function suiteDefinitionsSignature(store: AutomationStore): string {
   return JSON.stringify({
     activeSuiteId: store.activeSuiteId,
-    suites: store.suites.map((s) => [s.id, s.name, s.text, s.startUrl, s.useStartUrl, s.stopOnFail, s.resetMode, s.setupCase]),
+    suites: store.suites.map((s) => [s.id, ...definitionFields(s, s.name)]),
   });
+}
+
+/** Runtime updates replace their suite fields. Compare those references without serializing screenshots. */
+export function pendingSuiteWrite(current: AutomationStore, persisted: AutomationStore): AutomationStore | null {
+  if (current === persisted) return null;
+  if (suiteDefinitionsSignature(current) !== suiteDefinitionsSignature(persisted)) return current;
+  const runtimeChanged = current.suites.some((suite, i) => {
+    const saved = persisted.suites[i];
+    return suite.results !== saved.results || suite.meta !== saved.meta || suite.history !== saved.history;
+  });
+  return runtimeChanged ? current : null;
+}
+
+/**
+ * Merges an external chrome.storage.local update (e.g. backup import) into the in-memory store
+ * while preserving in-memory run results/history and any pending debounced edits in the active suite.
+ */
+export function mergeExternalStoreUpdate(
+  current: AutomationStore,
+  incoming: AutomationStore,
+  opts: { hasPendingEdit: boolean; running: boolean },
+): AutomationStore {
+  const activeCur = getActiveSuite(current);
+  const mergedSuites = incoming.suites.map((ns) => {
+    const prev = current.suites.find((x) => x.id === ns.id);
+    if (!prev) return ns;
+    if (opts.hasPendingEdit && ns.id === activeCur.id) {
+      return activeCur;
+    }
+    return {
+      ...ns,
+      results: prev.results ?? ns.results,
+      meta: prev.meta ?? ns.meta,
+      history: prev.history ?? ns.history,
+    };
+  });
+  if (opts.hasPendingEdit && !mergedSuites.some((s) => s.id === activeCur.id)) {
+    mergedSuites.unshift(activeCur);
+  }
+  const keepActive = (opts.running || opts.hasPendingEdit) && mergedSuites.some((s) => s.id === current.activeSuiteId);
+  const activeSuiteId = keepActive ? current.activeSuiteId : incoming.activeSuiteId;
+  return withMirrors({ suites: mergedSuites, activeSuiteId });
 }

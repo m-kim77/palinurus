@@ -122,9 +122,10 @@ export function isBlockedHost(hostname: string, blocked: string[] | undefined): 
  * - Background tab search (Google) runs when useTabs !== false.
  */
 export function engineOrder(setting: EngineSetting | undefined, opts: Pick<WebOptions, 'searxngUrl' | 'braveKey' | 'useTabs'>): EngineId[] {
-  const chosen: EngineId[] = !setting || setting === 'auto' ? [] : [setting];
+  const allowTabs = opts.useTabs !== false;
+  const chosen: EngineId[] = !setting || setting === 'auto' ? [] : setting === 'google' && !allowTabs ? [] : [setting];
   const configured: EngineId[] = [...(opts.searxngUrl ? (['searxng'] as const) : []), ...(opts.braveKey ? (['brave'] as const) : [])];
-  const fallback: EngineId[] = opts.useTabs === false ? [] : ['google'];
+  const fallback: EngineId[] = allowTabs ? ['google'] : [];
   return [...new Set([...chosen, ...configured, ...fallback])];
 }
 
@@ -156,6 +157,9 @@ async function getJson(url: string, opts: WebOptions, headers?: Record<string, s
 async function runEngine(engine: EngineId, query: string, region: Region, want: number, opts: WebOptions): Promise<SearchResult[]> {
   switch (engine) {
     case 'google':
+      if (opts.useTabs === false) {
+        throw new WebError('Google background tab search is turned off in Settings.', 'unsupported');
+      }
       return searchInTab(googleUrl(query, region, opts.googleUrl), { signal: opts.signal, timeoutMs: TAB_TIMEOUT_MS });
     case 'searxng': {
       if (!opts.searxngUrl) throw new WebError('No SearXNG address is set in Settings.', 'unsupported');
@@ -191,7 +195,14 @@ function cacheKeyFor(q: string, region: Region, want: number, order: EngineId[],
 
 function rememberSearch(key: string, outcome: SearchOutcome) {
   searchCache.delete(key);
-  searchCache.set(key, { outcome, at: Date.now() });
+  searchCache.set(key, {
+    outcome: {
+      ...outcome,
+      results: outcome.results.map((r) => ({ ...r })),
+      skipped: outcome.skipped.map((s) => ({ ...s })),
+    },
+    at: Date.now(),
+  });
   while (searchCache.size > SEARCH_CACHE_MAX) searchCache.delete(searchCache.keys().next().value!);
 }
 
@@ -200,6 +211,12 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
   const q = query.trim();
   const want = Math.min(10, Math.max(1, opts.results ?? 5));
   const region = resolveRegion(opts.region, q);
+  if (opts.engine === 'google' && opts.useTabs === false) {
+    throw new WebError(
+      'Google search requires background tabs, which are turned off in Settings. Enable "Allow Google search in a background tab" or choose SearXNG / Brave Search API.',
+      'unsupported',
+    );
+  }
   const order = engineOrder(opts.engine, opts);
   if (!order.length) {
     throw new WebError('No search engine is available: enable background tab search or configure SearXNG / Brave Search API in Settings.', 'unsupported');
@@ -208,7 +225,13 @@ export async function webSearch(query: string, opts: WebOptions = {}): Promise<S
   const key = cacheKeyFor(q, region, want, order, opts);
   const hit = searchCache.get(key);
   if (hit && Date.now() - hit.at < SEARCH_CACHE_MS) {
-    return { ...hit.outcome, query: q, cached: true };
+    return {
+      ...hit.outcome,
+      query: q,
+      results: hit.outcome.results.map((r) => ({ ...r })),
+      skipped: hit.outcome.skipped.map((s) => ({ ...s })),
+      cached: true,
+    };
   }
 
   // Reserve a rate-limit slot atomically before awaiting so concurrent searches serialize cleanly.

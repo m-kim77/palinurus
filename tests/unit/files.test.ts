@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readTextFile, uniqueNames, type FolderSource } from '../../src/lib/files/store';
+import { getFile, listFiles, readTextFile, uniqueNames, type FolderSource } from '../../src/lib/files/store';
 
 const folder = (id: string, name: string, addedAt: number): FolderSource => ({ id, name, kind: 'memory', files: new Map(), permission: 'granted', addedAt });
 
@@ -8,6 +8,28 @@ describe('connected folders', () => {
     const named = uniqueNames([folder('a', 'docs', 1), folder('b', 'docs', 2), folder('c', 'Docs', 3), folder('d', 'notes', 4)]);
     expect(named.map((f) => f.name)).toEqual(['docs', 'docs (2)', 'Docs (3)', 'notes']);
     expect(named.map((f) => f.id)).toEqual(['a', 'b', 'c', 'd']);
+  });
+});
+
+describe('Korean names typed composed but stored decomposed (macOS)', () => {
+  const composed = 'Palinurus 폴더';
+  const decomposed = composed.normalize('NFD');
+  const memoryFolder = (name: string, files: Record<string, File>): FolderSource => ({
+    id: 'm', name, kind: 'memory', files: new Map(Object.entries(files)), permission: 'granted', addedAt: 1,
+  });
+
+  it('finds a decomposed folder by its composed name, and the reverse', async () => {
+    expect(decomposed).not.toBe(composed);
+    const image = new File(['x'], '프로필.jpg');
+    const files = { [`사진/${'프로필.jpg'.normalize('NFD')}`]: image };
+
+    expect(await getFile([memoryFolder(decomposed, files)], `${composed}/사진/프로필.jpg`)).toBe(image);
+    expect(await getFile([memoryFolder(composed, files)], `${decomposed}/사진/프로필.jpg`.normalize('NFD'))).toBe(image);
+    expect((await listFiles([memoryFolder(decomposed, files)], composed)).map((e) => e.kind)).toContain('file');
+  });
+
+  it('still says which folders exist when none matches', async () => {
+    await expect(getFile([memoryFolder(decomposed, {})], 'other/a.jpg')).rejects.toThrow(/is not connected/);
   });
 });
 

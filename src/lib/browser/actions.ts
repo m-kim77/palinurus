@@ -1,4 +1,5 @@
-import { debuggerManager } from './debugger';
+import { normalizeOrigin } from '../vault/store';
+import { CommandTimeoutError, debuggerManager } from './debugger';
 import { formatSnapshot } from './format';
 import {
   type ElementMeta,
@@ -25,6 +26,8 @@ import {
   type PageSnapshot,
 } from './injected';
 import { sleep } from '../timers';
+import type { IdentityAdapter } from '../identity/adapters';
+import { identityFill, identityProbe, type IdentityFillPlan, type IdentityFillResult, type IdentityProbe } from '../identity/injected';
 import { a11yAudit, collectLinks, type A11yReport, type PageLink } from './audit';
 import { parseKeyCombo } from './keys';
 import { networkLog } from './network';
@@ -41,6 +44,23 @@ async function exec<A extends any[], R>(tabId: number, func: (...args: A) => R, 
       throw new Error(t('이 페이지(chrome://, 웹스토어, PDF 뷰어 등)는 확장 프로그램이 읽거나 제어할 수 없습니다.', 'This page (chrome://, the Web Store, the PDF viewer, …) cannot be read or controlled by extensions.'));
     }
     throw new Error(msg);
+  }
+}
+
+/**
+ * Runs `func` in every frame of the tab and returns each frame's result. An identity form can sit
+ * in an iframe of another site, which the top frame's script cannot reach; frames that cannot be
+ * scripted are left out.
+ */
+async function execAllFrames<A extends unknown[], R>(tabId: number, func: (...args: A) => R, args: A): Promise<{ frameId: number; result: R }[]> {
+  try {
+    const results = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func, args, world: 'ISOLATED' });
+    return results.filter((r) => r?.result != null).map((r) => ({ frameId: r.frameId, result: r.result as R }));
+  } catch {
+    // One frame that refuses scripts fails the whole call in some Chrome versions: the top frame alone still works.
+    // Safe to repeat only because the callers' functions read the page and change nothing.
+    const one = await exec(tabId, func, args);
+    return one == null ? [] : [{ frameId: 0, result: one }];
   }
 }
 
@@ -72,6 +92,8 @@ const FORMATS: Record<string, string> = {
   week: 'YYYY-Www',
 };
 
+/** A drag shorter than this would press and let go at one point: a click. */
+const MIN_DRAG_TRAVEL_PX = 4;
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 /** Editing shortcuts CDP only performs when the command is named (and on macOS they live on ⌘). */
@@ -127,15 +149,19 @@ export class BrowserController {
     return exec(this.tabId, a11yAudit, []);
   }
 
-  async fullText(offset = 0, maxChars = 12000) {
-    return exec(this.tabId, pageText, [offset, maxChars]);
+  async fullText(offset = 0, maxChars = 12000, mask?: (s: string) => string) {
+    if (!mask) return exec(this.tabId, pageText, [offset, maxChars]);
+    const r = await exec(this.tabId, pageText, [0, -1]);
+    const masked = mask(r.text);
+    return { text: masked.slice(offset, offset + maxChars), total: masked.length };
   }
 
   async screenshot(secrets?: Iterable<string>): Promise<string> {
     const secretList = secrets ? [...secrets].filter((s) => s.length >= 3) : [];
     let masked = 0;
     if (secretList.length) {
-      masked = await exec(this.tabId, maskDomSecrets, [secretList]).catch(() => 0);
+      // Every frame: a form filled inside another site's frame is out of the top frame's reach.
+      masked = (await execAllFrames(this.tabId, maskDomSecrets, [secretList]).catch(() => [])).reduce((sum, r) => sum + r.result, 0);
     }
     try {
       const res = await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', {
@@ -145,12 +171,33 @@ export class BrowserController {
       });
       return `data:image/jpeg;base64,${res.data}`;
     } finally {
-      if (masked > 0) await exec(this.tabId, restoreDomSecrets, []).catch(() => {});
+      if (masked > 0) await execAllFrames(this.tabId, restoreDomSecrets, []).catch(() => {});
     }
   }
 
   async refOriginInfo(ref: number) {
     return exec(this.tabId, refOriginInfo, [ref]);
+  }
+
+  /** The identity form of this adapter, in whichever frame shows it; undefined when none does. */
+  async identityProbe(adapter: IdentityAdapter): Promise<IdentityProbe | undefined> {
+    const found = (await execAllFrames(this.tabId, identityProbe, [adapter])).find((p) => p.result.matched);
+    if (!found) return undefined;
+    if (found.frameId === 0) return { ...found.result, frameId: 0 };
+    // The page around a framed form: the user is told who is showing them the form. A site that
+    // frames its own form (홈택스 does) is not "another page": the form's site and the tab's are one.
+    const around = normalizeOrigin((await this.tab().catch(() => undefined))?.url ?? '') || 'unknown page';
+    return { ...found.result, frameId: found.frameId, embeddedIn: around === found.result.origin ? undefined : around };
+  }
+
+  /**
+   * Fills the adapter's form in the one frame the probe found. Never every frame, and never twice:
+   * the request button sends a push to the user's phone. The frame checks its own origin before acting.
+   */
+  async identityFill(adapter: IdentityAdapter, plan: IdentityFillPlan, frameId: number): Promise<IdentityFillResult> {
+    const results = await chrome.scripting.executeScript({ target: { tabId: this.tabId, frameIds: [frameId] }, func: identityFill, args: [adapter, plan], world: 'ISOLATED' }).catch(() => []);
+    // No result: the frame went away or the script failed partway. Not "no form", since fields may have been written.
+    return results[0]?.result ?? { ok: false, error: 'The form could not be filled: the page changed or its frame closed while filling.' };
   }
 
   /** Atomically validates origin, overlay coverage and password-field requirement, then sets value directly on [ref]. */
@@ -236,9 +283,12 @@ export class BrowserController {
     return (await exec(this.tabId, navTargetOf, [ref]).catch(() => '')) ?? '';
   }
 
-  /** What submitting the form of [ref] (0: the focused element) would press, for the risky-action check. */
-  async submitLabel(ref: number): Promise<string> {
-    return (await exec(this.tabId, formSubmitLabel, [ref]).catch(() => '')) ?? '';
+  /**
+   * What submitting the form of [ref] (0: the focused element) would press, for the risky-action check.
+   * focusedOnly (Space): only the focused button or link itself, never its form's submit button.
+   */
+  async submitLabel(ref: number, focusedOnly = false): Promise<string> {
+    return (await exec(this.tabId, formSubmitLabel, [ref, focusedOnly]).catch(() => '')) ?? '';
   }
 
   private async mouseClick(x: number, y: number, clickCount = 1) {
@@ -308,7 +358,7 @@ export class BrowserController {
               : ' Check that this is the right field.'),
         );
       }
-      if (v && !matches(v.value, text)) note = ` (field now shows ${JSON.stringify(v.value.slice(0, 80))})`;
+      if (v && !v.secret && !matches(v.value, text)) note = ` (field now shows ${JSON.stringify(v.value.slice(0, 80))})`;
     }
     if (opts.submit) {
       if (this.keepNewTabs) await exec(this.tabId, keepInTab, [ref]);
@@ -427,20 +477,34 @@ export class BrowserController {
         to = await this.locate(opts.toRef, { highlight: false, scroll: true });
         from = await this.locate(fromRef, { highlight: false, scroll: false });
       }
+      // Pressing at a point off the screen hits nothing (or whatever is at the clamped point).
+      if (from.inView === false) {
+        throw new Error(`Cannot drag: [${fromRef}] is off the screen once [${opts.toRef}] is scrolled into view, so they do not fit on the screen together. Scroll so both are visible, or drag [${fromRef}] by dx/dy in shorter steps.`);
+      }
+      if (to.inView === false) throw new Error(`Cannot drag: [${opts.toRef}] is off the screen. Scroll it into view first, or drag [${fromRef}] by dx/dy.`);
       x2 = to.x;
       y2 = to.y;
       this.lastDropTarget = to.target;
       desc = `Dragged [${fromRef}] to [${opts.toRef}]`;
     } else {
+      if (from.inView === false) throw new Error(`Cannot drag: [${fromRef}] is off the screen. Scroll it into view first.`);
       const dx = Math.round(opts.dx ?? 0);
       const dy = Math.round(opts.dy ?? 0);
       x2 = Math.round(from.x + dx);
       y2 = Math.round(from.y + dy);
+      const vp = from.viewport;
+      if (vp && (x2 < 0 || y2 < 0 || x2 > vp.w || y2 > vp.h)) {
+        throw new Error(`Cannot drag: the end point (${x2}, ${y2}) is off the screen (viewport ${vp.w}×${vp.h}). Scroll first, or drag a shorter distance.`);
+      }
       desc = `Dragged [${fromRef}] by (${dx}, ${dy})`;
     }
     this.lastTarget = fromTarget;
     const x1 = from.x;
     const y1 = from.y;
+    // Pressing and letting go at (almost) the same point is a click, which the drag tool must not be.
+    if (Math.hypot(x2 - x1, y2 - y1) < MIN_DRAG_TRAVEL_PX) {
+      throw new Error(`Cannot drag: this drag would not move the pointer (under ${MIN_DRAG_TRAVEL_PX} px), which would only click [${fromRef}]. Use click for that, or drag farther.`);
+    }
     const steps = 8;
 
     if (from.draggable) {
@@ -452,45 +516,79 @@ export class BrowserController {
       });
       try {
         await debuggerManager.send(this.tabId, 'Input.setInterceptDrags', { enabled: true }).catch(() => {});
-        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1 });
-        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', clickCount: 1 });
-        // Small movement triggers HTML5 dragstart and Input.dragIntercepted.
-        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1 + Math.sign(x2 - x1 || 1) * 6, y: y1 + Math.sign(y2 - y1) * 6, buttons: 1 });
-        await sleep(80, this.signal);
-        await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragEnter', x: x2, y: y2, data: dragData });
-        await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragOver', x: x2, y: y2, data: dragData });
-        await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'drop', x: x2, y: y2, data: dragData });
-        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', clickCount: 1 });
+        await this.withButtonDown(x1, y1, x2, y2, async () => {
+          // Small movement triggers HTML5 dragstart and Input.dragIntercepted.
+          await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1 + Math.sign(x2 - x1 || 1) * 6, y: y1 + Math.sign(y2 - y1) * 6, buttons: 1 });
+          await sleep(80, this.signal);
+          await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragEnter', x: x2, y: y2, data: dragData });
+          await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragOver', x: x2, y: y2, data: dragData });
+          await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'drop', x: x2, y: y2, data: dragData });
+        });
       } finally {
         unsub();
         await debuggerManager.send(this.tabId, 'Input.setInterceptDrags', { enabled: false }).catch(() => {});
       }
     } else {
-      await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1 });
-      await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', clickCount: 1 });
-      for (let i = 1; i <= steps; i++) {
-        const mx = Math.round(x1 + ((x2 - x1) * i) / steps);
-        const my = Math.round(y1 + ((y2 - y1) * i) / steps);
-        await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my, buttons: 1 });
-        await sleep(25, this.signal);
-      }
-      await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', clickCount: 1 });
+      await this.withButtonDown(x1, y1, x2, y2, async () => {
+        for (let i = 1; i <= steps; i++) {
+          const mx = Math.round(x1 + ((x2 - x1) * i) / steps);
+          const my = Math.round(y1 + ((y2 - y1) * i) / steps);
+          await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my, buttons: 1 });
+          await sleep(25, this.signal);
+        }
+      });
     }
     return desc;
   }
 
-  async evaluateJs(expression: string, maxChars = 4000): Promise<string> {
-    const res = await debuggerManager.send<{
-      result?: { type?: string; value?: unknown; description?: string; unserializableValue?: string };
-      exceptionDetails?: { text?: string; exception?: { description?: string } };
-    }>(this.tabId, 'Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-      timeout: 5000,
-    });
+  /**
+   * Presses the left button at (x1, y1), runs `moves` and lets go at (x2, y2), also when a move
+   * fails: a page left with the button held down treats every later click as part of a drag.
+   */
+  private async withButtonDown(x1: number, y1: number, x2: number, y2: number, moves: () => Promise<void>) {
+    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1 });
+    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', clickCount: 1 });
+    let moved = false;
+    try {
+      await moves();
+      moved = true;
+    } finally {
+      const release = debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', clickCount: 1 });
+      // After a failed move, the move's error is the one to report.
+      await (moved ? release : release.catch(() => {}));
+    }
+  }
+
+  async evaluateJs(expression: string, maxChars = 4000, mask?: (s: string) => string, timeoutMs = 10_000): Promise<string> {
+    const res = await debuggerManager
+      .send<{
+        result?: { type?: string; value?: unknown; description?: string; unserializableValue?: string };
+        exceptionDetails?: { text?: string; exception?: { description?: string } };
+      }>(
+        this.tabId,
+        'Runtime.evaluate',
+        {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+          timeout: 5000,
+        },
+        timeoutMs,
+      )
+      .catch((e: unknown) => {
+        // Giving up the wait does not stop the page's async work: nothing may be assumed undone.
+        if (!(e instanceof CommandTimeoutError)) throw e;
+        const s = timeoutMs / 1000;
+        throw new Error(
+          t(
+            `시간 초과: ${s}초 안에 결과가 오지 않았습니다. 스크립트가 페이지에서 아직 실행 중이거나 일부만 실행되었을 수 있으니, 아무 일도 없었다고 여기기 전에 페이지를 확인하세요.`,
+            `Timed out after ${s} s waiting for the result. The script may still be running in the page, or may have partly run: check the page before assuming nothing happened.`,
+          ),
+        );
+      });
     if (res.exceptionDetails) {
-      const msg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation threw an exception';
+      const rawMsg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation threw an exception';
+      const msg = mask ? mask(rawMsg) : rawMsg;
       throw new Error(msg.slice(0, maxChars));
     }
     const r = res.result;
@@ -499,6 +597,7 @@ export class BrowserController {
     else if (r.unserializableValue) out = r.unserializableValue;
     else if (r.value !== undefined) out = typeof r.value === 'string' ? r.value : JSON.stringify(r.value, null, 2);
     else out = r.description ?? r.type ?? '';
+    if (mask) out = mask(out);
     return out.length > maxChars ? `${out.slice(0, maxChars)}\n…(truncated, ${out.length} chars total)` : out;
   }
 

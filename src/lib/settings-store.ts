@@ -4,6 +4,7 @@ import { getLang, type Lang, type LangSetting } from './i18n';
 import { EFFORTS, THINKING, type ProviderConfig } from './providers/types';
 import { thinkingOf } from './providers/thinking';
 import type { EngineSetting, RegionSetting, WebOptions } from './web/search';
+import { parseSiteOrigin, siteKey } from './agent/allow';
 import { makeSitePolicy, type SitePolicy } from './agent/sites';
 import type { ToolGroupFlags } from './agent/tool-defs';
 import { DEFAULT_PORT, MIN_TOKEN_LENGTH, randomHex } from '../../mcp-bridge/src/protocol';
@@ -11,7 +12,7 @@ import { DEFAULT_PORT, MIN_TOKEN_LENGTH, randomHex } from '../../mcp-bridge/src/
 export interface WebSettings {
   /** Give the chat's AI the web_search tool (default on). */
   enabled?: boolean;
-  /** 'auto' = DuckDuckGo, Bing, Google (background tab), then Wikipedia; a SearXNG address or Brave key set below goes first. */
+  /** 'auto' = SearXNG / Brave API (when configured), then Google (background tab). */
   engine?: EngineSetting;
   /** 'auto' = from the query's script (Hangul → Korea). */
   region?: RegionSetting;
@@ -110,6 +111,8 @@ export interface Settings {
   language?: LangSetting;
   /** Chat: ask before the AI clicks pay/buy/delete/send controls (default on). Automation runs are unattended and never ask. */
   confirmRisky?: boolean;
+  /** Origins (scheme + host + port) where risky clicks are allowed without asking ("always allow on this site"). */
+  allowedRiskySites?: string[];
   /** Chat: plan long requests and do them step by step, each step in a fresh conversation (default on). */
   splitTasks?: boolean;
   /** Chat: show the AI's tabs as a "🤖 Pilot" tab group; dragging a tab in or out adds or removes it (default on). */
@@ -312,12 +315,27 @@ function normalizeWeb(v: unknown): WebSettings | undefined {
   });
 }
 
+function normalizeAllowedRiskySites(raw: unknown, migrateLegacy: boolean): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const parse = migrateLegacy ? siteKey : parseSiteOrigin;
+  const out = [...new Set(raw.map((h) => (typeof h === 'string' ? parse(h) : '')).filter(Boolean))];
+  return out;
+}
+
 /**
  * Settings from storage or a backup file, field by field: a value of the wrong type is dropped
  * (the default is used) instead of breaking the panel on every open.
  */
 export function normalizeSettings(raw: unknown): Settings {
-  return { ...DEFAULT_SETTINGS, ...validSettingsFields(raw) };
+  const fields = validSettingsFields(raw);
+  const v = isObj(raw) ? raw : {};
+  // Existing stored host-only entries (e.g. "example.com") migrate to "https://example.com".
+  const migratedSites = normalizeAllowedRiskySites(v.allowedRiskySites, true);
+  return {
+    ...DEFAULT_SETTINGS,
+    ...fields,
+    ...(migratedSites !== undefined ? { allowedRiskySites: migratedSites } : {}),
+  };
 }
 
 /** Only the fields of `raw` that have the right type (providers always, possibly empty). */
@@ -336,6 +354,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     quickPrompts: Array.isArray(v.quickPrompts) ? v.quickPrompts.filter((p): p is string => typeof p === 'string') : undefined,
     language: oneOf(v.language, ['auto', 'ko', 'en'] as const),
     confirmRisky: bool(v.confirmRisky),
+    allowedRiskySites: normalizeAllowedRiskySites(v.allowedRiskySites, false),
     splitTasks: bool(v.splitTasks),
     groupTabs: bool(v.groupTabs),
     stream: bool(v.stream),

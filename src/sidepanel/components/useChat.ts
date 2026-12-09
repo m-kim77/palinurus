@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AgentEvent, StepStatus } from '../../lib/agent/agent';
 import { runTask } from '../../lib/agent/split';
 import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
+import { allowingConfirm, newSessionAllowance, type ConfirmChoice } from '../../lib/agent/allow';
 import { runLock } from '../../lib/agent/runlock';
 import { describeCall } from '../../lib/agent/tools';
 import type { SnapshotMemo } from '../../lib/browser/delta';
@@ -13,8 +14,11 @@ import { thinkingOf } from '../../lib/providers/thinking';
 import { appendUsageRecord, rateUsageRecord } from '../../lib/usage/store';
 import { servedNote, syncServedModel } from '../../lib/providers/served';
 import { t } from '../../lib/i18n';
-import { deleteChatSession, listChatSessions, loadChatSession, saveChatSession, truncateChatAtUserItem, type ChatSessionMeta } from '../../lib/chats/store';
+import { ChatSessionDeletedError, deleteChatSession, listChatSessions, loadChatSession, saveChatSession, truncateChatAtUserItem, type ChatSessionMeta } from '../../lib/chats/store';
 import { loadVaultEntries } from '../../lib/vault/store';
+import { identityHints } from '../../lib/identity/profile';
+import { loadIdentityProfiles } from '../../lib/identity/store';
+import { identityAsker, type IdentityPending } from '../identity-ask';
 import { activeProvider, sitePolicy, webToolOptions, type Settings } from '../../lib/settings';
 import type { TargetTab } from '../hooks';
 import type { UIItem } from './chatItems';
@@ -38,7 +42,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const sessionCreatedAt = useRef<number>(0);
   /** Bumped on reset/openSession to ignore stale async saves or loads. */
   const chatGen = useRef(0);
-  const [pending, setPending] = useState<{ what: string; kind: ConfirmKind; answer: (ok: boolean) => void } | null>(null);
+  const [pending, setPending] = useState<{ what: string; kind: ConfirmKind; host?: string; answer: (c: ConfirmChoice) => void } | null>(null);
+  const [identityPending, setIdentityPending] = useState<IdentityPending | null>(null);
   const [pauseRequested, setPauseRequestedState] = useState(false);
   const pauseRequestedRef = useRef(false);
   const setPauseRequested = (v: boolean) => {
@@ -67,6 +72,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       .catch(() => {});
   }, []);
   const history = useRef<ChatMessage[]>([]);
+  /** "Allow this session" belongs to the chat on screen: a new or reopened chat asks again. */
+  const allowance = useRef(newSessionAllowance());
   const memo = useRef<SnapshotMemo>({});
   const abort = useRef<AbortController | null>(null);
   /** The tab the agent last worked in, so the next request continues there. */
@@ -91,6 +98,10 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const runFrom = useRef<number | null>(null);
   /** The user was told this chat cannot be kept; once per chat is enough. */
   const unsavedWarned = useRef(false);
+  /** The user was told saving to persistent local chat history failed; once per chat. */
+  const persistWarned = useRef(false);
+  /** Original attachments per user UIItem id (in memory, so retry/edit can resend them). */
+  const attachmentsByItemId = useRef(new Map<number, Attachment[]>());
 
   const snapshot = (): ChatSnapshot => ({
     items,
@@ -132,6 +143,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     abort.current?.abort();
     runFrom.current = null;
     unsavedWarned.current = false;
+    persistWarned.current = false;
     sessionId.current = null;
     sessionCreatedAt.current = 0;
     history.current = [];
@@ -141,16 +153,21 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     aliases.current = new Map();
     closableTabs.current = new Set();
     secrets.current = new Set();
+    attachmentsByItemId.current = new Map();
+    allowance.current = newSessionAllowance();
     // A tab the chat took by itself is let go; tabs the user picked stay picked.
     if (target.scopeBy === 'chat') target.setScope([], 'chat');
     setItems([]);
   };
 
   const openSession = async (id: string) => {
-    if (runningRef.current) return;
+    if (runningRef.current || !ready) return;
     const gen = ++chatGen.current;
     const loaded = await loadChatSession(id).catch(() => null);
     if (!loaded || chatGen.current !== gen || runningRef.current) return;
+    runFrom.current = null;
+    unsavedWarned.current = false;
+    persistWarned.current = false;
     sessionId.current = loaded.id;
     sessionCreatedAt.current = loaded.createdAt;
     history.current = loaded.history;
@@ -161,6 +178,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     aliases.current = new Map();
     closableTabs.current = new Set();
     secrets.current = new Set();
+    attachmentsByItemId.current = new Map();
+    allowance.current = newSessionAllowance();
     if (target.scopeBy === 'chat') target.setScope([], 'chat');
     uid = Math.max(uid, ...loaded.items.map((x) => x.id + 1));
     setItems(loaded.items);
@@ -182,8 +201,9 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
 
   const persistCurrent = (modelLabel?: string, gen = chatGen.current) => {
     if (!itemsRef.current.some((it) => it.kind === 'user')) return;
+    const savedId = sessionId.current;
     saveChatSession({
-      id: sessionId.current ?? undefined,
+      id: savedId ?? undefined,
       createdAt: sessionCreatedAt.current || undefined,
       model: modelLabel,
       items: itemsRef.current,
@@ -198,7 +218,26 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         return listChatSessions();
       })
       .then(setSessions)
-      .catch(() => {});
+      .catch((e) => {
+        if (e instanceof ChatSessionDeletedError) {
+          if (chatGen.current === gen && sessionId.current === savedId) {
+            sessionId.current = null;
+            sessionCreatedAt.current = 0;
+          }
+          listChatSessions().then(setSessions).catch(() => {});
+          return;
+        }
+        if (chatGen.current !== gen || persistWarned.current) return;
+        persistWarned.current = true;
+        const reason = (e as Error)?.message || t('저장소 오류', 'storage error');
+        push({
+          kind: 'info',
+          text: t(
+            `⚠ 이 대화를 기록에 저장하지 못했습니다(${reason}).`,
+            `⚠ Could not save this chat to history (${reason}).`,
+          ),
+        });
+      });
   };
 
   const alias = (id: number) => aliasFor(aliases.current, id);
@@ -212,7 +251,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     if (runningRef.current && !paused) setPauseRequested(true);
   };
 
-  const send = async (text: string, attachments: Attachment[]) => {
+  const send = async (text: string, attachments: Attachment[], editFromItemId?: number) => {
     // Before the saved chat is back, a request would start from an empty history and the wrong tab.
     if (!settings || running || !ready) return;
     if (runLock.busy) {
@@ -235,6 +274,10 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       ids = [target.viewing.id];
       target.setScope(ids, 'chat');
     }
+    // Truncate only when sending an edit (never when opening the editor, so Cancel keeps everything).
+    if (editFromItemId != null) {
+      rewindToUserItem(editFromItemId);
+    }
     const startId = lastTabId.current != null && ids.includes(lastTabId.current) ? lastTabId.current : ids[0];
     const start = target.scope.find((x) => x.id === startId) ?? (target.viewing?.id === startId ? target.viewing : undefined);
     if (lastTabId.current != null && lastTabId.current !== startId) {
@@ -244,7 +287,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     setCurrentTab(startId);
     const sendGen = chatGen.current;
     const historyIndex = history.current.length;
-    push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: start?.url, tab: alias(startId), historyIndex });
+    const userItemId = push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: start?.url, tab: alias(startId), historyIndex });
+    if (attachments.length) attachmentsByItemId.current.set(userItemId, attachments);
     setRunning(true);
     runLock.set(true);
     runFrom.current = historyIndex;
@@ -282,18 +326,41 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     // A local server answers with the model loaded in its own app; use that one, and say so.
     const served = await syncServedModel(saved);
     const provider = served.provider;
+    if (chatGen.current !== sendGen) {
+      runLock.set(false);
+      setRunning(false);
+      if (abort.current === ctrl) abort.current = null;
+      return;
+    }
     if (served.switched) push({ kind: 'info', text: servedNote(provider.name, served.switched.from, served.switched.to) });
     const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
+    // Labels and sites only: the profile values never enter the run's context.
+    const identity = identityHints((await loadIdentityProfiles().catch(() => null)) ?? []);
     const scope = new TabScope(ids, startId, aliases.current, {
       signal: ctrl.signal,
       closable: closableTabs.current,
       // A tab the AI opened joins the chat's tabs (and shows up in the panel).
       onChange: (next, cur) => {
+        if (chatGen.current !== sendGen) return;
         target.setScope(next);
         lastTabId.current = cur;
         setCurrentTab(cur);
       },
     });
+    /** Shows the confirm bar and waits for the user's answer; stopping the run denies. */
+    const ask = (what: string, kind: ConfirmKind, host?: string) =>
+      new Promise<ConfirmChoice>((resolve) => {
+        // Stopped while the allowed sites were read: an abort listener added now would never fire.
+        if (ctrl.signal.aborted) return resolve('deny');
+        const done = (c: ConfirmChoice) => {
+          setPending(null);
+          ctrl.signal.removeEventListener('abort', onAbort);
+          resolve(c);
+        };
+        const onAbort = () => done('deny');
+        ctrl.signal.addEventListener('abort', onAbort);
+        setPending({ what, kind, host, answer: done });
+      });
     const vision = !!provider.vision;
     const ctx: ToolContext = {
       browser: scope.browser(),
@@ -306,33 +373,14 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       sites: sitePolicy(settings),
       toolGroups: settings.toolGroups,
       vault,
+      identity,
+      confirmIdentity: identityAsker(ctrl.signal, setIdentityPending),
       activeSecrets: secrets.current,
       requestUserAction: (reason, message) => waitForResume('tool', reason, message),
-      confirmEval: (expression) =>
-        new Promise<boolean>((resolve) => {
-          const done = (ok: boolean) => {
-            setPending(null);
-            ctrl.signal.removeEventListener('abort', onAbort);
-            resolve(ok);
-          };
-          const onAbort = () => done(false);
-          ctrl.signal.addEventListener('abort', onAbort);
-          setPending({ what: expression, kind: 'eval', answer: done });
-        }),
-      confirm:
-        settings.confirmRisky === false
-          ? undefined
-          : (what, kind) =>
-              new Promise<boolean>((resolve) => {
-                const done = (ok: boolean) => {
-                  setPending(null);
-                  ctrl.signal.removeEventListener('abort', onAbort);
-                  resolve(ok);
-                };
-                const onAbort = () => done(false);
-                ctrl.signal.addEventListener('abort', onAbort);
-                setPending({ what, kind, answer: done });
-              }),
+      confirmEval: (expression) => ask(expression, 'eval').then((c) => c !== 'deny'),
+      confirm: settings.confirmRisky === false ? undefined : allowingConfirm(ask, allowance.current),
+      // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
+      confirmUpload: (what, host) => ask(what, 'upload', host).then((c) => c !== 'deny'),
     };
 
     // The user's own images are reference material and must survive screenshot pruning.
@@ -368,6 +416,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     let lastAssistantId = 0;
     let promptTokensTotal = 0;
     let outputTokensTotal = 0;
+    let measuredOutputTokens = 0;
+    let measuredEvalMs = 0;
     let outputEstimated = false;
     let firstTtftMs: number | undefined;
     let evalMsTotal = 0;
@@ -400,6 +450,13 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     };
     const t0 = Date.now();
     const onEvent = (e: AgentEvent) => {
+      if (chatGen.current !== sendGen) {
+        if (e.type === 'done') {
+          clearStream(false);
+          setThinking(false);
+        }
+        return;
+      }
       switch (e.type) {
         case 'thinking':
           clearStream(true);
@@ -421,8 +478,13 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           llmTotal += e.ms;
           llmCalls += 1;
           if (e.promptTokens != null) promptTokensTotal += e.promptTokens;
+          const genMs = e.evalMs ?? (e.ttftMs != null ? Math.max(1, e.ms - e.ttftMs) : undefined);
           if (e.outputTokens != null) {
             outputTokensTotal += e.outputTokens;
+            if (genMs != null && genMs > 0) {
+              measuredOutputTokens += e.outputTokens;
+              measuredEvalMs += genMs;
+            }
           } else {
             const chars = e.content.length + (e.reasoning?.length ?? 0) + (e.toolCalls.length ? JSON.stringify(e.toolCalls).length : 0);
             if (chars > 0) {
@@ -431,7 +493,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
             }
           }
           if (e.ttftMs != null && firstTtftMs == null) firstTtftMs = e.ttftMs;
-          evalMsTotal += e.evalMs ?? (e.ttftMs != null ? Math.max(1, e.ms - e.ttftMs) : e.ms);
+          if (genMs != null && genMs > 0) evalMsTotal += genMs;
           // A step's closing reply is its note, shown in the plan.
           const hide = e.step != null && !e.toolCalls.length;
           const show = !hide && (e.content || (!e.toolCalls.length && e.reasoning));
@@ -496,7 +558,12 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           clearStream(true);
           setThinking(false);
           const total = Date.now() - t0;
-          const tps = outputTokensTotal > 0 && evalMsTotal > 0 ? outputTokensTotal / (evalMsTotal / 1000) : undefined;
+          const tps =
+            measuredOutputTokens > 0 && measuredEvalMs > 0
+              ? measuredOutputTokens / (measuredEvalMs / 1000)
+              : outputEstimated && outputTokensTotal > 0 && evalMsTotal > 0
+                ? outputTokensTotal / (evalMsTotal / 1000)
+                : undefined;
           const runId = crypto.randomUUID();
           if (lastAssistantId) patch(lastAssistantId, { runId });
           if (llmCalls > 0 || toolCallsCount > 0 || e.reason === 'error') {
@@ -534,9 +601,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
               } else if (promptTokensTotal > 0) {
                 parts.push(t(`입력 ${promptTokensTotal.toLocaleString()} tok`, `in ${promptTokensTotal.toLocaleString()} tok`));
               }
-              if (outputTokensTotal > 0 && evalMsTotal > 0) {
-                const tps = outputTokensTotal / (evalMsTotal / 1000);
-                parts.push(`${approx}${tps.toFixed(1)} tok/s`);
+              if (tps != null) {
+                parts.push(`${measuredOutputTokens > 0 ? '' : approx}${tps.toFixed(1)} tok/s`);
               }
               if (firstTtftMs != null) {
                 parts.push(t(`첫 토큰 ${(firstTtftMs / 1000).toFixed(2)}s`, `TTFT ${(firstTtftMs / 1000).toFixed(2)}s`));
@@ -574,24 +640,31 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         onEvent,
       });
     } finally {
-      clearStream(true);
+      const sameChat = chatGen.current === sendGen;
+      clearStream(sameChat);
       setPauseRequested(false);
       setPaused(null);
       scope.end();
-      lastTabId.current = scope.current;
-      setCurrentTab(scope.current);
-      runFrom.current = null;
+      if (sameChat) {
+        lastTabId.current = scope.current;
+        setCurrentTab(scope.current);
+        runFrom.current = null;
+      }
       runLock.set(false);
       setRunning(false);
       setThinking(false);
-      abort.current = null;
+      if (abort.current === ctrl) abort.current = null;
     }
   };
 
   const rewindToUserItem = (itemId: number): string | null => {
-    if (running) return null;
+    if (runningRef.current) return null;
     const cut = truncateChatAtUserItem(itemsRef.current, history.current, itemId);
     if (!cut) return null;
+    const keptIds = new Set(cut.items.map((it) => it.id));
+    for (const k of [...attachmentsByItemId.current.keys()]) {
+      if (!keptIds.has(k)) attachmentsByItemId.current.delete(k);
+    }
     history.current = cut.history;
     memo.current = {};
     setItems(cut.items);
@@ -602,16 +675,21 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     if (!settings || runningRef.current || !ready || runLock.busy) return;
     if (!activeProvider(settings)) return;
     if (!target.scopeIds.length && !target.viewing?.id) return;
+    const origAttachments = attachmentsByItemId.current.get(itemId) ?? [];
     const text = rewindToUserItem(itemId);
     if (text == null) return;
     const note = t('브라우저 상태는 되돌리지 않습니다. 현재 페이지에서 다시 실행합니다.', 'Browser state is not reverted; re-running on the current page.');
     const last = itemsRef.current.at(-1);
     if (!(last?.kind === 'info' && last.text === note)) push({ kind: 'info', text: note });
-    void send(text, []);
+    void send(text, origAttachments);
   };
 
-  const editItem = (itemId: number): string | null => {
-    return rewindToUserItem(itemId);
+  /** Reads the user message (and its attachments) into the composer without truncating until sent. */
+  const editItem = (itemId: number): { text: string; attachments: Attachment[] } | null => {
+    if (runningRef.current) return null;
+    const targetItem = itemsRef.current.find((it) => it.id === itemId && it.kind === 'user');
+    if (!targetItem || targetItem.kind !== 'user') return null;
+    return { text: targetItem.text, attachments: attachmentsByItemId.current.get(itemId) ?? [] };
   };
 
   const rateItem = (itemId: number, runId: string, rating: 'up' | 'down') => {
@@ -645,6 +723,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     editItem,
     rateItem,
     pending,
+    identityPending,
     alias,
     currentTab,
     secrets: secrets.current,

@@ -172,3 +172,33 @@ test('settings: the connection is off by default; turning it on makes a token an
   expect(saved.enabled).toBe(false);
   expect(saved.token).toMatch(/^[0-9a-f]{64}$/);
 });
+
+test('an MCP client is offered fill_identity once an identity profile is stored, and loses it when the vault locks', async ({ openPanel }) => {
+  const port = await freePort();
+  const token = randomBytes(32).toString('hex');
+  const { page } = await openPanel(site.url + '/', { bridge: { enabled: true, port, token } });
+  const claude = await mcpClient('claude-code', port, token);
+  const names = async () => (await claude.listTools()).tools.map((t) => t.name);
+  try {
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    await expect.poll(names, { timeout: 10_000 }).not.toContain('list_files');
+    expect(await names()).not.toContain('fill_identity');
+
+    await page.getByTestId('tab-settings').click();
+    await page.getByTestId('vault-passphrase').fill('correct horse battery');
+    await page.getByTestId('vault-unlock-btn').click();
+    await page.getByTestId('identity-label').fill('내 정보');
+    await page.getByTestId('identity-name').fill('홍길동');
+    await page.getByTestId('identity-birth').fill('19900101');
+    await page.getByTestId('identity-phone').fill('01012345678');
+    await page.getByTestId('identity-add-btn').click();
+    await expect(page.getByTestId('identity-profile')).toBeVisible();
+
+    await expect.poll(names, { timeout: 10_000 }).toContain('fill_identity');
+
+    await page.getByTestId('vault-lock-btn').click();
+    await expect.poll(names, { timeout: 10_000 }).not.toContain('fill_identity');
+  } finally {
+    await claude.close();
+  }
+});

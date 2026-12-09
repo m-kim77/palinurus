@@ -2,15 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AnthropicClient, parseAnthropicStream } from '../../src/lib/providers/anthropic';
 import { OllamaClient, parseOllamaStream } from '../../src/lib/providers/ollama';
 import { OpenAIClient, parseOpenAIStream } from '../../src/lib/providers/openai';
-import { ThinkStreamSplitter, withIdleFetch } from '../../src/lib/providers/util';
-import type { ChatDelta, LLMClient } from '../../src/lib/providers/types';
+import { CHAT_TIMEOUT_MS, STREAM_IDLE_TIMEOUT_MS, ThinkStreamSplitter, withIdleFetch } from '../../src/lib/providers/util';
+import { LLMError, type ChatDelta, type LLMClient } from '../../src/lib/providers/types';
 import type { ToolContext } from '../../src/lib/agent/tools';
 
 vi.stubGlobal('chrome', {
   debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } },
   tabs: { onCreated: { addListener: () => {} } },
 });
-const { runAgent } = await import('../../src/lib/agent/agent');
+const { chatWithRetry, runAgent } = await import('../../src/lib/agent/agent');
 
 /** Turns a string into a ReadableStream sliced at arbitrary byte sizes (including mid-UTF-8). */
 function chunkedStream(text: string, chunkSizes: number[]): ReadableStream<Uint8Array> {
@@ -84,6 +84,33 @@ describe('parseOpenAIStream', () => {
     expect(deltas.map((d) => d.text ?? '').join('')).toBe('안녕 세상');
     expect(deltas.map((d) => d.reasoning ?? '').join('')).toContain('추가 생각');
   });
+
+  it('throws stream ended early when EOF arrives mid-tool-arguments without [DONE] or finish_reason', async () => {
+    const truncated = [
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"click","arguments":"{\\"ref\\":"}}]}}]}',
+      '',
+    ].join('\n');
+    await expect(parseOpenAIStream(chunkedStream(truncated, [10]))).rejects.toThrow(/stream ended early/i);
+  });
+
+  it('parses multi-line SSE data events and merges tool_calls fragments without index', async () => {
+    const sse = [
+      'data: {"choices":[{"delta":',
+      'data: {"tool_calls":[{"id":"c1","function":{"name":"cl","arguments":"{\\"re"}}]}}]}',
+      '',
+      'data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":"ick","arguments":"f\\": 5}"}}]}}]}',
+      '',
+      'data: {"choices":[{"delta":{"tool_calls":[{"id":"c1","function":{"arguments":""}}]}}]}',
+      '',
+      'data: {"choices":[{"delta":{"tool_calls":[{"id":"c2","function":{"name":"wait","arguments":"{\\"seconds\\":1}"}}]},"finish_reason":"tool_calls"}]}',
+      '',
+    ].join('\n');
+    const { result } = await parseOpenAIStream(chunkedStream(sse, [7, 13]));
+    expect(result.toolCalls).toEqual([
+      { id: 'c1', name: 'click', arguments: { ref: 5 } },
+      { id: 'c2', name: 'wait', arguments: { seconds: 1 } },
+    ]);
+  });
 });
 
 describe('parseOllamaStream', () => {
@@ -113,6 +140,11 @@ describe('parseOllamaStream', () => {
     expect(res.evalMs).toBe(2000);
     expect(deltas.map((d) => d.text ?? '').join('')).toBe('결과는 완료');
     expect(deltas.map((d) => d.reasoning ?? '').join('')).toBe('고민');
+  });
+
+  it('throws stream ended early when NDJSON ends without done:true', async () => {
+    const ndjson = `${JSON.stringify({ message: { role: 'assistant', content: 'partial' }, done: false })}\n`;
+    await expect(parseOllamaStream(chunkedStream(ndjson, [8]))).rejects.toThrow(/stream ended early/i);
   });
 });
 
@@ -146,6 +178,9 @@ describe('parseAnthropicStream', () => {
       'event: message_delta',
       'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":27}}',
       '',
+      'event: message_stop',
+      'data: {"type":"message_stop"}',
+      '',
     ].join('\n');
 
     const deltas: ChatDelta[] = [];
@@ -162,6 +197,60 @@ describe('parseAnthropicStream', () => {
   it('throws refusal error on stop_reason=refusal', async () => {
     const sse = 'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"refusal"}}\n\n';
     await expect(parseAnthropicStream(chunkedStream(sse, [5]))).rejects.toThrow(/declined|거절/);
+  });
+
+  it('throws stream ended early without message_stop and supports multi-line SSE data events', async () => {
+    const truncated = [
+      'event: content_block_start',
+      'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"click","input":{}}}',
+      '',
+      'event: content_block_delta',
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"ref\\":"}}',
+      '',
+    ].join('\n');
+    await expect(parseAnthropicStream(chunkedStream(truncated, [9]))).rejects.toThrow(/stream ended early/i);
+
+    const multiline = [
+      'event: content_block_start',
+      'data: {"type":"content_block_start","index":0,',
+      'data: "content_block":{"type":"text","text":""}}',
+      '',
+      'event: content_block_delta',
+      'data: {"type":"content_block_delta","index":0,',
+      'data: "delta":{"type":"text_delta","text":"hello"}}',
+      '',
+      'event: message_stop',
+      'data: {"type":"message_stop"}',
+      '',
+    ].join('\n');
+    const res = await parseAnthropicStream(chunkedStream(multiline, [6]));
+    expect(res.content).toBe('hello');
+  });
+});
+
+describe('chatWithRetry on early stream EOF', () => {
+  it('retries once when the stream throws LLMError("stream ended early")', async () => {
+    vi.useFakeTimers();
+    try {
+      let tries = 0;
+      const client: LLMClient = {
+        async listModels() {
+          return [];
+        },
+        async chat() {
+          tries += 1;
+          if (tries === 1) throw new LLMError('stream ended early');
+          return { content: 'recovered', toolCalls: [] };
+        },
+      };
+      const p = chatWithRetry(client, [], [], new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(2100);
+      const res = await p;
+      expect(tries).toBe(2);
+      expect(res.content).toBe('recovered');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -326,6 +415,37 @@ describe('withIdleFetch', () => {
       }),
     );
     await expect(withIdleFetch('https://stalled.invalid', { timeoutMs: 30 }, async (res) => res.text())).rejects.toThrow(/Timed out|시간 초과/);
+  });
+
+  it('uses 15m before first byte / non-streaming and 120s idle after first byte', async () => {
+    expect(CHAT_TIMEOUT_MS).toBe(15 * 60 * 1000);
+    expect(STREAM_IDLE_TIMEOUT_MS).toBe(120_000);
+
+    // Wait 60ms (> idleTimeoutMs=30ms, < timeoutMs=200ms) before first byte, then stall 80ms after first byte -> times out on idle!
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url, init) => {
+        await new Promise((r) => setTimeout(r, 60));
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('first'));
+            init?.signal?.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')));
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }),
+    );
+    await expect(
+      withIdleFetch('https://split-timeout.invalid', { timeoutMs: 250, idleTimeoutMs: 30 }, async (res, touch) => {
+        const reader = res.body!.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (value) touch();
+          if (done) break;
+        }
+        return 'done';
+      }),
+    ).rejects.toThrow(/Timed out|시간 초과/);
   });
 });
 

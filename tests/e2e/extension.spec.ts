@@ -381,6 +381,11 @@ test('settings backup exports providers and quick prompts and imports them again
   await fresh.getByTestId('tab-settings').click();
   await expect(fresh.getByTestId('provider-card')).toHaveCount(0);
   await fresh.getByTestId('backup-import').setInputFiles(path);
+  // A new model connection changes where requests go, so it is applied only after a confirmation.
+  const confirm = fresh.getByTestId('backup-security-confirm');
+  await expect(confirm).toContainText('새 모델 연결 추가');
+  await expect(fresh.getByTestId('provider-card')).toHaveCount(0);
+  await confirm.getByTestId('backup-confirm-apply-all').click();
   await expect(fresh.getByText(/불러왔습니다: 모델 연결 1개/)).toBeVisible();
   await expect(fresh.getByTestId('provider-card')).toHaveCount(1);
   await expect(fresh.getByTestId('quick-prompts')).toHaveValue(/요약/);

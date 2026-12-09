@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { LinkStatus } from '../../lib/bridge/link';
 import { t } from '../../lib/i18n';
 import type { BridgeRecord, BridgeState } from '../bridge';
+import { IdentityConfirm } from './IdentityConfirm';
+import { ConfirmButtons } from './ConfirmButtons';
 
 /** Where the bridge script is; the panel cannot know the checkout's path. */
 const SCRIPT = '/path/to/palinurus/mcp-bridge/src/index.ts';
@@ -111,6 +113,7 @@ function Record({ r }: { r: BridgeRecord }) {
 /** Shown above every tab while an MCP client waits for the user's yes or no. */
 export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
   const p = bridge.pending;
+  if (bridge.identityPending) return <IdentityConfirm key={`${bridge.identityPending.request.origin} ${bridge.identityPending.request.suggestedId}`} pending={bridge.identityPending} testPrefix="bridge-identity-confirm" />;
   if (!p) return null;
   return (
     <div className="confirm-bar" data-testid="bridge-confirm-bar" role="alertdialog">
@@ -122,14 +125,7 @@ export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
             : t(`${p.client}가 누르려고 합니다`, `${p.client} is about to click`)}
         : {p.kind === 'eval' ? <pre className="eval-code">{p.what}</pre> : <b>{p.what}</b>}
       </span>
-      <span className="confirm-actions">
-        <button data-testid="bridge-confirm-allow" onClick={() => p.answer(true)}>
-          {t('허용', 'Allow')}
-        </button>
-        <button className="ghost" data-testid="bridge-confirm-deny" onClick={() => p.answer(false)}>
-          {t('거부', 'Deny')}
-        </button>
-      </span>
+      <ConfirmButtons kind={p.kind} host={p.host} answer={p.answer} testPrefix="bridge-confirm" />
     </div>
   );
 }

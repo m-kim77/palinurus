@@ -1,4 +1,6 @@
 import { LLMError, type ChatDelta, type ChatMessage, type LLMClient, type ToolCall, type ToolDef } from '../providers/types';
+import { argsUnparsed } from '../providers/util';
+import { t } from '../i18n';
 import { sleep } from '../timers';
 import { announcesAction, delegatesAction, pruneHistory } from './history';
 import { REPEAT_WARNING, isRepeating, rememberStep, stepSignature } from './repeat';
@@ -100,7 +102,7 @@ export async function chatWithRetry(
     return await client.chat(messages, tools, signal, onDelta);
   } catch (e) {
     const status = e instanceof LLMError ? e.status : undefined;
-    const transient = status === 429 || (status != null && status >= 500) || /연결 실패|Connection failed/.test((e as Error).message);
+    const transient = status === 429 || (status != null && status >= 500) || /연결 실패|Connection failed|stream ended early/i.test((e as Error).message);
     if (signal.aborted || !transient) throw e;
     await sleep(2000, signal);
     if (signal.aborted) throw e;
@@ -109,13 +111,45 @@ export async function chatWithRetry(
   }
 }
 
+const PAUSED_NOT_RUN = 'Not run: the user paused before this action; the page may have changed.';
+const STOPPED_NOT_RUN = 'Not run: the run stopped.';
+const CUT_OFF_NOT_RUN = 'Not run: your reply was cut off at the output limit, so this call may be incomplete. Call the tool again with a shorter step: think less and keep the arguments short.';
+const BAD_ARGS_NOT_RUN = 'Not run: the arguments of this call were not valid JSON. Call the tool again with a JSON object of its parameters.';
+
+/**
+ * Runs a tool call, unless the model's reply was cut off or the call's arguments could not be read:
+ * a half-written call would act with missing fields. It is answered with an error instead, so the
+ * model can try again and every tool call still gets its result.
+ */
+async function runCall(call: ToolCall, truncated: boolean | undefined, ctx: ToolContext): Promise<ToolOutput> {
+  if (truncated) return { text: CUT_OFF_NOT_RUN, error: true };
+  if (argsUnparsed(call.arguments)) return { text: BAD_ARGS_NOT_RUN, error: true };
+  try {
+    return await executeTool(call.name, call.arguments, ctx);
+  } catch (e) {
+    // A tool that throws still ends the run, as it always did, but its call gets a result.
+    return { text: `Error: ${(e as Error).message}`, error: true, fatal: true };
+  }
+}
+
+/** An answer that hit the output limit, marked so it is not taken for a complete one. */
+function cutOffAnswer(content: string): string {
+  const note = t('(출력 한도에 걸려 답이 여기서 잘렸습니다)', '(cut off: the model hit its output limit)');
+  return content.trim() ? `${content.trimEnd()}… ${note}` : note;
+}
+
+const SNAPSHOT_BLOCK_RE = /<page_(?:snapshot|changes)>[\s\S]*?<\/page_(?:snapshot|changes)>/g;
+
 /** Appends extra text (repeat warning, or pause-resume memo + fresh snapshot) to the last tool result. */
-function appendToLastTool(history: ChatMessage[], extra: string, image?: string) {
+function appendToLastTool(history: ChatMessage[], extra: string, image?: string, replaceSnapshot = false) {
   const last = history[history.length - 1];
   if (last?.role === 'tool') {
+    const base = replaceSnapshot
+      ? last.content.replace(SNAPSHOT_BLOCK_RE, '').replace(/\n{3,}/g, '\n\n').trim()
+      : last.content;
     history[history.length - 1] = {
       ...last,
-      content: `${last.content}\n\n${extra}`,
+      content: base ? `${base}\n\n${extra}` : extra,
       ...(image ? { images: [...(last.images ?? []), image] } : {}),
     };
   }
@@ -148,10 +182,11 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         onEvent({ type: 'context-full', used: res.promptTokens, limit: contextLimit });
       }
       const calls = res.toolCalls.filter((c) => c.name);
-      history.push({ role: 'assistant', content: res.content, reasoning: res.reasoning, toolCalls: calls.length ? calls : undefined });
+      const content = res.truncated && !calls.length ? cutOffAnswer(res.content) : res.content;
+      history.push({ role: 'assistant', content, reasoning: res.reasoning, toolCalls: calls.length ? calls : undefined });
       onEvent({
         type: 'assistant',
-        content: res.content,
+        content,
         reasoning: res.reasoning,
         toolCalls: calls,
         ms,
@@ -185,36 +220,61 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
       }
       let declined = false;
       let stopped = false;
+      let fatal: ToolOutput | undefined;
+      let pausedResult: UserActionResult | null = null;
       const results: string[] = [];
       for (const call of calls) {
-        if (signal.aborted || declined || stopped) {
-          history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: 'Cancelled by user.' });
+        // Every call of the turn gets a result, even when the run ends early: a tool call left
+        // unanswered in the history makes strict APIs refuse every later message of the chat.
+        if (signal.aborted || declined || stopped || fatal) {
+          history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: fatal ? STOPPED_NOT_RUN : 'Cancelled by user.' });
           continue;
         }
+        if (pausedResult) {
+          history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: PAUSED_NOT_RUN });
+          continue;
+        }
+        if (waitIfPaused) {
+          const p = await waitIfPaused();
+          if (p) {
+            pausedResult = p;
+            if (!p.resumed || signal.aborted) {
+              stopped = true;
+              history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: 'Cancelled by user.' });
+            } else {
+              history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: PAUSED_NOT_RUN });
+            }
+            continue;
+          }
+        }
         onEvent({ type: 'tool-start', call });
-        const output = await executeTool(call.name, call.arguments, ctx);
+        const output = await runCall(call, res.truncated, ctx);
         results.push(output.text + (output.images ?? []).join(''));
         history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: output.text, images: output.images });
         onEvent({ type: 'tool-end', call, output });
-        if (output.fatal) return onEvent({ type: 'done', reason: 'error', error: output.text.replace(/^Error: /, '') });
+        if (output.fatal) fatal = output;
         if (output.aborted || signal.aborted) stopped = true;
         if (output.declined) declined = true;
       }
+      if (fatal && !signal.aborted) return onEvent({ type: 'done', reason: 'error', error: fatal.text.replace(/^Error: /, '') });
       if (stopped || signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
       // A "no" from the user ends the run here; it is not left to the model to stop.
       if (declined) return onEvent({ type: 'done', reason: 'declined' });
-      seen = rememberStep(seen, stepSignature(calls, results));
-      if (isRepeating(seen)) {
-        // One warning first: a model that gets the hint changes course; one that repeats again is stuck.
-        if (repeatWarned) return onEvent({ type: 'done', reason: 'repeating' });
-        repeatWarned = true;
-        warnRepeat(history);
+      if (!pausedResult) {
+        seen = rememberStep(seen, stepSignature(calls, results));
+        if (isRepeating(seen)) {
+          // One warning first: a model that gets the hint changes course; one that repeats again is stuck.
+          if (repeatWarned) return onEvent({ type: 'done', reason: 'repeating' });
+          repeatWarned = true;
+          warnRepeat(history);
+        }
+        if (waitIfPaused && hasStepLeft(step + 1)) {
+          pausedResult = await waitIfPaused();
+        }
       }
-      // Pause only at turn boundaries (after tool results, before the next LLM call).
-      if (waitIfPaused && hasStepLeft(step + 1)) {
-        const paused = await waitIfPaused();
-        if (paused) {
-          if (!paused.resumed || signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
+      if (pausedResult) {
+        if (!pausedResult.resumed || signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
+        if (hasStepLeft(step + 1)) {
           if (ctx.memo) {
             ctx.memo.tabId = undefined;
             ctx.memo.text = undefined;
@@ -225,19 +285,20 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
           const maskList = expandSecretVariants(allSecrets);
           let snap = '';
           try {
-            snap = await ctx.browser.snapshotText();
-            if (maskList.length) snap = maskSecrets(snap, maskList);
+            const rawSnap = await ctx.browser.snapshotText();
+            // Store raw unmasked snapshot in memo so future diff baselines do not drift.
             if (ctx.memo) {
               ctx.memo.tabId = ctx.browser.tabId;
-              ctx.memo.text = snap;
+              ctx.memo.text = rawSnap;
             }
+            snap = maskList.length ? maskSecrets(rawSnap, maskList) : rawSnap;
           } catch {
             /* keep going even if the current page is temporarily uncontrollable */
           }
           const img = ctx.vision ? await ctx.browser.screenshot(maskList).catch(() => '') : '';
-          const note = paused.note?.trim();
+          const note = pausedResult.note?.trim();
           const extra = ['[User paused and resumed]', note ? `User note: ${note}` : '', snap].filter(Boolean).join('\n\n');
-          appendToLastTool(history, extra, img || undefined);
+          appendToLastTool(history, extra, img || undefined, !!snap);
         }
       }
     }

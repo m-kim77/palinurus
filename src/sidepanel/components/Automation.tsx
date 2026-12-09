@@ -11,7 +11,9 @@ import {
   deleteSuite,
   duplicateSuite,
   getActiveSuite,
+  mergeExternalStoreUpdate,
   migrateAutomationStore,
+  pendingSuiteWrite,
   renameSuite,
   selectSuite,
   suiteDefinitionsSignature,
@@ -28,6 +30,8 @@ import { t } from '../../lib/i18n';
 import { activeProvider, sitePolicy, type Settings } from '../../lib/settings';
 import { syncServedModel } from '../../lib/providers/served';
 import { loadVaultEntries } from '../../lib/vault/store';
+import { identityHints } from '../../lib/identity/profile';
+import { loadIdentityProfiles } from '../../lib/identity/store';
 import type { TargetTab } from '../hooks';
 import { suggestPrompt, templates } from './automationTemplates';
 import { SuiteManager } from './SuiteManager';
@@ -86,7 +90,15 @@ function download(name: string, data: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
-export function Automation({ settings, target, folders }: { settings: Settings; target: TargetTab; folders: FolderSource[] }) {
+interface AutomationProps {
+  /** Whether the automation tab is the one shown. */
+  tabVisible: boolean;
+  settings: Settings;
+  target: TargetTab;
+  folders: FolderSource[];
+}
+
+export function Automation({ tabVisible, settings, target, folders }: AutomationProps) {
   const [store, setStore] = useState<AutomationStore>(() => migrateAutomationStore(undefined));
   /** Index into active suite's history being viewed, or null for the live results. */
   const [viewing, setViewing] = useState<number | null>(null);
@@ -115,17 +127,16 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
 
   /** What is not saved yet; written at once when the panel closes so the last keystrokes are kept. */
   const unsaved = useRef<AutomationStore | null>(null);
-  /** The editable fields this view last wrote, to tell its own writes from someone else's (a settings import). */
-  const written = useRef('');
+  const persisted = useRef(store);
   const save = (v: AutomationStore) => {
-    written.current = suiteDefinitionsSignature(v);
+    persisted.current = v;
     chrome.storage.local.set({ [STORE_KEY]: v });
   };
 
   useEffect(() => {
     chrome.storage.local.get(STORE_KEY).then((r) => {
       const migrated = migrateAutomationStore(r[STORE_KEY]);
-      written.current = suiteDefinitionsSignature(migrated);
+      persisted.current = migrated;
       setStore(migrated);
       setPrevious(getActiveSuite(migrated).history?.[0]);
       setLoaded(true);
@@ -145,7 +156,8 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
 
   useEffect(() => {
     if (!loaded) return;
-    unsaved.current = store;
+    unsaved.current = pendingSuiteWrite(store, persisted.current);
+    if (!unsaved.current) return;
     const timer = setTimeout(() => {
       if (unsaved.current) save(unsaved.current);
       unsaved.current = null;
@@ -154,32 +166,20 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
   }, [store, loaded]);
 
   // The view stays open while other tabs are used: cases/suites imported from a backup show up here at once,
-  // while preserving in-memory run results/history and never switching the active suite mid-run.
+  // while preserving in-memory run results/history, pending debounced edits, and never switching the active suite mid-run.
   useEffect(() => {
     const onChange = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
       const nextRaw = changes[STORE_KEY]?.newValue;
       if (area !== 'local' || !nextRaw) return;
       const next = migrateAutomationStore(nextRaw);
-      const sig = suiteDefinitionsSignature(next);
-      if (sig === written.current) return;
-      written.current = sig;
-      unsaved.current = null;
+      const savedDefinitions = suiteDefinitionsSignature(persisted.current);
+      if (suiteDefinitionsSignature(next) === savedDefinitions) return;
+      persisted.current = next;
       setStore((cur) => {
-        const mergedSuites = next.suites.map((ns) => {
-          const prev = cur.suites.find((x) => x.id === ns.id);
-          return prev
-            ? {
-                ...ns,
-                results: prev.results ?? ns.results,
-                meta: prev.meta ?? ns.meta,
-                history: prev.history ?? ns.history,
-              }
-            : ns;
-        });
-        const keepActive = runningRef.current && mergedSuites.some((s) => s.id === cur.activeSuiteId);
-        const activeSuiteId = keepActive ? cur.activeSuiteId : next.activeSuiteId;
-        const merged = { ...next, suites: mergedSuites, activeSuiteId };
-        if (!runningRef.current) {
+        const hasPendingEdit = suiteDefinitionsSignature(cur) !== savedDefinitions;
+        const merged = mergeExternalStoreUpdate(cur, next, { hasPendingEdit, running: runningRef.current });
+        unsaved.current = pendingSuiteWrite(merged, next);
+        if (!runningRef.current && !hasPendingEdit) {
           setViewing(null);
           setPrevious(getActiveSuite(merged).history?.[0]);
         }
@@ -201,6 +201,14 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
       flush();
     };
   }, []);
+
+  // Leaving the tab saves what was typed at once: a backup imported in Settings right after must
+  // replace these cases, not be overwritten by them as a pending edit a moment later.
+  useEffect(() => {
+    if (tabVisible || !unsaved.current) return;
+    save(unsaved.current);
+    unsaved.current = null;
+  }, [tabVisible]);
 
   const patchActive = (patch: Partial<AutomationSuite>) => {
     setStore((cur) => updateSuite(cur, getActiveSuite(cur).id, patch));
@@ -283,6 +291,7 @@ export function Automation({ settings, target, folders }: { settings: Settings; 
         sites: sitePolicy(settings),
         toolGroups: { qa: true, dev: false },
         vault,
+        identity: identityHints((await loadIdentityProfiles().catch(() => null)) ?? []),
         // Skip suite-level setup-once when rerunning a single case.
         resetMode: only && suiteResetMode === 'setup-once' ? 'none' : suiteResetMode,
         setupCase: expandedSetup,
