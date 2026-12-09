@@ -230,3 +230,42 @@ describe('open_tab stays inside the site limit after redirects (T1)', () => {
     expect(ctx.browser).toBe(first.b);
   });
 });
+
+describe('an unattended run treats a risky address like a risky button (autopilot)', () => {
+  it('asks before navigate opens an address that reads like deleting, and opens nothing when refused', async () => {
+    const { b } = fakeBrowser();
+    const navigate = vi.fn(async (u: string) => `Navigated to ${u}`);
+    const confirm = vi.fn(async () => false);
+    const r = await executeTool('navigate', { url: 'https://example.com/account/delete?confirm=1' }, ctxFor({ ...b, navigate }, { confirm, unattended: true, sites: POLICY }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('/account/delete'), 'click', 'https://example.com');
+    expect(r.declined).toBe(true);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('asks before a click on a plain-looking link that leads to such an address', async () => {
+    const { b } = fakeBrowser({ names: { 1: 'Continue' } });
+    const click = vi.fn(async () => 'Clicked');
+    const confirm = vi.fn(async () => false);
+    const r = await executeTool('click', { ref: 1 }, ctxFor({ ...b, click, navTarget: async () => 'https://example.com/logout' }, { confirm, unattended: true }));
+    expect(r.declined).toBe(true);
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it('does not ask in a chat, where the user is there to see the page', async () => {
+    const { b } = fakeBrowser();
+    const navigate = vi.fn(async (u: string) => `Navigated to ${u}`);
+    const confirm = vi.fn(async () => false);
+    await executeTool('navigate', { url: 'https://example.com/account/delete' }, ctxFor({ ...b, navigate }, { confirm }));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalled();
+  });
+
+  it('refuses saved logins and identity profiles', async () => {
+    const { b } = fakeBrowser();
+    for (const name of ['fill_saved', 'fill_identity']) {
+      const r = await executeTool(name, { key: 'k', ref: 1 }, ctxFor(b, { unattended: true }));
+      expect(r.error, name).toBe(true);
+      expect(r.text, name).toMatch(/unattended/);
+    }
+  });
+});

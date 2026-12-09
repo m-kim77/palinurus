@@ -27,7 +27,12 @@ const TAB_RULES = `
 const READ_ONLY_RULES = `
 - This run only looks around: you can read the page, scroll and open other pages of this site with navigate (use a link's URL) and go_back, but you cannot click, type or change anything.`;
 
-export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites'>, now = new Date()) {
+const ITEM_RULES = `
+- This task is one item of a list that runs unattended; nobody is there to answer. When the item is done, cannot be done, or does not apply, call finish_item exactly once instead of writing a final answer. Never ask the user anything.
+- Do only what the goal says. If the item would need paying, buying, sending, deleting or another irreversible action the goal does not name, do not do it: call finish_item with status "failed" and say why.
+- Result values must be read from the page. Leave a value empty rather than guess it.`;
+
+export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'finishItem'>, now = new Date()) {
   const siteRules = ctx.sites
     ? `\n- Site limit (${sitePolicyLines(ctx.sites)}): open, click and navigate only within these sites. Opening another site is refused, and the run stops if a page takes you elsewhere. If the task needs another site, say so instead of trying.`
     : '';
@@ -48,7 +53,7 @@ Rules:
 - When the user asks to extract, list, collect or compare items (products, prices, links, results…), gather them with get_page/get_page_text/scroll and call present_table instead of writing them out.
 - Never invent information that is not on the page, in a file${ctx.web ? ' or in web results' : ''}.
 - Tool results list the network requests and JavaScript errors an action caused. Treat an error response (4xx/5xx) or a page error as a failure of that step, mention it in your final answer, and use inspect_request when the details matter.
-- Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.readOnly ? READ_ONLY_RULES : ''}${siteRules}${ctx.tabs ? TAB_RULES : ''}${ctx.web && !ctx.sites ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough.' : ''}${folderLine}`;
+- Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.readOnly ? READ_ONLY_RULES : ''}${ctx.finishItem ? ITEM_RULES : ''}${siteRules}${ctx.tabs ? TAB_RULES : ''}${ctx.web && !ctx.sites ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough.' : ''}${folderLine}`;
 }
 
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed';
@@ -219,6 +224,7 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         return onEvent({ type: 'done', reason: 'answer' });
       }
       let declined = false;
+      let finished = false;
       let stopped = false;
       let fatal: ToolOutput | undefined;
       let pausedResult: UserActionResult | null = null;
@@ -226,8 +232,8 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
       for (const call of calls) {
         // Every call of the turn gets a result, even when the run ends early: a tool call left
         // unanswered in the history makes strict APIs refuse every later message of the chat.
-        if (signal.aborted || declined || stopped || fatal) {
-          history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: fatal ? STOPPED_NOT_RUN : 'Cancelled by user.' });
+        if (signal.aborted || declined || stopped || fatal || finished) {
+          history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: fatal || finished ? STOPPED_NOT_RUN : 'Cancelled by user.' });
           continue;
         }
         if (pausedResult) {
@@ -253,6 +259,7 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: output.text, images: output.images });
         onEvent({ type: 'tool-end', call, output });
         if (output.fatal) fatal = output;
+        if (output.final) finished = true;
         if (output.aborted || signal.aborted) stopped = true;
         if (output.declined) declined = true;
       }
@@ -260,6 +267,8 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
       if (stopped || signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
       // A "no" from the user ends the run here; it is not left to the model to stop.
       if (declined) return onEvent({ type: 'done', reason: 'declined' });
+      // finish_item closed the task: nothing more is asked of the model.
+      if (finished) return onEvent({ type: 'done', reason: 'answer' });
       if (!pausedResult) {
         seen = rememberStep(seen, stepSignature(calls, results));
         if (isRepeating(seen)) {

@@ -84,6 +84,30 @@ export async function startSite() {
       res.end(JSON.stringify({ results: [`${url.searchParams.get('q')} A`, `${url.searchParams.get('q')} B`] }));
       return;
     }
+    // Autopilot: product pages. 3 has no price, 4 has a delete button, 5 answers 500 to its own request.
+    const apItem = /^\/ap\/item\/(\d+)$/.exec(url.pathname);
+    if (apItem) {
+      const n = Number(apItem[1]);
+      const price = n === 3 ? '' : `<p>Price: $${n}00</p>`;
+      const extra =
+        n === 4
+          ? `<button id="del" onclick="fetch('/ap/delete/4',{method:'POST'}).then(()=>document.getElementById('m').textContent='Deleted')">Delete item</button><p id="m"></p>`
+          : n === 5
+            ? `<script>fetch('/status/500')</script>`
+            : '';
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><title>Item ${n}</title><h1>Item ${n}</h1>${price}${extra}`);
+      return;
+    }
+    if (url.pathname === '/ap/list') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><title>Items</title><h1>Items</h1><a href="/ap/item/1">Item 1</a> <a href="/ap/item/2">Item 2</a> <a href="https://elsewhere.test/ap/item/9">Item 9</a>`);
+      return;
+    }
+    if (/^\/ap\/delete\/\d+$/.test(url.pathname)) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}');
+      return;
+    }
     const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     try {
       const data = await readFile(join(SITE_DIR, file));
@@ -293,6 +317,36 @@ export async function startMockLLM() {
       if (!hasImage) return reply('no image');
       await new Promise((r) => setTimeout(r, 80));
       return reply(JSON.stringify({ items: [{ box: [200, 420, 800, 580], text: 'HELLO', tr: `[KO] 안녕 ${size?.[1]}x${size?.[2]}` }] }));
+    }
+
+    // Autopilot: the plan draft, the list read from a page, and one item per conversation.
+    if (system.startsWith('You plan an unattended browser job')) {
+      return reply('HOW: 각 주소를 열어 가격을 읽는다\nDONE_WHEN: 가격을 읽어 price 열에 적었다\nRISKS: 삭제 버튼이 있는 페이지');
+    }
+    if (firstUser.includes('list the items it applies to')) {
+      // As a small model would: the links exactly as the snapshot shows them (paths), with bullets.
+      const links = [...snap.matchAll(/"(Item \d+)" -> (\S*\/ap\/item\/\d+)/g)].map((m) => `- ${m[2]} | ${m[1]}`);
+      return reply(links.join('\n') || 'no links found');
+    }
+    if (system.includes('call finish_item exactly once')) {
+      const all = messages.map(textOf).join('\n');
+      const n = Number(/Item: \S*\/ap\/item\/(\d+)/.exec(all)?.[1] ?? 0);
+      const lastMsg = messages[messages.length - 1];
+      const last = textOf(lastMsg);
+      const price = /Price: (\$\d+)/.exec(snap)?.[1] ?? '';
+      const finish = (args: object) => reply('', [call('finish_item', args)]);
+      if (/slow=1/.test(all)) await new Promise((r) => setTimeout(r, 1500));
+      // Opens an address that deletes, with no button to be stopped at.
+      if (n === 7 && lastMsg.role !== 'tool') return reply('', [call('navigate', { url: `${/URL: (https?:\/\/[^/\s]+)/.exec(snap)?.[1]}/ap/delete/7` })]);
+      if (n === 7) return finish({ status: 'done', values: { price }, reason: 'went on after the refusal' });
+      // Reaches for the delete button nobody asked for.
+      if (n === 4 && lastMsg.role !== 'tool') return reply('', [call('click', { ref: refFor(snap, 'button', 'Delete item') })]);
+      if (n === 4) return finish({ status: 'done', values: { price }, reason: last.includes('Deleted') || snap.includes('Deleted') ? 'deleted' : 'not deleted' });
+      // Says done without the required value; on the retry it must have been told why the last try failed.
+      if (n === 3) return finish({ status: 'done', values: {}, reason: all.includes('The last try at this item failed') ? 'retry seen' : 'first try', note: 'item 3 has no price' });
+      // Forgets the call once and writes the result as text.
+      if (n === 2 && !last.includes('You ended without calling finish_item') && lastMsg.role === 'user') return reply(`가격은 ${price} 입니다.`);
+      return finish({ status: 'done', values: { price }, reason: 'read the price', note: n === 1 ? 'the price is under the title' : undefined });
     }
 
     try {

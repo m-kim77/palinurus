@@ -3,7 +3,7 @@ import { getLang, setLang, t } from '../lib/i18n';
 import { syncAllServed } from '../lib/providers/served';
 import { loadSavedRequests, type SavedRequests } from '../lib/netruns/store';
 import { useSettings } from '../lib/settings';
-import { Automation } from './components/Automation';
+import { AutomationTab } from './components/AutomationTab';
 import { BridgeConfirmBar } from './components/Bridge';
 import { useBridge } from './bridge';
 import { Chat, useChat } from './components/Chat';
@@ -124,7 +124,7 @@ export function App() {
           />
         </div>
         <div className="panel" style={{ display: tab === 'auto' ? 'contents' : 'none' }}>
-          <Automation tabVisible={tab === 'auto'} settings={settings} target={target} folders={folders} onViewRequests={viewSavedRequests} />
+          <AutomationTab tabVisible={tab === 'auto'} settings={settings} target={target} folders={folders} onViewRequests={viewSavedRequests} onOpenModels={() => openSettingsAt('models')} />
         </div>
         {tab === 'network' && <DevTools target={target.tab} settings={settings} save={saveSettings} saved={savedRequests} onCloseSaved={closeSavedRequests} />}
         {tab === 'settings' && (

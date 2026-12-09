@@ -21,13 +21,15 @@ import { defaultIdentityDeps, runIdentityFill, type IdentityConfirm } from '../i
 import type { IdentityHint } from '../identity/profile';
 import { collectMaskSecrets, isAllowedSecretOrigin, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 import { originOfUrl } from './allow';
-import { isRiskyLabel, uploadWhat } from './risky';
+import { isRiskyLabel, isRiskyUrl, uploadWhat } from './risky';
 import type { WebOptions } from '../web/search';
 import { runWebTool } from '../web/tool';
 import { siteRefusal, type SitePolicy } from './sites';
 import { devToolsEnabled, qaToolsEnabled, READ_ONLY, type ToolGroupFlags } from './tool-defs';
 import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
+import { readFinishArgs, type FinishCall } from '../autopilot/judge';
+import type { ResultColumn } from '../autopilot/types';
 
 export { getToolDefs } from './tool-defs';
 export { describeCall } from './tool-labels';
@@ -55,6 +57,8 @@ export interface ToolContext {
    * (kind 'upload'); absent in unattended runs. `host` is the current page's host, so a click can be allowed per site.
    */
   confirm?: (what: string, kind: ConfirmKind, host?: string) => Promise<boolean>;
+  /** Autopilot runs: the result columns of the item in hand and where finish_item hands its result. */
+  finishItem?: { columns: readonly ResultColumn[]; submit: (finish: FinishCall) => void };
   /** Always asks before evaluate_js runs, showing the expression (even when confirmRisky is off). */
   confirmEval?: (expression: string) => Promise<boolean>;
   /**
@@ -89,6 +93,11 @@ export interface ToolContext {
   confirmIdentity?: IdentityConfirm;
   /** Secret values injected in this session; masked out of all subsequent tool outputs and screenshots. */
   activeSecrets?: Set<string>;
+  /**
+   * Nobody is watching this run (autopilot): an address that reads like pay/delete/send is asked
+   * about like such a button, and saved logins and identity profiles are not used.
+   */
+  unattended?: boolean;
 }
 
 export interface ToolOutput {
@@ -107,6 +116,8 @@ export interface ToolOutput {
   sources?: { title: string; url: string; date?: string }[];
   /** The user said no to this action: the run ends here, whatever the model would do next. */
   declined?: boolean;
+  /** The task reported its result (finish_item): the run ends here as finished. */
+  final?: boolean;
   /** The user pressed Stop while a tool was waiting for them (e.g. request_user_action). */
   aborted?: boolean;
   /** Replaces describeCall's label once the action ran (a typed secret is masked). */
@@ -189,12 +200,22 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
   return out;
 }
 
+/** finish_item: hands the item's result to the autopilot runner, which judges it and writes the ledger. */
+function finishItem(args: Record<string, unknown>, ctx: ToolContext): ToolOutput {
+  if (!ctx.finishItem) return { text: 'finish_item is only available in autopilot runs.', error: true };
+  const read = readFinishArgs(args, ctx.finishItem.columns);
+  if (!read.ok) return { text: `Not recorded: ${read.error} Call finish_item again.`, error: true };
+  ctx.finishItem.submit(read.finish);
+  return { text: 'Recorded. This item is closed.', final: true };
+}
+
 async function executeToolInner(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
   // Enforced here, not only by leaving the tools out: a model may call a tool it was not given.
   if (ctx.readOnly && !READ_ONLY.has(name)) return { text: `"${name}" is not available here: this run may only look at the page, not change it.`, error: true };
   if (QA_TOOL_NAMES.has(name) && !qaToolsEnabled(ctx)) return { text: `${name} is turned off (Settings → Tool groups → QA).`, error: true };
   if (name === 'evaluate_js' && !devToolsEnabled(ctx)) return { text: 'evaluate_js is turned off (Settings → Tool groups → Dev).', error: true };
   if (name === 'web_search' && ctx.sites) return { text: 'Web search is off while the site limit is on: it would read pages of other sites.', error: true };
+  if (name === 'finish_item') return finishItem(args, ctx);
   if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab' || name === 'close_tab') return tabTool(name, args, ctx);
   const b = ctx.browser;
   try {
@@ -304,6 +325,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       }
     }
     if (!ACTIONS.has(name)) return { text: `Unknown tool "${name}".`, error: true };
+    if (ctx.unattended && (name === 'fill_saved' || name === 'fill_identity')) return { text: 'Saved logins and identity profiles are not used in an unattended run.', error: true };
 
     // Dialogs and the network log need the debugger from the first action on, not
     // only once a click or keystroke happens to attach it. Best effort: navigate
@@ -319,7 +341,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     }
     const confirm = confirmerFor(name, ctx);
     if (confirm) {
-      const risky = await riskyAction(name, args, b);
+      const risky = await riskyAction(name, args, b, !!ctx.unattended);
       const origin = risky ? originOfUrl((await b.tab().catch(() => undefined))?.url) : undefined;
       if (risky && !(await confirm(risky.what, risky.kind, origin))) {
         return { text: `The user declined "${risky.what}". The run was stopped; nothing was done.`, error: true, declined: true };
@@ -626,10 +648,18 @@ function safeOrigin(url?: string) {
  * a click on such a button, a drag that starts or ends on one, Space on a focused one, or
  * submitting a form whose button or action is one (Enter, type with submit). Also every upload.
  */
-async function riskyAction(name: string, args: Record<string, unknown>, b: BrowserController): Promise<{ what: string; kind: ConfirmKind } | undefined> {
+async function riskyAction(name: string, args: Record<string, unknown>, b: BrowserController, unattended = false): Promise<{ what: string; kind: ConfirmKind } | undefined> {
   if (name === 'click') {
     const el = await b.describe(parseRef(args.ref));
-    return el && isRiskyLabel(el.name, el.hint) ? { what: el.name || el.hint || `[${args.ref}]`, kind: 'click' } : undefined;
+    if (el && isRiskyLabel(el.name, el.hint)) return { what: el.name || el.hint || `[${args.ref}]`, kind: 'click' };
+    // A link named "Continue" can still lead to /account/delete.
+    const to = unattended ? await b.navTarget(parseRef(args.ref)) : '';
+    return to && isRiskyUrl(to) ? { what: `${el?.name || `[${args.ref}]`} → ${addressLabel(to)}`, kind: 'click' } : undefined;
+  }
+  if (name === 'navigate') {
+    const url = String(args.url ?? '').trim();
+    const target = /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `https://${url}`;
+    return unattended && isRiskyUrl(target) ? { what: addressLabel(target), kind: 'click' } : undefined;
   }
   if (name === 'drag') {
     // Both ends: pressing on a "Delete" button and letting go elsewhere can still trigger it.
@@ -655,6 +685,18 @@ async function riskyAction(name: string, args: Record<string, unknown>, b: Brows
   // A page's text can talk the model into handing it a local file: every upload is asked about.
   if (name === 'upload_file') return { what: uploadWhat(String(args.path ?? ''), (await b.tab().catch(() => undefined))?.url), kind: 'upload' };
   return undefined;
+}
+
+const ADDRESS_LABEL_CHARS = 80;
+
+/** An address as shown in a confirm question: host and path, never the query values. */
+function addressLabel(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.host}${u.pathname}${u.search ? '?…' : ''}`.slice(0, ADDRESS_LABEL_CHARS);
+  } catch {
+    return url.slice(0, ADDRESS_LABEL_CHARS);
+  }
 }
 
 /** list_tabs / switch_tab / open_tab. Only tabs of the chat's scope can be reached: the check is here, not in the prompt. */

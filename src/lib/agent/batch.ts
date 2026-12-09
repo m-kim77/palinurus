@@ -9,7 +9,7 @@ import { consoleLog } from '../browser/console';
 import { debuggerManager } from '../browser/debugger';
 import type { SnapshotMemo } from '../browser/delta';
 import { dialogs } from '../browser/dialogs';
-import { isNoiseRequest, networkLog, redactUrl, shortUrl } from '../browser/network';
+import { networkLog, redactUrl } from '../browser/network';
 import { newTabs } from '../browser/newtabs';
 import type { FolderSource } from '../files/store';
 import { createClient, type ChatMessage, type ProviderConfig } from '../providers';
@@ -27,6 +27,7 @@ import { expandSecretVariants, loadVaultEntries, rewriteVaultRefsForPrompt, type
 import { siteRefusal, type SitePolicy } from './sites';
 import { readCaseDirectives } from './case-checks';
 import { readOptionLines, type CaseOptions } from './case-options';
+import { collectEvidence } from './evidence';
 import { caseRequests, saveRequests, shouldSaveRequests, type SaveRequestsMode } from '../netruns/store';
 import { replaySteps } from './replay';
 import type { ResetMode } from './suites';
@@ -273,7 +274,7 @@ export async function clearOriginData(
 }
 
 /** Chrome can observe the document response even when the previous tab could not be debugged. */
-async function loadStartPage(browser: BrowserController, url: string) {
+export async function loadStartPage(browser: BrowserController, url: string) {
   const event = chrome.webRequest.onResponseStarted;
   let response: { url: string; status: number } | undefined;
   const record = (details: chrome.webRequest.OnResponseStartedDetails) => {
@@ -813,32 +814,10 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           }
         }
         r.endUrl = (await browser.tab().catch(() => ({ url: '' }))).url;
-        // By time, not by position: the log drops its oldest entries when full and can be cleared mid-run.
-        const bad = networkLog.entries.filter(
-          (e) =>
-            e.tabId === opts.tabId &&
-            e.startedAt >= t0 &&
-            !['Image', 'Font', 'Stylesheet', 'Media', 'Script'].includes(e.resourceType) &&
-            !isNoiseRequest(e.url, { errorText: e.errorText, pageUrl: r.startUrl }) &&
-            (e.failed || (e.status ?? 0) >= 400),
-        );
-        const describeNet = (e: (typeof bad)[number]) => `${e.method} ${shortUrl(redactUrl(e.url), 80)} → ${e.failed ? `FAILED ${e.errorText ?? ''}` : e.status}`;
-        r.netErrors = bad.map(describeNet);
-        const errors = consoleLog.since(opts.tabId, t0).filter((e) => e.level === 'error');
-        r.jsErrors = [...new Set(errors.map((e) => e.text))];
-        const aborted = (e: (typeof bad)[number]) => !!e.failed && /^(net::ERR_ABORTED|canceled)$/i.test((e.errorText ?? '').trim());
-        const seriousNet = bad.filter((e) => (e.failed && !aborted(e)) || (e.status ?? 0) >= 500).map(describeNet);
-        const sr = startResponse;
-        if (sr && sr.status >= 400 && !bad.some((e) => e.resourceType === 'Document' && e.url === sr.url && e.status === sr.status)) {
-          const evidence = `GET ${shortUrl(redactUrl(sr.url), 80)} → ${sr.status}`;
-          r.netErrors.unshift(evidence);
-          if (sr.status >= 500) seriousNet.unshift(evidence);
-        }
-        const exceptions = [...new Set(errors.filter((e) => e.source === 'exception').map((e) => e.text))];
-        v = applyEvidence(v, {
-          serious: [...exceptions, ...seriousNet],
-          minor: [...r.netErrors.filter((x) => !seriousNet.includes(x)), ...r.jsErrors.filter((x) => !exceptions.includes(x))],
-        });
+        const evidence = collectEvidence(opts.tabId, t0, r.startUrl, startResponse);
+        r.netErrors = evidence.netErrors;
+        r.jsErrors = evidence.jsErrors;
+        v = applyEvidence(v, evidence);
         r.verdict = v.line;
         if (opts.signal.aborted || reason === 'aborted' || reason === 'declined') r.status = 'stopped';
         else if (runError) {

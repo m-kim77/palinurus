@@ -360,8 +360,32 @@ export function devToolsEnabled(ctx: Pick<ToolContext, 'toolGroups'>): boolean {
   return !!ctx.toolGroups?.dev;
 }
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'identity'>): ToolDef[] {
-  const all = allToolDefs(ctx);
+/** finish_item: how an autopilot item reports its result. Offered only in autopilot runs. */
+export function finishItemTool(columns: readonly { name: string; required: boolean }[]): ToolDef {
+  const names = columns.map((c) => `"${c.name}"${c.required ? '' : ' (optional)'}`).join(', ');
+  return {
+    name: 'finish_item',
+    description: `Report the result of this item and end it. Call it exactly once, when the item is done, cannot be done, or does not apply.${names ? ` Result columns: ${names}.` : ''}`,
+    parameters: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['done', 'failed', 'skipped'], description: 'done: the completion criterion is met. failed: it could not be done. skipped: the item does not apply.' },
+        values: {
+          type: 'object',
+          description: 'The value of each result column, read from the page (never guessed).',
+          properties: Object.fromEntries(columns.map((c) => [c.name, { type: 'string' }])),
+        },
+        reason: { type: 'string', description: 'One sentence: what was done, or why it failed or was skipped.' },
+        next_try: { type: 'string', description: 'When failed: what to try differently next time.' },
+        note: { type: 'string', description: 'Optional: one short tip that will help with the other items of the list.' },
+      },
+      required: ['status'],
+    },
+  };
+}
+
+export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'identity' | 'finishItem'>): ToolDef[] {
+  const all = ctx.finishItem ? [...allToolDefs(ctx), finishItemTool(ctx.finishItem.columns)] : allToolDefs(ctx);
   return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
 }
 

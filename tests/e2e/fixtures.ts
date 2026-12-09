@@ -65,6 +65,12 @@ export function mockSettings(llmUrl: string, extra: object = {}) {
   };
 }
 
+/** Stores an aptitude result for a model of the mock server, as if the test had been taken. */
+export async function seedAptitude(panel: Page, llmUrl: string, verdict: 'autopilot' | 'chat' = 'autopilot', model = 'mock-model') {
+  const key = `openai|${llmUrl.replace(/\/+$/, '').toLowerCase()}|${model}`;
+  await panel.evaluate((record) => chrome.storage.local.set({ aptitude: { [record.key]: record } }), { key, version: 1, model, at: Date.now(), verdict, tasks: [] });
+}
+
 export async function ask(panel: Page, text: string) {
   await panel.getByTestId('chat-input').fill(text);
   await panel.getByTestId('send').click();
