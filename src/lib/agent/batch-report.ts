@@ -12,7 +12,7 @@ export function summarize(results: CaseResult[]) {
   const count = (s: CaseStatus) => results.filter((r) => r.status === s).length;
   // Cases still waiting their turn count as stopped only once the run is over (stop-on-fail skipped them).
   const live = results.some((r) => r.status === 'running');
-  return { pass: count('pass'), fail: count('fail'), error: count('error') + count('unknown'), stopped: count('stopped') + (live ? 0 : count('pending')), total: results.length };
+  return { pass: count('pass'), fail: count('fail'), error: count('error') + count('unknown'), stopped: count('stopped') + (live ? 0 : count('pending')), skipped: count('skipped'), total: results.length };
 }
 
 export function statusLabel(s: CaseStatus) {
@@ -24,6 +24,7 @@ export function statusLabel(s: CaseStatus) {
     unknown: t('판정 없음', 'no verdict'),
     error: t('오류', 'error'),
     stopped: t('중단', 'stopped'),
+    skipped: t('건너뜀', 'skipped'),
   };
   return labels[s];
 }
@@ -52,7 +53,7 @@ export function toMarkdown(results: CaseResult[], meta: { model: string; url?: s
     `- ${t('일시', 'Date')}: ${new Date(meta.startedAt).toLocaleString()}`,
     `- ${t('모델', 'Model')}: ${meta.model}`,
     ...(meta.url ? [`- ${t('시작 URL', 'Start URL')}: ${meta.url}`] : []),
-    t(`- 결과: PASS ${s.pass} · FAIL ${s.fail} · 오류/판정없음 ${s.error} · 중단 ${s.stopped} (총 ${s.total})`, `- Result: PASS ${s.pass} · FAIL ${s.fail} · error/no verdict ${s.error} · stopped ${s.stopped} (${s.total} total)`),
+    t(`- 결과: PASS ${s.pass} · FAIL ${s.fail} · 오류/판정없음 ${s.error} · 중단 ${s.stopped}${s.skipped ? ` · 건너뜀 ${s.skipped}` : ''} (총 ${s.total})`, `- Result: PASS ${s.pass} · FAIL ${s.fail} · error/no verdict ${s.error} · stopped ${s.stopped}${s.skipped ? ` · skipped ${s.skipped}` : ''} (${s.total} total)`),
     '',
     t('| # | 결과 | 테스트 | 단계 | 시간 | 판정 |', '| # | Result | Test | Steps | Time | Verdict |'),
     '|---|---|---|---|---|---|',
@@ -111,7 +112,7 @@ pre{white-space:pre-wrap;background:#f6f6f6;padding:8px;border-radius:4px}img{ma
 </style></head><body>
 <h1>${escapeHtml(title)}</h1>
 <p>${escapeHtml(t('일시', 'Date'))}: ${escapeHtml(new Date(meta.startedAt).toLocaleString())} · ${escapeHtml(t('모델', 'Model'))}: ${escapeHtml(meta.model)}${meta.url ? ` · ${escapeHtml(t('시작 URL', 'Start URL'))}: ${escapeHtml(meta.url)}` : ''}</p>
-<p><b>PASS ${s.pass} · FAIL ${s.fail} · ${escapeHtml(t('오류/판정없음', 'error/no verdict'))} ${s.error} · ${escapeHtml(t('중단', 'stopped'))} ${s.stopped} / ${escapeHtml(t('총', 'total'))} ${s.total}</b></p>
+<p><b>PASS ${s.pass} · FAIL ${s.fail} · ${escapeHtml(t('오류/판정없음', 'error/no verdict'))} ${s.error} · ${escapeHtml(t('중단', 'stopped'))} ${s.stopped}${s.skipped ? ` · ${escapeHtml(t('건너뜀', 'skipped'))} ${s.skipped}` : ''} / ${escapeHtml(t('총', 'total'))} ${s.total}</b></p>
 <table><thead><tr><th>#</th><th>${escapeHtml(t('결과', 'Result'))}</th><th>${escapeHtml(t('테스트', 'Test'))}</th><th>${escapeHtml(t('단계', 'Steps'))}</th><th>${escapeHtml(t('시간', 'Time'))}</th><th>${escapeHtml(t('판정', 'Verdict'))}</th></tr></thead>
 <tbody>${results.map(row).join('')}</tbody></table>
 ${results.map(section).join('\n')}

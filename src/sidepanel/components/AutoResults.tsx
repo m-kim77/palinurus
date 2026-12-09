@@ -45,6 +45,10 @@ export function summarySentence(results: CaseResult[]): string {
     ko.push(`${s.stopped}개 실행 안 함`);
     en.push(`${s.stopped} not run`);
   }
+  if (s.skipped) {
+    ko.push(`${s.skipped}개 건너뜀`);
+    en.push(`${s.skipped} skipped`);
+  }
   return t(`${running ? '실행 중 · ' : ''}${ko.join(', ')}`, `${running ? 'Running · ' : ''}${en.join(', ')}`);
 }
 
@@ -185,7 +189,7 @@ export function AutoResults({ results, meta, history, viewing, onView, compareWi
                   </span>
                 </button>
                 <span className="muted small num">
-                  {r.status === 'pending' || r.status === 'stopped' ? statusLabel(r.status) : r.steps ? t(`${r.steps}단계`, `${r.steps} steps`) : ''}
+                  {r.status === 'pending' || r.status === 'stopped' || r.status === 'skipped' ? statusLabel(r.status) : r.steps ? t(`${r.steps}단계`, `${r.steps} steps`) : ''}
                 </span>
                 <span className="muted small num">{r.secs ? `${r.secs}s` : ''}</span>
                 {!running && viewing == null && r.status !== 'pending' && canRerun(r) ? (

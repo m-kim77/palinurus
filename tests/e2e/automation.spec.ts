@@ -344,3 +344,39 @@ test('a password named in the request or the case is masked in what is exported'
   await expect(page.getByTestId('auto-cases')).toHaveValue(/hunter2/);
   await expect(page.getByTestId('auto-rerun')).toBeVisible();
 });
+
+test('a case is skipped or given its own start address from the list, saved as @옵션 lines in its text', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('auto-cases').fill('저장 scenario:qa-pass\n\nBreak scenario:qa-fail\n\n판정 없음 scenario:qa-noverdict');
+  await page.getByTestId('auto-cases-mode-list').click();
+  const items = page.getByTestId('case-item');
+  await expect(items).toHaveCount(3);
+  await items.nth(1).getByRole('button').first().click();
+  await page.getByTestId('case-opt-skip').check();
+  await expect(items.nth(1)).toContainText('건너뜀');
+  await items.nth(2).getByRole('button').first().click();
+  await page.getByTestId('case-opt-start').fill(site.url + '/page2.html');
+  await page.getByTestId('case-opt-start').press('Enter');
+  // The options live in the case text, so the editor and the .txt export carry them.
+  await page.getByTestId('auto-cases-mode-text').click();
+  await expect(page.getByTestId('auto-cases')).toHaveValue(
+    `저장 scenario:qa-pass\n\nBreak scenario:qa-fail\n@옵션 건너뛰기\n\n판정 없음 scenario:qa-noverdict\n@옵션 시작 주소: ${site.url}/page2.html`,
+  );
+  await expect(page.getByTestId('auto-run')).toContainText('3개 케이스');
+  await page.getByTestId('auto-run').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS', '건너뜀', '판정 없음']);
+  await expect(page.getByTestId('auto-summary')).toContainText('1개 건너뜀');
+  // The model never saw the option lines, and the third case began on its own page.
+  expect(JSON.stringify(llm.requests.map((r) => r.body.messages))).not.toContain('@옵션');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '.json' }).click();
+  const json = JSON.parse(await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8'));
+  expect(json.results[2].startUrl).toBe(`${site.url}/page2.html`);
+  expect(json.results[1].status).toBe('skipped');
+  // Running the skipped case on its own still runs it.
+  await page.getByTestId('auto-case').nth(1).getByTestId('auto-rerun').click();
+  await expect(page.getByTestId('auto-run')).toBeVisible({ timeout: 60_000 });
+  expect(await page.getByTestId('auto-status').allInnerTexts()).toEqual(['PASS', 'FAIL', '판정 없음']);
+});

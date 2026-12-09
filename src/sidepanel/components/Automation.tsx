@@ -35,6 +35,7 @@ import { identityHints } from '../../lib/identity/profile';
 import { loadIdentityProfiles } from '../../lib/identity/store';
 import type { TargetTab } from '../hooks';
 import { AutoResults } from './AutoResults';
+import { CaseList } from './CaseList';
 import { suggestPrompt, templates } from './automationTemplates';
 import { More } from './settings/fields';
 import { SuiteManager } from './SuiteManager';
@@ -92,6 +93,8 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
   const [error, setError] = useState('');
   /** Which of the two screens is up: writing cases, or reading results. A run brings up the results. */
   const [view, setView] = useState<'cases' | 'results'>('cases');
+  /** The cases as one text to edit, or as a list with each case's own options. */
+  const [caseMode, setCaseMode] = useState<'text' | 'list'>('text');
   const [loaded, setLoaded] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const runningRef = useRef(false);
@@ -217,8 +220,13 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
     setError('');
     if (!replay && !provider) return setError(t('설정 탭에서 먼저 모델을 연결하세요.', 'Connect a model in the Settings tab first.'));
     if (!tab?.id) return setError(t('대상 탭을 찾을 수 없습니다.', 'The target tab could not be found.'));
-    const toRun = only ? [{ id: only.id, title: only.title, text: only.text }] : cases;
+    // A case run on its own keeps its options, except that "skip" does not apply to it.
+    const own = only && cases.find((c) => c.id === only.id && c.text === only.text);
+    const toRun = only ? [{ id: only.id, title: only.title, text: only.text, ...(own?.options ? { options: { ...own.options, skip: undefined } } : {}), ...(own?.optionError ? { optionError: own.optionError } : {}) }] : cases;
     if (!toRun.length) return setError(t('테스트 케이스를 입력하세요 (빈 줄로 구분).', 'Enter test cases (separated by blank lines).'));
+    const badOption = toRun.find((c) => c.optionError);
+    if (badOption) return setError(`${badOption.title} — ${badOption.optionError}`);
+    if (!only && toRun.every((c) => c.options?.skip)) return setError(t('모든 케이스가 건너뛰기로 되어 있습니다.', 'Every case is set to skip.'));
     const directives = toRun.map((c) => readCaseDirectives(c.text));
     const invalid = directives.findIndex((c) => c.error);
     if (invalid >= 0) return setError(`${toRun[invalid].title} — ${directives[invalid].error}`);
@@ -466,8 +474,20 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
             if (body) appendCases(body, targetSuiteId);
           }}
         />
+        <div className="case-mode">
+          <div className="seg" role="group" aria-label={t('케이스 보기', 'Case view')}>
+            <button aria-pressed={caseMode === 'text'} className={caseMode === 'text' ? 'on' : ''} onClick={() => setCaseMode('text')} data-testid="auto-cases-mode-text">
+              {t('글', 'Text')}
+            </button>
+            <button aria-pressed={caseMode === 'list'} className={caseMode === 'list' ? 'on' : ''} onClick={() => setCaseMode('list')} data-testid="auto-cases-mode-list">
+              {t('목록·케이스별 옵션', 'List · per-case options')}
+            </button>
+          </div>
+        </div>
+        {caseMode === 'list' && <CaseList text={text} cases={cases} suiteStartUrl={useStartUrl ? startUrl.trim() : ''} suiteReset={active.resetMode} disabled={locked} onChange={(next) => patchActive({ text: next })} />}
         <textarea
           className="auto-editor"
+          hidden={caseMode !== 'text'}
           data-testid="auto-cases"
           value={text}
           onChange={(e) => patchActive({ text: e.target.value })}
@@ -477,7 +497,7 @@ export function Automation({ tabVisible, settings, target, folders }: Automation
           )}
           disabled={locked}
         />
-        <div className="auto-examples">
+        <div className="auto-examples" hidden={caseMode !== 'text'}>
           <span className="muted small">{t('예시 넣기:', 'Add an example:')}</span>
           {templates().map((tpl) => (
             <button key={tpl.label} className="chip-btn" onClick={() => appendCases(tpl.text, active.id)} disabled={locked}>

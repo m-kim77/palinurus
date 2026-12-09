@@ -26,6 +26,7 @@ import type { IdentityHint } from '../identity/profile';
 import { expandSecretVariants, loadVaultEntries, rewriteVaultRefsForPrompt, type VaultEntry } from '../vault/store';
 import { siteRefusal, type SitePolicy } from './sites';
 import { readCaseDirectives } from './case-checks';
+import { readOptionLines, type CaseOptions } from './case-options';
 import { replaySteps } from './replay';
 import type { ResetMode } from './suites';
 
@@ -34,10 +35,15 @@ export { shownText, statusLabel, summarize, toHTML, toJSON, toMarkdown } from '.
 export interface BatchCase {
   id: string;
   title: string;
+  /** What the model reads: the case without its option lines. */
   text: string;
+  /** The case's own "@옵션" lines, when it has any. */
+  options?: CaseOptions;
+  /** A problem in the option lines; the run reports it instead of starting. */
+  optionError?: string;
 }
 
-export type CaseStatus = 'pending' | 'running' | 'pass' | 'fail' | 'unknown' | 'error' | 'stopped';
+export type CaseStatus = 'pending' | 'running' | 'pass' | 'fail' | 'unknown' | 'error' | 'stopped' | 'skipped';
 
 export interface CaseResult {
   id: string;
@@ -110,11 +116,15 @@ export function parseCases(text: string): BatchCase[] {
         .trim(),
     )
     .filter(Boolean);
-  return blocks.map((body, i) => {
-    const text = substitute(body);
+  return blocks.flatMap((body) => {
+    const { options, rest, error } = readOptionLines(substitute(body).split('\n'));
+    const text = rest.join('\n').trim();
+    // A block of nothing but option lines is not a case.
+    if (!text) return [];
     const first = text.split('\n')[0].replace(/^\s*(?:[-*]|\d+[.)]|TC\s*\d+\s*[:.]|\[[^\]]*\])\s*/i, '').trim();
-    return { id: `case-${i + 1}`, title: first.length > 80 ? first.slice(0, 79) + '…' : first, text };
-  });
+    const hasOptions = Object.keys(options).length > 0;
+    return [{ title: first.length > 80 ? first.slice(0, 79) + '…' : first, text, ...(hasOptions ? { options } : {}), ...(error ? { optionError: error } : {}) }];
+  }).map((c, i) => ({ id: `case-${i + 1}`, ...c }));
 }
 
 const VERDICT = /(?:결과|result|verdict)\s*[:：]?\s*[*`_]*\s*(PASS|FAIL)\b[*`_]*\s*(?:[-–—:]\s*(.*))?/gi;
@@ -401,7 +411,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       }
     }
     emit();
-    const prepareStartPage = async (startUrl: string | undefined): Promise<{ startResponse?: { url: string; status: number }; landedUrl?: string; resetWarning?: string }> => {
+    const prepareStartPage = async (startUrl: string | undefined, resetMode: ResetMode | undefined): Promise<{ startResponse?: { url: string; status: number }; landedUrl?: string; resetWarning?: string }> => {
       await debuggerManager.attach(opts.tabId).catch(() => {});
       if (startUrl) {
         const why = opts.sites && siteRefusal(startUrl, opts.sites);
@@ -409,7 +419,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       }
       let startResponse: { url: string; status: number } | undefined;
       let resetWarning: string | undefined;
-      if (opts.resetMode === 'clear-site-data') {
+      if (resetMode === 'clear-site-data') {
         const currentUrl = (await browser.tab().catch(() => ({ url: undefined }))).url;
         const resetTarget = startUrl ?? currentUrl;
         const resetWhy = opts.sites && resetTarget ? siteRefusal(resetTarget, opts.sites) : undefined;
@@ -454,6 +464,12 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         emit();
         continue;
       }
+      // Left out of a full run by its own "@옵션 건너뛰기" line.
+      if (c.options?.skip) {
+        r.status = 'skipped';
+        emit();
+        continue;
+      }
       r.status = 'running';
       emit();
       let t0 = Date.now();
@@ -469,10 +485,13 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
       let caseFirstTtftMs: number | undefined;
       let caseEvalMs = 0;
       try {
+        if (c.optionError) throw new Error(c.optionError);
         const rawDirectives = readCaseDirectives(c.text);
         if (rawDirectives.error) throw new Error(rawDirectives.error);
-        const startUrl = rawDirectives.startUrl ?? opts.startUrl;
-        let { startResponse, landedUrl, resetWarning } = await prepareStartPage(startUrl);
+        // The case's own options win over the suite's start address and reset.
+        const startUrl = c.options?.startUrl ?? rawDirectives.startUrl ?? opts.startUrl;
+        const resetMode = c.options?.reset ?? opts.resetMode;
+        let { startResponse, landedUrl, resetWarning } = await prepareStartPage(startUrl, resetMode);
         r.startUrl = landedUrl;
         if (resetWarning) r.warning = resetWarning;
         // Rewrite {{vault:key}} BEFORE parsing directives so both replay and LLM get expanded snippets in checks.
@@ -486,7 +505,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         let replayChecksDone = false;
         let replayProgressNote = '';
         const savedScript = opts.replayScripts?.get(c.text);
-        const fallbackStartUrl = startUrl ?? (opts.resetMode === 'clear-site-data' && !resetWarning ? landedUrl : undefined);
+        const fallbackStartUrl = startUrl ?? (resetMode === 'clear-site-data' && !resetWarning ? landedUrl : undefined);
         let fallbackRecording: Step[] | undefined;
 
         const fallbackToLlm = async (fallbackReason: string, completedSteps: number) => {
@@ -504,7 +523,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           r.script = savedScript;
           t0 = Date.now();
           if (fallbackStartUrl) {
-            ({ startResponse, landedUrl, resetWarning } = await prepareStartPage(fallbackStartUrl));
+            ({ startResponse, landedUrl, resetWarning } = await prepareStartPage(fallbackStartUrl, resetMode));
             r.startUrl = landedUrl;
             if (resetWarning) r.warning = resetWarning;
             fallbackRecording = [];
