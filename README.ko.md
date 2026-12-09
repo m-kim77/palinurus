@@ -91,6 +91,17 @@ AI가 탭을 조작하는 동안 크롬 상단에 "디버깅 중" 표시줄이 �
 | [docs/development.md](docs/development.md) | 빌드, 프로젝트 구조, 웹 스토어 체크리스트 (영어) |
 | [README.md](README.md) | English |
 
+## 후원
+
+Palinurus는 무료 오픈소스입니다. 도움이 되었다면 개발을 후원할 수 있습니다.
+
+- [Ko-fi](https://ko-fi.com/palinurusdev)
+
+<!-- 아직 열리지 않았습니다. 계정이 열리면 여기에 줄을 추가하세요:
+- 국내: [토스](https://toss.me/TOSS_ID) · [카카오페이](https://qr.kakaopay.com/KAKAOPAY_CODE)
+- [GitHub Sponsors](https://github.com/sponsors/GITHUB_SPONSORS_USERNAME)
+-->
+
 ## 이름에 대해
 
 <img src="docs/images/palinurus-bust.jpg" alt="별을 올려다보는 팔리누루스 대리석 흉상" width="120" align="right">
