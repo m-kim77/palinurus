@@ -165,6 +165,19 @@ test('automation and chat do not run at the same time', async ({ openPanel }) =>
   await expect(page.getByTestId('send')).toBeEnabled();
 });
 
+test('the suite menu closes on Escape from the ⋯ button, and the English tab names fit a narrow panel', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), language: 'en' });
+  await page.setViewportSize({ width: 360, height: 700 });
+  for (const tab of await page.getByRole('tab').all()) {
+    expect(await tab.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  await page.getByTestId('tab-auto').click();
+  await page.getByTestId('suite-menu').click();
+  await expect(page.getByTestId('suite-menu-items')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('suite-menu-items')).toHaveCount(0);
+});
+
 test('cases export as a text file and load back from one', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
   await page.getByTestId('tab-auto').click();

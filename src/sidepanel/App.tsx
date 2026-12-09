@@ -17,7 +17,7 @@ type Tab = 'chat' | 'auto' | 'network' | 'settings';
 const tabs = (showDevtools: boolean): { key: Tab; label: string }[] => [
   { key: 'chat', label: t('채팅', 'Chat') },
   { key: 'auto', label: t('자동화', 'Automation') },
-  ...(showDevtools ? [{ key: 'network' as const, label: t('개발자 도구', 'Developer tools') }] : []),
+  ...(showDevtools ? [{ key: 'network' as const, label: t('개발자 도구', 'Dev tools') }] : []),
   { key: 'settings', label: t('설정', 'Settings') },
 ];
 

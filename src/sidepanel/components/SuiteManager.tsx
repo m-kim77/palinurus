@@ -49,7 +49,8 @@ export function SuiteManager({ suites, active, disabled, onSelect, onCreate, onR
   };
 
   return (
-    <div className="suite-bar" data-testid="suite-manager">
+    // Escape closes the menu from the ⋯ button too, where focus stays after a mouse click opens it.
+    <div className="suite-bar" data-testid="suite-manager" onKeyDown={(e) => e.key === 'Escape' && menuOpen && setMenuOpen(false)}>
       <div className="suite-line">
         {renaming ? (
           <>
@@ -90,7 +91,7 @@ export function SuiteManager({ suites, active, disabled, onSelect, onCreate, onR
         )}
       </div>
       {menuOpen && !renaming && (
-        <div className="suite-menu" data-testid="suite-menu-items" onKeyDown={(e) => e.key === 'Escape' && setMenuOpen(false)}>
+        <div className="suite-menu" data-testid="suite-menu-items">
           <button className="ghost" data-testid="suite-add" disabled={disabled} onClick={choose(onCreate)}>
             {t('＋ 새 스위트', '＋ New suite')}
           </button>
