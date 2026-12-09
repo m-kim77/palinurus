@@ -19,7 +19,9 @@ import {
   type VaultKind,
   type VaultStatus,
 } from '../../../lib/vault/store';
+import { groupLogins } from '../../../lib/vault/logins';
 import { IdentitySection } from './IdentitySection';
+import { LoginSection } from './LoginSection';
 
 export function VaultSection() {
   const [status, setStatus] = useState<VaultStatus>('empty');
@@ -35,6 +37,7 @@ export function VaultSection() {
   const [kind, setKind] = useState<VaultKind>('secret');
   const [origins, setOrigins] = useState('');
   const [value, setValue] = useState('');
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
 
   const refresh = useCallback(async () => {
     const [st, mins] = await Promise.all([
@@ -123,12 +126,25 @@ export function VaultSection() {
     }
   };
 
+  const onEdit = (e: VaultEntry) => {
+    setErr('');
+    setKey(e.key);
+    setLabel(e.label);
+    setKind(e.kind);
+    setOrigins(e.origins.join(', '));
+    setValue(e.value);
+  };
+
+  const toggleReveal = (k: string) => setRevealed((cur) => new Set(cur.has(k) ? [...cur].filter((x) => x !== k) : [...cur, k]));
+  /** Logins have their own section; what is left here are values saved one at a time. */
+  const { singles } = groupLogins(entries);
+
   return (
     <section id="set-vault" data-testid="vault-section">
       <h3>{t('비밀값 보관함', 'Secret vault')}</h3>
       <p className="hint small">
         {t(
-          '아이디·비밀번호를 로컬에서 암호화해 저장합니다. secret 항목은 지정한 사이트의 비밀번호 입력칸에만 들어가며 LLM은 실제 값을 볼 수 없습니다. 설정 백업에도 포함되지 않습니다.',
+          '아이디·비밀번호와 본인정보를 이 컴퓨터에만 암호화해 저장하는 금고입니다. 처음에 정하는 암호가 금고 열쇠이며, 이 암호로 값을 암호화합니다. 저장한 값은 적어 둔 사이트에만 입력되고 AI는 실제 값을 볼 수 없습니다. 설정 백업에도 포함되지 않습니다.',
           'Stores credentials encrypted locally. Secrets are only filled into password fields on their allowed origins and are never revealed to the LLM. Excluded from settings backups.',
         )}
       </p>
@@ -214,17 +230,38 @@ export function VaultSection() {
             </button>
           </div>
 
-          {entries.map((e) => (
+          <LoginSection entries={entries} onChange={setEntries} />
+          <IdentitySection />
+
+          <h4>{t('값 하나만 저장 (고급)', 'Single values (advanced)')}</h4>
+          <p className="hint small">
+            {t(
+              '인증 코드나 이메일처럼 값 하나를 키 이름으로 저장합니다. 같은 키로 다시 추가하면 덮어씁니다.',
+              'Save one value under a key name, such as a code or an email. Adding the same key again replaces it.',
+            )}
+          </p>
+          {singles.map((e) => (
             <div key={e.key} className="card" data-testid="vault-entry">
               <div className="card-head">
                 <b>{e.key}</b>
                 <span className="tag">{e.kind}</span>
                 <small className="muted">{e.label}</small>
                 <span className="spacer" />
+                <button className="ghost small-btn" data-testid="vault-reveal" onClick={() => toggleReveal(e.key)}>
+                  {revealed.has(e.key) ? t('숨기기', 'Hide') : t('보기', 'Show')}
+                </button>
+                <button className="ghost small-btn" data-testid="vault-edit" onClick={() => onEdit(e)}>
+                  {t('수정', 'Edit')}
+                </button>
                 <button className="ghost small-btn" onClick={() => onDelete(e.key)} aria-label={t('삭제', 'Delete')}>
                   ×
                 </button>
               </div>
+              {revealed.has(e.key) && (
+                <div className="small" data-testid="vault-entry-value">
+                  {e.value}
+                </div>
+              )}
               <small className="muted">{e.origins.join(', ')}</small>
             </div>
           ))}
@@ -263,7 +300,6 @@ export function VaultSection() {
               </button>
             </div>
           </div>
-          <IdentitySection />
         </>
       )}
       {err && <div className="attach-error">{err}</div>}

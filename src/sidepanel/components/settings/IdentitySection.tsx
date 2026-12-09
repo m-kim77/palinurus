@@ -37,9 +37,11 @@ interface Draft {
 
 const emptyDraft = (): Draft => ({ label: '', name: '', birthDate: '', phone: '', carrier: '', gender: '', passMethod: 'app', providers: [], origins: adapterOrigins().join('\n') });
 
-function toProfile(d: Draft): IdentityProfile {
+/** `editing`: the stored profile being changed. Its id stays, and its pre-approvals stay for the sites still allowed. */
+function toProfile(d: Draft, editing?: IdentityProfile): IdentityProfile {
+  const origins = parseOrigins(d.origins);
   return {
-    id: crypto.randomUUID(),
+    id: editing?.id ?? crypto.randomUUID(),
     label: d.label.trim(),
     name: d.name.trim(),
     birthDate: d.birthDate.replace(/\D/g, ''),
@@ -48,8 +50,8 @@ function toProfile(d: Draft): IdentityProfile {
     gender: d.gender || undefined,
     passMethod: d.passMethod,
     simpleAuthProviders: d.providers,
-    origins: parseOrigins(d.origins),
-    autoFill: [],
+    origins,
+    autoFill: (editing?.autoFill ?? []).filter((g) => origins.includes(g.origin)),
   };
 }
 
@@ -72,6 +74,8 @@ function errorText(p: IdentityProfile, others: readonly IdentityProfile[]): stri
 export function IdentitySection() {
   const [profiles, setProfiles] = useState<IdentityProfile[]>([]);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
   const [err, setErr] = useState('');
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setDraft((d) => ({ ...d, [k]: v }));
 
@@ -93,12 +97,29 @@ export function IdentitySection() {
     }
   };
 
-  const onAdd = async () => {
-    const profile = toProfile(draft);
+  const reset = () => {
+    setDraft(emptyDraft());
+    setEditingId(null);
+  };
+
+  const onSave = async () => {
+    const profile = toProfile(draft, profiles.find((p) => p.id === editingId));
     const why = errorText(profile, profiles);
     if (why) return setErr(why);
-    if (await run(() => saveIdentityProfile(profile))) setDraft(emptyDraft());
+    if (await run(() => saveIdentityProfile(profile))) reset();
   };
+
+  const onEdit = (p: IdentityProfile) => {
+    setErr('');
+    setEditingId(p.id);
+    setDraft({ label: p.label, name: p.name, birthDate: p.birthDate, phone: p.phone, carrier: p.carrier ?? '', gender: p.gender ?? '', passMethod: p.passMethod ?? 'app', providers: p.simpleAuthProviders, origins: p.origins.join('\n') });
+  };
+
+  const onDelete = async (id: string) => {
+    if ((await run(() => deleteIdentityProfile(id))) && editingId === id) reset();
+  };
+
+  const toggleReveal = (id: string) => setRevealed((cur) => new Set(cur.has(id) ? [...cur].filter((x) => x !== id) : [...cur, id]));
 
   const toggleProvider = (id: SimpleAuthProvider) => set('providers', draft.providers.includes(id) ? draft.providers.filter((x) => x !== id) : [...draft.providers, id]);
 
@@ -113,7 +134,8 @@ export function IdentitySection() {
       </p>
 
       {profiles.map((p) => {
-        const hint = maskedPreview(p);
+        const shown = revealed.has(p.id);
+        const hint = shown ? { name: p.name, birth: p.birthDate, phone: p.phone } : maskedPreview(p);
         return (
           <div key={p.id} className="card" data-testid="identity-profile">
             <div className="card-head">
@@ -122,7 +144,13 @@ export function IdentitySection() {
                 {hint.name} · {hint.birth} · {hint.phone}
               </small>
               <span className="spacer" />
-              <button className="ghost small-btn" data-testid="identity-delete" onClick={() => run(() => deleteIdentityProfile(p.id))} aria-label={t('삭제', 'Delete')}>
+              <button className="ghost small-btn" data-testid="identity-reveal" onClick={() => toggleReveal(p.id)}>
+                {shown ? t('숨기기', 'Hide') : t('보기', 'Show')}
+              </button>
+              <button className="ghost small-btn" data-testid="identity-edit" onClick={() => onEdit(p)}>
+                {t('수정', 'Edit')}
+              </button>
+              <button className="ghost small-btn" data-testid="identity-delete" onClick={() => onDelete(p.id)} aria-label={t('삭제', 'Delete')}>
                 ×
               </button>
             </div>
@@ -146,6 +174,7 @@ export function IdentitySection() {
       })}
 
       <div className="card">
+        {editingId && <div className="small muted">{t('수정 중', 'Editing')}</div>}
         <div className="row tight">
           <input data-testid="identity-label" value={draft.label} onChange={(e) => set('label', e.target.value)} placeholder={t('프로필 이름 (예: 내 정보) — 실명·번호 금지', 'Profile label (e.g. Mine) — not your name or number')} />
         </div>
@@ -180,9 +209,14 @@ export function IdentitySection() {
         </div>
         <div className="row tight" style={{ marginTop: 6 }}>
           <textarea data-testid="identity-origins" rows={2} value={draft.origins} onChange={(e) => set('origins', e.target.value)} placeholder={t('허용 사이트 (한 줄에 하나)', 'Allowed sites (one per line)')} />
-          <button data-testid="identity-add-btn" onClick={onAdd}>
-            {t('추가', 'Add')}
+          <button data-testid="identity-add-btn" onClick={onSave}>
+            {editingId ? t('저장', 'Save') : t('추가', 'Add')}
           </button>
+          {editingId && (
+            <button className="ghost" data-testid="identity-cancel-btn" onClick={reset}>
+              {t('취소', 'Cancel')}
+            </button>
+          )}
         </div>
       </div>
       {err && (
