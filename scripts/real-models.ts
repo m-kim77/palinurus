@@ -305,11 +305,14 @@ async function main(): Promise<number> {
   return 0;
 }
 
-process.on('SIGINT', () => {
-  child?.kill('SIGKILL');
-  modelServer?.kill('SIGKILL');
-  process.exit(130);
-});
+// Stopped from outside: take the browser and the model server along, so neither is left holding memory.
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(signal, () => {
+    child?.kill('SIGKILL');
+    modelServer?.kill('SIGKILL');
+    process.exit(130);
+  });
+}
 
 main().then(
   (code) => process.exit(code),
