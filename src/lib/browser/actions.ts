@@ -183,9 +183,11 @@ export class BrowserController {
   async identityProbe(adapter: IdentityAdapter): Promise<IdentityProbe | undefined> {
     const found = (await execAllFrames(this.tabId, identityProbe, [adapter])).find((p) => p.result.matched);
     if (!found) return undefined;
-    // The page around a framed form: the user is told who is showing them the form.
-    const embeddedIn = found.frameId === 0 ? undefined : normalizeOrigin((await this.tab().catch(() => undefined))?.url ?? '') || 'unknown page';
-    return { ...found.result, frameId: found.frameId, embeddedIn };
+    if (found.frameId === 0) return { ...found.result, frameId: 0 };
+    // The page around a framed form: the user is told who is showing them the form. A site that
+    // frames its own form (홈택스 does) is not "another page": the form's site and the tab's are one.
+    const around = normalizeOrigin((await this.tab().catch(() => undefined))?.url ?? '') || 'unknown page';
+    return { ...found.result, frameId: found.frameId, embeddedIn: around === found.result.origin ? undefined : around };
   }
 
   /**

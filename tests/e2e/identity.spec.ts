@@ -308,3 +308,23 @@ test('the form inside a frame of another site is found and filled', async ({ con
   await expect(frame.locator('#oacx_name')).toHaveValue(NAME);
   expect(await frame.locator('#privacy').isChecked()).toBe(false);
 });
+
+test('a site that frames its own form (as 홈택스 does) is not treated as another page', async ({ context, openPanel }) => {
+  await context.route(`${EASYSIGN_ORIGIN}/**`, (route) =>
+    route.request().url().includes('/portal')
+      ? route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><title>Portal</title><h1>로그인</h1><iframe src="${EASYSIGN_URL}" style="width:900px;height:700px"></iframe>` })
+      : route.fulfill({ contentType: 'text/html; charset=utf-8', body: easysignPage() }),
+  );
+  const { page, target } = await openPanel(`${EASYSIGN_ORIGIN}/portal`, mockSettings(llm.url));
+  await addProfile(page);
+
+  await page.getByTestId('chat-input').fill('본인인증 해줘 scenario:identity');
+  await page.getByTestId('send').click();
+
+  await expect(page.getByTestId('identity-confirm-bar')).toBeVisible();
+  await expect(page.getByTestId('identity-confirm-embedded')).toHaveCount(0);
+  await expect(page.getByTestId('identity-confirm-allow-always')).toBeVisible();
+  await page.getByTestId('identity-confirm-allow').click();
+  await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
+  await expect(target.frameLocator('iframe').locator('#oacx_name')).toHaveValue(NAME);
+});
