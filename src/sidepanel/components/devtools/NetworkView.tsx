@@ -6,6 +6,7 @@ import { formatBytes, formatDuration, formatEntries, groupByAction, maskEntry, p
 import { networkLog, type NetEntry } from '../../../lib/browser/network';
 import { t } from '../../../lib/i18n';
 import { useDebuggerAttached } from '../../hooks';
+import { FixedHeadersBar, FixedHeadersPanel, useFixedHeaders } from './FixedHeaders';
 import { MaskToggle, saveFile, useCopy } from './shared';
 
 const TYPE_FILTERS = ['api', 'doc', 'other', 'fail', 'all'] as const;
@@ -66,7 +67,8 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
   const [detailTab, setDetailTab] = useState<'req' | 'res'>('req');
   const [err, setErr] = useState('');
   const [recording, setRecording] = useState(log.recording);
-  const [panel, setPanel] = useState<'copy' | 'more' | null>(null);
+  const [panel, setPanel] = useState<'copy' | 'more' | 'headers' | null>(null);
+  const fixed = useFixedHeaders();
   const [scope, setScope] = useState<'all' | 'selected'>('all');
   const copier = useCopy();
 
@@ -207,6 +209,9 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
             <span className="check-text">{t('AI 동작별로 묶어 보기', 'Group by AI action')}</span>
           </label>
           <div className="n-panel-row" hidden={!!saved}>
+            <button className="ghost" onClick={() => setPanel('headers')} data-testid="net-fixed-headers">
+              {t('고정 헤더…', 'Fixed headers…')}
+            </button>
             <button
               className="ghost"
               data-testid="net-clear"
@@ -226,6 +231,13 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
           </div>
         </div>
       )}
+
+      {panel === 'headers' && (
+        <div className="n-panel">
+          <FixedHeadersPanel stored={fixed.stored} store={fixed.store} pageHost={hostOf(target?.url) ?? ''} />
+        </div>
+      )}
+      {!saved && <FixedHeadersBar stored={fixed.stored} onEdit={() => setPanel('headers')} onOff={() => fixed.store({ ...fixed.stored, enabled: false }).catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))} />}
 
       {err && <div className="attach-error">{err}</div>}
 

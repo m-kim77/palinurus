@@ -1,5 +1,6 @@
 // Service worker: opens the side panel on toolbar click and installs the
 // header rule that lets local LLM servers (Ollama etc.) accept our requests.
+import { applyFixedHeaders, loadFixedHeaders } from './lib/browser/fixed-headers';
 import { chatKey } from './lib/chat-session';
 import { setLang, t, type LangSetting } from './lib/i18n';
 import { loadSettings, normalizeSettings } from './lib/settings-store';
@@ -43,6 +44,10 @@ async function installHeaderRules() {
 }
 
 installHeaderRules().catch((e) => console.error('[palinurus] header rule install failed', e));
+// Session rules are gone after a browser restart; fixed headers that were left on come back with it.
+loadFixedHeaders()
+  .then(applyFixedHeaders)
+  .catch((e) => console.error('[palinurus] fixed headers not applied', e));
 startTranslateService();
 /** The UI language picked in Settings (or the browser's), so menu titles match the panel. */
 async function applyLanguage() {

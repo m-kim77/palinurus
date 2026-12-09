@@ -196,6 +196,59 @@ test('network log records the request triggered by the click, with bodies', asyn
   expect(JSON.stringify(entry.response.headers)).not.toContain('session=abc123');
 });
 
+test('fixed headers need a scope, go on every request to that site while on, and show above the table', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
+  const host = new URL(site.url).host;
+  const sent = (path: string) => site.log.filter((r) => r.path === path).at(-1)?.headers['x-pilot'];
+  await page.getByTestId('tab-network').click();
+  await page.getByTestId('net-more').click();
+  await page.getByTestId('net-fixed-headers').click();
+  await page.getByTestId('fixed-headers-name').fill('X-Pilot');
+  await page.getByTestId('fixed-headers-value').fill('staging');
+
+  // No scope, no headers: a rule for every site is never made.
+  await page.getByTestId('fixed-headers-apply').click();
+  await expect(page.getByTestId('fixed-headers-error')).toContainText('적용 범위');
+  await page.getByTestId('fixed-headers-scope').fill('*');
+  await page.getByTestId('fixed-headers-apply').click();
+  await expect(page.getByTestId('fixed-headers-error')).toContainText('사이트 하나');
+  await expect(page.getByTestId('fixed-headers-bar')).toHaveCount(0);
+
+  await page.getByTestId('fixed-headers-scope').fill('');
+  await page.getByTestId('fixed-headers-use-page').click();
+  await expect(page.getByTestId('fixed-headers-scope')).toHaveValue(host);
+  await page.getByTestId('fixed-headers-apply').click();
+  await expect(page.getByTestId('fixed-headers-bar')).toContainText(`고정 헤더 켜짐 · ${host} · 1개`);
+
+  // The page itself and what it fetches both carry the header.
+  await target.reload();
+  await target.evaluate(() => fetch('/api/search?q=a').then((r) => r.text()));
+  expect(sent('/')).toBe('staging');
+  expect(sent('/api/search')).toBe('staging');
+
+  // The extension's own requests are left alone, even when the model lives on the scoped site.
+  await page.getByTestId('fixed-headers-scope').fill(new URL(llm.url).host);
+  await page.getByTestId('fixed-headers-apply').click();
+  await expect(page.getByTestId('fixed-headers-bar')).toContainText(new URL(llm.url).host);
+  await page.getByTestId('tab-chat').click();
+  await ask(page, '안녕');
+  expect(llm.requests.length).toBeGreaterThan(0);
+  expect(llm.requests.every((r) => r.headers['x-pilot'] === undefined)).toBe(true);
+
+  // The bar stays with the panel reopened, and turns the headers off.
+  await page.getByTestId('tab-network').click();
+  await page.getByTestId('fixed-headers-edit').click();
+  await page.getByTestId('fixed-headers-scope').fill(host);
+  await page.getByTestId('fixed-headers-apply').click();
+  await page.reload();
+  await page.getByTestId('tab-network').click();
+  await expect(page.getByTestId('fixed-headers-bar')).toContainText(host);
+  await page.getByTestId('fixed-headers-off').click();
+  await expect(page.getByTestId('fixed-headers-bar')).toHaveCount(0);
+  await target.reload();
+  expect(sent('/')).toBeUndefined();
+});
+
 test('the developer tools tab is hidden on a new install and appears when switched on', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), showDevtools: false });
   await expect(page.getByTestId('tab-auto')).toBeVisible();
