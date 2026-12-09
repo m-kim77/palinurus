@@ -55,9 +55,11 @@ interface NetworkViewProps {
   /** Whether copies and saved files hide credentials. */
   mask: boolean;
   onMaskChange: (mask: boolean) => void;
+  /** Opens this request in the resend editor. */
+  onResend: (entry: NetEntry) => void;
 }
 
-export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onMaskChange }: NetworkViewProps) {
+export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onMaskChange, onResend }: NetworkViewProps) {
   const log = networkLog;
   const attached = useDebuggerAttached(target?.id);
   const [filter, setFilter] = useState('');
@@ -286,6 +288,9 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
             </button>
             {sel.actionLabel && <span className="small muted ell grow d-act">{sel.actionLabel}</span>}
             <span className="spacer" />
+            <button className="dt" onClick={() => onResend(sel)} data-testid="net-resend" title={t('이 요청을 고쳐서 다시 보내기', 'Edit this request and send it again')}>
+              {t('다시 보내기', 'Resend')}
+            </button>
             <button className="dt" onClick={() => setSelected(null)} aria-label={t('닫기', 'Close')}>
               ✕
             </button>

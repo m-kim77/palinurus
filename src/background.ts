@@ -3,6 +3,7 @@
 import { applyFixedHeaders, loadFixedHeaders } from './lib/browser/fixed-headers';
 import { chatKey } from './lib/chat-session';
 import { setLang, t, type LangSetting } from './lib/i18n';
+import { RESEND_RULE_ID } from './lib/resend/request';
 import { loadSettings, normalizeSettings } from './lib/settings-store';
 import { broadcastView, sendTranslate, translateView } from './lib/translate/control';
 import { startTranslateService } from './lib/translate/engine';
@@ -113,8 +114,11 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 // debugger to. When the panel closes the port disconnects and we detach, so
 // Chrome's "started debugging this browser" banner goes away. The panel can't
 // do this itself: it is torn down before an async detach call goes through.
+/** Open panels (one per window). */
+let panels = 0;
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'sidepanel') return;
+  panels += 1;
   let tabs: number[] = [];
   // Background tabs web_search opened for Google; closed here if the panel goes away mid-search.
   let searchTabs: number[] = [];
@@ -126,7 +130,12 @@ chrome.runtime.onConnect.addListener((port) => {
     if (Array.isArray(msg?.groups)) groups = msg.groups;
   });
   port.onDisconnect.addListener(() => {
+    // Detaching also ends any interception on those tabs: what was held goes out unchanged.
     for (const tabId of tabs) chrome.debugger.detach({ tabId }).catch(() => {});
+    // A resend cut short by the panel closing must not leave its header rule behind. With another
+    // panel still open the rule may be that panel's, in use right now; its own send removes it.
+    panels = Math.max(0, panels - 1);
+    if (panels === 0) chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [RESEND_RULE_ID] }).catch(() => {});
     for (const tabId of searchTabs) chrome.tabs.remove(tabId).catch(() => {});
     for (const groupId of groups) {
       chrome.tabs

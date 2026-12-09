@@ -111,6 +111,29 @@ class DebuggerManager {
     }
   }
 
+  /**
+   * Whether our session on the tab still exists. A detach made elsewhere in the extension (the
+   * service worker, when another panel closes) is not announced here; this finds out and forgets
+   * the tab. No answer in time (a page stopped at a breakpoint, a busy page) says nothing: it counts as alive.
+   */
+  async probe(tabId: number, timeoutMs: number): Promise<boolean> {
+    if (!this.attached.has(tabId)) return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const answer = chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: '1' }).then(
+      () => true,
+      (e: unknown) => !/not attached|detached/i.test(e instanceof Error ? e.message : String(e)),
+    );
+    const alive = await Promise.race([
+      answer,
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), timeoutMs);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (!alive && this.attached.delete(tabId)) this.changed();
+    return alive;
+  }
+
   async detach(tabId: number) {
     if (!this.attached.has(tabId)) return;
     this.attached.delete(tabId);
@@ -128,37 +151,58 @@ class DebuggerManager {
     await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled }).catch(() => {});
   }
 
+  private async command<T>(tabId: number, method: string, params?: object, timeoutMs?: number): Promise<T> {
+    const cmd = chrome.debugger.sendCommand({ tabId }, method, params) as Promise<T>;
+    if (!timeoutMs || timeoutMs <= 0) return cmd;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        cmd,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new CommandTimeoutError(t(`디버거 명령(${method}) 시간이 초과되었습니다 (${Math.round(timeoutMs / 1000)}초).`, `Debugger command (${method}) timed out after ${timeoutMs}ms.`)));
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async send<T = any>(tabId: number, method: string, params?: object, timeoutMs?: number): Promise<T> {
     await this.attach(tabId);
-    const run = async () => {
-      const cmd = chrome.debugger.sendCommand({ tabId }, method, params) as Promise<T>;
-      if (!timeoutMs || timeoutMs <= 0) return cmd;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        return await Promise.race([
-          cmd,
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => {
-              reject(new CommandTimeoutError(t(`디버거 명령(${method}) 시간이 초과되었습니다 (${Math.round(timeoutMs / 1000)}초).`, `Debugger command (${method}) timed out after ${timeoutMs}ms.`)));
-            }, timeoutMs);
-          }),
-        ]);
-      } finally {
-        clearTimeout(timer);
-      }
-    };
     try {
-      return await run();
+      return await this.command<T>(tabId, method, params, timeoutMs);
     } catch (e) {
       const msg = (e as Error).message || String(e);
-      if (!/not attached|detached/i.test(msg)) throw e;
+      if (!SESSION_GONE.test(msg)) throw e;
       // Our session is gone (e.g. the worker detached it when another panel closed); reconnect once.
       this.attached.delete(tabId);
       this.changed();
       await this.attach(tabId);
-      return await run();
+      return await this.command<T>(tabId, method, params, timeoutMs);
+    }
+  }
+
+  /**
+   * A command for the session that exists, and no other: it never attaches. For state that lives
+   * in the session (held requests): a fresh session would not have it, and attaching again would
+   * bring back a debugging bar nobody asked for. A lost session is forgotten, which its listeners hear.
+   */
+  async sendToSession<T = unknown>(tabId: number, method: string, params?: object, timeoutMs?: number): Promise<T> {
+    if (!this.attached.has(tabId)) throw new Error(NOT_ATTACHED);
+    try {
+      return await this.command<T>(tabId, method, params, timeoutMs);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (SESSION_GONE.test(msg) && this.attached.delete(tabId)) this.changed();
+      throw e;
     }
   }
 }
+
+/** The browser's words for a session that no longer exists. */
+const SESSION_GONE = /not attached|detached/i;
+const NOT_ATTACHED = 'Debugger is not attached to the tab.';
 
 export const debuggerManager = new DebuggerManager();

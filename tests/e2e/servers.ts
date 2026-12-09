@@ -79,6 +79,14 @@ export async function startSite() {
       res.writeHead(302, { Location: url.searchParams.get('to') ?? '/' }).end();
       return;
     }
+    // Says back what arrived: for the resend and intercept tests.
+    if (url.pathname === '/api/echo') {
+      const body = await readBody(req);
+      if (url.searchParams.get('wait')) await new Promise((r) => setTimeout(r, Number(url.searchParams.get('wait'))));
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Echo': 'yes', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ method: req.method, query: url.search, headers: req.headers, body }));
+      return;
+    }
     if (url.pathname === '/api/search') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ results: [`${url.searchParams.get('q')} A`, `${url.searchParams.get('q')} B`] }));

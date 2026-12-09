@@ -2,8 +2,11 @@ import { useState } from 'react';
 import { t } from '../../lib/i18n';
 import type { SavedRequests } from '../../lib/netruns/store';
 import type { Settings } from '../../lib/settings';
+import { resendStore } from '../../lib/resend/store';
 import { ConsoleView, consoleRowsFor } from './devtools/ConsoleView';
+import { InterceptView, useIntercept } from './devtools/InterceptView';
 import { NetworkView } from './devtools/NetworkView';
+import { ResendView } from './devtools/ResendView';
 import { useLogs } from './devtools/shared';
 
 interface DevToolsProps {
@@ -13,12 +16,16 @@ interface DevToolsProps {
   /** Requests kept from an automation case, shown in place of the live log. */
   saved?: SavedRequests | 'missing' | null;
   onCloseSaved?: () => void;
+  view: DevView;
+  onView: (view: DevView) => void;
 }
 
-/** What the page sent and logged while it was being watched: the network list and the console. */
-export function DevTools({ target, settings, save, saved, onCloseSaved }: DevToolsProps) {
+export type DevView = 'network' | 'console' | 'resend' | 'intercept';
+
+/** What the page sent and logged while it was being watched (network, console), and the two tools for the person at the panel: resend and intercept. */
+export function DevTools({ target, settings, save, saved, onCloseSaved, view, onView: setView }: DevToolsProps) {
   useLogs();
-  const [view, setView] = useState<'network' | 'console'>('network');
+  const intercept = useIntercept();
   // One switch for every copy and saved file of the tab; on until the user turns it off.
   const [mask, setMask] = useState(true);
   const set = saved && saved !== 'missing' ? saved : null;
@@ -47,14 +54,43 @@ export function DevTools({ target, settings, save, saved, onCloseSaved }: DevToo
           {t('콘솔', 'Console')}
           {consoleRows.length > 0 && <span className={`seg-count${errors ? ' bad' : ''}`}>{consoleRows.length}</span>}
         </button>
+        <button aria-pressed={view === 'resend'} className={view === 'resend' ? 'on' : ''} onClick={() => setView('resend')} data-testid="devtools-resend">
+          {t('다시 보내기', 'Resend')}
+        </button>
+        <button aria-pressed={view === 'intercept'} className={view === 'intercept' ? 'on' : ''} onClick={() => setView('intercept')} data-testid="devtools-intercept">
+          {t('가로채기', 'Intercept')}
+          {intercept.on && <span className={`seg-count${intercept.queue.length ? ' bad' : ''}`}>{intercept.queue.length}</span>}
+        </button>
       </div>
       {/* Both stay mounted: a filter or a selected request survives a look at the other list. */}
       <div className="dev-view" hidden={view !== 'network'}>
-        <NetworkView key={set ? set.id : 'live'} saved={set?.entries} target={target} grouped={settings.groupNetworkByAction !== false} onGroupedChange={(on) => save({ ...settings, groupNetworkByAction: on })} mask={mask} onMaskChange={setMask} />
+        <NetworkView
+          key={set ? set.id : 'live'}
+          saved={set?.entries}
+          target={target}
+          grouped={settings.groupNetworkByAction !== false}
+          onGroupedChange={(on) => save({ ...settings, groupNetworkByAction: on })}
+          mask={mask}
+          onMaskChange={setMask}
+          onResend={(entry) => {
+            resendStore.load(entry);
+            setView('resend');
+          }}
+        />
       </div>
       <div className="dev-view" hidden={view !== 'console'}>
         <ConsoleView key={set ? set.id : 'live'} saved={set?.console} target={target} mask={mask} onMaskChange={setMask} />
       </div>
+      {view === 'resend' && (
+        <div className="dev-view">
+          <ResendView />
+        </div>
+      )}
+      {view === 'intercept' && (
+        <div className="dev-view">
+          <InterceptView target={target} />
+        </div>
+      )}
     </div>
   );
 }

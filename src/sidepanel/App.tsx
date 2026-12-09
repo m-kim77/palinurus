@@ -7,7 +7,8 @@ import { AutomationTab } from './components/AutomationTab';
 import { BridgeConfirmBar } from './components/Bridge';
 import { useBridge } from './bridge';
 import { Chat, useChat } from './components/Chat';
-import { DevTools } from './components/DevTools';
+import { DevTools, type DevView } from './components/DevTools';
+import { InterceptBar, useInterceptGuard } from './components/devtools/InterceptView';
 import { SettingsView } from './components/Settings';
 import { useDetachOnClose, useFolders, useScopeGroup, useTargetTab } from './hooks';
 
@@ -24,6 +25,7 @@ const tabs = (showDevtools: boolean): { key: Tab; label: string }[] => [
 export function App() {
   const [chosenTab, setTab] = useState<Tab>('chat');
   const [settingsSection, setSettingsSection] = useState<string | null>(null);
+  const [devView, setDevView] = useState<DevView>('network');
   /** Requests kept from an automation case, opened from its result row ('missing' once they were deleted). */
   const [savedRequests, setSavedRequests] = useState<SavedRequests | 'missing' | null>(null);
   const [settings, saveSettings] = useSettings();
@@ -33,6 +35,7 @@ export function App() {
   // Kept by the panel, not the service worker (which Chrome stops when idle): runs while the panel is open.
   const bridge = useBridge(settings, target, folders);
   useDetachOnClose();
+  useInterceptGuard(target.tab?.id, !!settings?.showDevtools);
   useScopeGroup(target, !!settings && settings.groupTabs !== false);
   // Local servers serve what is loaded in their own app (Unsloth Studio, LM Studio, Ollama):
   // the connections follow it when the panel opens and whenever the user comes back to it.
@@ -109,6 +112,13 @@ export function App() {
         )}
       </div>
       <BridgeConfirmBar bridge={bridge} />
+      <InterceptBar
+        onOpen={() => {
+          setSavedRequests(null);
+          setDevView('intercept');
+          setTab('network');
+        }}
+      />
       <main className="content">
         {/* Chat and Automation stay mounted while hidden: a run in progress, its results and an unsent draft must survive a look at another tab. */}
         <div className="panel" style={{ display: tab === 'chat' ? 'contents' : 'none' }}>
@@ -126,7 +136,7 @@ export function App() {
         <div className="panel" style={{ display: tab === 'auto' ? 'contents' : 'none' }}>
           <AutomationTab tabVisible={tab === 'auto'} settings={settings} target={target} folders={folders} onViewRequests={viewSavedRequests} onOpenModels={() => openSettingsAt('models')} />
         </div>
-        {tab === 'network' && <DevTools target={target.tab} settings={settings} save={saveSettings} saved={savedRequests} onCloseSaved={closeSavedRequests} />}
+        {tab === 'network' && <DevTools target={target.tab} settings={settings} save={saveSettings} saved={savedRequests} onCloseSaved={closeSavedRequests} view={devView} onView={setDevView} />}
         {tab === 'settings' && (
           <SettingsView
             settings={settings}
