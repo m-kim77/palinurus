@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Attachment } from '../../lib/agent/prompt';
 import { isControllableUrl } from '../../lib/browser/actions';
 import { fileToDataUrl, formatSize, isImageFile, isProbablyText, readTextFile, type FolderSource } from '../../lib/files/store';
-import { t, t as i18n } from '../../lib/i18n';
+import { getLang, t, t as i18n } from '../../lib/i18n';
 import { sendTranslate, translateStatus } from '../../lib/translate/control';
 import { STATUS, type StatusMessage, type TranslateStatus } from '../../lib/translate/protocol';
 import { activeProvider, effectiveQuickPrompts, sitePolicy, webEnabled, type Settings } from '../../lib/settings';
@@ -438,7 +438,8 @@ export function Chat({
         </div>
       )}
       {chat.identityPending && <IdentityConfirm key={`${chat.identityPending.request.origin} ${chat.identityPending.request.suggestedId}`} pending={chat.identityPending} testPrefix="identity-confirm" />}
-      {!chat.running && <IdentityChip viewing={target.tab} openSettings={openSettings} />}
+      {/* Korean verification windows only: not offered in other languages. */}
+      {!chat.running && getLang() === 'ko' && <IdentityChip viewing={target.tab} openSettings={openSettings} />}
       <div className="messages" ref={listRef} data-testid="messages">
         {!chat.items.length && (
           <div className="empty">

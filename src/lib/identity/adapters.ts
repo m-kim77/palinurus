@@ -111,6 +111,16 @@ export const EASYSIGN_ADAPTER: IdentityAdapter = {
 
 export const IDENTITY_ADAPTERS: readonly IdentityAdapter[] = [EASYSIGN_ADAPTER];
 
+/** What the settings screen calls each supported site: people pick sites by name, not by typing addresses. */
+const SITE_NAMES: Record<string, string> = {
+  'https://plus.gov.kr': '정부24',
+  'https://easysign.anyid.go.kr': '간편인증 창 (정부 사이트 공용)',
+};
+
+export function identitySiteName(origin: string): string {
+  return SITE_NAMES[origin] ?? origin.replace(/^https:\/\//, '');
+}
+
 /** Every site some adapter can fill: the default "allowed sites" of a new profile. */
 export function adapterOrigins(adapters: readonly IdentityAdapter[] = IDENTITY_ADAPTERS): string[] {
   return [...new Set(adapters.flatMap((a) => a.origins))];

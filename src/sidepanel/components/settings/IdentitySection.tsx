@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { adapterOrigins } from '../../../lib/identity/adapters';
+import { adapterOrigins, identitySiteName } from '../../../lib/identity/adapters';
 import { CARRIERS, maskedPreview, profileError, SIMPLE_AUTH_PROVIDERS, type Carrier, type Gender, type IdentityProfile, type PassMethod, type SimpleAuthProvider } from '../../../lib/identity/profile';
 import { deleteIdentityProfile, loadIdentityProfiles, revokeAutoFill, saveIdentityProfile, setDefaultIdentityProfile } from '../../../lib/identity/store';
-import { t } from '../../../lib/i18n';
-import { parseOrigins } from '../../../lib/vault/store';
+import { getLang, t } from '../../../lib/i18n';
 
 const PROVIDER_NAMES: Record<SimpleAuthProvider, string> = {
   pass: '통신사PASS',
@@ -32,14 +31,14 @@ interface Draft {
   gender: Gender | '';
   passMethod: PassMethod;
   providers: SimpleAuthProvider[];
-  origins: string;
+  origins: string[];
 }
 
-const emptyDraft = (): Draft => ({ label: '', name: '', birthDate: '', phone: '', carrier: '', gender: '', passMethod: 'app', providers: [], origins: adapterOrigins().join('\n') });
+const emptyDraft = (): Draft => ({ label: '', name: '', birthDate: '', phone: '', carrier: '', gender: '', passMethod: 'app', providers: [], origins: adapterOrigins() });
 
 /** `editing`: the stored profile being changed. Its id stays, and its pre-approvals stay for the sites still allowed. */
 function toProfile(d: Draft, editing?: IdentityProfile): IdentityProfile {
-  const origins = parseOrigins(d.origins);
+  const origins = [...d.origins];
   return {
     id: editing?.id ?? crypto.randomUUID(),
     label: d.label.trim(),
@@ -112,7 +111,7 @@ export function IdentitySection() {
   const onEdit = (p: IdentityProfile) => {
     setErr('');
     setEditingId(p.id);
-    setDraft({ label: p.label, name: p.name, birthDate: p.birthDate, phone: p.phone, carrier: p.carrier ?? '', gender: p.gender ?? '', passMethod: p.passMethod ?? 'app', providers: p.simpleAuthProviders, origins: p.origins.join('\n') });
+    setDraft({ label: p.label, name: p.name, birthDate: p.birthDate, phone: p.phone, carrier: p.carrier ?? '', gender: p.gender ?? '', passMethod: p.passMethod ?? 'app', providers: p.simpleAuthProviders, origins: [...p.origins] });
   };
 
   const onDelete = async (id: string) => {
@@ -122,6 +121,9 @@ export function IdentitySection() {
   const toggleReveal = (id: string) => setRevealed((cur) => new Set(cur.has(id) ? [...cur].filter((x) => x !== id) : [...cur, id]));
 
   const toggleProvider = (id: SimpleAuthProvider) => set('providers', draft.providers.includes(id) ? draft.providers.filter((x) => x !== id) : [...draft.providers, id]);
+
+  // A Korean-only service: other languages see it only if profiles are already stored, so they can still be removed.
+  if (getLang() !== 'ko' && !profiles.length && !editingId) return null;
 
   return (
     <div data-testid="identity-section">
@@ -174,7 +176,7 @@ export function IdentitySection() {
               {p.carrier ? ` · ${CARRIER_NAMES[p.carrier]}` : ''}
             </small>
             <br />
-            <small className="muted">{p.origins.join(', ')}</small>
+            <small className="muted">{p.origins.map(identitySiteName).join(', ')}</small>
             {p.autoFill.map((g) => (
               <div key={g.origin} className="row tight" data-testid="identity-grant">
                 <small>{t(`묻지 않고 입력·동의·인증 요청: ${g.origin}`, `Fills, consents and requests without asking: ${g.origin}`)}</small>
@@ -222,8 +224,23 @@ export function IdentitySection() {
             );
           })}
         </div>
-        <div className="row tight" style={{ marginTop: 6 }}>
-          <textarea data-testid="identity-origins" rows={2} value={draft.origins} onChange={(e) => set('origins', e.target.value)} placeholder={t('허용 사이트 (한 줄에 하나)', 'Allowed sites (one per line)')} />
+        <small className="muted" style={{ display: 'block', marginTop: 8 }}>
+          {t('채워도 되는 사이트 (여기서만 입력됩니다)', 'Sites it may be filled on (nowhere else)')}
+        </small>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 4 }}>
+          {adapterOrigins().map((origin) => (
+            <label key={origin} className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <input
+                type="checkbox"
+                data-testid={`identity-site-${new URL(origin).hostname}`}
+                checked={draft.origins.includes(origin)}
+                onChange={(e) => set('origins', e.target.checked ? [...draft.origins, origin] : draft.origins.filter((o) => o !== origin))}
+              />
+              {identitySiteName(origin)}
+            </label>
+          ))}
+        </div>
+        <div className="row tight" style={{ marginTop: 6, justifyContent: 'flex-end' }}>
           <button data-testid="identity-add-btn" onClick={onSave}>
             {editingId ? t('저장', 'Save') : t('추가', 'Add')}
           </button>
