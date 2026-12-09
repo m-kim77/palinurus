@@ -264,7 +264,9 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
       const name = nameOf(el);
       const { hint, hintAttr } = hintOf(el);
       const href = el.getAttribute('href') ?? '';
-      const val = isInput(el) ? ((el as HTMLInputElement).type === 'password' ? '' : (el as HTMLInputElement).value ?? '') : '';
+      // A field filled from the vault is never searched by value: hit-or-miss answers would spell the value out.
+      const hidden = (el as HTMLInputElement).type === 'password' || !!(window as any).__bpSecretEls?.has(el);
+      const val = isInput(el) && !hidden ? ((el as HTMLInputElement).value ?? '') : '';
       const hay = `${name} ${hint ?? ''} ${href} ${val}`.toLowerCase();
       if (!hay.includes(q)) continue;
       seen.add(el);
@@ -742,7 +744,7 @@ export function waitForDomQuiet(quietMs: number, maxMs: number, minMs = 0): Prom
 }
 
 /** Current value of an editable element (for verifying typing). */
-export function readValue(ref: number): { value: string; type: string; editable: boolean } | null {
+export function readValue(ref: number): { value: string; type: string; editable: boolean; secret?: boolean } | null {
   const W = window as any;
   let el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLElement | undefined;
   if (!el) return null;
@@ -759,13 +761,14 @@ export function readValue(ref: number): { value: string; type: string; editable:
     if (a && isField(a)) el = a as HTMLElement;
   }
   if (isText(el)) {
-    return { value: el.value, type: el.tagName === 'INPUT' ? (el as HTMLInputElement).type : 'textarea', editable: !el.readOnly && !el.disabled };
+    // `secret`: filled from the vault, so the caller must not repeat the value to the model.
+    return { value: el.value, type: el.tagName === 'INPUT' ? (el as HTMLInputElement).type : 'textarea', editable: !el.readOnly && !el.disabled, secret: !!W.__bpSecretEls?.has(el) };
   }
   if (el.isContentEditable) return { value: el.innerText, type: 'contenteditable', editable: true };
   const inner = el.querySelector('input,textarea,[contenteditable=true],[contenteditable=""]') as HTMLElement | null;
   if (inner) {
     const v = isText(inner) ? inner.value : inner.innerText;
-    return { value: v, type: 'nested', editable: true };
+    return { value: v, type: 'nested', editable: true, secret: !!W.__bpSecretEls?.has(inner) };
   }
   return { value: '', type: el.tagName.toLowerCase(), editable: false };
 }

@@ -195,7 +195,7 @@ test('"always allow" fills, ticks the required consents and requests; next time 
   await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
 });
 
-test('a consent the adapter does not know: even "always allow" ticks nothing and sends nothing', async ({ context, openPanel }) => {
+test('a consent the adapter does not know: "always allow" is not offered, nothing is ticked or sent, and no approval is stored', async ({ context, openPanel }) => {
   await serveForm(context, { extraConsent: true });
   const { page, target } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
   await addProfile(page);
@@ -203,13 +203,17 @@ test('a consent the adapter does not know: even "always allow" ticks nothing and
   await page.getByTestId('chat-input').fill('본인인증 해줘 scenario:identity');
   await page.getByTestId('send').click();
   await expect(page.getByTestId('identity-confirm-always-note')).toContainText('직접');
-  await page.getByTestId('identity-confirm-allow-always').click();
+  await expect(page.getByTestId('identity-confirm-allow-always')).toHaveCount(0);
+  await page.getByTestId('identity-confirm-allow').click();
   await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
 
   await expect(target.locator('#oacx_name')).toHaveValue(NAME);
   expect(await target.locator('#privacy').isChecked()).toBe(false);
   expect(await target.locator('#policy9').isChecked()).toBe(false);
   expect(await sent(target)).toEqual([]);
+  await page.getByTestId('tab-settings').click();
+  await expect(page.getByTestId('identity-profile')).toBeVisible();
+  await expect(page.getByTestId('identity-grant')).toHaveCount(0);
 });
 
 test('a look-alike address is never filled, by the button or by the AI', async ({ context, openPanel }) => {
@@ -241,4 +245,15 @@ test('the form inside a frame of another site is found and filled', async ({ con
   const frame = target.frameLocator('iframe');
   await expect(frame.locator('#oacx_name')).toHaveValue(NAME);
   await expect(frame.locator('#oacx_phone2')).toHaveValue('12345678');
+
+  // The AI path: the card names the page around the form and does not offer "always".
+  await target.reload();
+  await page.getByTestId('chat-input').fill('본인인증 해줘 scenario:identity');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('identity-confirm-embedded')).toContainText(host);
+  await expect(page.getByTestId('identity-confirm-allow-always')).toHaveCount(0);
+  await page.getByTestId('identity-confirm-allow').click();
+  await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
+  await expect(frame.locator('#oacx_name')).toHaveValue(NAME);
+  expect(await frame.locator('#privacy').isChecked()).toBe(false);
 });

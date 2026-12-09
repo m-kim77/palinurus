@@ -1,6 +1,6 @@
 /** Reading and writing identity profiles in the encrypted vault. */
 import { loadVaultProfiles, updateVaultProfiles } from '../vault/store';
-import { profileError, sanitizeProfiles, withGrant, withoutGrant, type IdentityProfile } from './profile';
+import { profileError, sanitizeProfile, sanitizeProfiles, withGrant, withoutGrant, type IdentityProfile } from './profile';
 
 /** The unlocked vault's profiles, or null when the vault is locked or has not been set up. */
 export async function loadIdentityProfiles(now = Date.now(), opts?: { touch?: boolean }): Promise<IdentityProfile[] | null> {
@@ -9,7 +9,8 @@ export async function loadIdentityProfiles(now = Date.now(), opts?: { touch?: bo
 }
 
 async function update(updater: (profiles: IdentityProfile[]) => IdentityProfile[]): Promise<IdentityProfile[]> {
-  return sanitizeProfiles(await updateVaultProfiles((raw) => updater(sanitizeProfiles(raw))));
+  // Items this build cannot read (written by a newer one, say) are carried along untouched, never dropped by a save.
+  return sanitizeProfiles(await updateVaultProfiles((raw) => [...updater(sanitizeProfiles(raw)), ...raw.filter((item) => !sanitizeProfile(item))]));
 }
 
 /** Adds the profile, or replaces the stored one with the same id. Throws when it is not valid. */

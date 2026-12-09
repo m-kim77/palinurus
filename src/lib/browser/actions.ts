@@ -1,3 +1,4 @@
+import { normalizeOrigin } from '../vault/store';
 import { CommandTimeoutError, debuggerManager } from './debugger';
 import { formatSnapshot } from './format';
 import {
@@ -51,14 +52,15 @@ async function exec<A extends any[], R>(tabId: number, func: (...args: A) => R, 
  * in an iframe of another site, which the top frame's script cannot reach; frames that cannot be
  * scripted are left out.
  */
-async function execAllFrames<A extends any[], R>(tabId: number, func: (...args: A) => R | Promise<R>, args: A): Promise<R[]> {
+async function execAllFrames<A extends unknown[], R>(tabId: number, func: (...args: A) => R, args: A): Promise<{ frameId: number; result: R }[]> {
   try {
-    const results = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: func as (...a: A) => R, args, world: 'ISOLATED' });
-    return results.map((r) => r?.result as R).filter((r) => r != null);
+    const results = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func, args, world: 'ISOLATED' });
+    return results.filter((r) => r?.result != null).map((r) => ({ frameId: r.frameId, result: r.result as R }));
   } catch {
     // One frame that refuses scripts fails the whole call in some Chrome versions: the top frame alone still works.
-    const one = await exec(tabId, func as (...a: A) => R, args);
-    return one == null ? [] : [one];
+    // Safe to repeat only because the callers' functions read the page and change nothing.
+    const one = await exec(tabId, func, args);
+    return one == null ? [] : [{ frameId: 0, result: one }];
   }
 }
 
@@ -158,7 +160,8 @@ export class BrowserController {
     const secretList = secrets ? [...secrets].filter((s) => s.length >= 3) : [];
     let masked = 0;
     if (secretList.length) {
-      masked = await exec(this.tabId, maskDomSecrets, [secretList]).catch(() => 0);
+      // Every frame: a form filled inside another site's frame is out of the top frame's reach.
+      masked = (await execAllFrames(this.tabId, maskDomSecrets, [secretList]).catch(() => [])).reduce((sum, r) => sum + r.result, 0);
     }
     try {
       const res = await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', {
@@ -168,7 +171,7 @@ export class BrowserController {
       });
       return `data:image/jpeg;base64,${res.data}`;
     } finally {
-      if (masked > 0) await exec(this.tabId, restoreDomSecrets, []).catch(() => {});
+      if (masked > 0) await execAllFrames(this.tabId, restoreDomSecrets, []).catch(() => {});
     }
   }
 
@@ -178,13 +181,21 @@ export class BrowserController {
 
   /** The identity form of this adapter, in whichever frame shows it; undefined when none does. */
   async identityProbe(adapter: IdentityAdapter): Promise<IdentityProbe | undefined> {
-    return (await execAllFrames(this.tabId, identityProbe, [adapter])).find((p) => p.matched);
+    const found = (await execAllFrames(this.tabId, identityProbe, [adapter])).find((p) => p.result.matched);
+    if (!found) return undefined;
+    // The page around a framed form: the user is told who is showing them the form.
+    const embeddedIn = found.frameId === 0 ? undefined : normalizeOrigin((await this.tab().catch(() => undefined))?.url ?? '') || 'unknown page';
+    return { ...found.result, frameId: found.frameId, embeddedIn };
   }
 
-  /** Fills the adapter's form in the frame that shows it. Each frame checks its own origin before acting. */
-  async identityFill(adapter: IdentityAdapter, plan: IdentityFillPlan): Promise<IdentityFillResult> {
-    const results = await execAllFrames(this.tabId, identityFill, [adapter, plan]);
-    return results.find((r) => r.ok) ?? results.find((r) => r.error !== 'no_match') ?? { ok: false, error: 'no_match' };
+  /**
+   * Fills the adapter's form in the one frame the probe found. Never every frame, and never twice:
+   * the request button sends a push to the user's phone. The frame checks its own origin before acting.
+   */
+  async identityFill(adapter: IdentityAdapter, plan: IdentityFillPlan, frameId: number): Promise<IdentityFillResult> {
+    const results = await chrome.scripting.executeScript({ target: { tabId: this.tabId, frameIds: [frameId] }, func: identityFill, args: [adapter, plan], world: 'ISOLATED' }).catch(() => []);
+    // No result: the frame went away or the script failed partway. Not "no form", since fields may have been written.
+    return results[0]?.result ?? { ok: false, error: 'The form could not be filled: the page changed or its frame closed while filling.' };
   }
 
   /** Atomically validates origin, overlay coverage and password-field requirement, then sets value directly on [ref]. */
@@ -345,7 +356,7 @@ export class BrowserController {
               : ' Check that this is the right field.'),
         );
       }
-      if (v && !matches(v.value, text)) note = ` (field now shows ${JSON.stringify(v.value.slice(0, 80))})`;
+      if (v && !v.secret && !matches(v.value, text)) note = ` (field now shows ${JSON.stringify(v.value.slice(0, 80))})`;
     }
     if (opts.submit) {
       if (this.keepNewTabs) await exec(this.tabId, keepInTab, [ref]);

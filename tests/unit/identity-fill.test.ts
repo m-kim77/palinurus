@@ -190,6 +190,54 @@ describe('pre-approved sites', () => {
     expect(s.plans[0].submit).toBe(false);
   });
 
+  it('stores no pre-approval on "always" while the page shows a consent the adapter does not know', async () => {
+    const s = setup({ probe: probe({ unknownConsents: 1 }) });
+
+    const out = await runIdentityFill({ browser: s.browser, mode: 'agent', confirm: answer({ choice: 'always', profileId: 'p1' }) }, s.deps);
+
+    expect(out.ok).toBe(true);
+    expect(s.grants).toEqual([]);
+  });
+
+  it('reports the vault as locked, and fills nothing, when the pre-approval cannot be saved', async () => {
+    const s = setup();
+    vi.mocked(s.deps.grant).mockRejectedValueOnce(new Error('Vault is locked.'));
+
+    const out = await runIdentityFill({ browser: s.browser, mode: 'agent', confirm: answer({ choice: 'always', profileId: 'p1' }) }, s.deps);
+
+    expect(out).toMatchObject({ ok: false, locked: true });
+    expect(s.browser.identityFill).not.toHaveBeenCalled();
+  });
+
+  it('never automates consents or the request for a form inside another page, pre-approved or not', async () => {
+    const s = setup({ profiles: [granted()], probe: probe({ frameId: 3, embeddedIn: 'https://portal.example' }) });
+    const confirm = answer({ choice: 'always', profileId: 'p1' });
+
+    await runIdentityFill({ browser: s.browser, mode: 'agent', confirm }, s.deps);
+
+    expect(vi.mocked(confirm).mock.calls[0][0]).toMatchObject({ canAutoConsent: false, embeddedIn: 'https://portal.example' });
+    expect(s.plans[0]).toMatchObject({ consents: undefined, submit: false });
+    expect(s.grants).toEqual([]);
+  });
+
+  it('fills nothing when the vault was locked while the approval card was open', async () => {
+    const s = setup();
+    vi.mocked(s.deps.loadProfiles).mockResolvedValueOnce([profile()]).mockResolvedValueOnce(null);
+
+    const out = await runIdentityFill({ browser: s.browser, mode: 'agent', confirm: answer({ choice: 'once', profileId: 'p1' }) }, s.deps);
+
+    expect(out).toMatchObject({ ok: false, locked: true });
+    expect(s.browser.identityFill).not.toHaveBeenCalled();
+  });
+
+  it('fills only the frame the form was found in', async () => {
+    const s = setup({ profiles: [granted()], probe: probe({ frameId: 7 }) });
+
+    await runIdentityFill({ browser: s.browser, mode: 'agent' }, s.deps);
+
+    expect(vi.mocked(s.browser.identityFill).mock.calls[0][2]).toBe(7);
+  });
+
   it('asks when the model names a profile other than the pre-approved one', async () => {
     const s = setup({ profiles: [granted(), profile({ id: 'p2', label: '회사폰' })] });
     const confirm = answer({ choice: 'once', profileId: 'p2' });

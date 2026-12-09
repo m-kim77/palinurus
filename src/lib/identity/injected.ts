@@ -10,6 +10,10 @@ import type { IdentityAdapter } from './adapters';
 import type { DerivedKey } from './profile';
 
 export interface IdentityProbe {
+  /** The frame that shows the form. Set by the extension, not by the page. */
+  frameId?: number;
+  /** Set when the form sits in a frame: the origin of the page around it. */
+  embeddedIn?: string;
   matched: boolean;
   origin: string;
   /** Certificates the form offers, as shown. */
@@ -69,7 +73,9 @@ export function identityProbe(adapter: IdentityAdapter): IdentityProbe {
         .filter(shown)
         .map((li) => ({ label: text(li.querySelector(adapter.provider!.label) ?? li), selected: li.classList.contains(adapter.provider!.selectedClass) }))
     : [];
-  const labelOf = (box: Element, fallback: string) => (box.id ? text(document.querySelector(`label[for="${box.id}"]`)) : '') || fallback;
+  // Compared, not put into a selector: an id is the page's text and may hold quotes.
+  const labelFor = (id: string) => Array.from(document.querySelectorAll('label')).find((l) => l.htmlFor === id) ?? null;
+  const labelOf = (box: Element, fallback: string) => (box.id ? text(labelFor(box.id)) : '') || fallback;
   const known = new Set<Element>();
   const consents: IdentityProbe['consents'] = [];
   for (const c of adapter.consents) {
@@ -80,7 +86,8 @@ export function identityProbe(adapter: IdentityAdapter): IdentityProbe {
   }
   const all = adapter.consentAll ? document.querySelector(adapter.consentAll) : null;
   const scope = adapter.consentScope ? document.querySelector(adapter.consentScope) : null;
-  const unknownConsents = scope ? Array.from(scope.querySelectorAll('input[type=checkbox]')).filter((b) => b !== all && !known.has(b) && shown(b)).length : 0;
+  // The consent block not found (a redesign): every checkbox on the page counts, so a new consent is never overlooked.
+  const unknownConsents = Array.from((scope ?? document).querySelectorAll('input[type=checkbox]')).filter((b) => b !== all && !known.has(b) && shown(b)).length;
   const submit = adapter.submit
     ? Array.from(document.querySelectorAll(adapter.submit.selector)).find((b) => shown(b) && text(b).replace(/\s/g, '') === adapter.submit!.text.replace(/\s/g, ''))
     : undefined;
@@ -142,7 +149,7 @@ export async function identityFill(adapter: IdentityAdapter, plan: IdentityFillP
   const covered = (el: HTMLElement): string | undefined => {
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
     const r = el.getBoundingClientRect();
-    if (!r.width && !r.height) return undefined;
+    if (!r.width || !r.height) return 'nothing (it has no size)';
     const top = document.elementFromPoint(Math.round(r.left + r.width / 2), Math.round(r.top + Math.min(r.height / 2, 20)));
     return top && top !== el && !el.contains(top) && !top.contains(el) ? top.tagName.toLowerCase() : undefined;
   };
@@ -215,10 +222,11 @@ export async function identityFill(adapter: IdentityAdapter, plan: IdentityFillP
     const boxes = adapter.consents
       .map((c) => ({ spec: c, box: document.querySelector(c.selector) as HTMLInputElement | null }))
       .filter((c): c is { spec: (typeof adapter.consents)[number]; box: HTMLInputElement } => !!c.box && shown(c.box));
-    const labelOf = (c: { spec: { label: string }; box: Element }) => (c.box.id ? text(document.querySelector(`label[for="${c.box.id}"]`)) : '') || c.spec.label;
+    const labelFor = (id: string) => Array.from(document.querySelectorAll('label')).find((l) => l.htmlFor === id) ?? null;
+    const labelOf = (c: { spec: { label: string }; box: Element }) => (c.box.id ? text(labelFor(c.box.id)) : '') || c.spec.label;
     const all = adapter.consentAll ? document.querySelector(adapter.consentAll) : null;
     const scope = adapter.consentScope ? document.querySelector(adapter.consentScope) : null;
-    const unknown = scope ? Array.from(scope.querySelectorAll('input[type=checkbox]')).filter((b) => b !== all && !boxes.some((c) => c.box === b) && shown(b)).length : 0;
+    const unknown = Array.from((scope ?? document).querySelectorAll('input[type=checkbox]')).filter((b) => b !== all && !boxes.some((c) => c.box === b) && shown(b)).length;
     const required = boxes.filter((c) => c.spec.required);
     const now = required.map(labelOf).sort().join('\n');
     const approved = [...plan.consents].sort().join('\n');

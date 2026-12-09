@@ -15,7 +15,7 @@ import {
   type IdentityProfile,
 } from '../../src/lib/identity/profile';
 import { deleteIdentityProfile, grantAutoFill, loadIdentityProfiles, revokeAutoFill, saveIdentityProfile } from '../../src/lib/identity/store';
-import { loadVaultEntries, lockVault, saveVaultEntries, setupVault, unlockVault, updateVaultEntries, VAULT_STORAGE_KEY } from '../../src/lib/vault/store';
+import { loadVaultEntries, loadVaultProfiles, lockVault, saveVaultEntries, setupVault, unlockVault, updateVaultEntries, updateVaultProfiles, VAULT_STORAGE_KEY } from '../../src/lib/vault/store';
 
 const localMem = new Map<string, unknown>();
 const sessionMem = new Map<string, unknown>();
@@ -95,6 +95,9 @@ describe('profile validation', () => {
     ['no site', { origins: [] }],
     ['an empty label', { label: '  ' }],
     ['the name used as the label', { label: '홍길동' }],
+    ['a label that contains the name', { label: '홍길동 폰' }],
+    ['a label that contains the birth date', { label: '900101 계정' }],
+    ['a label that contains the phone number', { label: '010-1234-5678' }],
     ['a pre-approved site that is not allowed', { autoFill: [{ origin: 'https://other.example', consentHash: 'x' }] }],
   ])('rejects %s', (_what, over) => {
     expect(profileError(profile(over as Partial<IdentityProfile>))).toBeTruthy();
@@ -222,6 +225,17 @@ describe('profiles in the vault', () => {
     await expect(saveIdentityProfile(profile({ id: 'p2' }))).rejects.toThrow(/already exists/);
     await expect(saveIdentityProfile(profile({ id: 'p3', label: 'x', phone: '123' }))).rejects.toThrow(/Phone/);
     expect(await loadIdentityProfiles()).toHaveLength(1);
+  });
+
+  it('carries along a stored profile it cannot read instead of dropping it on the next save', async () => {
+    await setupVault(PASSPHRASE);
+    await saveIdentityProfile(profile());
+    await updateVaultProfiles((raw) => [...raw, { id: 'future', shape: 'from a newer build' }]);
+
+    await grantAutoFill('p1', SITE, 'h');
+
+    expect(await loadIdentityProfiles()).toHaveLength(1);
+    expect(await loadVaultProfiles()).toContainEqual({ id: 'future', shape: 'from a newer build' });
   });
 
   it('keeps profiles when entries are saved or updated, and entries when profiles change', async () => {

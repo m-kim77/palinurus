@@ -113,7 +113,7 @@ function Record({ r }: { r: BridgeRecord }) {
 /** Shown above every tab while an MCP client waits for the user's yes or no. */
 export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
   const p = bridge.pending;
-  if (bridge.identityPending) return <IdentityConfirm pending={bridge.identityPending} testPrefix="bridge-identity-confirm" />;
+  if (bridge.identityPending) return <IdentityConfirm key={`${bridge.identityPending.request.origin} ${bridge.identityPending.request.suggestedId}`} pending={bridge.identityPending} testPrefix="bridge-identity-confirm" />;
   if (!p) return null;
   return (
     <div className="confirm-bar" data-testid="bridge-confirm-bar" role="alertdialog">

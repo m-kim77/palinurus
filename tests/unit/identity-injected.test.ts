@@ -5,7 +5,7 @@ import { identityFill, identityProbe, type IdentityFillPlan } from '../../src/li
 import { deriveValues, type IdentityProfile } from '../../src/lib/identity/profile';
 import { domSnapshot } from '../../src/lib/browser/injected-snapshot';
 import { formatSnapshot } from '../../src/lib/browser/format';
-import { maskDomSecrets, restoreDomSecrets } from '../../src/lib/browser/injected';
+import { findElements, maskDomSecrets, readValue, restoreDomSecrets } from '../../src/lib/browser/injected';
 import { EASYSIGN_SCRIPT, EASYSIGN_URL, easysignBody } from '../e2e/fixtures/easysign';
 
 const PROFILE: IdentityProfile = {
@@ -29,6 +29,7 @@ function load(opts: Parameters<typeof easysignBody>[0] = {}, url = EASYSIGN_URL)
   delete win.__bpSecretEls;
   document.body.innerHTML = easysignBody(opts);
   new Function(EASYSIGN_SCRIPT)();
+  layOut();
 }
 
 function plan(over: Partial<IdentityFillPlan> = {}, profile: IdentityProfile = PROFILE): IdentityFillPlan {
@@ -47,6 +48,24 @@ function layOut() {
 }
 
 beforeEach(() => load());
+
+describe('fields the user could not see', () => {
+  it('refuses to fill a field that has no size', async () => {
+    const name = document.querySelector('#oacx_name') as HTMLElement;
+    name.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+    const r = await identityFill(EASYSIGN_ADAPTER, plan());
+
+    expect(r.ok).toBe(false);
+    expect((document.querySelector('#oacx_birth') as HTMLInputElement).value).toBe('');
+  });
+
+  it('counts every checkbox as an unknown consent when the consent block is gone', () => {
+    document.querySelector('dl.agree')!.outerHTML = '<div><input type="checkbox" id="brandnew"></div>';
+
+    expect(identityProbe(EASYSIGN_ADAPTER).unknownConsents).toBeGreaterThan(0);
+  });
+});
 
 describe('identityProbe', () => {
   it('reports the certificates, consents and request button of the form', () => {
@@ -285,6 +304,21 @@ describe('what the model can see afterwards', () => {
     const snap = formatSnapshot(domSnapshot({ maxElements: 200, maxOffscreen: 200, maxText: 4000 }));
 
     expect(snap).not.toContain('김준');
+  });
+
+  it('does not let a search by value find a filled field', async () => {
+    await identityFill(EASYSIGN_ADAPTER, plan());
+
+    expect(findElements('홍길동')).toEqual([]);
+    expect(findElements('1990')).toEqual([]);
+  });
+
+  it('marks a filled field as secret when its value is read back after typing', async () => {
+    await identityFill(EASYSIGN_ADAPTER, plan());
+    const name = document.querySelector('#oacx_name')!;
+    (window as unknown as { __bp: { refs: WeakRef<Element>[] } }).__bp = { refs: [new WeakRef(name)] };
+
+    expect(readValue(1)?.secret).toBe(true);
   });
 
   it('blanks the filled fields for a screenshot and puts them back afterwards', async () => {

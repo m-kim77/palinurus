@@ -194,4 +194,15 @@ describe('around the tool', () => {
     expect(code.startsWith('//')).toBe(true);
     expect(code).toContain('내 정보');
   });
+
+  it('refuses a plain click on the request button of an identity form, so only fill_identity can send it', async () => {
+    const { b } = fakeBrowser();
+    const click = vi.fn(async () => 'clicked');
+    const withButton = { ...b, click, describe: async () => ({ name: '인증 요청', role: 'button' }) };
+
+    const out = await executeTool('click', { ref: 1 }, ctxFor(withButton));
+
+    expect(click).not.toHaveBeenCalled();
+    expect(JSON.stringify(out)).toContain('fill_identity');
+  });
 });

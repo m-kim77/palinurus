@@ -24,6 +24,8 @@ export interface IdentityApprovalRequest {
   consents: string[];
   /** False when the page shows a consent this adapter does not know: then nothing is ticked or sent. */
   canAutoConsent: boolean;
+  /** The form is in a frame of this page. Shown to the user; consents and the request are then never automated. */
+  embeddedIn?: string;
   /** "Always allow" also presses the request button. */
   hasSubmit: boolean;
 }
@@ -34,7 +36,7 @@ export type IdentityConfirm = (req: IdentityApprovalRequest) => Promise<Identity
 /** The part of the browser controller identity autofill needs. */
 export interface IdentityBrowser {
   identityProbe(adapter: IdentityAdapter): Promise<IdentityProbe | undefined>;
-  identityFill(adapter: IdentityAdapter, plan: IdentityFillPlan): Promise<IdentityFillResult>;
+  identityFill(adapter: IdentityAdapter, plan: IdentityFillPlan, frameId: number): Promise<IdentityFillResult>;
 }
 
 export interface IdentityOutcome {
@@ -113,6 +115,8 @@ export interface IdentityFillOptions {
 /** One message for "no such profile here", so a model cannot probe which sites or labels are stored. */
 const NO_PROFILE = 'No identity profile is available for this form. The user can add one in Settings → Vault.';
 
+const LOCKED = 'The vault is locked. Ask the user to unlock it in Settings → Vault.';
+
 /** The first adapter whose form is on screen in some frame of the tab. */
 export async function findIdentityForm(browser: IdentityBrowser, adapters: readonly IdentityAdapter[] = IDENTITY_ADAPTERS): Promise<{ adapter: IdentityAdapter; probe: IdentityProbe } | undefined> {
   for (const adapter of adapters) {
@@ -126,6 +130,15 @@ function requiredLabels(probe: IdentityProbe): string[] {
   return probe.consents.filter((c) => c.required).map((c) => c.label);
 }
 
+/**
+ * Consents and the request are automated only for a form that is its own window, with no consent
+ * nobody recognised. Inside a frame, the page around it chose to show the form and could hide it:
+ * there the user ticks and presses themselves.
+ */
+function canPreApprove(probe: IdentityProbe): boolean {
+  return probe.unknownConsents === 0 && !probe.embeddedIn;
+}
+
 function approvalRequest(adapter: IdentityAdapter, probe: IdentityProbe, candidates: readonly IdentityProfile[], suggestedId: string, grantedId?: string): IdentityApprovalRequest {
   return {
     origin: probe.origin,
@@ -134,7 +147,8 @@ function approvalRequest(adapter: IdentityAdapter, probe: IdentityProbe, candida
     suggestedId,
     grantedId,
     consents: requiredLabels(probe),
-    canAutoConsent: probe.unknownConsents === 0,
+    canAutoConsent: canPreApprove(probe),
+    embeddedIn: probe.embeddedIn,
     hasSubmit: probe.hasSubmit,
   };
 }
@@ -154,13 +168,13 @@ export async function runIdentityFill(opts: IdentityFillOptions, deps: IdentityD
   const { adapter, probe } = form;
 
   const profiles = await deps.loadProfiles();
-  if (!profiles) return { ok: false, locked: true, message: 'The vault is locked. Ask the user to unlock it in Settings → Vault.' };
+  if (!profiles) return { ok: false, locked: true, message: LOCKED };
   const candidates = profilesForOrigin(profiles, probe.origin);
   if (!candidates.length) return { ok: false, message: NO_PROFILE };
 
   const hash = consentHash(requiredLabels(probe));
   const granted = grantedProfile(candidates, probe.origin);
-  const grantStillValid = !!granted && granted.grant.consentHash === hash && probe.unknownConsents === 0;
+  const grantStillValid = !!granted && granted.grant.consentHash === hash && canPreApprove(probe);
 
   let profile: IdentityProfile | undefined;
   /** Consents and the request button are for pre-approved sites only. */
@@ -182,11 +196,19 @@ export async function runIdentityFill(opts: IdentityFillOptions, deps: IdentityD
       const suggested = asked ?? granted?.profile ?? candidates[0];
       const decision = await opts.confirm(approvalRequest(adapter, probe, candidates, suggested.id, granted?.profile.id));
       if (decision.choice === 'deny') return { ok: false, declined: true, message: 'The user declined filling their identity details. The run was stopped; nothing was filled.' };
-      profile = candidates.find((p) => p.id === decision.profileId);
+      // The card may have stood open for minutes: the vault may be locked, or the profile gone, by now.
+      const fresh = await deps.loadProfiles();
+      if (!fresh) return { ok: false, locked: true, message: LOCKED };
+      profile = profilesForOrigin(fresh, probe.origin).find((p) => p.id === decision.profileId);
       if (!profile) return { ok: false, message: NO_PROFILE };
-      if (decision.choice === 'always') {
-        await deps.grant(profile.id, probe.origin, hash);
-        full = probe.unknownConsents === 0;
+      // Not pre-approvable (see canPreApprove): "always" then means this once, and nothing is stored.
+      if (decision.choice === 'always' && canPreApprove(probe)) {
+        try {
+          await deps.grant(profile.id, probe.origin, hash);
+        } catch {
+          return { ok: false, locked: true, message: LOCKED };
+        }
+        full = true;
       }
     }
   }
@@ -206,7 +228,7 @@ export async function runIdentityFill(opts: IdentityFillOptions, deps: IdentityD
   };
   // Before the page is touched, so masking applies even if the write fails halfway.
   deps.registerSecrets(identityMaskValues(profile));
-  const result = await opts.browser.identityFill(adapter, plan);
+  const result = await opts.browser.identityFill(adapter, plan, probe.frameId ?? 0);
   if (!result.ok) {
     return { ok: false, profileLabel: profile.label, message: result.error === 'no_match' ? 'The identity form is no longer on the page.' : (result.error ?? 'The form could not be filled.') };
   }

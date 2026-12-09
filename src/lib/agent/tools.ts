@@ -13,7 +13,7 @@ import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFi
 import { parseBool, parseRef } from './history';
 import { normalizeTable, type TableData } from './table';
 import { isSecretField, MASK, maskSecrets, type Step } from './steps';
-import { identityHintForUrl } from '../identity/hints';
+import { identityHintForUrl, isIdentitySubmit } from '../identity/hints';
 import { defaultIdentityDeps, runIdentityFill, type IdentityConfirm } from '../identity/fill';
 import type { IdentityHint } from '../identity/profile';
 import { collectMaskSecrets, isAllowedSecretOrigin, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
@@ -287,6 +287,10 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       switch (name) {
         case 'click': {
           const double = parseBool(args.double, false);
+          const clicked = await b.describe(parseRef(args.ref)).catch(() => undefined);
+          if (clicked && isIdentitySubmit((await b.tab().catch(() => undefined))?.url, clicked.name)) {
+            throw new Error('This button sends an identity-verification request to the user\'s phone. You cannot press it with click: call fill_identity (it presses it on sites the user pre-approved), or ask the user to press it.');
+          }
           msg = await b.click(parseRef(args.ref), double);
           step = { action: 'click', target: b.lastTarget, double, dialog };
           break;

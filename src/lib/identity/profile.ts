@@ -91,7 +91,9 @@ export function profileError(p: IdentityProfile, others: readonly IdentityProfil
   if (!label) return 'Label is required.';
   if (others.some((o) => o.id !== p.id && o.label.trim().toLowerCase() === label.toLowerCase())) return `A profile labelled "${label}" already exists.`;
   if (!p.name.trim()) return 'Name is required.';
-  if (label === p.name.trim() || (p.phone && label.includes(p.phone))) return 'The label is shown to the AI: do not use the name or phone number as the label.';
+  const labelDigits = label.replace(/\D/g, '');
+  const inLabel = (digits: string) => digits.length >= 6 && labelDigits.includes(digits);
+  if (label.includes(p.name.trim()) || inLabel(p.phone) || inLabel(p.phone.slice(-8)) || inLabel(p.birthDate) || inLabel(p.birthDate.slice(2))) return 'The label is shown to the AI: do not put the name, birth date or phone number in the label.';
   if (!isRealDate(p.birthDate)) return 'Birth date must be a real date as 8 digits (YYYYMMDD).';
   if (!PHONE_RE.test(p.phone)) return 'Phone number must be 10 or 11 digits starting with 01.';
   if (!p.origins.length) return 'At least one allowed site is required.';

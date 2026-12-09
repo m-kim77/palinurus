@@ -23,6 +23,7 @@ Data leaves your computer only when you use a feature that needs it, and only to
 Settings (including the API keys you enter), quick prompts, automation cases, recent run history with screenshots, a translation cache, and access handles to folders you connect are stored in Chrome's local extension storage on this device. They are not synced and are not sent to the developer. Removing the extension deletes them.
 
 Up to 50 recent chats are saved locally on disk in Chrome's extension storage (`chrome.storage.local`) so you can reopen past conversations. When a chat is saved, passwords and secret values are masked, screenshots are omitted, and long page/web snapshots are trimmed; you can delete any saved chat at any time from the chat list. The active side panel's in-progress state is also kept in Chrome's in-memory session storage (`chrome.storage.session`) while the browser is open.
+If you save an identity profile (name, birth date, mobile number) for identity-verification forms, it is stored only on this device, encrypted with your vault passphrase. It is written into a verification form only on the sites you allow, when you press the fill button or approve the request; the AI model is given the profile's label, never its values. It is excluded from settings backups.
 
 ## What the extension does not do
 
@@ -67,6 +68,7 @@ Palinurus는 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조
 설정(입력한 API 키 포함), 빠른 프롬프트, 자동화 케이스, 스크린샷이 포함된 최근 실행 기록, 번역 캐시, 연결한 폴더의 접근 권한은 이 기기의 Chrome 확장 저장소에만 저장됩니다. 동기화되지 않으며 개발자에게 전송되지 않습니다. 확장을 삭제하면 함께 지워집니다.
 
 최근 채팅은 최대 50개까지 이 기기의 디스크(`chrome.storage.local`)에 저장되어 이전 대화를 다시 열 수 있습니다. 저장할 때 비밀번호 등 민감한 값은 가려지고 스크린샷은 제외되며 긴 페이지·웹 본문은 줄여 저장합니다. 저장된 대화는 채팅의 대화 목록에서 언제든지 삭제할 수 있습니다. 진행 중인 현재 패널의 임시 상태는 브라우저가 열려 있는 동안 메모리 전용 세션 저장소(`chrome.storage.session`)에 유지됩니다.
+본인확인 창에 쓸 본인정보 프로필(이름·생년월일·휴대폰 번호)을 저장하면, 이 기기에만 보관함 암호로 암호화되어 저장됩니다. 허용한 사이트의 본인확인 창에서, 채우기 버튼을 누르거나 요청을 승인했을 때만 입력됩니다. AI 모델에는 프로필 이름만 전달되고 값은 전달되지 않습니다. 설정 백업에도 포함되지 않습니다.
 
 ## 하지 않는 것
 

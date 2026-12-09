@@ -437,7 +437,7 @@ export function Chat({
           <ConfirmButtons kind={chat.pending.kind} host={chat.pending.host} answer={(c) => chat.pending?.answer(c)} testPrefix="confirm" />
         </div>
       )}
-      {chat.identityPending && <IdentityConfirm pending={chat.identityPending} testPrefix="identity-confirm" />}
+      {chat.identityPending && <IdentityConfirm key={`${chat.identityPending.request.origin} ${chat.identityPending.request.suggestedId}`} pending={chat.identityPending} testPrefix="identity-confirm" />}
       {!chat.running && <IdentityChip viewing={target.tab} openSettings={openSettings} />}
       <div className="messages" ref={listRef} data-testid="messages">
         {!chat.items.length && (

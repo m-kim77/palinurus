@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BrowserController } from '../../lib/browser/actions';
 import { adapterOrigins } from '../../lib/identity/adapters';
 import { findIdentityForm, runIdentityFill } from '../../lib/identity/fill';
@@ -24,10 +24,10 @@ async function candidateTabs(viewingId: number | undefined): Promise<number[]> {
   const sites = new Set(adapterOrigins());
   const all = await chrome.tabs.query({}).catch(() => [] as chrome.tabs.Tab[]);
   const onSite = all.filter((tab) => tab.id != null && tab.url && sites.has(normalizeOrigin(tab.url))).map((tab) => tab.id as number);
-  return [...new Set([...onSite, ...(viewingId != null ? [viewingId] : [])])];
+  // The viewed tab first: with two forms open, the chip stays on the one in front of the user.
+  return [...new Set([...(viewingId != null ? [viewingId] : []), ...onSite])];
 }
 
-/** `viewingId` undefined = look only at tabs on a verification site (cheap enough to repeat). */
 async function findForm(viewingId: number | undefined): Promise<FoundForm | null> {
   for (const tabId of await candidateTabs(viewingId)) {
     const form = await findIdentityForm(new BrowserController(tabId)).catch(() => undefined);
@@ -35,6 +35,9 @@ async function findForm(viewingId: number | undefined): Promise<FoundForm | null
   }
   return null;
 }
+
+/** The fill's own reasons are written for the model, in English: the user gets a sentence around them. */
+const failed = (why: string) => t(`입력하지 못했습니다. 창을 다시 확인해 주세요. (${why})`, `Could not fill the form. (${why})`);
 
 interface IdentityChipProps {
   /** The tab the panel acts on: the one the user picked, else the one they are viewing. */
@@ -53,35 +56,22 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
   const [needsSettings, setNeedsSettings] = useState(false);
   const [busy, setBusy] = useState(false);
   const viewingId = viewing?.id;
-  const viewingUrl = viewing?.url;
-  const alive = useRef(true);
-
-  const check = useCallback(
-    async (withViewing: boolean) => {
-      const found = await findForm(withViewing ? viewingId : undefined);
-      if (!alive.current) return;
-      setForm((cur) => {
-        // The repeating check does not look at the viewed tab: it must not drop a form found there.
-        if (!found && !withViewing && cur?.tabId === viewingId) return cur;
-        return cur?.tabId === found?.tabId && cur?.origin === found?.origin ? cur : found;
-      });
-    },
-    [viewingId],
-  );
 
   useEffect(() => {
-    alive.current = true;
-    // Every frame of the viewed page is probed once per page, and once more after it has had time to render.
-    void check(true);
-    const again = setTimeout(() => void check(true), RECHECK_MS);
-    // Verification windows open at any time and render late: those tabs alone are rechecked.
-    const timer = setInterval(() => void check(false), RECHECK_MS);
+    // Per effect, not a shared ref: a check started for the previous tab must not set this one's form.
+    let cancelled = false;
+    const check = async () => {
+      const found = await findForm(viewingId);
+      if (!cancelled) setForm((cur) => (cur?.tabId === found?.tabId && cur?.origin === found?.origin ? cur : found));
+    };
+    void check();
+    // Verification windows open at any time, render late, and go away without the address changing.
+    const timer = setInterval(() => void check(), RECHECK_MS);
     return () => {
-      alive.current = false;
-      clearTimeout(again);
+      cancelled = true;
       clearInterval(timer);
     };
-  }, [check, viewingUrl]);
+  }, [viewingId]);
 
   useEffect(() => {
     setChoices(null);
@@ -96,9 +86,9 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
     setChoices(null);
     try {
       const out = await runIdentityFill({ browser: new BrowserController(form.tabId), mode: 'manual', profileId });
-      setNote(out.ok ? t('입력했습니다. 약관 동의와 인증 요청은 직접 눌러 주세요.', 'Filled. Tick the consents and send the request yourself.') : out.message);
+      setNote(out.ok ? t('입력했습니다. 약관 동의와 인증 요청은 직접 눌러 주세요.', 'Filled. Tick the consents and send the request yourself.') : failed(out.message));
     } catch (e) {
-      setNote((e as Error).message);
+      setNote(failed((e as Error).message));
     } finally {
       setBusy(false);
     }
@@ -107,7 +97,9 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
   const onClick = async () => {
     setNote('');
     setNeedsSettings(false);
+    setBusy(true);
     const profiles = await loadIdentityProfiles(Date.now(), { touch: true }).catch(() => null);
+    setBusy(false);
     if (!profiles) {
       setNote(t('보관함이 잠겨 있습니다. 설정에서 잠금을 해제하세요.', 'The vault is locked. Unlock it in Settings.'));
       setNeedsSettings(true);

@@ -7,6 +7,17 @@ import type { IdentityHint } from './profile';
  * labels only, never values. A form inside another site's frame gets no hint; the tool still
  * finds it when called.
  */
+/**
+ * True for the request button of an identity form (the one that sends a push to the user's phone).
+ * Only fill_identity may press it, under the user's pre-approval and its rate limit; a plain click never does.
+ */
+export function isIdentitySubmit(url: string | undefined, label: string | undefined, adapters: readonly IdentityAdapter[] = IDENTITY_ADAPTERS): boolean {
+  const origin = url ? normalizeOrigin(url) : '';
+  const squeezed = (label ?? '').replace(/\s/g, '');
+  if (!origin || !squeezed) return false;
+  return adapters.some((a) => a.submit && a.origins.includes(origin) && squeezed === a.submit.text.replace(/\s/g, ''));
+}
+
 export function identityHintForUrl(hints: readonly IdentityHint[] | undefined, url?: string, adapters: readonly IdentityAdapter[] = IDENTITY_ADAPTERS): string {
   if (!hints?.length || !url) return '';
   const origin = normalizeOrigin(url);
