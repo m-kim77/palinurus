@@ -26,7 +26,7 @@ It has no server of its own: with a local model, nothing leaves your computer.
 | ✅ **Automation** | Paste test cases separated by blank lines. The AI runs each one in a fresh conversation and judges **PASS / FAIL**; failed requests (4xx/5xx), JavaScript errors and a screenshot are kept as evidence. Export Markdown / HTML / JSON reports, or a **Playwright spec** that replays in CI without a model. |
 | 🌏 **Translate** | Pages get the translation under each paragraph (24 languages). A vision model reads **comics, webtoons and screenshots** and draws the translation on the speech bubble. |
 | 🌐 **Web search** | When the answer is not on the page, the AI searches and reads result pages without leaving your tab, and answers with source links. |
-| 🔎 **Developer tools** | Every request an AI action triggered, with headers and bodies. Copy everything shown at once (summary, cURL, raw, HAR); cookies and tokens are hidden in copies unless you switch that off. Page console errors have their own Console tab. Turn it on in Settings → Features and integrations → Developer features. |
+| 🔎 **Developer tools** | Every request an AI action triggered, with headers and bodies. Copy everything shown at once (summary, cURL, raw, HAR); cookies and tokens are hidden in copies unless you switch that off. Fixed headers for one site, and requests kept from failed automation cases. Page console errors have their own Console tab. Turn it on in Settings → Features and integrations → Developer features. |
 | 📁 **Files** | Connect a folder: the AI can read its files and upload one into a file input on the page. |
 | 🔌 **MCP** | Claude Code, Codex and other MCP clients can use the same browser tools in your own Chrome. See [docs/mcp.md](docs/mcp.md). |
 
