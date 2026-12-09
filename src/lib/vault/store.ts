@@ -234,15 +234,26 @@ async function exportRawAesKey(key: CryptoKey): Promise<string> {
   return toBase64(new Uint8Array(raw));
 }
 
+/**
+ * What the ciphertext holds. Identity profiles (src/lib/identity) are stored next to the entries;
+ * this module keeps them opaque and only makes sure every write carries them along.
+ */
+export interface VaultPayload {
+  entries: VaultEntry[];
+  profiles: unknown[];
+}
+
 export async function encryptVaultData(
   entries: VaultEntry[],
   key: CryptoKey,
   saltB64: string,
   iterations = PBKDF2_ITERATIONS,
+  profiles: readonly unknown[] = [],
 ): Promise<EncryptedVaultBlob> {
   const iv = new Uint8Array(new ArrayBuffer(12));
   crypto.getRandomValues(iv);
-  const plaintext = new TextEncoder().encode(JSON.stringify(entries));
+  // A vault without profiles keeps the original array format, so it stays readable by older builds.
+  const plaintext = new TextEncoder().encode(JSON.stringify(profiles.length ? { entries, profiles } : entries));
   const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
   return {
     version: VAULT_VERSION,
@@ -254,12 +265,26 @@ export async function encryptVaultData(
 }
 
 export async function decryptVaultData(blob: EncryptedVaultBlob, key: CryptoKey): Promise<VaultEntry[]> {
+  return (await decryptVaultPayload(blob, key)).entries;
+}
+
+/** Entries and identity profiles of a blob; reads both the array format and the { entries, profiles } format. */
+export async function decryptVaultPayload(blob: EncryptedVaultBlob, key: CryptoKey): Promise<VaultPayload> {
   const iv = fromBase64(blob.iv);
   const data = fromBase64(blob.ciphertext);
   const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
-  const parsed = JSON.parse(new TextDecoder().decode(decrypted));
-  if (!Array.isArray(parsed)) return [];
-  return parsed.filter(
+  const parsed: unknown = JSON.parse(new TextDecoder().decode(decrypted));
+  if (Array.isArray(parsed)) return { entries: validEntries(parsed), profiles: [] };
+  if (!parsed || typeof parsed !== 'object') return { entries: [], profiles: [] };
+  const obj = parsed as { entries?: unknown; profiles?: unknown };
+  return {
+    entries: Array.isArray(obj.entries) ? validEntries(obj.entries) : [],
+    profiles: Array.isArray(obj.profiles) ? obj.profiles : [],
+  };
+}
+
+function validEntries(list: unknown[]): VaultEntry[] {
+  return (list as any[]).filter(
     (e): e is VaultEntry =>
       !!e &&
       typeof e === 'object' &&
@@ -363,8 +388,10 @@ export async function unlockVault(passphrase: string, now = Date.now()): Promise
     const newSalt = new Uint8Array(new ArrayBuffer(16));
     crypto.getRandomValues(newSalt);
     const newSaltB64 = toBase64(newSalt);
+    const oldKey = key;
     key = await deriveAesKey(passphrase, newSalt, PBKDF2_ITERATIONS);
-    const upgraded = await encryptVaultData(entries, key, newSaltB64, PBKDF2_ITERATIONS);
+    const { profiles } = await decryptVaultPayload(blob, oldKey);
+    const upgraded = await encryptVaultData(entries, key, newSaltB64, PBKDF2_ITERATIONS, profiles);
     await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: upgraded });
   }
   await chrome.storage.session.set({
@@ -426,7 +453,8 @@ export async function saveVaultEntries(entries: VaultEntry[], now = Date.now()):
     if (!rawKey) throw new Error('Vault is locked.');
     if (await expireIfIdle(now)) throw new Error('Vault is locked.');
     const key = await importRawAesKey(rawKey);
-    const next = await encryptVaultData(entries, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS);
+    const { profiles } = await decryptVaultPayload(blob, key);
+    const next = await encryptVaultData(entries, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS, profiles);
     await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: next });
     await touchVaultActivity(now);
   });
@@ -445,8 +473,9 @@ export async function updateVaultEntries(
     if (await expireIfIdle(now)) throw new Error('Vault is locked.');
     const key = await importRawAesKey(rawKey);
     let current: VaultEntry[];
+    let profiles: unknown[];
     try {
-      current = await decryptVaultData(blob, key);
+      ({ entries: current, profiles } = await decryptVaultPayload(blob, key));
     } catch {
       await lockVault();
       throw new Error('Vault is locked.');
@@ -456,7 +485,48 @@ export async function updateVaultEntries(
     // fill time anyway) must not block adding or removing other entries.
     const unchanged = new Set(current.map(entrySignature));
     assertValidVaultEntries(next.filter((e) => !unchanged.has(entrySignature(e))));
-    const encrypted = await encryptVaultData(next, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS);
+    const encrypted = await encryptVaultData(next, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS, profiles);
+    await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: encrypted });
+    await touchVaultActivity(now);
+    return next;
+  });
+}
+
+/** The unlocked vault's identity profiles as stored (unchecked), or null when the vault is locked or absent. */
+export async function loadVaultProfiles(now = Date.now(), opts?: { touch?: boolean }): Promise<unknown[] | null> {
+  const blob = await readBlob();
+  if (!blob) return null;
+  const rawKey = await readSessionKey();
+  if (!rawKey) return null;
+  if (await expireIfIdle(now)) return null;
+  try {
+    const { profiles } = await decryptVaultPayload(blob, await importRawAesKey(rawKey));
+    if (opts?.touch) await touchVaultActivity(now);
+    return profiles;
+  } catch {
+    await lockVault();
+    return null;
+  }
+}
+
+/** Re-reads the latest identity profiles, applies `updater`, and saves under the same lock as the entries. */
+export async function updateVaultProfiles(updater: (profiles: unknown[]) => unknown[], now = Date.now()): Promise<unknown[]> {
+  return withVaultLock(async () => {
+    const blob = await readBlob();
+    if (!blob) throw new Error('Vault has not been set up yet.');
+    const rawKey = await readSessionKey();
+    if (!rawKey) throw new Error('Vault is locked.');
+    if (await expireIfIdle(now)) throw new Error('Vault is locked.');
+    const key = await importRawAesKey(rawKey);
+    let payload: VaultPayload;
+    try {
+      payload = await decryptVaultPayload(blob, key);
+    } catch {
+      await lockVault();
+      throw new Error('Vault is locked.');
+    }
+    const next = updater(payload.profiles);
+    const encrypted = await encryptVaultData(payload.entries, key, blob.salt, blob.iterations ?? PBKDF2_ITERATIONS, next);
     await chrome.storage.local.set({ [VAULT_STORAGE_KEY]: encrypted });
     await touchVaultActivity(now);
     return next;
