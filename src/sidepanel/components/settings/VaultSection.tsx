@@ -206,7 +206,7 @@ export function VaultSection() {
       ) : (
         <>
           <div className="row">
-            <span className="status ok">{t(`🔓 잠금 해제됨 (${entries.length}개)`, `🔓 Unlocked (${entries.length})`)}</span>
+            <span className="status ok">{t('🔓 잠금 해제됨', '🔓 Unlocked')}</span>
             <span className="spacer" />
             <label className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} title={t('Chrome을 끄거나 확장을 새로고침하면 다시 잠깁니다. 열쇠는 디스크에 저장하지 않습니다.', 'Locks again when Chrome quits or the extension reloads. The key is never written to disk.')}>
               <input
