@@ -75,6 +75,8 @@ function describeAction(name: string, args: Record<string, unknown>): string {
       return `${t('새 탭 열기', 'Open tab')} ${args.url ?? ''}`;
     case 'request_user_action':
       return `${t('사용자 작업 요청', 'User action needed')} (${args.reason ?? 'other'})`;
+    case 'fill_identity':
+      return `${t('본인정보 입력', 'Fill identity')} ${args.profile ?? ''}`.trim();
     case 'fill_saved':
       return `${t('보관함 입력', 'Fill saved')} [${args.ref}] ${args.key ?? ''}`;
     default:

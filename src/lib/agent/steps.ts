@@ -9,7 +9,8 @@ import { vaultKeyToEnvVar } from '../vault/store';
 import { CASE_CHECK_TIMEOUT, type CaseCheck } from './case-checks';
 
 export interface Step {
-  action: 'click' | 'type' | 'select' | 'hover' | 'upload' | 'press' | 'scroll' | 'goto' | 'back' | 'forward' | 'reload' | 'wait' | 'tab' | 'close_tab' | 'drag';
+  /** identity: fill_identity ran with the profile named in value; never replayed without a model, never holds the values. */
+  action: 'click' | 'type' | 'select' | 'hover' | 'upload' | 'press' | 'scroll' | 'goto' | 'back' | 'forward' | 'reload' | 'wait' | 'tab' | 'close_tab' | 'drag' | 'identity';
   target?: ElementMeta;
   /** drag: destination element when dragging to another ref. */
   toTarget?: ElementMeta;
@@ -253,6 +254,9 @@ export function stepToCode(s: Step): string {
       }
       break;
     }
+    case 'identity':
+      lines.push(`// Identity details (profile ${q(s.value ?? '')}) were filled here from the vault; they are not exported. Fill the form in this step yourself.`);
+      break;
     case 'wait':
       if (s.value) lines.push(`await expect(page.getByText(${q(s.value)}).first()).toBeVisible({ timeout: ${Math.round((s.seconds ?? 10) * 1000)} });`);
       else lines.push(`await page.waitForTimeout(${Math.round((s.seconds ?? 2) * 1000)});`);

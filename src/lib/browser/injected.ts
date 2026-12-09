@@ -506,8 +506,11 @@ export function refOriginInfo(ref: number): { ok: boolean; origin?: string; inpu
 /** Temporarily hides active secret strings in DOM text, Shadow DOM, and visible inputs before taking a vision screenshot. */
 export function maskDomSecrets(secrets: string[]): number {
   const list = [...new Set(secrets.filter((s) => s.length >= 3))].sort((a, b) => b.length - a.length);
-  if (!list.length) return 0;
   const W = window as any;
+  // Fields filled from the vault (fill_saved, fill_identity) are hidden whole: a value too short
+  // to look for as text (a 2-character name) must not show up in a screenshot either.
+  const secretEls: WeakSet<Element> | undefined = W.__bpSecretEls;
+  if (!list.length && !secretEls) return 0;
   const saved: { kind: 'text' | 'input'; node: any; prev: string }[] = [];
   const maskText = (s: string) => {
     let out = s;
@@ -532,7 +535,7 @@ export function maskDomSecrets(secrets: string[]): number {
         const inp = el as HTMLInputElement | HTMLTextAreaElement;
         if (!(tag === 'INPUT' && (inp as HTMLInputElement).type === 'password')) {
           const cur = inp.value;
-          const masked = maskText(cur);
+          const masked = cur && secretEls?.has(inp) ? '••••' : maskText(cur);
           if (masked !== cur) {
             saved.push({ kind: 'input', node: inp, prev: cur });
             inp.value = masked;

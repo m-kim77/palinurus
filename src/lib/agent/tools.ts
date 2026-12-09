@@ -13,6 +13,9 @@ import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFi
 import { parseBool, parseRef } from './history';
 import { normalizeTable, type TableData } from './table';
 import { isSecretField, MASK, maskSecrets, type Step } from './steps';
+import { identityHintForUrl } from '../identity/hints';
+import { runIdentityFill, type IdentityConfirm } from '../identity/fill';
+import type { IdentityHint } from '../identity/profile';
 import { collectMaskSecrets, isAllowedSecretOrigin, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 import { originOfUrl } from './allow';
 import { isRiskyLabel, uploadWhat } from './risky';
@@ -75,6 +78,10 @@ export interface ToolContext {
   vault?: VaultEntry[];
   /** Explicit override for whether fill_saved is listed in tool definitions (e.g. MCP schema snapshot). */
   hasVault?: boolean;
+  /** Labels and sites of the stored identity profiles (never their values); present = fill_identity is offered. */
+  identity?: IdentityHint[];
+  /** Asks the user before fill_identity writes a profile into a form; absent in unattended runs, which fill only pre-approved sites. */
+  confirmIdentity?: IdentityConfirm;
   /** Secret values injected in this session; masked out of all subsequent tool outputs and screenshots. */
   activeSecrets?: Set<string>;
 }
@@ -103,7 +110,7 @@ export interface ToolOutput {
   secretValue?: string;
 }
 
-const ACTIONS = new Set(['click', 'type', 'fill_saved', 'select_option', 'hover', 'drag', 'press_key', 'scroll', 'navigate', 'go_back', 'go_forward', 'reload', 'wait', 'upload_file']);
+const ACTIONS = new Set(['click', 'type', 'fill_saved', 'fill_identity', 'select_option', 'hover', 'drag', 'press_key', 'scroll', 'navigate', 'go_back', 'go_forward', 'reload', 'wait', 'upload_file']);
 const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console']);
 
 function makeMaskFn(ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ((s: string) => string) | undefined {
@@ -339,6 +346,19 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
             msg = `Filled saved snippet "${entry.key}" into [${ref}]${submit ? ' and pressed Enter' : ''}`;
             step = { action: 'type', target: b.lastTarget, value: entry.value, submit, dialog };
           }
+          break;
+        }
+        case 'fill_identity': {
+          const filled = await runIdentityFill({
+            browser: b,
+            mode: 'agent',
+            profileLabel: args.profile != null ? String(args.profile) : undefined,
+            confirm: ctx.confirmIdentity,
+          });
+          if (filled.declined) return { text: filled.message, error: true, declined: true };
+          if (!filled.ok) throw new Error(filled.message);
+          msg = filled.message;
+          step = { action: 'identity', value: filled.profileLabel };
           break;
         }
         case 'select_option': {
@@ -668,7 +688,7 @@ async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean): 
     memo.text = snap;
   }
   const shown = maskList.length ? maskSecrets(delta ?? snap, maskList) : (delta ?? snap);
-  const vaultHint = vaultHintsForUrl(ctx.vault, pageUrl);
+  const vaultHint = [vaultHintsForUrl(ctx.vault, pageUrl), identityHintForUrl(ctx.identity, pageUrl)].filter(Boolean).join('\n');
   const captchaHint =
     captcha && ctx.requestUserAction
       ? '\n\nNote: a CAPTCHA widget is visible on this page. Call request_user_action with reason "captcha" so the user can solve it.'

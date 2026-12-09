@@ -287,6 +287,18 @@ const USER_ACTION_TOOL: ToolDef = {
   },
 };
 
+const FILL_IDENTITY_TOOL: ToolDef = {
+  name: 'fill_identity',
+  description:
+    "Fill a Korean identity-verification form (간편인증 / PASS: name, birth date, phone number) from the user's saved identity profile. Takes no ref and no values: the extension finds the fields itself and the values are never shown to you. Use it instead of typing these details, and never ask the user for them. The user is asked to allow it unless they pre-approved the site; on a pre-approved site it also ticks the required consents and presses the request button, after which the user must approve on their phone.",
+  parameters: {
+    type: 'object',
+    properties: {
+      profile: { type: 'string', description: 'Label of the profile to use, when several are listed for this site. Omit to let the user choose.' },
+    },
+  },
+};
+
 /** The tools of a look-only run: reading and moving around, nothing that changes the page or reaches beyond it. */
 export const READ_ONLY = new Set([
   'get_page',
@@ -315,12 +327,12 @@ export function devToolsEnabled(ctx: Pick<ToolContext, 'toolGroups'>): boolean {
   return !!ctx.toolGroups?.dev;
 }
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault'>): ToolDef[] {
+export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'identity'>): ToolDef[] {
   const all = allToolDefs(ctx);
   return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
 }
 
-function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault'>): ToolDef[] {
+function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'identity'>): ToolDef[] {
   const qa = qaToolsEnabled(ctx);
   const dev = devToolsEnabled(ctx);
   const hasVault = ctx.hasVault ?? !!(ctx.vault && ctx.vault.length > 0);
@@ -333,6 +345,7 @@ function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs
     ...(ctx.vision ? [SCREENSHOT_TOOL] : []),
     ...(ctx.folders.length ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
     ...(hasVault ? [FILL_SAVED_TOOL] : []),
+    ...(ctx.identity?.length ? [FILL_IDENTITY_TOOL] : []),
     ...(ctx.requestUserAction ? [USER_ACTION_TOOL] : []),
   ];
 }

@@ -25,6 +25,8 @@ import {
   type PageSnapshot,
 } from './injected';
 import { sleep } from '../timers';
+import type { IdentityAdapter } from '../identity/adapters';
+import { identityFill, identityProbe, type IdentityFillPlan, type IdentityFillResult, type IdentityProbe } from '../identity/injected';
 import { a11yAudit, collectLinks, type A11yReport, type PageLink } from './audit';
 import { parseKeyCombo } from './keys';
 import { networkLog } from './network';
@@ -41,6 +43,22 @@ async function exec<A extends any[], R>(tabId: number, func: (...args: A) => R, 
       throw new Error(t('이 페이지(chrome://, 웹스토어, PDF 뷰어 등)는 확장 프로그램이 읽거나 제어할 수 없습니다.', 'This page (chrome://, the Web Store, the PDF viewer, …) cannot be read or controlled by extensions.'));
     }
     throw new Error(msg);
+  }
+}
+
+/**
+ * Runs `func` in every frame of the tab and returns each frame's result. An identity form can sit
+ * in an iframe of another site, which the top frame's script cannot reach; frames that cannot be
+ * scripted are left out.
+ */
+async function execAllFrames<A extends any[], R>(tabId: number, func: (...args: A) => R | Promise<R>, args: A): Promise<R[]> {
+  try {
+    const results = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: func as (...a: A) => R, args, world: 'ISOLATED' });
+    return results.map((r) => r?.result as R).filter((r) => r != null);
+  } catch {
+    // One frame that refuses scripts fails the whole call in some Chrome versions: the top frame alone still works.
+    const one = await exec(tabId, func as (...a: A) => R, args);
+    return one == null ? [] : [one];
   }
 }
 
@@ -156,6 +174,17 @@ export class BrowserController {
 
   async refOriginInfo(ref: number) {
     return exec(this.tabId, refOriginInfo, [ref]);
+  }
+
+  /** The identity form of this adapter, in whichever frame shows it; undefined when none does. */
+  async identityProbe(adapter: IdentityAdapter): Promise<IdentityProbe | undefined> {
+    return (await execAllFrames(this.tabId, identityProbe, [adapter])).find((p) => p.matched);
+  }
+
+  /** Fills the adapter's form in the frame that shows it. Each frame checks its own origin before acting. */
+  async identityFill(adapter: IdentityAdapter, plan: IdentityFillPlan): Promise<IdentityFillResult> {
+    const results = await execAllFrames(this.tabId, identityFill, [adapter, plan]);
+    return results.find((r) => r.ok) ?? results.find((r) => r.error !== 'no_match') ?? { ok: false, error: 'no_match' };
   }
 
   /** Atomically validates origin, overlay coverage and password-field requirement, then sets value directly on [ref]. */

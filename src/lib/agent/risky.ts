@@ -1,10 +1,11 @@
 /**
  * Actions worth a human "yes" before the model performs them: paying, buying,
- * deleting, sending, leaving an account. Matched on the control's visible name
+ * deleting, sending, leaving an account, requesting identity verification (which
+ * sends a push to the user's phone). Matched on the control's visible name
  * (and its test id), so it is a safety net, not a complete list.
  */
 const RISKY =
-  /결제|구매|주문\s*(완료|하기)|지불|송금|이체|삭제|지우기|탈퇴|전송|보내기|발송|구독|해지|환불|승인|pay\b|payment|purchase|buy\b|buy now|place (the )?order|checkout|confirm order|delete|remove|erase|destroy|send\b|submit order|transfer|unsubscribe|subscribe|cancel (my )?(account|subscription|order)|deactivate|refund|approve|wipe/i;
+  /결제|구매|주문\s*(완료|하기)|지불|송금|이체|삭제|지우기|탈퇴|전송|보내기|발송|구독|해지|환불|승인|인증\s*요청|본인\s*인증|pay\b|payment|purchase|buy\b|buy now|place (the )?order|checkout|confirm order|delete|remove|erase|destroy|send\b|submit order|transfer|unsubscribe|subscribe|cancel (my )?(account|subscription|order)|deactivate|refund|approve|wipe/i;
 const SAFE = /삭제 취소|undo|취소하기$|cancel$|닫기|close|검색|search|필터|filter|정렬|sort|^remove filter|remove from cart|장바구니에서/i;
 
 /** True when a button/link with this name (or test id) should be confirmed by the user first. */
