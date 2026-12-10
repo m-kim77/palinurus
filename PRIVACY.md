@@ -37,7 +37,7 @@ Chrome permissions are used only for the features above: reading and controlling
 
 ## Contact
 
-Questions about this policy: [contact email]
+Questions about this policy: open an issue at [github.com/m-kim77/palinurus/issues](https://github.com/m-kim77/palinurus/issues).
 
 Changes to this policy will be published at this address with a new date.
 
@@ -82,6 +82,6 @@ Chrome 권한은 위 기능에만 사용합니다. 사용자가 요청한 탭을
 
 ## 문의
 
-이 방침에 관한 문의: [연락처 이메일]
+이 방침에 관한 문의: [github.com/m-kim77/palinurus/issues](https://github.com/m-kim77/palinurus/issues)에 이슈를 남겨 주세요.
 
 방침이 바뀌면 이 주소에 새 날짜와 함께 게시합니다.

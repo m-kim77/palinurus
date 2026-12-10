@@ -69,7 +69,8 @@ AI가 탭을 조작하는 동안 Chrome이 "Palinurus에서 이 브라우저를 
 | 스토어 아이콘 (Store icon, 128×128) | `public/icons/icon128.png` |
 | 스크린샷 (Screenshots, 1280×800) | `store/images/screenshot-*.png` (최대 5장) |
 | 작은 홍보 타일 (Small promo tile, 440×280) | `store/images/promo-small-440x280.png` |
-| 공식 URL / 홈페이지 / 지원 URL | 비워 둠 (저장소가 비공개라서) |
+| 홈페이지 URL / 지원 URL | `https://github.com/m-kim77/palinurus` / `https://github.com/m-kim77/palinurus/issues` |
+| 공식 URL (Official URL) | 비워 둠 (확인된 도메인이 없음) |
 | 성인용 콘텐츠 (Mature content) | 아니요 |
 
 ---
@@ -172,8 +173,10 @@ The user can ask the AI to read and operate whatever site they are on (their own
 ### 개인정보처리방침 URL (Privacy policy URL)
 
 ```
-<gist를 만든 뒤 여기에 채움>
+https://github.com/m-kim77/palinurus/blob/main/PRIVACY.md
 ```
+
+> 저장소가 공개라서 별도 gist 없이 이 파일을 그대로 씁니다. `PRIVACY.md`를 푸시한 뒤에 제출하세요.
 
 ---
 
