@@ -3,12 +3,12 @@ import type { AgentEvent, StepStatus } from '../../lib/agent/agent';
 import { runTask } from '../../lib/agent/split';
 import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
 import { autoAllow } from '../../lib/autoallow/store';
-import { allowingConfirm, allowingUpload, newSessionAllowance, type ConfirmChoice } from '../../lib/agent/allow';
+import { allowingConfirm, allowingUpload, newSessionAllowance, type AskKind, type ConfirmChoice } from '../../lib/agent/allow';
 import { runLock } from '../../lib/agent/runlock';
 import { describeCall } from '../../lib/agent/tools';
 import type { SnapshotMemo } from '../../lib/browser/delta';
 import { aliasFor, TabScope } from '../../lib/browser/tabscope';
-import type { ConfirmKind, ToolContext, UserActionReason, UserActionResult } from '../../lib/agent/tools';
+import type { ToolContext, UserActionReason, UserActionResult } from '../../lib/agent/tools';
 import type { FolderSource } from '../../lib/files/store';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import { thinkingOf } from '../../lib/providers/thinking';
@@ -43,7 +43,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const sessionCreatedAt = useRef<number>(0);
   /** Bumped on reset/openSession to ignore stale async saves or loads. */
   const chatGen = useRef(0);
-  const [pending, setPending] = useState<{ what: string; kind: ConfirmKind; host?: string; answer: (c: ConfirmChoice) => void } | null>(null);
+  const [pending, setPending] = useState<{ what: string; kind: AskKind; host?: string; answer: (c: ConfirmChoice) => void } | null>(null);
   const [identityPending, setIdentityPending] = useState<IdentityPending | null>(null);
   const [pauseRequested, setPauseRequestedState] = useState(false);
   const pauseRequestedRef = useRef(false);
@@ -349,7 +349,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       },
     });
     /** Shows the confirm bar and waits for the user's answer; stopping the run denies. */
-    const ask = (what: string, kind: ConfirmKind, host?: string) =>
+    const ask = (what: string, kind: AskKind, host?: string) =>
       new Promise<ConfirmChoice>((resolve) => {
         // Stopped while the allowed sites were read: an abort listener added now would never fire.
         if (ctrl.signal.aborted) return resolve('deny');

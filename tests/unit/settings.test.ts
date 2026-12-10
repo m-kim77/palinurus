@@ -29,6 +29,12 @@ describe('normalizeSettings', () => {
     expect(normalizeSettings(undefined)).toEqual(DEFAULT_SETTINGS);
   });
 
+  it('keeps the choice to stop asking about pay buttons, and reads anything else as asking', () => {
+    expect(normalizeSettings({ providers: [], alwaysAskPay: false }).alwaysAskPay).toBe(false);
+    expect(normalizeSettings({ providers: [], alwaysAskPay: 'no' }).alwaysAskPay).toBeUndefined();
+    expect(DEFAULT_SETTINGS.alwaysAskPay).toBeUndefined();
+  });
+
   it('reports only the fields a backup gave, so the others keep their current value', () => {
     expect(validSettingsFields({ providers: [], quickPrompts: 7, stepLimit: 40 })).toEqual({ providers: [], stepLimit: 40 });
   });

@@ -18,7 +18,7 @@ function normalizeProviderTargetUrl(raw: string): string {
 }
 
 export interface BackupSecurityChange {
-  kind: 'confirmRisky' | 'allowedRiskySites' | 'siteLimit' | 'devTools' | 'bridge' | 'provider' | 'activeProviderId';
+  kind: 'confirmRisky' | 'alwaysAskPay' | 'allowedRiskySites' | 'siteLimit' | 'devTools' | 'bridge' | 'provider' | 'activeProviderId';
   summary: string;
 }
 
@@ -171,6 +171,18 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     });
   }
 
+  const curAskPay = current.alwaysAskPay !== false;
+  const nextAskPay = merged.alwaysAskPay !== false;
+  if (curAskPay !== nextAskPay) {
+    securityChanges.push({
+      kind: 'alwaysAskPay',
+      summary: t(
+        `결제·구매는 항상 묻기: ${curAskPay ? '켜짐' : '꺼짐'} → ${nextAskPay ? '켜짐' : '꺼짐'}`,
+        `Always ask before paying or buying: ${curAskPay ? 'on' : 'off'} → ${nextAskPay ? 'on' : 'off'}`,
+      ),
+    });
+  }
+
   if (!sameStringSet(current.allowedRiskySites, merged.allowedRiskySites)) {
     const curCount = current.allowedRiskySites?.length ?? 0;
     const nextCount = merged.allowedRiskySites?.length ?? 0;
@@ -244,6 +256,7 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     providers: safeProviders,
     activeProviderId: current.activeProviderId,
     confirmRisky: current.confirmRisky,
+    alwaysAskPay: current.alwaysAskPay,
     allowedRiskySites: current.allowedRiskySites,
     siteLimit: current.siteLimit,
     bridge: current.bridge,

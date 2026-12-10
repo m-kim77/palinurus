@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
-import { canAllowBeyondOnce, siteKey, type ConfirmChoice } from '../../lib/agent/allow';
-import type { ConfirmKind } from '../../lib/agent/tools';
+import { canAllowBeyondOnce, siteKey, type AskKind, type ConfirmChoice } from '../../lib/agent/allow';
 import { t } from '../../lib/i18n';
 
 /** How long the answers stay inert after the bar appears, so a click meant for what was there before does not approve. */
@@ -24,10 +23,11 @@ export function blockEnter(e: React.KeyboardEvent<HTMLButtonElement>): void {
 /**
  * The answers to a confirmation before a risky action. Deny and allow-once carry the
  * same weight; the wider grants (this session, always on this site) sit on a second
- * line. An upload or JavaScript evaluation is asked every time.
+ * line. An upload or JavaScript evaluation is asked every time, and so is a pay or buy
+ * button unless the user turned that off: the bar says so in place of the wider grants.
  */
 interface ConfirmButtonsProps {
-  kind: ConfirmKind;
+  kind: AskKind;
   /** The page's host, for "always allow on this site". */
   host?: string;
   answer: (c: ConfirmChoice) => void;
@@ -48,6 +48,11 @@ export function ConfirmButtons({ kind, host, answer, testPrefix }: ConfirmButton
           {t('이번만 허용', 'Allow once')}
         </button>
       </div>
+      {kind === 'pay' && (
+        <div className="confirm-more muted" data-testid={`${testPrefix}-pay-note`}>
+          {t('결제·구매 버튼은 매번 묻습니다. 설정 → 안전과 통제에서 바꿀 수 있습니다.', 'Pay and buy buttons are asked about every time. You can change this in Settings → Safety.')}
+        </div>
+      )}
       {beyondOnce && (
         <div className="confirm-more">
           <button

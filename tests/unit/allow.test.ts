@@ -88,10 +88,10 @@ describe('allowingConfirm', () => {
   it('returns false on deny and true on once, without remembering', async () => {
     const ask = asker('deny');
     const confirm = allowingConfirm(ask, session, makeDeps());
-    expect(await confirm('Pay', 'click', 'a.com')).toBe(false);
+    expect(await confirm('Delete', 'click', 'a.com')).toBe(false);
     ask.mockResolvedValue('once');
-    expect(await confirm('Pay', 'click', 'a.com')).toBe(true);
-    expect(await confirm('Pay', 'click', 'a.com')).toBe(true);
+    expect(await confirm('Delete', 'click', 'a.com')).toBe(true);
+    expect(await confirm('Delete', 'click', 'a.com')).toBe(true);
     expect(ask).toHaveBeenCalledTimes(3);
     expect(session.clicksAllowed).toBe(false);
   });
@@ -99,9 +99,9 @@ describe('allowingConfirm', () => {
   it('session choice stops asking for further clicks but not for upload or eval', async () => {
     const ask = asker('session');
     const confirm = allowingConfirm(ask, session, makeDeps());
-    expect(await confirm('Pay', 'click', 'a.com')).toBe(true);
+    expect(await confirm('Delete', 'click', 'a.com')).toBe(true);
     expect(session.clicksAllowed).toBe(true);
-    expect(await confirm('Buy', 'click', 'b.com')).toBe(true);
+    expect(await confirm('Remove', 'click', 'b.com')).toBe(true);
     expect(ask).toHaveBeenCalledTimes(1);
     await confirm('file', 'upload', 'a.com');
     await confirm('1+1', 'eval', 'a.com');
@@ -112,10 +112,10 @@ describe('allowingConfirm', () => {
   it('a session choice in one chat does not carry over to another chat or client', async () => {
     const other = newSessionAllowance();
     const ask = asker('session');
-    await allowingConfirm(ask, session, makeDeps())('Pay', 'click', 'a.com');
+    await allowingConfirm(ask, session, makeDeps())('Delete', 'click', 'a.com');
 
     const askOther = asker('deny');
-    const allowed = await allowingConfirm(askOther, other, makeDeps())('Pay', 'click', 'a.com');
+    const allowed = await allowingConfirm(askOther, other, makeDeps())('Delete', 'click', 'a.com');
 
     expect(allowed).toBe(false);
     expect(askOther).toHaveBeenCalledTimes(1);
@@ -126,7 +126,7 @@ describe('allowingConfirm', () => {
     const deps = makeDeps();
     const ask = asker('site');
     const confirm = allowingConfirm(ask, session, deps);
-    expect(await confirm('Pay', 'click', 'https://WWW.a.com')).toBe(true);
+    expect(await confirm('Delete', 'click', 'https://WWW.a.com')).toBe(true);
     expect(deps.saved).toEqual(['https://www.a.com']);
     expect(session.clicksAllowed).toBe(false);
   });
@@ -134,11 +134,11 @@ describe('allowingConfirm', () => {
   it('skips asking for clicks on an already allowed exact origin only', async () => {
     const ask = asker('deny');
     const confirm = allowingConfirm(ask, session, makeDeps(['https://a.com']));
-    expect(await confirm('Pay', 'click', 'https://a.com')).toBe(true);
+    expect(await confirm('Delete', 'click', 'https://a.com')).toBe(true);
     expect(ask).not.toHaveBeenCalled();
-    expect(await confirm('Pay', 'click', 'https://shop.a.com')).toBe(false);
-    expect(await confirm('Pay', 'click', 'http://a.com')).toBe(false);
-    expect(await confirm('Pay', 'click', 'https://b.com')).toBe(false);
+    expect(await confirm('Delete', 'click', 'https://shop.a.com')).toBe(false);
+    expect(await confirm('Delete', 'click', 'http://a.com')).toBe(false);
+    expect(await confirm('Delete', 'click', 'https://b.com')).toBe(false);
     expect(await confirm('file', 'upload', 'https://a.com')).toBe(false);
     expect(await confirm('1+1', 'eval', 'https://a.com')).toBe(false);
     expect(ask).toHaveBeenCalledTimes(5);
@@ -147,14 +147,14 @@ describe('allowingConfirm', () => {
   it('treats a failing site list as empty and still asks', async () => {
     const ask = asker('once');
     const confirm = allowingConfirm(ask, session, { loadSites: async () => { throw new Error('boom'); }, saveSite: async () => {} });
-    expect(await confirm('Pay', 'click', 'a.com')).toBe(true);
+    expect(await confirm('Delete', 'click', 'a.com')).toBe(true);
     expect(ask).toHaveBeenCalledTimes(1);
   });
 
   it('still allows when saving the site fails, and warns', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const confirm = allowingConfirm(asker('site'), session, { loadSites: async () => [], saveSite: async () => { throw new Error('quota'); } });
-    expect(await confirm('Pay', 'click', 'a.com')).toBe(true);
+    expect(await confirm('Delete', 'click', 'a.com')).toBe(true);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -162,7 +162,7 @@ describe('allowingConfirm', () => {
   it('treats site choice without a host as once', async () => {
     const deps = makeDeps();
     const confirm = allowingConfirm(asker('site'), session, deps);
-    expect(await confirm('Pay', 'click', undefined)).toBe(true);
+    expect(await confirm('Delete', 'click', undefined)).toBe(true);
     expect(deps.saved).toEqual([]);
   });
 
@@ -174,6 +174,74 @@ describe('allowingConfirm', () => {
     const confirm2 = allowingConfirm(asker('session'), session, deps);
     expect(await confirm2('1+1', 'eval', 'a.com')).toBe(true);
     expect(session.clicksAllowed).toBe(false);
+  });
+});
+
+describe('allowingConfirm with pay and buy buttons', () => {
+  const origin = 'https://shop.example';
+  const asker = (choice: ConfirmChoice) => vi.fn(async () => choice);
+  const depsAsking = (sites: string[], asked: () => Promise<boolean>): AllowDeps => ({ ...makeDeps(sites), loadPayAsked: asked });
+
+  it('asks about a pay button on an always-allowed site, as a question with no wider answer', async () => {
+    const ask = asker('once');
+    const confirm = allowingConfirm(ask, newSessionAllowance(), makeDeps([origin]));
+    expect(await confirm('Delete', 'click', origin)).toBe(true);
+    expect(ask).not.toHaveBeenCalled();
+    expect(await confirm('결제하기', 'click', origin)).toBe(true);
+    expect(ask).toHaveBeenCalledWith('결제하기', 'pay', origin);
+    expect(canAllowBeyondOnce('pay')).toBe(false);
+  });
+
+  it('asks about a buy button after "allow this session", and a no stays a no', async () => {
+    const session = newSessionAllowance();
+    session.clicksAllowed = true;
+    const ask = asker('deny');
+    expect(await allowingConfirm(ask, session, makeDeps())('Buy now', 'click', origin)).toBe(false);
+    expect(ask).toHaveBeenCalledWith('Buy now', 'pay', origin);
+  });
+
+  it('does not remember a session or site answer given to a pay question', async () => {
+    for (const choice of ['session', 'site'] as const) {
+      const session = newSessionAllowance();
+      const deps = makeDeps();
+      expect(await allowingConfirm(asker(choice), session, deps)('Pay now', 'click', origin)).toBe(true);
+      expect(session.clicksAllowed).toBe(false);
+      expect(deps.saved).toEqual([]);
+    }
+  });
+
+  it('reads what else marked the press as risky, not only the name shown', async () => {
+    const ask = asker('once');
+    const confirm = allowingConfirm(ask, newSessionAllowance(), makeDeps([origin]));
+    await confirm('Continue', 'click', origin, { context: 'checkout-submit' });
+    expect(ask).toHaveBeenCalledWith('Continue', 'pay', origin);
+  });
+
+  it('lets a pay button through like any other click when the user turned the setting off', async () => {
+    const ask = asker('site');
+    const deps = depsAsking([origin], async () => false);
+    const confirm = allowingConfirm(ask, newSessionAllowance(), deps);
+    expect(await confirm('결제하기', 'click', origin)).toBe(true);
+    expect(ask).not.toHaveBeenCalled();
+    await confirm('결제하기', 'click', 'https://other.example');
+    expect(ask).toHaveBeenCalledWith('결제하기', 'click', 'https://other.example');
+  });
+
+  it('asks when the setting cannot be read', async () => {
+    const ask = asker('once');
+    const deps = depsAsking([origin], async () => {
+      throw new Error('storage is gone');
+    });
+    await allowingConfirm(ask, newSessionAllowance(), deps)('Pay', 'click', origin);
+    expect(ask).toHaveBeenCalledWith('Pay', 'pay', origin);
+  });
+
+  it('says in the tool result that it waited, when auto-allow is on', async () => {
+    const check = vi.fn(async () => ({ allow: false as const, reason: 'pay' as const }));
+    const session = newSessionAllowance();
+    session.clicksAllowed = true;
+    const answer = await allowingConfirm(asker('once'), session, makeDeps(), { by: 'chat', check })('Pay', 'click', origin, { url: `${origin}/cart`, sensitive: false });
+    expect(answer).toEqual({ ok: true, note: expect.stringContaining('never auto-allowed') });
   });
 });
 

@@ -114,6 +114,8 @@ export interface Settings {
   confirmRisky?: boolean;
   /** Origins (scheme + host + port) where risky clicks are allowed without asking ("always allow on this site"). */
   allowedRiskySites?: string[];
+  /** A pay or buy button is asked about every time, also after "allow this session" or on an always-allowed site (default on). */
+  alwaysAskPay?: boolean;
   /** Chat: plan long requests and do them step by step, each step in a fresh conversation (default on). */
   splitTasks?: boolean;
   /** Chat: show the AI's tabs as a "🤖 Pilot" tab group; dragging a tab in or out adds or removes it (default on). */
@@ -372,6 +374,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     language: oneOf(v.language, ['auto', 'ko', 'en'] as const),
     confirmRisky: bool(v.confirmRisky),
     allowedRiskySites: normalizeAllowedRiskySites(v.allowedRiskySites, false),
+    alwaysAskPay: bool(v.alwaysAskPay),
     splitTasks: bool(v.splitTasks),
     groupTabs: bool(v.groupTabs),
     stream: bool(v.stream),

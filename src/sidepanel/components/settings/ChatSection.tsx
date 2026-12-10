@@ -120,6 +120,17 @@ export function ConfirmRiskySetting({ settings, save }: SectionProps) {
           </div>
         </div>
       )}
+      <Check
+        testId="always-ask-pay"
+        checked={on && settings.alwaysAskPay !== false}
+        disabled={!on}
+        onChange={(next) => save({ ...settings, alwaysAskPay: next })}
+        label={t('결제·구매는 항상 묻기', 'Always ask before paying or buying')}
+        desc={t(
+          '‘이번 세션 동안 허용’을 눌렀거나 ‘항상 허용’한 사이트에서도 결제·구매 버튼은 매번 묻습니다. 끄면 그런 곳에서는 묻지 않고 누릅니다.',
+          'Pay and buy buttons are asked about every time, also after “Allow this session” and on always-allowed sites. When off, they are clicked there without asking.',
+        )}
+      />
     </>
   );
 }

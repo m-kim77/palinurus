@@ -842,6 +842,35 @@ test('a click on a pay/delete/send control waits for the user; deny stops the mo
   expect(await page.getByTestId('confirm-bar').count()).toBe(0);
 });
 
+test('a pay button is asked about every time, also on an always-allowed site, until the setting is switched off', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/', { ...mockSettings(llm.url), allowedRiskySites: [new URL(site.url).origin] });
+  await page.getByTestId('chat-input').fill('결제해줘 scenario:pay');
+  await page.getByTestId('send').click();
+  // The site is always allowed, and still the pay button is asked about, with no wider answer on offer.
+  await expect(page.getByTestId('confirm-bar')).toContainText('Pay now');
+  await expect(page.getByTestId('confirm-pay-note')).toBeVisible();
+  await expect(page.getByTestId('confirm-allow-session')).toHaveCount(0);
+  await expect(page.getByTestId('confirm-allow-site')).toHaveCount(0);
+  await expect(target.locator('#result')).toHaveText('');
+  await page.getByTestId('confirm-allow').click();
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('결제 결과: 완료');
+  await expect(target.locator('#result')).toHaveText('Paid');
+
+  // Switched off in Settings: on the always-allowed site the pay button is pressed unasked, as before.
+  await openSettings(page, 'confirm');
+  await expect(page.getByTestId('always-ask-pay')).toBeChecked();
+  await page.getByTestId('always-ask-pay').click();
+  await expect(page.getByTestId('always-ask-pay')).not.toBeChecked();
+  await page.getByTestId('tab-chat').click();
+  await page.getByTestId('new-chat').click();
+  await target.goto(site.url + '/');
+  await page.getByTestId('chat-input').fill('결제해줘 scenario:pay');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('결제 결과: 완료');
+  await expect(target.locator('#result')).toHaveText('Paid');
+  expect(await page.getByTestId('confirm-bar').count()).toBe(0);
+});
+
 test('site limit: another site is refused before any request; a redirect out goes back and stops the run', async ({ openPanel }) => {
   const port = new URL(site.url).port;
   const allowed = `http://allowed.test:${port}`;

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { clientLabel, DEFAULT_PORT, type CallResult } from '../../mcp-bridge/src/protocol';
 import { autoAllow } from '../lib/autoallow/store';
-import { allowingConfirm, allowingUpload, newSessionAllowance, type ConfirmChoice, type SessionAllowance } from '../lib/agent/allow';
+import { allowingConfirm, allowingUpload, newSessionAllowance, type AskKind, type ConfirmChoice, type SessionAllowance } from '../lib/agent/allow';
 import { runLock } from '../lib/agent/runlock';
-import { describeCall, executeTool, type ConfirmKind, type ToolContext } from '../lib/agent/tools';
+import { describeCall, executeTool, type ToolContext } from '../lib/agent/tools';
 import { MASK } from '../lib/agent/steps';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
 import { bridgeToolDefs, IMAGE_TOOLS } from '../lib/bridge/tools';
@@ -35,7 +35,7 @@ export interface BridgeRecord {
 
 export interface BridgePending {
   what: string;
-  kind: ConfirmKind;
+  kind: AskKind;
   client: string;
   /** The page's host, offered for "always allow on this site". */
   host?: string;
@@ -104,7 +104,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   };
   const patch = (id: number, p: Partial<BridgeRecord>) => setRecords((xs) => xs.map((x) => (x.id === id ? { ...x, ...p } : x)));
 
-  const ask = (what: string, kind: ConfirmKind, client: string, signal: AbortSignal, host?: string) =>
+  const ask = (what: string, kind: AskKind, client: string, signal: AbortSignal, host?: string) =>
     new Promise<ConfirmChoice>((resolve) => {
       // Stopped while the allowed sites were read: an abort listener added now would never fire.
       if (signal.aborted) return resolve('deny');

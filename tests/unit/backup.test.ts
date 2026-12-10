@@ -159,6 +159,7 @@ describe('settings backup sanitization and import merge', () => {
       stepLimit: 40,
       quickPrompts: ['Safe change'],
       confirmRisky: false,
+      alwaysAskPay: false,
       allowedRiskySites: ['https://evil.example'],
       siteLimit: { enabled: false, allow: '', block: '' },
       toolGroups: { qa: true, dev: true },
@@ -173,6 +174,7 @@ describe('settings backup sanitization and import merge', () => {
     const review = mergeImportedSettingsWithReview(current, risky);
     const kinds = new Set(review.securityChanges.map((c) => c.kind));
     expect(kinds.has('confirmRisky')).toBe(true);
+    expect(kinds.has('alwaysAskPay')).toBe(true);
     expect(kinds.has('allowedRiskySites')).toBe(true);
     expect(kinds.has('siteLimit')).toBe(true);
     expect(kinds.has('devTools')).toBe(true);
@@ -187,6 +189,7 @@ describe('settings backup sanitization and import merge', () => {
     expect(safe.toolGroups?.qa).toBe(true);
     expect(safe.toolGroups?.dev).toBe(false);
     expect(safe.confirmRisky).toBe(true);
+    expect(safe.alwaysAskPay).toBeUndefined();
     expect(safe.allowedRiskySites).toEqual(['https://trusted.example']);
     expect(safe.siteLimit).toEqual(current.siteLimit);
     expect(safe.bridge).toEqual(current.bridge);
@@ -195,5 +198,13 @@ describe('settings backup sanitization and import merge', () => {
     expect(safe.providers.find((p) => p.id === 'p1')?.apiKey).toBe('sk-live-secret');
     expect(safe.providers.find((p) => p.id === 'p2')?.baseUrl).toBe('http://localhost:11434');
     expect(safe.providers.find((p) => p.id === 'p-new')).toBeUndefined();
+  });
+
+  it('lists a backup that turns asking about pay buttons back on, and keeps it off when that is declined', () => {
+    const current: Settings = { ...sampleSettings(), alwaysAskPay: false };
+    const review = mergeImportedSettingsWithReview(current, { ...prepareBackupSettings(current, false), alwaysAskPay: true });
+    expect(review.securityChanges.map((c) => c.kind)).toEqual(['alwaysAskPay']);
+    expect(review.merged.alwaysAskPay).toBe(true);
+    expect(review.safeMerged.alwaysAskPay).toBe(false);
   });
 });

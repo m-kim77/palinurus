@@ -1,5 +1,5 @@
 import { loadSettings, saveSettings } from '../settings-store';
-import { ruleLabel, type Decision } from '../autoallow/rules';
+import { categoryOf, ruleLabel, type Decision } from '../autoallow/rules';
 import type { PressedAction } from '../autoallow/store';
 import type { ConfirmAnswer, ConfirmDetail, ConfirmKind } from './tools';
 
@@ -9,9 +9,17 @@ export type ConfirmChoice = 'deny' | 'once' | 'session' | 'site';
 export interface AllowDeps {
   loadSites(): Promise<readonly string[]>;
   saveSite(host: string): Promise<void>;
+  /** Whether a pay or buy button is asked about every time, whatever was allowed before (the user's setting; on when absent). */
+  loadPayAsked?(): Promise<boolean>;
 }
 
-export type AskChoice = (what: string, kind: ConfirmKind, host?: string) => Promise<ConfirmChoice>;
+/**
+ * What the user is asked about. 'pay' is a click on a pay or buy button while the user's setting
+ * says such a button is asked about every time: it can be allowed once, never beyond.
+ */
+export type AskKind = ConfirmKind | 'pay';
+
+export type AskChoice = (what: string, kind: AskKind, host?: string) => Promise<ConfirmChoice>;
 
 /**
  * "Allow this session" for one chat or one MCP client: an answer given in one is not an answer
@@ -25,7 +33,7 @@ export function newSessionAllowance(): SessionAllowance {
   return { clicksAllowed: false };
 }
 
-export function canAllowBeyondOnce(kind: ConfirmKind): boolean {
+export function canAllowBeyondOnce(kind: AskKind): boolean {
   return kind === 'click';
 }
 
@@ -109,6 +117,7 @@ export function withoutSite(sites: readonly string[], site: string): string[] {
 
 export const settingsSites: AllowDeps = {
   loadSites: async () => (await loadSettings()).allowedRiskySites ?? [],
+  loadPayAsked: async () => (await loadSettings()).alwaysAskPay !== false,
   async saveSite(host) {
     const s = await loadSettings();
     await saveSettings({ ...s, allowedRiskySites: withSite(s.allowedRiskySites ?? [], host) });
@@ -121,6 +130,17 @@ async function siteListOrEmpty(deps: AllowDeps): Promise<readonly string[]> {
   } catch (e) {
     console.warn('Palinurus: could not read the allowed sites; asking instead.', e);
     return [];
+  }
+}
+
+/** A pay or buy button, read as auto-allow reads it: from its name and whatever else marked the press as risky. */
+async function payAsked(deps: AllowDeps, what: string, detail?: ConfirmDetail): Promise<boolean> {
+  if (categoryOf(`${what} ${detail?.context ?? ''}`) !== 'pay') return false;
+  try {
+    return (await deps.loadPayAsked?.()) !== false;
+  } catch (e) {
+    console.warn('Palinurus: could not read whether pay buttons are always asked about; asking.', e);
+    return true;
   }
 }
 
@@ -168,8 +188,9 @@ const WAITED_YES = "This action waited for the user's confirmation in the Palinu
 
 /**
  * Wraps a question to the user so that "session" and "site" answers are remembered for later clicks.
- * With `auto`, a click the auto-allow rule covers is answered yes without asking, and every answer
- * carries a note for the tool result: the agent reads there whether it was auto-allowed or had to wait.
+ * A pay or buy button is asked about every time, and its answer is not remembered, unless the user
+ * turned that off. With `auto`, a click the auto-allow rule covers is answered yes without asking, and every
+ * answer carries a note for the tool result: the agent reads there whether it was auto-allowed or had to wait.
  */
 export function allowingConfirm(
   ask: AskChoice,
@@ -178,15 +199,17 @@ export function allowingConfirm(
   auto?: AutoAllowHook,
 ): (what: string, kind: ConfirmKind, host?: string, detail?: ConfirmDetail) => Promise<ConfirmAnswer> {
   return async (what, kind, host, detail) => {
-    const beyondOnce = canAllowBeyondOnce(kind);
+    const click = canAllowBeyondOnce(kind);
+    const asked: AskKind = click && (await payAsked(deps, what, detail)) ? 'pay' : kind;
+    const beyondOnce = canAllowBeyondOnce(asked);
     if (beyondOnce) {
       if (session.clicksAllowed) return true;
       if (siteAllowed(host, await siteListOrEmpty(deps))) return true;
     }
     // Clicks only: JavaScript is always the user's to answer, and uploads have their own confirmer (allowingUpload).
-    const decision = auto && beyondOnce ? await autoDecision(auto, what, detail) : undefined;
+    const decision = auto && click ? await autoDecision(auto, what, detail) : undefined;
     if (decision?.allow) return { ok: true, note: autoNote(decision) };
-    const choice = await ask(what, kind, host);
+    const choice = await ask(what, asked, host);
     const why = decision ? NOT_COVERED[decision.reason] : '';
     if (choice === 'deny') return auto ? { ok: false, note: `${WAITED_NO}${why}` } : false;
     if (beyondOnce && choice === 'session') session.clicksAllowed = true;
