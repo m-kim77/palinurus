@@ -1,4 +1,5 @@
 import type { IdentityApprovalRequest, IdentityConfirm, IdentityDecision } from '../lib/identity/fill';
+import { getVaultStatus } from '../lib/vault/store';
 
 /** An identity approval waiting for the user's answer. */
 export interface IdentityPending {
@@ -28,4 +29,39 @@ export function identityAsker(signal: AbortSignal, setPending: (p: IdentityPendi
       setPending({ request, client, answer: done });
       hide = onShown?.(request);
     });
+}
+
+/** A request to open the locked vault, waiting for the user's password. */
+export interface UnlockPending {
+  /** MCP: the client that asked. */
+  client?: string;
+  /** true: the vault is open now. false: the user closed the card. */
+  answer: (unlocked: boolean) => void;
+}
+
+/**
+ * fill_identity found the vault locked: shows the password card and waits. A vault that was never
+ * set up has nothing to open, so nothing is shown. Stopping the run closes the card.
+ */
+export function vaultUnlocker(signal: AbortSignal, setPending: (p: UnlockPending | null) => void, client?: string, onShown?: () => () => void, isLocked: () => Promise<boolean> = vaultIsLocked): () => Promise<boolean> {
+  return async () => {
+    if (signal.aborted || !(await isLocked())) return false;
+    return new Promise<boolean>((resolve) => {
+      let hide: (() => void) | undefined;
+      const done = (unlocked: boolean) => {
+        setPending(null);
+        signal.removeEventListener('abort', onAbort);
+        hide?.();
+        resolve(unlocked);
+      };
+      const onAbort = () => done(false);
+      signal.addEventListener('abort', onAbort);
+      setPending({ client, answer: done });
+      hide = onShown?.();
+    });
+  };
+}
+
+async function vaultIsLocked(): Promise<boolean> {
+  return (await getVaultStatus().catch(() => 'empty')) === 'locked';
 }

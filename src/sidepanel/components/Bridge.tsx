@@ -3,6 +3,7 @@ import type { LinkStatus } from '../../lib/bridge/link';
 import { t } from '../../lib/i18n';
 import type { BridgeRecord, BridgeState } from '../bridge';
 import { IdentityConfirm } from './IdentityConfirm';
+import { VaultUnlockCard } from './VaultUnlock';
 import { ConfirmButtons } from './ConfirmButtons';
 
 /** Where the bridge script is; the panel cannot know the checkout's path. */
@@ -113,6 +114,7 @@ function Record({ r }: { r: BridgeRecord }) {
 /** Shown above every tab while an MCP client waits for the user's yes or no. */
 export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
   const p = bridge.pending;
+  if (bridge.unlockPending) return <VaultUnlockCard pending={bridge.unlockPending} testPrefix="bridge-vault-unlock" />;
   if (bridge.identityPending) return <IdentityConfirm key={`${bridge.identityPending.request.origin} ${bridge.identityPending.request.suggestedId}`} pending={bridge.identityPending} testPrefix="bridge-identity-confirm" />;
   if (!p) return null;
   return (

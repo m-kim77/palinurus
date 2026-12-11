@@ -29,7 +29,8 @@ vi.stubGlobal('chrome', {
 const { executeTool, getToolDefs } = await import('../../src/lib/agent/tools');
 const { identityHintForUrl } = await import('../../src/lib/identity/hints');
 const { grantAutoFill, saveIdentityProfile } = await import('../../src/lib/identity/store');
-const { lockVault, sessionActiveSecrets, setupVault } = await import('../../src/lib/vault/store');
+const { lockVault, sessionActiveSecrets, setupVault, unlockVault } = await import('../../src/lib/vault/store');
+const { loadIdentityHints } = await import('../../src/lib/identity/store');
 const { isRiskyLabel } = await import('../../src/lib/agent/risky');
 const { stepToCode } = await import('../../src/lib/agent/steps');
 
@@ -164,6 +165,54 @@ describe('fill_identity tool', () => {
     expect(out.error).toBe(true);
     expect(out.text).toMatch(/locked/);
     expect(b.identityFill).not.toHaveBeenCalled();
+  });
+
+  it('asks the user for the vault password when the vault is locked, then fills', async () => {
+    const { b, plans } = fakeBrowser();
+    await lockVault();
+    const unlockAsked = vi.fn(async () => {
+      await unlockVault('correct horse battery');
+      return true;
+    });
+
+    const out = await executeTool('fill_identity', {}, ctxFor(b, { confirmIdentity: once, unlockVault: unlockAsked }));
+
+    expect(unlockAsked).toHaveBeenCalledTimes(1);
+    expect(out.error).toBeFalsy();
+    expect(plans).toHaveLength(1);
+  });
+
+  it('never asks for the password in an unattended run', async () => {
+    const { b } = fakeBrowser();
+    await lockVault();
+    const unlockAsked = vi.fn(async () => true);
+
+    const out = await executeTool('fill_identity', {}, ctxFor(b, { unattended: true, unlockVault: unlockAsked }));
+
+    expect(unlockAsked).not.toHaveBeenCalled();
+    expect(out.error).toBe(true);
+  });
+});
+
+describe('a locked vault', () => {
+  it('still offers fill_identity, with no label, and says the user will be asked for the password', async () => {
+    await lockVault();
+
+    const hints = await loadIdentityHints();
+    const line = identityHintForUrl(hints, URL_);
+
+    expect(hints).toEqual([{ label: '', locked: true }]);
+    expect(getToolDefs({ folders: [], vision: false, identity: hints }).some((d) => d.name === 'fill_identity')).toBe(true);
+    expect(line).toContain('fill_identity');
+    expect(line).toMatch(/locked/);
+    expect(line).not.toContain('""');
+  });
+
+  it('gives the labels once it is open, and nothing when there is no vault', async () => {
+    expect(await loadIdentityHints()).toEqual([{ label: '내 정보' }]);
+    localMem.clear();
+    sessionMem.clear();
+    expect(await loadIdentityHints()).toEqual([]);
   });
 });
 

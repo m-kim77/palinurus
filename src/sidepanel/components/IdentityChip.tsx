@@ -5,6 +5,8 @@ import { defaultIdentityDeps, findIdentityForm, runIdentityFill } from '../../li
 import { defaultProfile, type IdentityProfile } from '../../lib/identity/profile';
 import { loadIdentityProfiles } from '../../lib/identity/store';
 import { t } from '../../lib/i18n';
+import { getVaultStatus } from '../../lib/vault/store';
+import { VaultUnlockForm } from './VaultUnlock';
 
 interface FoundForm {
   tabId: number;
@@ -70,6 +72,8 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
   const [choices, setChoices] = useState<IdentityProfile[] | null>(null);
   const [note, setNote] = useState('');
   const [needsSettings, setNeedsSettings] = useState(false);
+  /** The vault is locked: its password is asked for right here, not in Settings. */
+  const [needsUnlock, setNeedsUnlock] = useState(false);
   const [busy, setBusy] = useState(false);
   /** An unverified site: the user has seen the warning and said to go on, for this form only. */
   const [confirming, setConfirming] = useState(false);
@@ -95,6 +99,7 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
     setChoices(null);
     setNote('');
     setNeedsSettings(false);
+    setNeedsUnlock(false);
     setConfirming(false);
   }, [form?.tabId, form?.origin]);
 
@@ -117,14 +122,18 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
   };
 
   const onClick = async () => {
-    setConfirming(false);
     setNote('');
     setNeedsSettings(false);
+    setNeedsUnlock(false);
     setBusy(true);
     const profiles = await loadIdentityProfiles(Date.now(), { touch: true }).catch(() => null);
+    const status = profiles ? 'unlocked' : await getVaultStatus().catch(() => 'empty' as const);
     setBusy(false);
+    if (status === 'locked') return setNeedsUnlock(true);
+    // Past the address check: the user has said this site is the right one.
+    setConfirming(false);
     if (!profiles) {
-      setNote(t('보관함이 잠겨 있습니다. 설정에서 잠금을 해제하세요.', 'The vault is locked. Unlock it in Settings.'));
+      setNote(t('아직 보관함이 없습니다. 설정 → 보관함에서 만들고 본인정보를 추가하세요.', 'There is no vault yet. Create one and add your details in Settings → Vault.'));
       setNeedsSettings(true);
       return;
     }
@@ -170,6 +179,14 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
         <button className="ghost" data-testid="identity-chip-cancel" disabled={busy} onClick={() => setConfirming(false)}>
           {t('취소', 'Cancel')}
         </button>
+      )}
+      {needsUnlock && (
+        <>
+          <small className="muted" data-testid="identity-chip-locked" style={{ flexBasis: '100%' }}>
+            {t('보관함이 잠겨 있습니다. 암호를 넣으면 바로 채웁니다.', 'The vault is locked. Enter its password and the form is filled right away.')}
+          </small>
+          <VaultUnlockForm testPrefix="identity-chip-unlock" onUnlocked={() => void onClick()} onCancel={() => setNeedsUnlock(false)} />
+        </>
       )}
       {choices?.map((p) => (
         <button key={p.id} className="ghost" data-testid="identity-chip-profile" disabled={busy} onClick={() => fill(p.id)}>

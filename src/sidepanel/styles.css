@@ -656,3 +656,5 @@ details.fold[open] > summary { border-bottom: 1px solid var(--border); }
 .usage-bar-fill.ok { background: var(--ok); }
 
 
+.vault-unlock { display: flex; flex-direction: column; gap: 4px; flex-basis: 100%; }
+.vault-unlock input { flex: 1; min-width: 0; }

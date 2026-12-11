@@ -1,11 +1,21 @@
 /** Reading and writing identity profiles in the encrypted vault. */
-import { loadVaultProfiles, updateVaultProfiles } from '../vault/store';
-import { profileError, sanitizeProfile, sanitizeProfiles, withDefault, withGrant, withoutGrant, type IdentityProfile } from './profile';
+import { getVaultStatus, loadVaultProfiles, updateVaultProfiles } from '../vault/store';
+import { identityHints, profileError, sanitizeProfile, sanitizeProfiles, withDefault, withGrant, withoutGrant, type IdentityHint, type IdentityProfile } from './profile';
 
 /** The unlocked vault's profiles, or null when the vault is locked or has not been set up. */
 export async function loadIdentityProfiles(now = Date.now(), opts?: { touch?: boolean }): Promise<IdentityProfile[] | null> {
   const raw = await loadVaultProfiles(now, opts);
   return raw ? sanitizeProfiles(raw) : null;
+}
+
+/**
+ * What the model is told about the stored profiles: their labels. A locked vault gives one entry
+ * without a label, so fill_identity is still offered and the user is asked for the password then.
+ */
+export async function loadIdentityHints(): Promise<IdentityHint[]> {
+  const profiles = await loadIdentityProfiles().catch(() => null);
+  if (profiles) return identityHints(profiles);
+  return (await getVaultStatus().catch(() => 'empty')) === 'locked' ? [{ label: '', locked: true }] : [];
 }
 
 async function update(updater: (profiles: IdentityProfile[]) => IdentityProfile[]): Promise<IdentityProfile[]> {

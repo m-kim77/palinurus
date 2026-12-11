@@ -11,6 +11,7 @@ import { chatToMarkdown, chatToPlaywright, downloadText } from './chatItems';
 import { Item } from './ChatItem';
 import { ConfirmButtons } from './ConfirmButtons';
 import { IdentityConfirm } from './IdentityConfirm';
+import { VaultUnlockCard } from './VaultUnlock';
 import { IdentityChip } from './IdentityChip';
 import { Files } from './Files';
 import type { ChatState } from './useChat';
@@ -573,6 +574,7 @@ export function Chat({
           <ConfirmButtons kind={chat.pending.kind} host={chat.pending.host} answer={(c) => chat.pending?.answer(c)} testPrefix="confirm" />
         </div>
       )}
+      {chat.unlockPending && <VaultUnlockCard pending={chat.unlockPending} testPrefix="vault-unlock" />}
       {chat.identityPending && <IdentityConfirm key={`${chat.identityPending.request.origin} ${chat.identityPending.request.suggestedId}`} pending={chat.identityPending} testPrefix="identity-confirm" />}
       <div className="composer">
         <textarea

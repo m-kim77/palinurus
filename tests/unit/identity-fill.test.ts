@@ -72,6 +72,31 @@ describe('finding the form and the profile', () => {
     expect(s.browser.identityFill).not.toHaveBeenCalled();
   });
 
+  it('asks the user for the vault password when the vault is locked, then goes on with the fill', async () => {
+    const s = setup();
+    vi.mocked(s.deps.loadProfiles).mockResolvedValueOnce(null);
+    const unlock = vi.fn(async () => true);
+    const confirm = answer({ choice: 'once', profileId: 'p1' });
+
+    const out = await runIdentityFill({ browser: s.browser, mode: 'agent', confirm, unlock }, s.deps);
+
+    expect(unlock).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(out).toMatchObject({ ok: true, profileLabel: '내 정보' });
+    expect(s.browser.identityFill).toHaveBeenCalledTimes(1);
+  });
+
+  it('fills nothing when the user closes the password card without unlocking', async () => {
+    const s = setup({ profiles: null });
+    const unlock = vi.fn(async () => false);
+
+    const out = await runIdentityFill({ browser: s.browser, mode: 'agent', confirm: answer({ choice: 'once', profileId: 'p1' }), unlock }, s.deps);
+
+    expect(unlock).toHaveBeenCalledTimes(1);
+    expect(out).toMatchObject({ ok: false, locked: true });
+    expect(s.browser.identityFill).not.toHaveBeenCalled();
+  });
+
   it('gives the same answer with no profile stored and for an unknown label', async () => {
     const elsewhere = setup({ profiles: [] });
     const wrongLabel = setup();

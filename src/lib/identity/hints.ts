@@ -22,6 +22,8 @@ export function identityHintForUrl(hints: readonly IdentityHint[] | undefined, u
   if (!hints?.length || !url) return '';
   const origin = normalizeOrigin(url);
   if (!origin || !adapters.some((a) => adapterAllows(a, origin))) return '';
+  const call = 'If this page shows a 간편인증 identity form (name, birth date, phone number), call fill_identity to fill it (values stay hidden from you); do not type them or ask the user for them.';
+  if (hints.some((h) => h.locked)) return `${call} The user's vault is locked: fill_identity asks the user for its password in the Palinurus side panel, so call it anyway.`;
   const labels = hints.map((h) => `"${h.label}"`);
-  return `If this page shows a 간편인증 identity form (name, birth date, phone number), call fill_identity to fill it (values stay hidden from you); do not type them or ask the user for them. Saved identity profile${labels.length === 1 ? '' : 's'}: ${labels.join(', ')}.`;
+  return `${call} Saved identity profile${labels.length === 1 ? '' : 's'}: ${labels.join(', ')}.`;
 }

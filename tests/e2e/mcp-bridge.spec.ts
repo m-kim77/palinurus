@@ -173,7 +173,7 @@ test('settings: the connection is off by default; turning it on makes a token an
   expect(saved.token).toMatch(/^[0-9a-f]{64}$/);
 });
 
-test('an MCP client is offered fill_identity once an identity profile is stored, and loses it when the vault locks', async ({ openPanel }) => {
+test('an MCP client is offered fill_identity once an identity profile is stored, and keeps it when the vault locks (the user is asked for the password then)', async ({ openPanel }) => {
   const port = await freePort();
   const token = randomBytes(32).toString('hex');
   const { page } = await openPanel(site.url + '/', { bridge: { enabled: true, port, token } });
@@ -197,7 +197,8 @@ test('an MCP client is offered fill_identity once an identity profile is stored,
     await expect.poll(names, { timeout: 10_000 }).toContain('fill_identity');
 
     await page.getByTestId('vault-lock-btn').click();
-    await expect.poll(names, { timeout: 10_000 }).not.toContain('fill_identity');
+    await expect(page.getByTestId('vault-passphrase')).toBeVisible();
+    expect(await names()).toContain('fill_identity');
   } finally {
     await claude.close();
   }

@@ -109,6 +109,8 @@ export interface ToolContext {
   identity?: IdentityHint[];
   /** Asks the user before fill_identity writes a profile into a form; absent in unattended runs, which fill only pre-approved sites. */
   confirmIdentity?: IdentityConfirm;
+  /** Asks the user for the vault password when fill_identity finds the vault locked; absent in unattended runs. */
+  unlockVault?: () => Promise<boolean>;
   /** Secret values injected in this session; masked out of all subsequent tool outputs and screenshots. */
   activeSecrets?: Set<string>;
   /**
@@ -454,6 +456,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
               mode: 'agent',
               profileLabel: args.profile != null ? String(args.profile) : undefined,
               confirm: ctx.confirmIdentity,
+              unlock: ctx.unattended ? undefined : ctx.unlockVault,
             },
             {
               ...defaultIdentityDeps,

@@ -131,7 +131,7 @@ test('with two numbers saved, the fill button uses the default profile and keeps
   await expect(page.getByTestId('send')).toBeVisible({ timeout: 60_000 });
 });
 
-test('the fill button says so when the vault is locked', async ({ context, openPanel }) => {
+test('the fill button asks for the vault password right there when the vault is locked, then fills', async ({ context, openPanel }) => {
   await serveForm(context);
   const { page, target } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
   await addProfile(page);
@@ -140,8 +140,58 @@ test('the fill button says so when the vault is locked', async ({ context, openP
   await page.getByTestId('tab-chat').click();
 
   await page.getByTestId('identity-chip-fill').click();
+  await expect(page.getByTestId('identity-chip-locked')).toContainText('잠겨');
+  await expect(target.locator('#oacx_name')).toHaveValue('');
 
-  await expect(page.getByTestId('identity-chip-note')).toContainText('잠겨');
+  // A wrong password says so and leaves the field there.
+  await page.getByTestId('identity-chip-unlock-password').fill('wrong password');
+  await page.getByTestId('identity-chip-unlock-submit').click();
+  await expect(page.getByTestId('identity-chip-unlock-error')).toContainText('맞지 않습니다');
+  await expect(target.locator('#oacx_name')).toHaveValue('');
+
+  await page.getByTestId('identity-chip-unlock-password').fill('correct horse battery');
+  await page.getByTestId('identity-chip-unlock-password').press('Enter');
+  await expect(page.getByTestId('identity-chip-note')).toContainText('입력했습니다');
+  await expect(target.locator('#oacx_name')).toHaveValue(NAME);
+  await expect(page.getByTestId('identity-chip-unlock-form')).toHaveCount(0);
+  expect(llm.requests).toHaveLength(0);
+});
+
+test('the AI finds the vault locked: the chat asks for its password, and the fill goes on once it is open', async ({ context, openPanel }) => {
+  await serveForm(context);
+  const { page, target } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
+  await addProfile(page);
+  await openSettings(page, 'vault');
+  await page.getByTestId('vault-lock-btn').click();
+  await page.getByTestId('tab-chat').click();
+
+  await page.getByTestId('chat-input').fill('본인인증 정보 넣어줘 scenario:identity');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('vault-unlock-bar')).toContainText('잠겨');
+  await page.getByTestId('vault-unlock-password').fill('correct horse battery');
+  await page.getByTestId('vault-unlock-submit').click();
+  await expect(page.getByTestId('vault-unlock-bar')).toHaveCount(0);
+
+  await expect(page.getByTestId('identity-confirm-bar')).toBeVisible();
+  await page.getByTestId('identity-confirm-allow').click();
+  await expect(target.locator('#oacx_name')).toHaveValue(NAME);
+  await expect(page.getByTestId('msg-assistant').last()).toContainText('identity: Filled');
+  // The password went to the vault only.
+  expect(JSON.stringify(llm.requests)).not.toContain('correct horse battery');
+});
+
+test('closing the password card fills nothing and tells the AI the vault stayed locked', async ({ context, openPanel }) => {
+  await serveForm(context);
+  const { page, target } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
+  await addProfile(page);
+  await openSettings(page, 'vault');
+  await page.getByTestId('vault-lock-btn').click();
+  await page.getByTestId('tab-chat').click();
+
+  await page.getByTestId('chat-input').fill('본인인증 정보 넣어줘 scenario:identity');
+  await page.getByTestId('send').click();
+  await page.getByTestId('vault-unlock-cancel').click();
+  await expect(page.getByTestId('msg-assistant').last()).toContainText('locked');
   await expect(target.locator('#oacx_name')).toHaveValue('');
 });
 

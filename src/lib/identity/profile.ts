@@ -255,6 +255,8 @@ export function withoutGrant(profiles: readonly IdentityProfile[], profileId: st
 /** What a model may know about the stored profiles: labels, never values. */
 export interface IdentityHint {
   label: string;
+  /** The vault is locked, so the labels are not known: fill_identity is still offered, and asks the user for the password. */
+  locked?: true;
 }
 
 export function identityHints(profiles: readonly IdentityProfile[]): IdentityHint[] {

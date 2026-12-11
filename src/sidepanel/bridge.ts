@@ -13,9 +13,9 @@ import type { FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
 import { rawRequestSites, sitePolicy, type Settings } from '../lib/settings';
 import { loadVaultEntries, VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
-import { identityHints, type IdentityHint } from '../lib/identity/profile';
-import { loadIdentityProfiles } from '../lib/identity/store';
-import { identityAsker, type IdentityPending } from './identity-ask';
+import type { IdentityHint } from '../lib/identity/profile';
+import { loadIdentityHints } from '../lib/identity/store';
+import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from './identity-ask';
 import type { TargetTab } from './hooks';
 
 export interface BridgeRecord {
@@ -58,6 +58,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const [records, setRecords] = useState<BridgeRecord[]>([]);
   const [pending, setPending] = useState<BridgePending | null>(null);
   const [identityPending, setIdentityPending] = useState<IdentityPending | null>(null);
+  const [unlockPending, setUnlockPending] = useState<UnlockPending | null>(null);
   const [hasVault, setHasVault] = useState(false);
   const [identity, setIdentity] = useState<IdentityHint[]>([]);
   const latest = useRef({ settings, target, folders });
@@ -68,8 +69,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       loadVaultEntries()
         .then((list) => setHasVault(!!list?.length))
         .catch(() => setHasVault(false));
-      loadIdentityProfiles()
-        .then((list) => setIdentity(identityHints(list ?? [])))
+      loadIdentityHints()
+        .then(setIdentity)
         .catch(() => setIdentity([]));
     };
     refresh();
@@ -143,7 +144,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         type: 'basic',
         iconUrl: chrome.runtime.getURL('icons/icon128.png'),
         title: 'Palinurus',
-        message: t(`${client}가 본인정보를 입력하려고 합니다. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to fill your identity details. Allow or deny it in the side panel.`),
+        message: t(`${client}가 본인정보를 입력하려고 합니다. 사이드 패널에서 확인하세요.`, `${client} wants to fill your identity details. Answer it in the side panel.`),
         requireInteraction: true,
       })
       .catch(() => {});
@@ -155,7 +156,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     if (!settings) return { text: 'Palinurus is still starting.', error: true };
     const sites = sitePolicy(settings);
     const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
-    const identityNow = identityHints((await loadIdentityProfiles().catch(() => null)) ?? []);
+    const identityNow = await loadIdentityHints();
     // Enforced here, not only by the list: a client may call a tool it was not offered.
     if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, vault, identity: identityNow }).some((d) => d.name === call.name)) {
       return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected in its Files tab)' : ''}.`, error: true };
@@ -200,6 +201,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         vault,
         identity: identityNow,
         confirmIdentity: identityAsker(signal, setIdentityPending, client, () => notifyIdentity(client)),
+        unlockVault: vaultUnlocker(signal, setUnlockPending, client, () => notifyIdentity(client)),
         activeSecrets: own.secrets,
         confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
         confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, host) => ask(what, kind, client, signal, host), own.allowance, undefined, { by: client, check: (action) => autoAllow.check(action) }),
@@ -250,7 +252,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     link.current?.setTools(JSON.parse(toolsKey));
   }, [toolsKey]);
 
-  return { enabled, status, records, pending, identityPending, port, clear: () => setRecords([]) };
+  return { enabled, status, records, pending, identityPending, unlockPending, port, clear: () => setRecords([]) };
 }
 
 export type BridgeState = ReturnType<typeof useBridge>;

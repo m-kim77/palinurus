@@ -110,6 +110,11 @@ export interface IdentityFillOptions {
   profileId?: string;
   /** Absent in unattended runs: then only pre-approved sites are filled. */
   confirm?: IdentityConfirm;
+  /**
+   * A locked vault: asks the user for its password in the panel, there and then. Resolves true
+   * once it is open. The password goes from the user to the vault only, never to the model.
+   */
+  unlock?: () => Promise<boolean>;
 }
 
 /** One message for "no such profile here", so a model cannot probe which sites or labels are stored. */
@@ -167,7 +172,7 @@ export async function runIdentityFill(opts: IdentityFillOptions, deps: IdentityD
   if (!form) return { ok: false, message: 'No supported identity-verification form is visible on this page.' };
   const { adapter, probe } = form;
 
-  const profiles = await deps.loadProfiles();
+  const profiles = (await deps.loadProfiles()) ?? ((await opts.unlock?.().catch(() => false)) ? await deps.loadProfiles() : null);
   if (!profiles) return { ok: false, locked: true, message: LOCKED };
   // Every profile may go on every supported site: the adapter, not the profile, decided this site is one.
   const candidates = profiles;
