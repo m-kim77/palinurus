@@ -262,11 +262,11 @@ describe('siteAllowed with bare-label entries', () => {
 });
 
 describe('allowingConfirm with auto-allow', () => {
-  const allowDecision = { allow: true as const, pattern: 'blog.naver.com', category: 'send' as const, until: new Date(2027, 0, 5, 18, 30).getTime() };
+  const allowDecision = { allow: true as const, level: 'high' as const, category: 'send' as const };
   const detail = { url: 'https://blog.naver.com/write', tabId: 7, tabTitle: '글쓰기', sensitive: false, context: 'btn-publish' };
   const origin = 'https://blog.naver.com';
 
-  it('answers yes without asking when the rule covers the press, and says which rule did', async () => {
+  it('answers yes without asking when the autonomy level covers the press, and says which level did', async () => {
     const ask = vi.fn(async (): Promise<ConfirmChoice> => 'deny');
     const check = vi.fn(async () => allowDecision);
     const answer = await allowingConfirm(ask, newSessionAllowance(), makeDeps(), { by: 'Claude Code', check })('발행', 'click', origin, detail);
@@ -274,7 +274,7 @@ describe('allowingConfirm with auto-allow', () => {
     expect(check).toHaveBeenCalledWith({ url: detail.url, what: '발행', context: 'btn-publish', sensitive: false, tabId: 7, tabTitle: '글쓰기', by: 'Claude Code' });
     expect(answer).toMatchObject({ ok: true });
     expect((answer as { note: string }).note).toContain('Auto-allowed');
-    expect((answer as { note: string }).note).toContain('rule: blog.naver.com · publish/send · until 18:30');
+    expect((answer as { note: string }).note).toContain('rule: high autonomy · publish/send');
   });
 
   it('asks as before when the rule does not cover it, and says that it waited and why', async () => {
@@ -294,7 +294,7 @@ describe('allowingConfirm with auto-allow', () => {
       return (answer as { note: string }).note;
     };
     const plain = await noteFor('off');
-    for (const reason of ['site', 'kind', 'pay', 'sensitive', 'burst', 'expired']) expect((await noteFor(reason)).length, reason).toBeGreaterThan(plain.length);
+    for (const reason of ['kind', 'pay', 'sensitive', 'burst']) expect((await noteFor(reason)).length, reason).toBeGreaterThan(plain.length);
   });
 
   it('treats a press as sensitive when it was not told otherwise', async () => {
@@ -332,7 +332,7 @@ describe('allowingConfirm with auto-allow', () => {
 });
 
 describe('allowingUpload', () => {
-  const allowDecision = { allow: true as const, pattern: 'blog.naver.com', category: 'upload' as const, until: new Date(2027, 0, 5, 18, 30).getTime() };
+  const allowDecision = { allow: true as const, level: 'mid' as const, category: 'upload' as const };
   const detail = { url: 'https://blog.naver.com/write', tabId: 7, tabTitle: '글쓰기', sensitive: true };
 
   it('asks every time without a rule, as before', async () => {
@@ -348,7 +348,7 @@ describe('allowingUpload', () => {
     const answer = await allowingUpload(ask, { by: 'Claude Code', check })('a.png → blog.naver.com', 'https://blog.naver.com', detail);
     expect(ask).not.toHaveBeenCalled();
     expect(check).toHaveBeenCalledWith(expect.objectContaining({ upload: true, url: detail.url, what: 'a.png → blog.naver.com', by: 'Claude Code' }));
-    expect(answer).toEqual({ ok: true, note: 'Auto-allowed without asking the user (rule: blog.naver.com · file upload · until 18:30).' });
+    expect(answer).toEqual({ ok: true, note: 'Auto-allowed without asking the user (rule: medium autonomy · file upload).' });
   });
 
   it('asks when the rule does not cover it, and a no stays a no', async () => {

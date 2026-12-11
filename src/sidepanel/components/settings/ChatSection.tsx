@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { t } from '../../../lib/i18n';
 import { effectiveQuickPrompts, type Settings } from '../../../lib/settings';
 import { Check, LimitField } from './fields';
@@ -80,57 +79,3 @@ export function ChatSection({ settings, save }: SectionProps) {
   );
 }
 
-/** Asking before a risky action. Turning it off takes a second, deliberate press. */
-export function ConfirmRiskySetting({ settings, save }: SectionProps) {
-  const [confirmingOff, setConfirmingOff] = useState(false);
-  const on = settings.confirmRisky !== false;
-  return (
-    <>
-      <Check
-        testId="confirm-risky"
-        checked={on}
-        onChange={(next) => {
-          if (next) {
-            setConfirmingOff(false);
-            return save({ ...settings, confirmRisky: true });
-          }
-          setConfirmingOff(true);
-        }}
-        label={t('위험한 동작 전에 묻기', 'Ask before risky actions')}
-        desc={t('결제·구매·삭제·전송 버튼을 누르기 전에 묻습니다. 채팅과 MCP에 적용되고, 자동화 실행은 묻지 않습니다.', 'Asks before clicking pay / buy / delete / send buttons. Applies to chat and MCP; automation runs do not ask.')}
-      />
-      {confirmingOff && on && (
-        <div className="warn-box" role="alertdialog" data-testid="confirm-risky-warning">
-          <b>{t('동작 전 확인을 끌까요?', 'Turn off asking?')}</b>
-          <p>{t('끄면 AI가 결제·삭제·전송 버튼을 확인 없이 누를 수 있습니다.', 'When off, the AI may click pay, delete and send buttons without asking.')}</p>
-          <div className="row tight end">
-            <button className="ghost small-btn" data-testid="confirm-risky-keep" onClick={() => setConfirmingOff(false)}>
-              {t('확인 유지', 'Keep asking')}
-            </button>
-            <button
-              className="danger small-btn"
-              data-testid="confirm-risky-off"
-              onClick={() => {
-                setConfirmingOff(false);
-                void save({ ...settings, confirmRisky: false });
-              }}
-            >
-              {t('확인 끄기', 'Turn off')}
-            </button>
-          </div>
-        </div>
-      )}
-      <Check
-        testId="always-ask-pay"
-        checked={on && settings.alwaysAskPay !== false}
-        disabled={!on}
-        onChange={(next) => save({ ...settings, alwaysAskPay: next })}
-        label={t('결제·구매는 항상 묻기', 'Always ask before paying or buying')}
-        desc={t(
-          '‘이번 세션 동안 허용’을 눌렀거나 ‘항상 허용’한 사이트에서도 결제·구매 버튼은 매번 묻습니다. 끄면 그런 곳에서는 묻지 않고 누릅니다.',
-          'Pay and buy buttons are asked about every time, also after “Allow this session” and on always-allowed sites. When off, they are clicked there without asking.',
-        )}
-      />
-    </>
-  );
-}

@@ -47,6 +47,8 @@ export function vaultUnlocker(signal: AbortSignal, setPending: (p: UnlockPending
   return async () => {
     if (signal.aborted || !(await isLocked())) return false;
     return new Promise<boolean>((resolve) => {
+      // Stopped while the vault's state was being read: no card.
+      if (signal.aborted) return resolve(false);
       let hide: (() => void) | undefined;
       const done = (unlocked: boolean) => {
         setPending(null);

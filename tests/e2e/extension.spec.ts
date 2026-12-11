@@ -826,23 +826,30 @@ test('a click on a pay/delete/send control waits for the user; deny stops the mo
   await page.getByTestId('confirm-allow').click();
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('송금했습니다.');
   await target.goto(site.url + '/');
+});
 
-  // Switched off in Settings: no question asked.
-  await openSettings(page, 'confirm');
-  // Turning the question off takes a second press: the switch alone only shows the warning.
-  await page.getByTestId('confirm-risky').click();
-  await expect(page.getByTestId('confirm-risky')).toBeChecked();
-  await page.getByTestId('confirm-risky-off').click();
-  await expect(page.getByTestId('confirm-risky')).not.toBeChecked();
-  await page.getByTestId('tab-chat').click();
-  await page.getByTestId('new-chat').click();
+test('asking switched off in an older version: nothing is asked until a level is applied', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/', { ...mockSettings(llm.url), confirmRisky: false });
   await page.getByTestId('chat-input').fill('결제해줘 scenario:pay');
   await page.getByTestId('send').click();
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('결제 결과: 완료');
   expect(await page.getByTestId('confirm-bar').count()).toBe(0);
+
+  await openSettings(page, 'confirm');
+  await expect(page.getByTestId('autonomy-not-asking')).toBeVisible();
+  await page.getByTestId('autonomy-apply').click();
+  await expect(page.getByTestId('autonomy-not-asking')).toHaveCount(0);
+  await page.getByTestId('tab-chat').click();
+  await page.getByTestId('new-chat').click();
+  await target.goto(site.url + '/');
+  await page.getByTestId('chat-input').fill('결제해줘 scenario:pay');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('confirm-bar')).toContainText('Pay now');
+  await page.getByTestId('confirm-deny').click();
+  await expect(page.getByTestId('send')).toBeVisible();
 });
 
-test('a pay button is asked about every time, also on an always-allowed site, until the setting is switched off', async ({ openPanel }) => {
+test('a pay button is asked about every time, also on an always-allowed site, even at the highest level', async ({ openPanel }) => {
   const { page, target } = await openPanel(site.url + '/', { ...mockSettings(llm.url), allowedRiskySites: [new URL(site.url).origin] });
   await page.getByTestId('chat-input').fill('결제해줘 scenario:pay');
   await page.getByTestId('send').click();
@@ -856,19 +863,22 @@ test('a pay button is asked about every time, also on an always-allowed site, un
   await expect(page.getByTestId('msg-assistant').last()).toHaveText('결제 결과: 완료');
   await expect(target.locator('#result')).toHaveText('Paid');
 
-  // Switched off in Settings: on the always-allowed site the pay button is pressed unasked, as before.
+  // Switched off in an older version, and at the highest level: still asked.
+  await page.evaluate(async () => {
+    const { settings } = await chrome.storage.local.get('settings');
+    await chrome.storage.local.set({ settings: { ...settings, alwaysAskPay: false } });
+  });
   await openSettings(page, 'confirm');
-  await expect(page.getByTestId('always-ask-pay')).toBeChecked();
-  await page.getByTestId('always-ask-pay').click();
-  await expect(page.getByTestId('always-ask-pay')).not.toBeChecked();
+  await page.getByTestId('autonomy-high').click();
+  await page.getByTestId('autonomy-apply').click();
   await page.getByTestId('tab-chat').click();
   await page.getByTestId('new-chat').click();
   await target.goto(site.url + '/');
   await page.getByTestId('chat-input').fill('결제해줘 scenario:pay');
   await page.getByTestId('send').click();
-  await expect(page.getByTestId('msg-assistant').last()).toHaveText('결제 결과: 완료');
-  await expect(target.locator('#result')).toHaveText('Paid');
-  expect(await page.getByTestId('confirm-bar').count()).toBe(0);
+  await expect(page.getByTestId('confirm-bar')).toContainText('Pay now');
+  await page.getByTestId('confirm-deny').click();
+  await expect(page.getByTestId('send')).toBeVisible();
 });
 
 test('site limit: another site is refused before any request; a redirect out goes back and stops the run', async ({ openPanel }) => {

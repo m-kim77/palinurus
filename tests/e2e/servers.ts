@@ -61,6 +61,7 @@ export async function startSite() {
       return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>Auto-allow test</title></head><body>
         <h1>Blog admin</h1>
         <button onclick="bump('sent')">Send message</button> <span id="sent">0</span>
+        <button onclick="bump('approved')">Approve comment</button> <span id="approved">0</span>
         <button onclick="bump('deleted')">Delete post</button> <span id="deleted">0</span>
         <button onclick="bump('paid')">Pay now</button> <span id="paid">0</span>
         <form onsubmit="bump('logged');return false"><label>Password <input type="password" name="pw"></label><button type="submit">Send login</button></form> <span id="logged">0</span>

@@ -8,8 +8,8 @@ import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotoc
 import { expect, mockSettings, openSettings, test } from './fixtures';
 import { startMockLLM, startSite } from './servers';
 
-// Auto-allow in the real extension: the settings card, the bar across the panel, the record,
-// and the same question as before for everything the rule does not cover.
+// The autonomy levels in the real extension: the slider, the record, the bar when it falls back,
+// and the same question as before for everything the level does not cover.
 let site: Awaited<ReturnType<typeof startSite>>;
 let llm: Awaited<ReturnType<typeof startMockLLM>>;
 let host: string;
@@ -24,15 +24,19 @@ test.afterAll(() => {
   llm.close();
 });
 
-/** Switches auto-allow on in Settings for these sites, with the default kinds (save, send) unless told otherwise. */
-async function switchOn(page: Page, sites: string, opts: { hours?: number; withDelete?: boolean; withUpload?: boolean } = {}) {
+/** Picks a level on the slider in Settings and applies it. */
+async function pickLevel(page: Page, level: 'low' | 'mid' | 'high') {
   await openSettings(page, 'autoallow');
-  await page.getByTestId('auto-allow-sites').fill(sites);
-  if (opts.withDelete) await page.getByTestId('auto-allow-kind-delete').check();
-  if (opts.withUpload) await page.getByTestId('auto-allow-kind-upload').check();
-  if (opts.hours) await page.getByTestId(`auto-allow-hours-${opts.hours}`).click();
-  await page.getByTestId('auto-allow-start').click();
-  await expect(page.getByTestId('auto-allow-bar')).toBeVisible();
+  await page.getByTestId(`autonomy-${level}`).click();
+  await page.getByTestId('autonomy-apply').click();
+  await expect(page.getByTestId('autonomy-apply')).toHaveCount(0);
+}
+
+/** Opens the record of what was done without asking. */
+async function openLog(page: Page) {
+  await openSettings(page, 'autoallow');
+  const fold = page.getByTestId('auto-allow-log-fold');
+  if ((await fold.getAttribute('open')) === null) await fold.locator('summary').click();
 }
 
 /** Has the mock model press a button of the test page; resolves once the request is sent. */
@@ -43,59 +47,69 @@ async function press(page: Page, button: string, times = 1) {
   await page.getByTestId('send').click();
 }
 
-test('the card offers sites, kinds and hours; paying cannot be ticked, deleting starts off, and nothing is open-ended', async ({ openPanel }) => {
+test('the slider starts at asking every time, explains each level, and changes only when applied', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/autoallow', mockSettings(llm.url));
   await openSettings(page, 'autoallow');
-  await expect(page.getByTestId('auto-allow-kind-save')).toBeChecked();
-  await expect(page.getByTestId('auto-allow-kind-send')).toBeChecked();
-  await expect(page.getByTestId('auto-allow-kind-delete')).not.toBeChecked();
-  await expect(page.getByTestId('auto-allow-kind-upload')).not.toBeChecked();
-  await expect(page.getByTestId('auto-allow-kind-pay')).toBeDisabled();
-  await expect(page.getByTestId('auto-allow-kind-pay')).not.toBeChecked();
-  await expect(page.locator('[data-testid^="auto-allow-hours-"]')).toHaveText(['1시간', '4시간', '8시간', '12시간']);
-  await expect(page.getByTestId('auto-allow-bar')).toHaveCount(0);
+  await expect(page.getByTestId('autonomy-low')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('autonomy-desc')).toContainText('매번 허락 받기');
+  await expect(page.getByTestId('autonomy-apply')).toHaveCount(0);
+  // No site list, no hours.
+  await expect(page.getByTestId('auto-allow-sites')).toHaveCount(0);
 
-  // No site, or an entry that names more than a site: not switched on.
-  await page.getByTestId('auto-allow-start').click();
-  await expect(page.getByTestId('auto-allow-error')).toContainText('사이트');
-  await page.getByTestId('auto-allow-sites').fill('*.com');
-  await page.getByTestId('auto-allow-start').click();
-  await expect(page.getByTestId('auto-allow-error')).toContainText('*.com');
-  await expect(page.getByTestId('auto-allow-bar')).toHaveCount(0);
+  await page.getByTestId('autonomy-mid').click();
+  await expect(page.getByTestId('autonomy-desc')).toContainText('되돌리기 힘든 일만 허락 받기');
+  await page.getByTestId('autonomy-high').click();
+  await expect(page.getByTestId('autonomy-desc')).toContainText('필요할 때만 허락 받기');
+  await expect(page.getByTestId('autonomy-apply')).toBeVisible();
+  // Not applied yet: nothing stored.
+  expect(await page.evaluate(async () => (await chrome.storage.local.get('autonomy')).autonomy)).toBeUndefined();
 
-  // The site in view goes in with one press.
-  await page.getByTestId('auto-allow-sites').fill('');
-  await page.getByTestId('auto-allow-add-page').click();
-  await expect(page.getByTestId('auto-allow-sites')).toHaveValue(host);
-  await page.getByTestId('auto-allow-hours-4').click();
-  await page.getByTestId('auto-allow-start').click();
-  await expect(page.getByTestId('auto-allow-on')).toContainText(host);
-  await expect(page.getByTestId('auto-allow-left')).toContainText(/남은 시간 (4시간|3시간 \d+분)/);
-
-  // The bar stays on every tab of the panel, and one press switches it off.
-  await page.getByTestId('tab-chat').click();
-  await expect(page.getByTestId('auto-allow-bar')).toBeVisible();
-  await page.getByTestId('auto-allow-bar-stop').click();
-  await expect(page.getByTestId('auto-allow-bar')).toHaveCount(0);
-  expect(await page.evaluate(async () => (await chrome.storage.session.get('autoAllow')).autoAllow)).toBeUndefined();
+  await page.getByTestId('autonomy-apply').click();
+  await expect(page.getByTestId('autonomy-apply')).toHaveCount(0);
+  expect(await page.evaluate(async () => (await chrome.storage.local.get('autonomy')).autonomy)).toBe('high');
+  // The arrow keys move along the stops.
+  await page.getByTestId('autonomy-high').press('ArrowLeft');
+  await expect(page.getByTestId('autonomy-mid')).toHaveAttribute('aria-checked', 'true');
+  await page.getByTestId('settings-back').click();
+  await expect(page.getByTestId('settings-group-safety')).toContainText('필요할 때만 허락 받기');
 });
 
-test('a ticked kind on a listed site goes through unasked and is written down; the rest is asked as before', async ({ openPanel }) => {
-  const { page, target } = await openPanel(site.url + '/autoallow?token=abc123', mockSettings(llm.url));
-  await switchOn(page, host);
+test('at the lowest level every risky button is asked about', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/autoallow', mockSettings(llm.url));
+  await press(page, 'Approve comment');
+  await expect(page.getByTestId('confirm-bar')).toContainText('Approve comment');
+  await page.getByTestId('confirm-deny').click();
+  await expect(page.getByTestId('send')).toBeVisible();
+  await expect(target.locator('#approved')).toHaveText('0');
+});
+
+test('at the middle level approving goes through unasked; sending and deleting are asked about', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/autoallow', mockSettings(llm.url));
+  await pickLevel(page, 'mid');
+
+  await press(page, 'Approve comment');
+  await expect(page.getByTestId('msg-assistant').last()).toContainText('Auto-allowed without asking the user (rule: medium autonomy · save/apply)');
+  await expect(target.locator('#approved')).toHaveText('1');
 
   await press(page, 'Send message');
-  await expect(page.getByTestId('msg-assistant').last()).toContainText('Auto-allowed without asking the user (rule:');
-  await expect(page.getByTestId('msg-assistant').last()).toContainText(`${host} · publish/send · until`);
+  await expect(page.getByTestId('confirm-bar')).toContainText('Send message');
+  await page.getByTestId('confirm-allow').click();
+  await expect(page.getByTestId('msg-assistant').last()).toContainText('asks before this kind of action');
+  await expect(target.locator('#sent')).toHaveText('1');
+});
+
+test('at the highest level sending and deleting go through unasked on any site, and are written down; paying and passwords are still asked', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/autoallow?token=abc123', mockSettings(llm.url));
+  await pickLevel(page, 'high');
+
+  await press(page, 'Send message');
+  await expect(page.getByTestId('msg-assistant').last()).toContainText('Auto-allowed without asking the user (rule: high autonomy · publish/send)');
   await expect(target.locator('#sent')).toHaveText('1');
   await expect(page.getByTestId('confirm-bar')).toHaveCount(0);
 
-  // Deleting is not ticked: asked, and a no is a no.
   await press(page, 'Delete post');
-  await expect(page.getByTestId('confirm-bar')).toContainText('Delete post');
-  await page.getByTestId('confirm-deny').click();
-  await expect(page.getByTestId('send')).toBeVisible();
-  await expect(target.locator('#deleted')).toHaveText('0');
+  await expect(page.getByTestId('msg-assistant').last()).toContainText('Auto-allowed');
+  await expect(target.locator('#deleted')).toHaveText('1');
 
   // Paying is never covered.
   await press(page, 'Pay now');
@@ -112,21 +126,22 @@ test('a ticked kind on a listed site goes through unasked and is written down; t
   await expect(page.getByTestId('send')).toBeVisible();
   await expect(target.locator('#logged')).toHaveText('0');
 
-  // The record: only what went through unasked, with time, tab, address, button and kind.
-  await page.getByTestId('auto-allow-bar-open').click();
+  // The record: only what went through unasked, with time, tab, address, button, kind and level.
+  await openLog(page);
   const rows = page.getByTestId('auto-allow-log-row');
-  await expect(rows).toHaveCount(1);
-  await expect(rows.first()).toContainText('Send message');
-  await expect(rows.first()).toContainText('발행·전송');
-  await expect(rows.first()).toContainText('Auto-allow test');
-  await expect(rows.first()).toContainText(`${host}/autoallow`);
-  await expect(rows.first()).not.toContainText('abc123');
-  await expect(rows.first()).toContainText(/\d{1,2}:\d{2}:\d{2}/);
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText('Delete post');
+  await expect(rows.nth(1)).toContainText('Send message');
+  await expect(rows.nth(1)).toContainText('발행·전송');
+  await expect(rows.nth(1)).toContainText('Auto-allow test');
+  await expect(rows.nth(1)).toContainText(`${host}/autoallow`);
+  await expect(rows.nth(1)).toContainText('최고 자율성');
+  await expect(rows.nth(1)).not.toContainText('abc123');
   await page.getByTestId('auto-allow-log-clear').click();
   await expect(rows).toHaveCount(0);
 });
 
-test('a file goes to a listed site unasked only when file upload is ticked', async ({ openPanel }) => {
+test('a file goes to the page unasked from the middle level up', async ({ openPanel }) => {
   const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
   await openSettings(page, 'files');
   await page.getByTestId('folder-input').setInputFiles(join(import.meta.dirname, 'fixtures/folder'));
@@ -138,81 +153,41 @@ test('a file goes to a listed site unasked only when file upload is ticked', asy
     await page.getByTestId('send').click();
   };
 
-  // Not ticked: asked, as always.
-  await switchOn(page, host);
+  // Lowest level: asked, as always.
   await upload();
   await expect(page.getByTestId('confirm-bar')).toContainText(`hello.txt → ${host}`);
   await page.getByTestId('confirm-deny').click();
   await expect(page.getByTestId('send')).toBeVisible();
   await expect(target.locator('#upname')).not.toHaveText(/hello\.txt/);
 
-  // Ticked: the file goes without a question, and the record says so.
-  await page.getByTestId('auto-allow-bar-stop').click();
-  await switchOn(page, host, { withUpload: true });
+  await pickLevel(page, 'mid');
   await upload();
   await expect(target.locator('#upname')).toHaveText(/hello\.txt/);
   await expect(page.getByTestId('confirm-bar')).toHaveCount(0);
-  await page.getByTestId('auto-allow-bar-open').click();
+  await openLog(page);
   await expect(page.getByTestId('auto-allow-log-row')).toHaveCount(1);
   await expect(page.getByTestId('auto-allow-log-row').first()).toContainText('hello.txt');
   await expect(page.getByTestId('auto-allow-log-row').first()).toContainText('파일 올리기');
 });
 
-test('a site that is not listed is asked about as before', async ({ openPanel }) => {
-  const { page, target } = await openPanel(site.url + '/autoallow', mockSettings(llm.url));
-  await switchOn(page, 'blog.naver.com\n*.tistory.com');
-  await press(page, 'Send message');
-  await expect(page.getByTestId('confirm-bar')).toContainText('Send message');
-  await expect(target.locator('#sent')).toHaveText('0');
-  await page.getByTestId('confirm-allow').click();
-  await expect(page.getByTestId('msg-assistant').last()).toContainText('not for this site');
-  await expect(target.locator('#sent')).toHaveText('1');
-  await openSettings(page, 'autoallow');
-  await expect(page.getByTestId('auto-allow-log-row')).toHaveCount(0);
-});
-
-test('the same button pressed more than ten times within a minute switches auto-allow off and waits', async ({ openPanel }) => {
+test('the same button pressed more than ten times within a minute goes back to asking every time', async ({ openPanel }) => {
   const { page, target } = await openPanel(site.url + '/autoallow', { ...mockSettings(llm.url), stepLimit: 30 });
-  await switchOn(page, host);
+  await pickLevel(page, 'high');
   await press(page, 'Send message', 12);
   await expect(page.getByTestId('confirm-bar')).toContainText('Send message', { timeout: 60_000 });
   await expect(target.locator('#sent')).toHaveText('10');
-  await expect(page.getByTestId('auto-allow-bar')).toHaveCount(0);
   await expect(page.getByTestId('auto-allow-ended')).toContainText('10번');
   await page.getByTestId('confirm-deny').click();
   await expect(page.getByTestId('send')).toBeVisible();
   await expect(target.locator('#sent')).toHaveText('10');
+  expect(await page.evaluate(async () => (await chrome.storage.local.get('autonomy')).autonomy)).toBe('low');
   await page.getByTestId('auto-allow-ended-close').click();
   await expect(page.getByTestId('auto-allow-ended')).toHaveCount(0);
 });
 
-test('it switches itself off when its time is over', async ({ openPanel }) => {
+test('a level written into storage that the slider could not have made is not taken', async ({ openPanel }) => {
   const { page, target } = await openPanel(site.url + '/autoallow', mockSettings(llm.url));
-  await switchOn(page, host, { hours: 1 });
-  // The same rule with three seconds left, as it will stand an hour from now.
-  await page.evaluate(async () => {
-    const { autoAllow } = await chrome.storage.session.get('autoAllow');
-    const until = Date.now() + 3000;
-    await chrome.storage.session.set({ autoAllow: { ...autoAllow, startedAt: until - 3_600_000, until } });
-  });
-  await expect(page.getByTestId('auto-allow-left')).toContainText(/[123]초/);
-  await expect(page.getByTestId('auto-allow-ended')).toContainText('시간이 지나', { timeout: 10_000 });
-  await expect(page.getByTestId('auto-allow-bar')).toHaveCount(0);
-  expect(await page.evaluate(async () => (await chrome.storage.session.get('autoAllow')).autoAllow)).toBeUndefined();
-  await press(page, 'Send message');
-  await expect(page.getByTestId('confirm-bar')).toContainText('Send message');
-  await page.getByTestId('confirm-deny').click();
-  await expect(target.locator('#sent')).toHaveText('0');
-});
-
-test('a rule written into storage that the card could not have made is not taken', async ({ openPanel }) => {
-  const { page, target } = await openPanel(site.url + '/autoallow', mockSettings(llm.url));
-  await page.evaluate(async (h) => {
-    const now = Date.now();
-    await chrome.storage.session.set({ autoAllow: { sites: [h], kinds: ['save', 'send', 'delete', 'pay'], startedAt: now, until: now + 3_600_000 } });
-    await chrome.storage.session.set({ autoAllow: { sites: [h], kinds: ['send'], startedAt: now, until: now + 999 * 3_600_000 } });
-  }, host);
-  await expect(page.getByTestId('auto-allow-bar')).toHaveCount(0);
+  await page.evaluate(async () => chrome.storage.local.set({ autonomy: 'everything' }));
   await press(page, 'Send message');
   await expect(page.getByTestId('confirm-bar')).toContainText('Send message');
   await page.getByTestId('confirm-deny').click();
@@ -232,7 +207,7 @@ async function freePort(): Promise<number> {
 type Content = { type: string; text?: string }[];
 const textOf = (r: { content?: unknown }) => ((r.content as Content)[0]?.text ?? '') as string;
 
-test('an MCP client reads in the result whether it was auto-allowed or waited, and has no tool to switch the rule', async ({ openPanel }) => {
+test('an MCP client reads in the result whether it was auto-allowed or waited, and has no tool to change the level', async ({ openPanel }) => {
   const port = await freePort();
   const token = randomBytes(32).toString('hex');
   const { page, target } = await openPanel(site.url + '/autoallow', { bridge: { enabled: true, port, token } });
@@ -244,15 +219,15 @@ test('an MCP client reads in the result whether it was auto-allowed or waited, a
     await expect.poll(async () => (await client.listTools()).tools.length, { timeout: 10_000 }).toBeGreaterThan(5);
     const tools = (await client.listTools()).tools;
     expect(tools.filter((t) => /auto.?allow|always.?allow|allow.?rule/i.test(t.name + JSON.stringify(t.inputSchema))).map((t) => t.name)).toEqual([]);
-    expect(client.getInstructions()).toContain('Only the user can switch such a rule on or off');
+    expect(client.getInstructions()).toContain('Only the user can change that level');
 
-    await switchOn(page, host);
+    await pickLevel(page, 'high');
     const snap = textOf(await client.callTool({ name: 'get_page', arguments: {} }));
     const ref = (name: string) => Number(new RegExp(`\\[(\\d+)\\] button "${name}"`).exec(snap)?.[1]);
 
     const sent = await client.callTool({ name: 'click', arguments: { ref: ref('Send message') } });
     expect(sent.isError).toBeUndefined();
-    expect(textOf(sent)).toContain(`Auto-allowed without asking the user (rule: ${host} · publish/send · until`);
+    expect(textOf(sent)).toContain('Auto-allowed without asking the user (rule: high autonomy · publish/send)');
     await expect(target.locator('#sent')).toHaveText('1');
     await expect(page.getByTestId('bridge-confirm-bar')).toHaveCount(0);
 
@@ -266,7 +241,7 @@ test('an MCP client reads in the result whether it was auto-allowed or waited, a
     expect(textOf(paid)).toContain('never auto-allowed');
 
     // The record names the client that pressed.
-    await openSettings(page, 'autoallow');
+    await openLog(page);
     await expect(page.getByTestId('auto-allow-log-row')).toHaveCount(1);
     await expect(page.getByTestId('auto-allow-log-row').first()).toContainText('Claude Code');
   } finally {

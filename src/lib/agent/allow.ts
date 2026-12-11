@@ -117,7 +117,9 @@ export function withoutSite(sites: readonly string[], site: string): string[] {
 
 export const settingsSites: AllowDeps = {
   loadSites: async () => (await loadSettings()).allowedRiskySites ?? [],
-  loadPayAsked: async () => (await loadSettings()).alwaysAskPay !== false,
+  // Pay and buy buttons are asked about at every autonomy level. An older version could switch that off
+  // (alwaysAskPay: false); that switch has no screen any more, so it is no longer obeyed.
+  loadPayAsked: async () => true,
   async saveSite(host) {
     const s = await loadSettings();
     await saveSettings({ ...s, allowedRiskySites: withSite(s.allowedRiskySites ?? [], host) });
@@ -152,7 +154,7 @@ async function rememberSite(deps: AllowDeps, host: string): Promise<void> {
   }
 }
 
-/** The auto-allow rule, as a confirmer consults it. */
+/** The user's autonomy level, as a confirmer consults it. */
 export interface AutoAllowHook {
   /** Who is pressing, for the record: 'chat', or the MCP client's name. */
   by: string;
@@ -164,12 +166,10 @@ type RefusedReason = Extract<Decision, { allow: false }>['reason'];
 /** Why a rule that is on did not answer, for the agent reading the tool result. */
 const NOT_COVERED: Record<RefusedReason, string> = {
   off: '',
-  expired: " Auto-allow's time is over.",
-  site: ' Auto-allow is on, but not for this site.',
-  kind: ' Auto-allow is on, but not for this kind of action.',
+  kind: " The user's autonomy level asks before this kind of action.",
   pay: ' Payments and purchases are never auto-allowed.',
   sensitive: ' A password or payment field is involved, so auto-allow does not apply.',
-  burst: ' Auto-allow switched itself off: the same button was pressed more than 10 times within a minute.',
+  burst: ' Auto-allow went back to asking every time: the same button was pressed more than 10 times within a minute.',
 };
 
 async function autoDecision(auto: AutoAllowHook, what: string, detail?: ConfirmDetail, upload = false): Promise<Decision> {
@@ -182,14 +182,14 @@ async function autoDecision(auto: AutoAllowHook, what: string, detail?: ConfirmD
   }
 }
 
-const autoNote = (decision: Extract<Decision, { allow: true }>): string => `Auto-allowed without asking the user (rule: ${ruleLabel(decision.pattern, decision.category, decision.until)}).`;
+const autoNote = (decision: Extract<Decision, { allow: true }>): string => `Auto-allowed without asking the user (rule: ${ruleLabel(decision.level, decision.category)}).`;
 const WAITED_NO = "It waited for the user's confirmation in the Palinurus side panel and was not allowed.";
 const WAITED_YES = "This action waited for the user's confirmation in the Palinurus side panel; the user allowed it.";
 
 /**
  * Wraps a question to the user so that "session" and "site" answers are remembered for later clicks.
  * A pay or buy button is asked about every time, and its answer is not remembered, unless the user
- * turned that off. With `auto`, a click the auto-allow rule covers is answered yes without asking, and every
+ * turned that off. With `auto`, a click the user's autonomy level covers is answered yes without asking, and every
  * answer carries a note for the tool result: the agent reads there whether it was auto-allowed or had to wait.
  */
 export function allowingConfirm(
@@ -219,8 +219,8 @@ export function allowingConfirm(
 }
 
 /**
- * The question before a local file goes to a page. With `auto`, an upload to a listed site is let
- * through unasked when the user ticked "file upload" in the rule; otherwise it is asked every time.
+ * The question before a local file goes to a page. With `auto`, an upload is let through unasked
+ * when the user's autonomy level covers uploads; otherwise it is asked every time.
  */
 export function allowingUpload(ask: (what: string, host?: string) => Promise<boolean>, auto?: AutoAllowHook): (what: string, host?: string, detail?: ConfirmDetail) => Promise<ConfirmAnswer> {
   return async (what, host, detail) => {

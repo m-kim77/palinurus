@@ -658,3 +658,24 @@ details.fold[open] > summary { border-bottom: 1px solid var(--border); }
 
 .vault-unlock { display: flex; flex-direction: column; gap: 4px; flex-basis: 100%; }
 .vault-unlock input { flex: 1; min-width: 0; }
+
+/* autonomy: three stops on one track, filled up to the chosen one */
+.autonomy-card { display: flex; flex-direction: column; gap: 12px; margin: 6px 0 8px; padding: 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg); }
+.autonomy { --knob: 34px; display: flex; flex-direction: column; gap: 6px; }
+.autonomy-track { position: relative; display: flex; justify-content: space-between; align-items: center; height: calc(var(--knob) + 8px); padding: 0 4px; border-radius: 999px; background: var(--bg3); }
+.autonomy-fill { position: absolute; left: 0; top: 0; bottom: 0; width: calc(var(--knob) + 8px + (100% - var(--knob) - 8px) * var(--stop) / 2); border-radius: 999px; background: var(--accent); transition: width 0.2s ease; }
+.autonomy-stop { position: relative; display: grid; place-items: center; width: var(--knob); height: var(--knob); padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }
+.autonomy-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border-control); opacity: 0.6; }
+.autonomy-stop.passed .autonomy-dot { background: var(--accent-fg); }
+.autonomy-stop.on { background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25); }
+.autonomy-stop.on .autonomy-dot { opacity: 0; }
+.autonomy-stop:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.autonomy-names { display: flex; justify-content: space-between; }
+.autonomy-names button { flex: 1; padding: 2px 0; border: 0; background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; }
+.autonomy-names button:first-child { text-align: left; }
+.autonomy-names button:last-child { text-align: right; }
+.autonomy-names button.on { color: var(--fg); font-weight: 600; }
+.autonomy-desc { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 12px; background: var(--bg2); }
+.autonomy-desc b { font-size: 14px; }
+.autonomy-desc p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; word-break: keep-all; }
+.autonomy-apply { margin-top: 8px; padding: 9px 12px; border-radius: 999px; font-weight: 600; }

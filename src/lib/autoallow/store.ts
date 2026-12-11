@@ -1,17 +1,16 @@
 /**
- * The auto-allow rule that is on now, and the record of what it let through.
- * The rule lives in session storage: it is shared by the panels of every window, survives the
- * panel being closed, and is gone when the browser is. Only the side panel writes it: there is
- * no tool of the model or of MCP that switches it on.
+ * The autonomy level the user picked, and the record of what it let through without asking.
+ * The level lives in local storage: every panel of every window reads the same one, and it stays
+ * when the browser is closed. Only the side panel writes it: there is no tool of the model or of
+ * MCP that changes it.
  */
 import { t } from '../i18n';
-import { BURST_LIMIT, BURST_WINDOW_MS, decide, newRule, ruleActive, type AllowAction, type AllowKind, type AutoAllowRule, type Decision } from './rules';
+import { BURST_LIMIT, BURST_WINDOW_MS, DEFAULT_AUTONOMY, decide, isAutonomy, type AllowAction, type AllowKind, type Autonomy, type Decision } from './rules';
 
 const LOG_LOCK = 'palinurus-auto-allow-log';
 
-const RULE_KEY = 'autoAllow';
+export const AUTONOMY_KEY = 'autonomy';
 const LOG_KEY = 'autoAllowLog';
-const LAST_KEY = 'autoAllowLast';
 export const MAX_LOG = 300;
 const MAX_TEXT = 200;
 const MAX_URL = 500;
@@ -25,22 +24,17 @@ export interface AutoAllowEntry {
   /** The button's name. */
   what: string;
   category: AllowKind;
-  /** The site entry of the rule that covered it. */
-  pattern: string;
+  /** The level that let it through. */
+  level?: Autonomy;
+  /** Records from before the levels: the site entry of the rule that covered it. */
+  pattern?: string;
   /** Who pressed: 'chat', or the name of the MCP client. */
   by: string;
 }
 
-/** What the user typed the last time, to fill the form with. Never whether it was on. */
-export interface AutoAllowLast {
-  sites: string;
-  kinds: AllowKind[];
-  hours: number;
-}
-
 export interface AutoAllowState {
-  rule?: AutoAllowRule;
-  /** Why it went off without the user switching it off. */
+  level: Autonomy;
+  /** Why the level went back to asking without the user choosing it. */
   ended?: string;
 }
 
@@ -69,9 +63,10 @@ export async function clearAllowLog(): Promise<void> {
   await chrome.storage.local.remove(LOG_KEY);
 }
 
-export async function loadAllowLast(): Promise<AutoAllowLast | undefined> {
-  const stored = (await chrome.storage.local.get(LAST_KEY))[LAST_KEY] as AutoAllowLast | undefined;
-  return stored && typeof stored.sites === 'string' && Array.isArray(stored.kinds) ? stored : undefined;
+/** The stored level; anything that is not one counts as the default, which asks. */
+export async function loadAutonomy(): Promise<Autonomy> {
+  const stored = (await chrome.storage.local.get(AUTONOMY_KEY))[AUTONOMY_KEY];
+  return isAutonomy(stored) ? stored : DEFAULT_AUTONOMY;
 }
 
 /** The address as the record keeps it: where the button was, never the values in the query, a fragment or a login in the address. */
@@ -103,23 +98,18 @@ function withLogLock<T>(job: () => Promise<T>): Promise<T> {
   return locks ? (locks.request(LOG_LOCK, job) as Promise<T>) : job();
 }
 
-const ruleId = (rule: AutoAllowRule): string => `${rule.startedAt}|${rule.until}|${rule.sites.join(',')}`;
-
 const burstNote = (what: string, sameButton: boolean): string =>
   sameButton
-    ? t(`"${what.slice(0, 40)}" 버튼이 1분 안에 ${BURST_LIMIT}번 넘게 눌려 자동 허용을 껐습니다. 다시 켜기 전까지는 하나씩 묻습니다.`, `Auto-allow switched off: "${what.slice(0, 40)}" was pressed more than ${BURST_LIMIT} times within a minute. Each press is asked about until you switch it on again.`)
-    : t('1분 안에 자동 허용한 동작이 너무 많아 자동 허용을 껐습니다. 다시 켜기 전까지는 하나씩 묻습니다.', 'Auto-allow switched off: too many actions were let through within a minute. Each press is asked about until you switch it on again.');
-
-const TIME_OVER = () => t('정한 시간이 지나 자동 허용이 꺼졌습니다.', 'Auto-allow switched off: its time is over.');
+    ? t(`"${what.slice(0, 40)}" 버튼이 1분 안에 ${BURST_LIMIT}번 넘게 눌려 '매번 허락 받기'로 돌렸습니다. 설정에서 다시 바꿀 수 있습니다.`, `Back to "Ask every time": "${what.slice(0, 40)}" was pressed more than ${BURST_LIMIT} times within a minute. You can change it again in Settings.`)
+    : t("1분 안에 묻지 않고 누른 동작이 너무 많아 '매번 허락 받기'로 돌렸습니다. 설정에서 다시 바꿀 수 있습니다.", 'Back to "Ask every time": too many actions went through unasked within a minute. You can change it again in Settings.');
 
 export class AutoAllow {
-  state: AutoAllowState = {};
+  state: AutoAllowState = { level: DEFAULT_AUTONOMY };
   private listeners = new Set<() => void>();
-  /** A rule this panel was told to stop but could not remove from storage: never taken up here again. */
-  private refused: string | undefined;
-  private timer: ReturnType<typeof setTimeout> | undefined;
   private chain: Promise<unknown> = Promise.resolve();
   private listening = false;
+  /** Fell back to asking after a burst: held here until the user picks a level or storage says another, even if storage could not be written. */
+  private forcedLow = false;
 
   subscribe(l: () => void): () => void {
     this.listeners.add(l);
@@ -130,10 +120,6 @@ export class AutoAllow {
 
   private set(next: AutoAllowState): void {
     this.state = next;
-    clearTimeout(this.timer);
-    this.timer = undefined;
-    // Its end is kept by a timer here and checked again at every press: a sleeping panel must not let a rule outlive its time.
-    if (next.rule) this.timer = setTimeout(() => void this.expire(), Math.max(0, next.rule.until - Date.now()));
     for (const l of this.listeners) l();
   }
 
@@ -143,65 +129,31 @@ export class AutoAllow {
     return next;
   }
 
-  /** Reads the rule that is on (another panel may have switched it on or off) and follows later changes. */
+  /** Reads the level (another panel may have changed it) and follows later changes. */
   async init(): Promise<void> {
     if (!this.listening) {
       this.listening = true;
       chrome.storage.onChanged.addListener((changes, area) => {
-        if (area === 'session' && RULE_KEY in changes) this.adopt(changes[RULE_KEY].newValue as AutoAllowRule | undefined);
+        if (area !== 'local' || !(AUTONOMY_KEY in changes)) return;
+        const next = changes[AUTONOMY_KEY].newValue;
+        const level = isAutonomy(next) ? next : DEFAULT_AUTONOMY;
+        if (level !== DEFAULT_AUTONOMY) this.forcedLow = false;
+        if (level !== this.state.level) this.set({ level, ended: level === DEFAULT_AUTONOMY ? this.state.ended : undefined });
       });
     }
-    this.adopt((await chrome.storage.session.get(RULE_KEY))[RULE_KEY] as AutoAllowRule | undefined);
+    const level = await loadAutonomy();
+    if (level !== this.state.level) this.set({ ...this.state, level });
   }
 
-  /** Takes what storage holds as the rule, if it is one that could have been made here and is not over. */
-  private adopt(stored: AutoAllowRule | undefined): void {
-    const now = Date.now();
-    const rule = ruleActive(stored, now) && ruleId(stored) !== this.refused ? stored : undefined;
-    if (JSON.stringify(rule) === JSON.stringify(this.state.rule)) return;
-    if (rule) return this.set({ rule });
-    // Gone from storage: switched off in another panel, or its time ran out there a moment before it did here.
-    const timeOver = !!this.state.rule && !ruleActive(this.state.rule, now);
-    this.set({ ended: timeOver ? TIME_OVER() : this.state.ended });
-  }
-
-  /** Switches auto-allow on. Returns why it could not be, in words for the user, or null. */
-  async start(sitesText: string, kinds: readonly AllowKind[], hours: number): Promise<string | null> {
-    const made = newRule(sitesText, kinds, hours, Date.now());
-    if (!made.ok) return made.error;
-    await chrome.storage.session.set({ [RULE_KEY]: made.rule });
-    this.set({ rule: made.rule });
-    const last: AutoAllowLast = { sites: made.rule.sites.join('\n'), kinds: made.rule.kinds, hours };
-    // Only a convenience for the next time the form is opened.
-    await chrome.storage.local.set({ [LAST_KEY]: last }).catch(() => undefined);
-    return null;
-  }
-
-  /** Switches it off at once. `ended` says why, when it was not the user. */
-  async stop(ended?: string): Promise<void> {
-    const rule = this.state.rule;
-    // Off here first: no press judged from now on gets a yes while storage is written.
-    this.set({ ended });
-    try {
-      await chrome.storage.session.remove(RULE_KEY);
-    } catch {
-      // Still in storage: this panel will not take it up again, and the user is told where it may still be on.
-      this.refused = rule ? ruleId(rule) : undefined;
-      this.set({
-        ended: t(
-          '자동 허용을 이 패널에서는 껐지만 저장소에서 지우지 못했습니다. 다른 창의 패널에서는 켜져 있을 수 있습니다. 그 창에서 끄거나 브라우저를 다시 시작하세요.',
-          'Auto-allow is off in this panel, but it could not be removed from storage: a panel in another window may still have it on. Turn it off there, or restart the browser.',
-        ),
-      });
-    }
+  /** The user picked a level. */
+  async setLevel(level: Autonomy): Promise<void> {
+    await chrome.storage.local.set({ [AUTONOMY_KEY]: level });
+    this.forcedLow = false;
+    this.set({ level });
   }
 
   dismissEnded(): void {
-    if (!this.state.rule && this.state.ended) this.set({});
-  }
-
-  private async expire(): Promise<void> {
-    if (this.state.rule && !ruleActive(this.state.rule, Date.now())) await this.stop(TIME_OVER());
+    if (this.state.ended) this.set({ level: this.state.level });
   }
 
   /** Whether this press is let through without asking. A yes is written to the record first; anything else means: ask the user. */
@@ -209,23 +161,33 @@ export class AutoAllow {
     return this.serial(() => withLogLock(() => this.judge(action)));
   }
 
+  /** Back to asking every time, with the reason shown across the panel. Asked about from this press on, even if storage cannot be written. */
+  private async fallBack(ended: string): Promise<void> {
+    this.forcedLow = true;
+    this.set({ level: DEFAULT_AUTONOMY, ended });
+    await chrome.storage.local.set({ [AUTONOMY_KEY]: DEFAULT_AUTONOMY }).catch(() => undefined);
+  }
+
   private async judge(action: PressedAction): Promise<Decision> {
     const now = Date.now();
     let log: AutoAllowEntry[];
+    let level: Autonomy;
     try {
-      log = await loadAllowLog();
+      // Read here, not from the state: the level another window set a moment ago counts.
+      [log, level] = await Promise.all([loadAllowLog(), loadAutonomy()]);
     } catch {
       // Nothing goes through unrecorded: without the record, the user is asked as usual.
       return { allow: false, reason: 'off' };
     }
+    // A level this panel fell back from is not taken up again before the user or storage says so.
+    if (this.forcedLow) level = DEFAULT_AUTONOMY;
     // Counted from the record, which every panel shares: two windows do not get a budget each.
     const key = buttonKey(action.url, action.what);
     const lately = log.filter((entry) => now - entry.at < BURST_WINDOW_MS);
     const same = lately.filter((entry) => buttonKey(entry.url, entry.what) === key).map((entry) => entry.at);
-    const decision = decide(this.state.rule, action, now, same, lately.length);
+    const decision = decide(level, action, now, same, lately.length);
     if (!decision.allow) {
-      if (decision.reason === 'expired') await this.expire();
-      if (decision.reason === 'burst') await this.stop(burstNote(action.what, same.length >= BURST_LIMIT));
+      if (decision.reason === 'burst') await this.fallBack(burstNote(action.what, same.length >= BURST_LIMIT));
       return decision;
     }
     const entry: AutoAllowEntry = {
@@ -235,7 +197,7 @@ export class AutoAllow {
       url: safeUrl(action.url),
       what: action.what.slice(0, MAX_TEXT),
       category: decision.category,
-      pattern: decision.pattern,
+      level: decision.level,
       by: action.by.slice(0, MAX_TEXT),
     };
     try {

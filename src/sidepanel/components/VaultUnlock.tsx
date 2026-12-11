@@ -43,7 +43,7 @@ export function VaultUnlockForm({ testPrefix, onUnlocked, onCancel }: VaultUnloc
           onChange={(e) => setPassword(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') void submit();
-            if (e.key === 'Escape') onCancel?.();
+            if (e.key === 'Escape' && !busy) onCancel?.();
           }}
         />
         <button data-testid={`${testPrefix}-submit`} disabled={!password || busy} onClick={() => void submit()}>

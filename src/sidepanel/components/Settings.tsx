@@ -2,16 +2,17 @@ import { useEffect, useState } from 'react';
 import type { ProviderConfig } from '../../lib/providers';
 import type { FolderSource } from '../../lib/files/store';
 import { t, type LangSetting } from '../../lib/i18n';
+import { levelText } from '../../lib/autoallow/rules';
 import { activeProvider, effectiveQuickPrompts, sitePolicy, webEnabled, type Settings } from '../../lib/settings';
 import type { BridgeState } from '../bridge';
 import type { TargetTab } from '../hooks';
 import { Files } from './Files';
 import { Translate } from './Translate';
 import { AllowedSitesList } from './settings/AllowedSitesList';
-import { AutoAllowSection } from './autoallow/AutoAllow';
+import { AutonomySection, useAutoAllow } from './autoallow/AutoAllow';
 import { BackupButtons } from './settings/BackupButtons';
 import { BridgeSection } from './settings/BridgeSection';
-import { ChatSection, ConfirmRiskySetting } from './settings/ChatSection';
+import { ChatSection } from './settings/ChatSection';
 import { DeveloperSection } from './settings/DeveloperSection';
 import { ModelSection } from './settings/ModelSection';
 import { ProviderForm } from './settings/ProviderForm';
@@ -33,6 +34,7 @@ const SECTION_GROUP: Record<string, SettingsGroup> = {
   vault: 'safety',
   sites: 'safety',
   autoallow: 'safety',
+  confirm: 'safety',
   translate: 'tools',
   web: 'tools',
   files: 'tools',
@@ -105,6 +107,7 @@ export function SettingsView({ settings, save, bridge, target, folders = [], rel
   const [autoDetect, setAutoDetect] = useState(false);
   /** The developer block opens by itself when a link points into it. */
   const [devOpen, setDevOpen] = useState(false);
+  const { level: autonomy } = useAutoAllow();
 
   useEffect(() => {
     if (!initialSection) return;
@@ -146,9 +149,10 @@ export function SettingsView({ settings, save, bridge, target, folders = [], rel
   if (screen === 'home') {
     const provider = activeProvider(settings);
     const asks = settings.confirmRisky !== false;
+    const levelName = levelText(autonomy).title;
     const quick = effectiveQuickPrompts(settings).length;
     const safetyDesc = [
-      asks ? t('동작 전 확인 켜짐', 'asks before risky actions') : t('동작 전 확인 꺼짐', 'does not ask'),
+      asks ? levelName : t('동작 전 확인 꺼짐', 'does not ask'),
       sitePolicy(settings) ? t('사이트 제한', 'site limit on') : t('모든 사이트', 'all sites'),
       t('보관함', 'vault'),
     ].join(' · ');
@@ -188,7 +192,7 @@ export function SettingsView({ settings, save, bridge, target, folders = [], rel
         )}
         {!provider && <div className="set-label">{t('모델 연결 뒤에 필요할 때', 'For later, once a model is connected')}</div>}
         <div className="set-card">
-          <GroupRow group="safety" title={groupTitle('safety')} desc={safetyDesc} badge={asks ? { kind: 'ok', text: t('보호 켜짐', 'Protected') } : { kind: 'warn', text: t('확인 꺼짐', 'Not asking') }} onOpen={open} />
+          <GroupRow group="safety" title={groupTitle('safety')} desc={safetyDesc} badge={!asks ? { kind: 'warn', text: t('확인 꺼짐', 'Not asking') } : autonomy === 'low' ? { kind: 'ok', text: t('보호 켜짐', 'Protected') } : { kind: 'plain', text: levelText(autonomy).name }} onOpen={open} />
           <GroupRow group="chat" title={groupTitle('chat')} desc={chatDesc} onOpen={open} />
           <GroupRow group="tools" title={groupTitle('tools')} desc={toolsDesc} onOpen={open} />
           <GroupRow group="data" title={groupTitle('data')} desc={[lang, t('사용량', 'usage'), t('백업', 'backup')].join(' · ')} onOpen={open} />
@@ -211,12 +215,8 @@ export function SettingsView({ settings, save, bridge, target, folders = [], rel
 
         {screen === 'safety' && (
           <>
-            <section id="set-confirm">
-              <h3>{t('동작 전 확인', 'Asking first')}</h3>
-              <ConfirmRiskySetting settings={settings} save={save} />
-              <AllowedSitesList settings={settings} save={save} />
-            </section>
-            <AutoAllowSection asks={settings.confirmRisky !== false} pageUrl={target?.tab?.url} />
+            <AutonomySection settings={settings} save={save} />
+            <AllowedSitesList settings={settings} save={save} />
             <SiteLimitSection settings={settings} save={save} />
             <VaultSection />
           </>
