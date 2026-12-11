@@ -21,6 +21,7 @@ import type { IdentityHint } from '../identity/profile';
 import { collectMaskSecrets, isAllowedSecretOrigin, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 import { originOfUrl } from './allow';
 import { riskyAction } from './risky-action';
+import { bringTabToFront } from '../browser/focus';
 import type { WebOptions } from '../web/search';
 import { runWebTool } from '../web/tool';
 import { siteRefusal, type SitePolicy } from './sites';
@@ -469,6 +470,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           );
           if (filled.declined) return { text: filled.message, error: true, declined: true };
           if (!filled.ok) throw new Error(filled.message);
+          // The form often sits in a popup window behind the browser: the user has to see it now.
+          await bringTabToFront(b.tabId);
           msg = filled.message;
           step = { action: 'identity', value: filled.profileLabel };
           break;

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { BrowserController } from '../../lib/browser/actions';
+import { bringTabToFront } from '../../lib/browser/focus';
 import { adaptersForConfirmedSite, adaptersForOrigin } from '../../lib/identity/adapters';
 import { defaultIdentityDeps, findIdentityForm, runIdentityFill } from '../../lib/identity/fill';
 import { defaultProfile, type IdentityProfile } from '../../lib/identity/profile';
@@ -113,6 +114,8 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
       const deps = { ...defaultIdentityDeps, adapters: adaptersForConfirmedSite(form.origin) };
       const out = await runIdentityFill({ browser: new BrowserController(form.tabId), mode: 'manual', profileId }, deps);
       const which = out.profileLabel ?? '';
+      // A verification popup behind the browser comes forward, filled, for the user to go on.
+      if (out.ok && form.elsewhere) await bringTabToFront(form.tabId);
       setNote(out.ok ? t(`"${which}" 프로필로 입력했습니다. 약관 동의와 인증 요청은 직접 눌러 주세요.`, `Filled from "${which}". Tick the consents and send the request yourself.`) : failed(out.message));
     } catch (e) {
       setNote(failed((e as Error).message));
@@ -174,6 +177,11 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
           {form.origin.replace(/^https:\/\//, '')}
           {form.elsewhere ? t(' · 다른 탭에 열려 있음', ' · open in another tab') : ''}
         </small>
+      )}
+      {form.elsewhere && (
+        <button className="link small" data-testid="identity-chip-show" onClick={() => void bringTabToFront(form.tabId)}>
+          {t('창 보기', 'Show it')}
+        </button>
       )}
       {form.unverified && confirming && (
         <button className="ghost" data-testid="identity-chip-cancel" disabled={busy} onClick={() => setConfirming(false)}>

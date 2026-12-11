@@ -397,3 +397,37 @@ test('the button says which site it fills when the form is in another tab, and f
   await expect(formTab.locator('#oacx_name')).toHaveValue(NAME);
   await expect(viewed.locator('#oacx_name_like')).toHaveValue('');
 });
+
+test('a verification popup window behind the browser comes to the front once it is filled', async ({ context, openPanel }) => {
+  await serveForm(context);
+  await context.route('https://plain.example.test/**', (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><title>Plain</title><p>start</p>' }));
+  const { page, target } = await openPanel('https://plain.example.test/', mockSettings(llm.url));
+  await addProfile(page);
+  // The site opens the form as its own popup window, as 간편인증 does.
+  const popupOpened = context.waitForEvent('page');
+  await target.evaluate((url) => void window.open(url, 'auth', 'popup,width=480,height=640'), EASYSIGN_URL);
+  const popup = await popupOpened;
+  await popup.waitForLoadState();
+  const popupWindowId = await page.evaluate(async () => {
+    const tab = (await chrome.tabs.query({})).find((x) => x.url?.startsWith('https://easysign.anyid.go.kr'));
+    const win = await chrome.windows.get(tab!.windowId);
+    return win.type === 'popup' ? win.id : -1;
+  });
+  expect(popupWindowId).toBeGreaterThan(0);
+  // Headless windows never lose focus, so what the panel asks Chrome to do is recorded instead.
+  await page.evaluate(() => {
+    const w = window as unknown as { __raised: unknown[] };
+    w.__raised = [];
+    const update = chrome.windows.update.bind(chrome.windows);
+    chrome.windows.update = ((id: number, info: chrome.windows.UpdateInfo) => {
+      w.__raised.push([id, info]);
+      return update(id, info);
+    }) as typeof chrome.windows.update;
+  });
+
+  await expect(page.getByTestId('identity-chip-show')).toBeVisible();
+  await page.getByTestId('identity-chip-fill').click();
+  await expect(page.getByTestId('identity-chip-note')).toContainText('입력했습니다');
+  await expect(popup.locator('#oacx_name')).toHaveValue(NAME);
+  expect(await page.evaluate(() => (window as unknown as { __raised: unknown[] }).__raised)).toEqual([[popupWindowId, { focused: true }]]);
+});

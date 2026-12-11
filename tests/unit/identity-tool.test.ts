@@ -20,8 +20,10 @@ vi.stubGlobal('chrome', {
     onUpdated: { addListener: () => {}, removeListener: () => {} },
     onRemoved: { addListener: () => {}, removeListener: () => {} },
     onReplaced: { addListener: () => {}, removeListener: () => {} },
-    get: async (id: number) => ({ id, url: URL_ }),
+    get: async (id: number) => ({ id, url: URL_, windowId: 3 }),
+    update: vi.fn(async () => ({})),
   },
+  windows: { update: vi.fn(async () => ({})) },
   scripting: { executeScript: async () => [{ result: undefined }] },
   storage: { local: area(localMem), session: area(sessionMem) },
 });
@@ -191,6 +193,28 @@ describe('fill_identity tool', () => {
 
     expect(unlockAsked).not.toHaveBeenCalled();
     expect(out.error).toBe(true);
+  });
+});
+
+describe('a verification window behind the others', () => {
+  it('is brought to the front once filled, so the user sees it at once', async () => {
+    const { b } = fakeBrowser();
+    vi.mocked(chrome.windows.update).mockClear();
+
+    const out = await executeTool('fill_identity', {}, ctxFor(b, { confirmIdentity: once }));
+
+    expect(out.error).toBeFalsy();
+    expect(chrome.tabs.update).toHaveBeenCalledWith(7, { active: true });
+    expect(chrome.windows.update).toHaveBeenCalledWith(3, { focused: true });
+  });
+
+  it('is left where it is when nothing was filled', async () => {
+    const { b } = fakeBrowser();
+    vi.mocked(chrome.windows.update).mockClear();
+
+    await executeTool('fill_identity', {}, ctxFor(b, { confirmIdentity: async () => ({ choice: 'deny' }) }));
+
+    expect(chrome.windows.update).not.toHaveBeenCalled();
   });
 });
 
