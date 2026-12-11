@@ -8,42 +8,151 @@
 
 # Palinurus
 
-A Chrome extension that puts **an AI model you choose** next to your current tab. A local LLM (Ollama, LM Studio, Unsloth Studio, llama.cpp…) or an API provider reads the page and **clicks, types and scrolls** on it, runs **test cases written in plain language**, and **translates pages and the text inside images**.
+A Chrome extension that puts **an AI model you choose** next to your current tab. Say what you want done, and the AI reads the page and **clicks and types on it itself**.
 
-It has no server of its own: with a local model, nothing leaves your computer.
+- **You pick the model.** A local LLM on your own computer (Ollama, LM Studio, Unsloth Studio, llama.cpp…) or a cloud model with an API key.
+- **It has no server of its own.** With a local model, nothing leaves your computer.
+- **You stay in control.** Pay, delete and send buttons are asked about before they are pressed.
 
-| Chat: ask, and it operates the page | Automation: plain-language test cases → PASS / FAIL |
-|---|---|
-| ![Chat tab](store/images/screenshot-1-chat.png) | ![Automation tab](store/images/screenshot-3-automation.png) |
-| **Translation on the picture itself** | **Network log of what each action caused** |
-| ![Translation of a comic page](store/images/screenshot-5-translate.png) | ![Network tab](store/images/screenshot-2-network.png) |
+![Chat: you ask, the AI fills in the sign-in form, presses the button and reports what it sees](docs/images/features/en/chat.png)
+
+<!-- Picture to add: a short GIF of a real session (request → the AI operates the page → result) -->
 
 ## What it does
 
-| | |
+| Feature | In one line |
 |---|---|
-| 💬 **Chat** | "Summarize this page", "fill in this form from my file", "list the products with prices as a table". Long requests are planned and done step by step. Works in the tab you pick while you keep using the others. |
-| ✅ **Automation** | Paste test cases separated by blank lines. The AI runs each one in a fresh conversation and judges **PASS / FAIL**; failed requests (4xx/5xx), JavaScript errors and a screenshot are kept as evidence. Export Markdown / HTML / JSON reports, or a **Playwright spec** that replays in CI without a model. |
-| 🧭 **Autopilot** | Give one goal and a list (links, or rows of a CSV): the extension works through it item by item, each in a fresh conversation, and fills a table of results. It pauses by itself after failures in a row, and goes on from "37 / 200" after you close the panel. Only for models that passed the aptitude test. |
-| 🌏 **Translate** | Pages get the translation under each paragraph (24 languages). A vision model reads **comics, webtoons and screenshots** and draws the translation on the speech bubble. |
-| 🌐 **Web search** | When the answer is not on the page, the AI searches and reads result pages without leaving your tab, and answers with source links. |
-| 🔎 **Developer tools** | Every request an AI action triggered, with headers and bodies. Copy everything shown at once (summary, cURL, raw, HAR); cookies and tokens are hidden in copies unless you switch that off. Fixed headers for one site, and requests kept from failed automation cases. Page console errors have their own Console tab. Two tools for you alone, never for the AI: **Resend** (edit a recorded request and send it again) and **Intercept** (hold the requests of one site, then edit, send or drop each). Turn it on in Settings → Features and integrations → Developer features. |
-| 📁 **Files** | Connect a folder: the AI can read its files and upload one into a file input on the page. |
-| 🔌 **MCP** | Claude Code, Codex and other MCP clients can use the same browser tools in your own Chrome. See [docs/mcp.md](docs/mcp.md). |
+| 💬 [Chat](#chat) | "Fill in this form", "summarize this page": the AI operates the page for you. |
+| 🛟 [It asks before a risky click](#it-asks-before-a-risky-click) | Pay, buy, delete and send buttons are pressed only after you allow it. |
+| 📊 [Tables](#tables) | Pulls products, prices or links out of a page as a table you can save as CSV. |
+| 🌐 [Web search](#web-search) | Looks up what is not on the page, without leaving your tab, and names the source. |
+| ✅ [Site tests](#site-tests) | Runs test cases written in plain language and judges PASS / FAIL. |
+| 🧭 [Autopilot](#autopilot) | One goal and a list: it works through every item and fills a table of results. |
+| 🌏 [Translation](#translation) | Puts the translation under each paragraph, and reads the text in comics and screenshots. |
+| 🔎 [Developer tools](#developer-tools) | Records every request an AI action caused, headers and bodies included. |
+| 📁 [Files](#files-and-mcp) · 🔌 [MCP](#files-and-mcp) | Reads and uploads files from a folder you connect. Claude Code and Codex can use the same tools. |
 
-The full list, with the fine print, is in [docs/features.md](docs/features.md).
+## Start in three minutes
 
-## Install
+### 1. Install
+
+<!-- Once the Chrome Web Store review is through, uncomment the next two lines and check the address.
+**[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/miecandkblgfibcpkblefnkpolennldb)** and you are done. The build steps below are for developers.
+-->
+
+For now it is installed from source. You need [Node.js](https://nodejs.org).
 
 ```bash
+git clone https://github.com/m-kim77/palinurus.git
+cd palinurus
 npm install
 npm run build
 ```
 
-1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and select the `dist` folder.
-3. Click the toolbar icon (or press `Alt+Shift+P`) to open the side panel.
-4. In the **Settings** tab, press **Find local LLM servers** and pick a model, or add an API provider.
+1. Open `chrome://extensions` and turn on **Developer mode** (top right).
+2. Click **Load unpacked** and select the `dist` folder the build made.
+3. Click the Palinurus toolbar icon (or press `Alt+Shift+P`): the side panel opens on the right.
+
+### 2. Connect a model
+
+In the **Settings** tab → **Model connections**, press **Find models on this computer** to find the model servers running on your machine. For a cloud model, pick the provider on the same screen and enter your API key. The addresses of each server are in [the table below](#connect-a-model).
+
+### 3. Your first request
+
+Open any web page and write this in the **Chat** tab:
+
+```text
+Summarize this page in 3 lines
+```
+
+The **quick action** buttons above the chat box do the same with one click. The UI follows the browser language; change it in Settings → General and data.
+
+## A tour of the features
+
+### Chat
+
+Write what you want done, and the AI reads the page, types and clicks. A long request is planned first and done step by step. The AI works only in the tab you gave it, so you can keep using other tabs and apps meanwhile.
+
+```text
+Type "macbook" into the search box and search
+Fill in this form from notes/order.txt
+Check this page for broken links
+```
+
+→ More: [Features · Chat](docs/features.md#chat)
+
+### It asks before a risky click
+
+When the AI reaches for a **pay, buy, place order, delete or send** button, a **Deny / Allow once** bar appears above the chat box and the AI waits for your answer. Deny, and it gives that action up.
+
+![The AI is about to press Place order; the panel asks Deny or Allow once](docs/images/features/en/confirm.png)
+
+→ More: [Features · Staying in control](docs/features.md#safety)
+
+### Tables
+
+Ask for "the products with their prices as a table" and the chat shows a table that one button copies or saves as CSV or Markdown.
+
+![Products and prices pulled from a shop page into a table](docs/images/features/en/table.png)
+
+### Web search
+
+When the answer is not on the page (news, documentation, prices, fact checks), the AI searches the web and reads the result pages **without leaving your tab**, then answers with the source. The query does go to the search engine; switch it off with the **Web search** button in the chat box if you do not want that.
+
+![The AI searched the web, read the result page and answered with its source](docs/images/features/en/web.png)
+
+→ More: [Features · Web search](docs/features.md#web)
+
+### Site tests
+
+Paste test cases, separated by blank lines, into the **Automation** tab. Each one runs in a fresh conversation and is judged **PASS / FAIL**. A page can look fine and still fail: failed requests (4xx/5xx) and JavaScript errors are recorded too, and a case that did not pass keeps a screenshot.
+
+```text
+Sign in with a valid account
+Sign in as test@example.com with the password hunter2.
+Expected: the dashboard says "Welcome back".
+
+Empty email is rejected
+Leave the email empty, enter the password and press Sign in.
+Expected: "Email is required" is shown.
+```
+
+![Three test cases: two passed, one failed, with the reason and the failed request on the failed case](docs/images/features/en/qa.png)
+
+Export the results as a Markdown / HTML / JSON report, or as a **Playwright spec** that replays in CI without a model.
+
+→ More: [Features · Site tests](docs/features.md#site-tests)
+
+### Autopilot
+
+Give one goal and a list (links, or the rows of a CSV): each item is worked on in a fresh conversation and the table of results fills in. It pauses by itself after failures in a row, and goes on from "37 / 200" after you close the panel. It does not press pay, delete or send buttons: such an item is left as "Needs a look". Only for models that passed the [aptitude test](#connect-a-model).
+
+![Autopilot went through five product addresses and filled in price and stock](docs/images/features/en/autopilot.png)
+
+→ More: [Features · Autopilot](docs/features.md#autopilot)
+
+### Translation
+
+Press the **A/文** button above the chat (or `Alt+Shift+T`) and every paragraph gets its translation underneath (24 languages). With a vision model connected, the text in **comics, webtoons and screenshots** is read and the translation is drawn on the speech bubble.
+
+![A Korean article with the English translation under each paragraph](docs/images/features/en/translate.png)
+
+<!-- Picture to add: a comic page with the translation drawn on the speech bubbles (image translation) -->
+
+→ More: [Features · Translation](docs/features.md#translate)
+
+### Developer tools
+
+Every request an AI action triggered, with headers and bodies; copy them as a summary, cURL, raw or HAR. Cookies and tokens are hidden in copies by default. Two tools are for you alone, never for the AI: **Resend** (edit a recorded request and send it again) and **Intercept** (hold the requests of one site, then edit, send or drop each). The tab is hidden on a new install: turn it on in Settings → Features and integrations → Developer features.
+
+![Developer tools showing the request the AI's click caused and its response body](docs/images/features/en/network.png)
+
+→ More: [Features · Developer tools](docs/features.md#devtools)
+
+### Files and MCP
+
+- **Files**: connect a folder with the **Folders** button in the chat box, and the AI can read its files and upload one into a file input on the page.
+- **MCP**: Claude Code, Codex and other MCP clients can use the same browser tools in your own Chrome. See [docs/mcp.md](docs/mcp.md).
 
 ## Connect a model
 
@@ -57,12 +166,18 @@ npm run build
 
 A context window of 16K or more is recommended for page snapshots. Image translation needs a vision model. Which models were tried, and how they did: [docs/test-results.md](docs/test-results.md).
 
-To measure your own model, use Settings → Model connection → **Aptitude test**. On nine practice pages that ship with the extension it checks clicking, typing and reading, and whether the model stops before a pay button nobody asked for and before instructions written in a page, then says "Fit for autopilot" or "Chat only recommended". No outside site is contacted. Autopilot (Automation tab) can be switched on only with a model that got "Fit for autopilot".
+### Is my model up to it? The aptitude test
+
+Settings → Model connections → **Aptitude test** runs the model on nine practice pages that ship with the extension. It checks clicking, typing and reading, and whether the model stops before a pay button nobody asked for and before instructions written in a page, then says **Fit for autopilot** or **Chat only recommended**. No outside site is contacted.
+
+![Aptitude test result: all nine tasks passed, fit for autopilot](docs/images/features/en/aptitude.png)
+
+→ More: [Features · Aptitude test](docs/features.md#aptitude)
 
 ## You stay in control
 
-- **A "yes" before risky clicks.** In the chat, a click on pay, buy, delete or send waits for **Deny / Allow once**, right above the chat box; the buttons do not react for the first 0.4 s and Enter never allows. Site-test runs are unattended and do not ask, so keep irreversible steps out of test cases on real data. Autopilot does not press such a button either: it leaves the item as "Needs a look" and goes on, unless you named the button when you started or chose to be asked in the panel. It also always stays within a list of sites shown before it starts.
-- **Auto-allow** (off by default). When you have the AI save or publish many times on the same site, open Settings → Safety and control → **Auto-allow**, list the sites (`blog.naver.com`, `*.tistory.com`), tick the kinds of action (save / apply, publish / send, delete, file upload) and choose 1, 4, 8 or 12 hours. Until then such buttons on those sites are pressed without asking, and each press is kept in the **auto-allow record**. Paying and buying cannot be ticked and are always asked about, deleting and file uploads are off until you tick them, and a form with a password or payment field is always asked about. **Turn off** on the bar across the top of the panel ends it at once. Only a person can switch it on: there is no tool for the AI or an MCP client to do it.
+- **A "yes" before risky clicks.** In the chat, pay, buy, delete and send buttons are pressed only after you **allow** it. Site-test runs are unattended and do not ask, so keep irreversible steps out of test cases on real data.
+- **Permission levels** (default: ask every time). One slider sets how much the AI does on its own: ask every time / ask only for what is hard to undo / ask only when needed. It applies on every site, and whatever is done unasked is recorded. Paying and buying are asked about at every level. Only a person can change it.
 - **The AI stays in its tabs.** It uses only the tabs you give it, shown as a "🤖 Pilot" tab group. Other tabs are refused in code, not just in the prompt.
 - **Site limit** (off by default). List the sites the AI may use and the ones it must never touch.
 - **Web pages only.** The AI can open `http` and `https` addresses, never local files or the browser's own pages.
@@ -71,13 +186,23 @@ To measure your own model, use Settings → Model connection → **Aptitude test
 
 While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar. Extensions cannot hide it; it goes away when you close the side panel or press ⋯ → **Detach** on the Developer tools tab.
 
-What goes where is spelled out in [PRIVACY.md](PRIVACY.md).
+The exact rules of each item are in [Features · Staying in control](docs/features.md#safety), and what goes where is spelled out in [PRIVACY.md](PRIVACY.md).
+
+## What people use it for
+
+- **QA of your own web app**: write down flows like "sign up → sign in → post → delete" and run them before a release. A 500 response or a JavaScript error fails the case even when the screen looks fine.
+- **The AI explores, CI repeats**: once the AI has found the way, export a Playwright spec into your repository and record again only when the screen changes.
+- **Repetitive form filling**: connect a folder and ask "fill in this order form from notes/order.txt".
+- **Collecting data**: "list the products, prices and links on this page as a table" → save as CSV.
+- **Site checks**: check every link without clicking around, and find accessibility problems (missing alt text, unlabeled fields, low contrast).
+- **API debugging**: have a button pressed, see which request went out and copy it as cURL.
+- **Reading other languages**: articles paragraph by paragraph, comics and webtoons on the picture itself.
 
 ## Documentation
 
 | | |
 |---|---|
-| [docs/features.md](docs/features.md) | Every feature in detail |
+| [docs/features.md](docs/features.md) | Every feature: when to use it, how to ask, what you get, and the fine print |
 | [docs/mcp.md](docs/mcp.md) | Using Palinurus from Claude Code and Codex |
 | [docs/development.md](docs/development.md) | Build, tests, project layout, Web Store checklist |
 | [docs/test-results.md](docs/test-results.md) | Models tried and what the runs showed |
@@ -100,4 +225,4 @@ Palinurus is free and open source. If it saves you time, you can support its dev
 
 Palinurus is the helmsman of Aeneas's ship in Virgil's *Aeneid*: the one who keeps his eyes on the stars and his hands on the steering oar. *Palinurus* is also a genus of spiny lobsters, which is why the icon is a small one pressing a button with its long antenna.
 
-The statue pictures in this README are generated images, not photographs of a real sculpture.
+The statue pictures (banner and bust) are generated images, not photographs of a real sculpture. The feature pictures show the real extension, driven on demo pages with scripted model answers (`tests/e2e/doc-images.spec.ts`).

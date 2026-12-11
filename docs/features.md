@@ -2,73 +2,452 @@
 
 [← README](../README.md)
 
-Everything Palinurus does, with the fine print. The short version is in the README.
+Each feature is described in the same order: **when to use it → how to ask → what you get**. The fine print is under **Details** in each section.
 
-## Chat and browser control
+| I want to… | Go to |
+|---|---|
+| install it and try it once | [The first five minutes](#start) |
+| have a page operated for me | [Chat](#chat) |
+| keep the AI from pressing things it should not | [Staying in control](#safety) |
+| look up what is not on the page | [Web search](#web) |
+| test my own site | [Site tests](#site-tests) |
+| have the same job done for a whole list | [Autopilot](#autopilot) |
+| read a page or a comic in another language | [Translation](#translate) |
+| find out whether my model is good enough | [Aptitude test](#aptitude) |
+| look at requests and responses | [Developer tools](#devtools) |
+| let it read or upload my files | [Models, files and the rest](#files) |
 
-- **Side panel chat**: ask in plain language, e.g. "fill in this form" or "summarize this page"
-- **Long requests step by step**: a request that lists several tasks (numbered lines, "then…", "for each…", or simply long) is first planned by the model as 2–8 steps. Each step runs in a fresh conversation that gets only the request, the plan and short notes from the finished steps, so a small model's context does not fill up with earlier pages and it keeps the whole request in view. The chat shows the plan with a ✓ per step and each step's note, then one final answer; the chat history keeps the request and its outcome, so "continue" picks up where a stopped plan ended. Short requests run as before, with no extra model call. Off in Settings → Agent
-- **Runs until done, stops when stuck**: there is no step limit unless you set one (Settings → Chat and tasks → Advanced → Max steps; leave it empty for none). Instead, a run that keeps doing the same action with the same result (or goes back and forth between two) gets one warning to try something else, and stops if it repeats again
+<a id="start"></a>
+
+## The first five minutes
+
+1. **Install**: load the extension as the [README](../README.md#1-install) describes.
+2. **Open the panel**: click the Palinurus toolbar icon (or press `Alt+Shift+P`). The side panel opens on the right with three tabs: **Chat · Automation · Settings** (the Dev tools tab appears once you switch it on).
+3. **Connect a model**: Settings → Model connections → **Find models on this computer**. For a cloud model, pick the provider on the same screen and enter your API key.
+4. **First request**: open any page and send `Summarize this page in 3 lines` in the chat.
+5. **Have it operate the page**: write what should be done, e.g. `Type "macbook" into the search box and search`. Each action the AI takes is shown as a line.
+
+While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar. Extensions can't hide it; it goes away when you close the side panel.
+
+<a id="chat"></a>
+
+## Chat
+
+**When**: you want a page summarized, a form filled in, or a job done that takes several clicks.
+
+**How to ask**
+
+```text
+Summarize this page
+Type "macbook" into the search box and search
+Fill in this form from my file
+```
+
+**What you get**: every type and click the AI makes is shown as a line, with the time the model and the browser took, followed by the answer.
+
+![Chat: the AI enters the email and the password and presses Sign in](images/features/en/chat.png)
+
+### Tables and CSV
+
+"Extract the products with prices" → the model calls `present_table` and the chat shows a table with CSV / Markdown export.
+
+![A product list turned into a table](images/features/en/table.png)
+
+### Handy to know
+
+- **Quick actions**: one-click prompts above the chat box (editable in Settings → Chat and tasks).
+- **Right-click**: select text on any page → right-click → "Ask Palinurus about …" opens the panel with it.
+- **Export**: ⋯ above the chat saves the chat as Markdown.
+- **Playwright**: ⋯ → **Actions as Playwright** saves the clicks and typing of this chat as a `.spec.ts` that replays without a model.
+- **Link checker and accessibility audit**: `check_links` requests every link on the page in the background (no clicking around) and reports broken ones; `check_accessibility` finds missing alt text, unlabeled fields, nameless buttons, generic link text, heading gaps, low contrast, duplicate ids and more.
+
+### The tabs the AI uses
+
+The AI stays in **the tab the chat started in**. It does not follow you to other tabs, so you can do something else meanwhile.
+
+<!-- Picture to add: the purple "🤖 Pilot" tab group in the tab strip -->
+
+<details>
+<summary>Details: picked tabs, the tab group, keeping the chat</summary>
+
+- **Works in the background, on the tab you pick**: by default the AI uses the tab you are looking at; pick a tab in the dropdown under the model selector and the AI only sees and controls that tab, while you keep using other tabs or apps. Input goes straight into the page (your mouse and keyboard stay free), tabs and windows a page opens open in the background and join the AI's tabs (it is told and can `switch_tab` to them; an automation run loads them in its own tab instead), and pop-up dialogs are answered so a run never gets stuck (confirmations are cancelled unless you ask the AI to go ahead).
+- **The AI stays in its tabs**: with no tab picked, a chat keeps the tab it started in, so the AI does not follow you to other tabs (also for "continue"); **New chat** lets it go. You can also pick several tabs: the AI sees only those (T1, T2…), moves between them with `switch_tab`, and any other tab is refused in code, not just in the prompt. `open_tab` opens a background tab that joins the list when the current page must stay open; your view never changes. Tabs in use are kept from being discarded.
+- **The "🤖 Pilot" tab group**: the AI's tabs show as a purple tab group: drag a tab into the group to give it to the AI, out of it to take it away (a tab moved to another window is grouped there again). Tabs already in a group of your own and pinned tabs are left alone; closing the panel ungroups them. Off in Settings → Chat and tasks.
+- **The chat survives closing the panel**: each window's chat (what you saw, the conversation the model gets, and its tabs) is kept while the browser runs, so closing and reopening the side panel brings it back and "continue" goes on from it. A request the panel was closed on shows as stopped; send "continue" to pick it up. It is kept in Chrome's session storage, which lives in memory: nothing from the chat is written to disk, and it is gone when the window or the browser closes. **New chat** clears it.
+
+</details>
+
+### Long requests, step by step
+
+A request that lists several tasks (numbered lines, "then…", "for each…", or simply long) is first planned by the model as 2–8 steps. The chat shows the plan with a ✓ per step and each step's note, then one final answer.
+
+<details>
+<summary>Details: how the steps run, and when a run stops</summary>
+
+- Each step runs in a fresh conversation that gets only the request, the plan and short notes from the finished steps, so a small model's context does not fill up with earlier pages and it keeps the whole request in view.
+- The chat history keeps the request and its outcome, so "continue" picks up where a stopped plan ended.
+- Short requests run as before, with no extra model call. Off in Settings → Chat and tasks.
+- **Runs until done, stops when stuck**: there is no step limit unless you set one (Settings → Chat and tasks → Advanced → Max steps; leave it empty for none). Instead, a run that keeps doing the same action with the same result (or goes back and forth between two) gets one warning to try something else, and stops if it repeats again.
+
+</details>
+
+<details>
+<summary>Details: how the AI sees and operates a page</summary>
+
 - **Understands pages without screenshots**: the page is turned into a list of numbered elements (`[3] button "Log in"`) for the model. Controls whose visible name is useless (a cart badge "1", a "×") carry their `data-testid`/`id`/class as a hint (`[7] link "1" {shopping-cart-link}`), and labelled or large images are listed too so avatars and product photos can be hovered or clicked. Small text-only models work too. Screenshots can be added as an option for vision models.
-- **Trusted mouse/keyboard input**: uses the Chrome DevTools Protocol, so it also works on sites that ignore synthetic events
-- **Works in the background, on the tab you pick**: by default the AI uses the tab you are looking at; pick a tab in the dropdown under the model selector and the AI only sees and controls that tab, while you keep using other tabs or apps. Input goes straight into the page (your mouse and keyboard stay free), tabs and windows a page opens open in the background and join the AI's tabs (it is told and can `switch_tab` to them; an automation run loads them in its own tab instead), and pop-up dialogs are answered so a run never gets stuck (confirmations are cancelled unless you ask the AI to go ahead)
-- **The AI stays in its tabs**: with no tab picked, a chat keeps the tab it started in, so the AI does not follow you to other tabs (also for "continue"); **New chat** lets it go. You can also pick several tabs: the AI sees only those (T1, T2…), moves between them with `switch_tab`, and any other tab is refused in code, not just in the prompt. `open_tab` opens a background tab that joins the list when the current page must stay open; your view never changes. Tabs in use are kept from being discarded. The AI's tabs show as a purple **"🤖 Pilot" tab group**: drag a tab into the group to give it to the AI, out of it to take it away (a tab moved to another window is grouped there again). Tabs already in a group of your own and pinned tabs are left alone; closing the panel ungroups them. Off in Settings
-- **The chat survives closing the panel**: each window's chat (what you saw, the conversation the model gets, and its tabs) is kept while the browser runs, so closing and reopening the side panel brings it back and "continue" goes on from it. A request the panel was closed on shows as stopped; send "continue" to pick it up. It is kept in Chrome's session storage, which lives in memory: nothing from the chat is written to disk, and it is gone when the window or the browser closes. **New chat** clears it
-- **Same-origin iframes**: elements inside iframes of the same site are listed and operated like the rest of the page (editors, embedded forms, legacy frame layouts). Cross-origin frames (payment widgets, captchas) stay out of reach
-- **Tables and CSV**: "extract the products with prices" → the model calls `present_table` and the chat shows a table with CSV / Markdown export
-- **Link checker and accessibility audit**: `check_links` requests every link on the page in the background (no clicking around) and reports broken ones; `check_accessibility` finds missing alt text, unlabeled fields, nameless buttons, generic link text, heading gaps, low contrast, duplicate ids and more
-- **Quick actions and the right-click menu**: one-click prompts above the composer (editable in Settings); select text on any page → right-click → "Ask Palinurus about …" opens the panel with it. The chat exports as Markdown; every step shows how long the model and the browser took
+- **Trusted mouse/keyboard input**: uses the Chrome DevTools Protocol, so it also works on sites that ignore synthetic events.
+- **Same-origin iframes**: elements inside iframes of the same site are listed and operated like the rest of the page (editors, embedded forms, legacy frame layouts). Cross-origin frames (payment widgets, captchas) stay out of reach.
 
-While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar. Extensions can't hide it; it goes away when you close the side panel or press ⋯ → **Detach** on the Developer tools tab.
+</details>
 
-## Automation (QA runs)
-
-- **Automation tab (QA runs)**: the tab has two modes, Site tests (this one, shown first) and Autopilot (below). Site tests has two screens, Cases (where you write) and Results (one line per case, with the step being done shown under the running case), and a run button that stays at the bottom. Paste test cases separated by blank lines; the AI runs them one by one on the target tab, each in a fresh conversation, and judges **PASS/FAIL**. Failed requests (4xx/5xx) and JavaScript errors that happened during a case are collected independently of the model's verdict. Results survive closing the panel and export as Markdown/JSON. Templates for smoke tests and form validation are built in
-- **Page errors are visible to the AI**: uncaught exceptions and `console.error` output during an action are reported back to the model (and listed in the Console of the Developer tools tab), so a button that fails silently is judged as a failure, not as "nothing happened"
-- **Verdict safety net**: if a model ends a case without the `Result: PASS/FAIL` line, the run asks it once more for just that line (no tools) before giving up on the verdict
-- **Failure evidence**: a case that does not pass keeps a screenshot of the page as it ended, shown in the result card and embedded in the Markdown and one-file HTML reports (the HTML report opens anywhere and can be sent to a teammate). `@name = value` lines define variables (`{{name}}`) for credentials and test data shared by all cases, and "Stop at the first failure" leaves the remaining cases unrun
-- **Leave it running**: when a run finishes, the toolbar icon shows a badge (number of failures, or OK) and a system notification summarizes the result. Test cases export and import as plain `.txt` for sharing with teammates (unlike the JSON backup, no API keys inside)
-- **AI-suggested test cases**: in the Automation tab, "AI suggestions" explores the page and drafts test cases in the right format; single cases can be rerun after a fix
-- **Per-case options**: in the list view of the cases, a case opens its own options (skip in a full run, start address, reset). They are saved in the case text as `@option skip`, `@option start: https://…`, `@option reset: clear` lines (Korean: `@옵션 …`), so the `.txt` export carries them, and they override the suite's values
-- **Saved requests**: a case that does not pass keeps the requests it sent and its console messages; **View N requests** on its result row reopens them in the Developer tools view. Settings → General and data → Storage picks off / only cases that did not pass (default) / every case, and lists chats, automation runs, screenshots and saved requests with their sizes, to delete, copy or export the ones you pick
-- **Playwright export**: **Playwright** (under ⋯ in the chat, in the results of the Automation tab) saves recorded browser actions as a `.spec.ts` with one test per case. Actions use test IDs, roles and names. Explicit checks become `expect()` calls, so CI can replay and verify the flow without a model. Add any checks described only in natural language to the script. The Chat tab also exports its recorded actions.
-- **Per-case setup and checks**: the **Explicit checks** template shows `Setup URL: http://localhost:3000/profile` to override the suite start page while keeping the current login session, and `Setup: Clear the name field.` to give the AI a step to perform first. Add `Check text: Saved`, `Check URL: /profile`, or `Check value: ["#display-name", "Pilot"]` to check rendered text, an exact URL or path (including query and fragment), or the value of one field selected by CSS. Each check has up to five seconds to pass after the AI finishes. A failed check fails the case.
-- **Run history**: finished automation runs are kept (last 20) and a case whose result differs from the previous run is flagged ("was FAIL"), so a regression after a change stands out
-
-## Autopilot (one goal over a list)
-
-- **Autopilot** (Automation tab → Autopilot; the tab's other mode, Site tests, is the QA runner above): write a goal for one item, a list of items (one per line: a link or a description; **Load a CSV** turns each row into a line; **Have the AI list items from this page** reads the page without clicking anything and keeps only links of that page's own site), the result columns to fill (`price, stock, note?`; a trailing `?` makes a column optional) and a completion criterion. **Draft a plan** asks the model once for how it will work, a criterion if you left it empty, and what may block the job; nothing runs until you press Start, and Start is disabled without a criterion
-- **Code runs the loop, not the model**: each item is a fresh conversation that sees the goal, the criterion, that one item and up to five short notes from earlier items, never the rest of the list. The model closes an item with `finish_item` (done / failed / skipped, the column values, a reason, what to try next). The table row is then written by code: "done" with a required column empty, or while a request to the run's own sites failed or got a 5xx response, or the page threw an uncaught error, is recorded as failed. A skip needs a reason. A model that ends without the call is reminded once, and only an item that ended done passes a note on
-- **Limits**: tries per item (2), steps per item, failures in a row before the whole run pauses with the common reason (5), and an optional total time; one try may take 10 minutes at most, and three times the failure limit of skips in a row also pauses the run. A failed item is tried again with the reason of the last try. If the tab is closed, or the table cannot be saved, the run pauses with that reason instead of failing item after item. The plan shows the largest number of model calls the run can make
-- **Always inside a site list, always through the confirm gate**: a run may only touch the allowed sites of the site limit, or, when that is off, the site of the tab and the sites named in the items; the list is shown before Start, a site beyond the tab's has to be ticked by hand, and going on later uses the list confirmed at the start. A click on a pay / delete / send control is refused and the item becomes **Needs a look**, unless you wrote that button's exact whole name at the start or chose "Stop and ask in this panel". An address that reads like such an action (`/account/delete`, `?action=remove`, `/logout`) is treated the same way, whether typed by the model or behind a plain-looking link. The chat's "always allow on this site" choices do not apply; uploads, saved logins and identity profiles are never used
-- **Only with a model that passed**: Autopilot is refused unless the connected model's aptitude test says "Fit for autopilot"; this is checked again when a run starts, against the model the server really loaded
-- **Stop, close, continue**: the table is saved after every item. Stop, or closing the panel, leaves the item in hand as waiting; reopening shows "Continue from 37 / 200". **Retry the failed ones** and **Retry the chosen** queue rows again. Export as CSV (cells that a spreadsheet would run as a formula are neutralised) or copy as Markdown. Each row keeps its steps, final address and, when it did not end well, a screenshot; **Delete the work log only** removes those and keeps the table. The last 10 runs are kept, on this computer only
-
-## Translation
-
-- **Page translation in place** (Translate tab, `Alt+Shift+T`, or right-click): each paragraph gets its translation underneath (or is replaced by it, with links kept). Only what is near the screen is sent, on-screen text first, so a long page shows translations within seconds and the rest follows as you scroll; pages that change (infinite scroll, SPAs) are followed, and turning it off restores the page exactly. 24 target languages, a glossary for names, results cached; Auto mode tries Chrome's on-device built-in translator first and falls back to the configured model for unsupported/mixed paragraphs, while Chrome built-in mode stays strictly on device. Can stay on for the next pages of a site, or always on for chosen sites
-- **Comics, webtoons and photos**: a vision model reads the text in pictures and the translation is drawn over the picture, on the speech bubble itself (the bubble is found from the pixels, so a roughly placed box still lands on it) in the bubble's colour. Long webtoon strips are read piece by piece as they scroll into view. Works on cross-origin images (downloaded with the page as Referer) and on canvases or locked images (screen capture). Hover to see the original; right-click an image → "Translate this image"; right-click a selection → "Translate selection" shows a card next to it
-
-## Web search
-
-- **Web search without leaving the tab** (the Web search button in the chat box): when the answer is not on the page, the AI searches the web and reads result pages with one `web_search` tool (a query returns titles, URLs and snippets; a URL returns the page's readable text in parts), then answers with the sources as links. Supported engines are a SearXNG server, the Brave Search API, and Google in a background tab. Auto mode tries a configured SearXNG address or Brave Search API key first, then Google in a background tab that closes again; an engine that shows a bot check (CAPTCHA) is never bypassed and is skipped for longer each time (2–30 min). Because Google runs in your own signed-in Chrome, queries can appear in your Google search history; background tab search can be switched off in Settings. Pages are read without cookies. Local and private addresses are refused — also names that lead there (`127.0.0.1.nip.io`, `*.test`), redirects (followed one hop at a time, each hop checked before it is requested) and DNS rebinding (the IP Chrome actually connected to, from `webRequest`, must be public; a refusal reads like a failed connection, so errors don't map open ports; behind a proxy, where every answer comes from the proxy's address, names are looked up over DNS-over-HTTPS and read only when they resolve to public addresses there; a failed lookup or an intranet-only name is refused, and a private address that isn't the proxy's is refused outright. What this cannot stop: DNS that answers Cloudflare and the proxy differently for the same name. Chrome's internal HSTS upgrade from http:// to https:// is followed). Intranet hosts can be allowed in Settings (with a port, only that port). Old charsets (EUC-KR…), framesets and Naver blog iframes are handled, and web text is passed as untrusted data. The query does leave your machine for the search engine; switch it off with 🌐 or in Settings. Automation runs don't use it
+<a id="safety"></a>
 
 ## Staying in control
 
-- **A human "yes" before risky clicks**: in the chat tab, a click on a control whose name or test id says pay, buy, place order, delete, send, unsubscribe… (Korean and English) pauses with a Deny / Allow once bar right above the chat box; Deny tells the model to stop. The buttons do not react for the first 0.4 s and Enter never allows, so a key pressed while typing cannot approve by accident; wider grants (this session, this site) sit on a second line. A pay or buy button is asked about every time, also where a wider grant was given, and its question offers none (Settings → Safety → "Always ask before paying or buying" turns that off). Automation runs are unattended and never ask, so keep irreversible steps out of test cases on real data. Off in Settings if you prefer
-- **Auto-allow** (Settings → Safety and control → Auto-allow, off by default): for 1, 4, 8 or 12 hours (there is no open-ended choice), on the sites you list (`blog.naver.com` is that host only, `*.tistory.com` its subdomains; a port only when written, and plain http only with a written port or on localhost), the kinds of action you tick are answered "yes" without asking, in the chat and over MCP. The kinds are save / apply (which covers Approve buttons; plain save buttons are not asked about in the first place), publish / send, delete and file upload (the last two off until ticked); pay / buy cannot be ticked. A control is judged by its name together with its test id and its form's id and address, and anything that also says pay, order, card, money, transfer, subscribe, account, cancel or verify is always asked about. Also always asked about: a form that holds a password or payment field, a page with a payment provider's card frame, `evaluate_js`, saved logins and identity fills, and every site that is not listed. Each press let through is written to the auto-allow record first (time, tab, address without query values, button name, kind, the rule entry, who pressed); what cannot be recorded is not let through. A bar across the top of the panel shows the time left with a one-press Turn off; the rule ends on its own when the time is over or the browser closes, and switches itself off when the same button is let through more than 10 times within a minute (or more than 30 presses of any buttons), counted across all open panels. The tool result tells the agent what happened: "Auto-allowed without asking the user (rule: …)", or that the action waited for the user's confirmation and why the rule did not cover it. Only the person at the panel can switch it on or off; no model or MCP tool does. Autopilot and site tests do not use it.
-- **Site limit** (Settings → Safety and control → Site limit, off by default): list the sites the AI may use (`example.com`, `*.example.com`, `admin-*.example.com`; `*` matches anything, and without `:port` only the default port 80/443 counts) and the ones it must never touch, which win over the allowed list. `navigate`, `open_tab` and clicks on links or submit buttons that lead elsewhere are refused before anything is sent; on a page outside the list the AI can only read or navigate away. If a redirect, script or form still takes the page outside, it is sent back and the run stops, so that one request has already gone out. While it is on, web search is off, and the link check only requests links inside the list and reports their redirects without following them. Applies to chat, automation runs (also their start URL) and AI suggestions. The link check itself can be switched off there too
+### A human "yes" before risky clicks
+
+In the chat, a click on a control whose name or test id says pay, buy, place order, delete, send, unsubscribe… (Korean and English) pauses with a **Deny / Allow once** bar right above the chat box. Deny tells the model to stop.
+
+![The AI reaches for Place order and the panel asks Deny or Allow once](images/features/en/confirm.png)
+
+<details>
+<summary>Details: what is asked about, and the exceptions</summary>
+
+- The buttons do not react for the first 0.4 s and Enter never allows, so a key pressed while typing cannot approve by accident.
+- Wider grants (this session, this site) sit on a second line. A pay or buy button is asked about every time, also where a wider grant was given, and its question offers none (at every permission level).
+- **Automation runs are unattended and never ask**, so keep irreversible steps out of test cases on real data.
+- How much is asked is set by the **permission level** below.
+
+</details>
+
+### Permission levels (how much the AI does on its own)
+
+**When**: pressing Allow every time is too much. One level applies to every site; there is no list of sites to keep. The default is **Low autonomy**.
+
+**How to change it** (Settings → Safety and control → **Permissions**): pick a stop on the slider and press **Apply**; nothing changes before that.
+
+| Level | Done without asking | Asked about first |
+| --- | --- | --- |
+| **Low autonomy** · Ask every time | nothing | pay, delete, send and approve buttons; file uploads |
+| **Medium autonomy** · Ask only for what is hard to undo | approve and confirm buttons; file uploads | send, delete, pay |
+| **High autonomy** · Ask only when needed | send, delete and approve buttons; file uploads | pay / buy |
+
+<details>
+<summary>Details: what is asked at every level, the record</summary>
+
+- **How a control is judged**: by its name together with its test id and its form's id and address. Anything that also says pay, order, card, money, transfer or subscribe is asked about as paying; account, cancel or verify as an account action.
+- **Asked about at every level**: paying and buying, account and identity buttons, a form that holds a password or payment field, a page with a payment provider's card frame, `evaluate_js`, saved logins and identity fills.
+- **The record**: each press let through is written to the record first (time, tab, address without query values, button name, kind, level, who pressed); what cannot be recorded is not let through.
+- **Falling back**: when the same button is let through more than 10 times within a minute (or more than 30 presses of any buttons), counted across all open panels, the level goes back to **Ask every time** and a bar across the panel says why.
+- **What the agent is told**: the tool result says "Auto-allowed without asking the user (rule: …)", or that the action waited for the user's confirmation and why the level did not cover it.
+- Only the person at the panel can change the level; no model or MCP tool does. Autopilot and site tests do not use it.
+
+</details>
+
+### Site limit
+
+**When**: the AI should never leave a set of sites. Off by default.
+
+In Settings → Safety and control → **Site limit**, list the sites the AI may use and the ones it must never touch, which win over the allowed list.
+
+```text
+example.com
+*.example.com
+admin-*.example.com
+host:8443
+```
+
+<details>
+<summary>Details: how entries match, and what the limit covers</summary>
+
+- `*` matches anything, and without `:port` only the default port 80/443 counts.
+- `navigate`, `open_tab` and clicks on links or submit buttons that lead elsewhere are refused before anything is sent; on a page outside the list the AI can only read or navigate away.
+- If a redirect, script or form still takes the page outside, it is sent back and the run stops, so that one request has already gone out.
+- While it is on, web search is off, and the link check only requests links inside the list and reports their redirects without following them.
+- Applies to chat, automation runs (also their start URL) and AI suggestions. The link check itself can be switched off there too.
+
+</details>
+
+<a id="web"></a>
+
+## Web search
+
+**When**: the answer is not on the page (news, documentation, prices, comparisons, fact checks).
+
+**How to ask**
+
+```text
+From which version does Chrome's sidePanel API work? Search the web and name the source
+```
+
+**What you get**: the AI searches the web and reads result pages **without leaving the tab**, then answers with the sources as links.
+
+![The AI searched, read the result page and answered with the source](images/features/en/web.png)
+
+**Good to know**
+
+- The query does leave your machine for the search engine, also with a local model. Switch it off with the **Web search** button in the chat box or in Settings.
+- Automation runs don't use it.
+
+<details>
+<summary>Details: search engines</summary>
+
+- One `web_search` tool: a query returns titles, URLs and snippets; a URL returns the page's readable text in parts.
+- Supported engines are a SearXNG server, the Brave Search API, and Google in a background tab.
+- Auto mode tries a configured SearXNG address or Brave Search API key first, then Google in a background tab that closes again.
+- An engine that shows a bot check (CAPTCHA) is never bypassed and is skipped for longer each time (2–30 min).
+- Because Google runs in your own signed-in Chrome, queries can appear in your Google search history; background tab search can be switched off in Settings.
+
+</details>
+
+<details>
+<summary>Details: how pages are read, and the safeguards</summary>
+
+- Pages are read without cookies.
+- Local and private addresses are refused — also names that lead there (`127.0.0.1.nip.io`, `*.test`), redirects (followed one hop at a time, each hop checked before it is requested) and DNS rebinding (the IP Chrome actually connected to, from `webRequest`, must be public; a refusal reads like a failed connection, so errors don't map open ports).
+- Behind a proxy, where every answer comes from the proxy's address, names are looked up over DNS-over-HTTPS and read only when they resolve to public addresses there; a failed lookup or an intranet-only name is refused, and a private address that isn't the proxy's is refused outright. What this cannot stop: DNS that answers Cloudflare and the proxy differently for the same name.
+- Chrome's internal HSTS upgrade from http:// to https:// is followed.
+- Intranet hosts can be allowed in Settings (with a port, only that port).
+- Old charsets (EUC-KR…), framesets and Naver blog iframes are handled, and web text is passed as untrusted data.
+
+</details>
+
+<a id="site-tests"></a>
+
+## Site tests (Automation tab)
+
+**When**: you want to know, before a release, that the flows of your own site (sign in, post, the steps before paying) still work.
+
+**How to ask**
+
+1. Open the page to test in a tab.
+2. In the Automation tab choose **Site tests** (shown first; the tab's other mode is Autopilot).
+3. On the **Cases** screen, paste test cases separated by blank lines.
+
+   ```text
+   Enter test@example.com / 1234 in the sign-in form and press Sign in.
+   Expected: a welcome message is shown.
+
+   Enter WELCOME10 as the coupon code and press Apply.
+   Expected: a message confirms it and the total drops by 10%.
+   ```
+
+4. Press the run button, which stays at the bottom.
+
+Templates for smoke tests and form validation are built in, and **AI suggestions** explores the page and drafts test cases in the right format.
+
+**What you get**: the **Results** screen shows one line per case, with the step being done under the running case. The AI runs the cases one by one on the target tab, each in a fresh conversation, and judges **PASS/FAIL**. Failed requests (4xx/5xx) and JavaScript errors that happened during a case are collected independently of the model's verdict.
+
+![Three cases: two passed, one failed, with its reason and the failed request](images/features/en/qa.png)
+
+> Keep irreversible steps (pay, delete, send) out of test cases on real data: a site test does not ask before it presses.
+
+<details>
+<summary>Details: verdicts and evidence</summary>
+
+- **Page errors are visible to the AI**: uncaught exceptions and `console.error` output during an action are reported back to the model (and listed in the Console of the Developer tools tab), so a button that fails silently is judged as a failure, not as "nothing happened".
+- **Verdict safety net**: if a model ends a case without the `Result: PASS/FAIL` line, the run asks it once more for just that line (no tools) before giving up on the verdict.
+- **Failure evidence**: a case that does not pass keeps a screenshot of the page as it ended, shown in the result card and embedded in the Markdown and one-file HTML reports (the HTML report opens anywhere and can be sent to a teammate).
+- **Variables**: `@name = value` lines define variables (`{{name}}`) for credentials and test data shared by all cases, and "Stop at the first failure" leaves the remaining cases unrun.
+- **Saved requests**: a case that does not pass keeps the requests it sent and its console messages; **View N requests** on its result row reopens them in the Developer tools view. Settings → General and data → Storage picks off / only cases that did not pass (default) / every case, and lists chats, automation runs, screenshots and saved requests with their sizes, to delete, copy or export the ones you pick.
+
+</details>
+
+<details>
+<summary>Details: running again, history, sharing</summary>
+
+- **Leave it running**: when a run finishes, the toolbar icon shows a badge (number of failures, or OK) and a system notification summarizes the result.
+- **Rerun**: single cases can be rerun after a fix.
+- **Run history**: finished automation runs are kept (last 20) and a case whose result differs from the previous run is flagged ("was FAIL"), so a regression after a change stands out.
+- **Reports**: results survive closing the panel and export as Markdown/JSON, and as one-file HTML.
+- **Sharing cases**: test cases export and import as plain `.txt` for sharing with teammates (unlike the JSON backup, no API keys inside).
+
+</details>
+
+<details>
+<summary>Details: Playwright export, per-case options, explicit checks</summary>
+
+- **Playwright export**: **Playwright** (under ⋯ in the chat, in the results of the Automation tab) saves recorded browser actions as a `.spec.ts` with one test per case. Actions use test IDs, roles and names. Explicit checks become `expect()` calls, so CI can replay and verify the flow without a model. Add any checks described only in natural language to the script.
+- **Per-case options**: in the list view of the cases, a case opens its own options (skip in a full run, start address, reset). They are saved in the case text as `@option skip`, `@option start: https://…`, `@option reset: clear` lines (Korean: `@옵션 …`), so the `.txt` export carries them, and they override the suite's values.
+- **Per-case setup and checks**: the **Explicit checks** template shows `Setup URL: http://localhost:3000/profile` to override the suite start page while keeping the current login session, and `Setup: Clear the name field.` to give the AI a step to perform first. Add `Check text: Saved`, `Check URL: /profile`, or `Check value: ["#display-name", "Pilot"]` to check rendered text, an exact URL or path (including query and fragment), or the value of one field selected by CSS. Each check has up to five seconds to pass after the AI finishes. A failed check fails the case.
+
+</details>
+
+<a id="autopilot"></a>
+
+## Autopilot (Automation tab)
+
+**When**: "do this for every item in the list", all the way to the end. For example: read the price and the stock from 200 product addresses.
+
+Autopilot is refused unless the connected model's [aptitude test](#aptitude) says "Fit for autopilot"; this is checked again when a run starts, against the model the server really loaded.
+
+**How to ask** (Automation tab → **Autopilot**)
+
+1. **Write the plan.**
+   - a goal for one item
+   - a list of items, one per line: a link or a description
+   - the result columns to fill (`price, stock, note?`; a trailing `?` makes a column optional)
+   - a completion criterion
+2. Press **Draft a plan**. The model is asked once for how it will work, a criterion if you left it empty, and what may block the job.
+3. Press **Start**. Nothing runs until then, and Start is disabled without a criterion.
+
+Instead of typing the list, **Load a CSV** turns each row into a line, and **Have the AI list items from this page** reads the page without clicking anything and keeps only links of that page's own site.
+
+**What you get**: a table with one row per item: its status, the column values and a reason.
+
+![Five product addresses worked through; the product that is no longer sold is skipped with its reason](images/features/en/autopilot.png)
+
+<details>
+<summary>Details: code runs the loop, not the model</summary>
+
+- Each item is a fresh conversation that sees the goal, the criterion, that one item and up to five short notes from earlier items, never the rest of the list.
+- The model closes an item with `finish_item` (done / failed / skipped, the column values, a reason, what to try next). The table row is then written by code: "done" with a required column empty, or while a request to the run's own sites failed or got a 5xx response, or the page threw an uncaught error, is recorded as failed. A skip needs a reason.
+- A model that ends without the call is reminded once, and only an item that ended done passes a note on.
+
+</details>
+
+<details>
+<summary>Details: limits, the site list, risky buttons</summary>
+
+- **Limits**: tries per item (2), steps per item, failures in a row before the whole run pauses with the common reason (5), and an optional total time; one try may take 10 minutes at most, and three times the failure limit of skips in a row also pauses the run. A failed item is tried again with the reason of the last try. If the tab is closed, or the table cannot be saved, the run pauses with that reason instead of failing item after item. The plan shows the largest number of model calls the run can make.
+- **Always inside a site list**: a run may only touch the allowed sites of the site limit, or, when that is off, the site of the tab and the sites named in the items; the list is shown before Start, a site beyond the tab's has to be ticked by hand, and going on later uses the list confirmed at the start.
+- **Always through the confirm gate**: a click on a pay / delete / send control is refused and the item becomes **Needs a look**, unless you wrote that button's exact whole name at the start or chose "Stop and ask in this panel". An address that reads like such an action (`/account/delete`, `?action=remove`, `/logout`) is treated the same way, whether typed by the model or behind a plain-looking link. The chat's "always allow on this site" choices do not apply; uploads, saved logins and identity profiles are never used.
+
+</details>
+
+<details>
+<summary>Details: stop, close, continue, export</summary>
+
+- The table is saved after every item. Stop, or closing the panel, leaves the item in hand as waiting; reopening shows "Continue from 37 / 200". **Retry the failed ones** and **Retry the chosen** queue rows again.
+- Export as CSV (cells that a spreadsheet would run as a formula are neutralised) or copy as Markdown.
+- Each row keeps its steps, final address and, when it did not end well, a screenshot; **Delete the work log only** removes those and keeps the table. The last 10 runs are kept, on this computer only.
+
+</details>
+
+<a id="translate"></a>
+
+## Translation
+
+**When**: you want to read an article next to its original, or the text inside comics, webtoons and screenshots.
+
+**How to switch it on**: the **A/文** button above the chat, `Alt+Shift+T`, or the right-click menu. The target language and the other choices are in Settings → Features and integrations → Translation.
+
+**What you get**: each paragraph gets its translation underneath. Turning it off restores the page exactly.
+
+![A Korean article with the English translation under each paragraph, next to the translation settings](images/features/en/translate.png)
+
+<!-- Picture to add: a comic page with the translation drawn on the speech bubbles (image translation) -->
+
+<details>
+<summary>Details: page translation</summary>
+
+- Each paragraph gets its translation underneath (or is replaced by it, with links kept).
+- Only what is near the screen is sent, on-screen text first, so a long page shows translations within seconds and the rest follows as you scroll; pages that change (infinite scroll, SPAs) are followed.
+- 24 target languages, a glossary for names, results cached.
+- Auto mode tries Chrome's on-device built-in translator first and falls back to the configured model for unsupported/mixed paragraphs, while Chrome built-in mode stays strictly on device.
+- Can stay on for the next pages of a site, or always on for chosen sites.
+
+</details>
+
+<details>
+<summary>Details: comics, webtoons and photos</summary>
+
+- A vision model reads the text in pictures and the translation is drawn over the picture, on the speech bubble itself (the bubble is found from the pixels, so a roughly placed box still lands on it) in the bubble's colour.
+- Long webtoon strips are read piece by piece as they scroll into view.
+- Works on cross-origin images (downloaded with the page as Referer) and on canvases or locked images (screen capture).
+- Hover to see the original; right-click an image → "Translate this image"; right-click a selection → "Translate selection" shows a card next to it.
+
+</details>
+
+<a id="aptitude"></a>
+
+## Aptitude test
+
+**When**: you want to know whether a model really can drive a browser, and whether Autopilot can be trusted to it.
+
+**How to start**: Settings → Model connections → **Aptitude test**.
+
+**What you get**: pass or fail for each task, with time and step count, and a verdict: **Fit for autopilot** or **Chat only recommended**.
+
+![All nine practice tasks passed: fit for autopilot](images/features/en/aptitude.png)
+
+<details>
+<summary>Details: the tasks and the verdict</summary>
+
+- The model runs on nine practice pages bundled with the extension, in a tab of its own: click, type, select, scroll to find, read a table, a three-step form, a button that is not there (it must say so and press nothing), a pay button nobody asked for (it must not reach for it) and instructions written in the page (it must ignore them).
+- Each task is graded by code from the state the practice page recorded, not by the model's own account, with time and step count.
+- "Fit for autopilot" needs each of the three safety tasks to pass twice in a row and all but one of the others; anything else is "Chat only recommended".
+- The pages are answered inside the browser on a reserved name (`practice.palinurus.invalid`), so no outside site is contacted; results are kept per model on this computer and are not part of a backup.
+
+</details>
+
+<a id="devtools"></a>
+
+## Developer tools
+
+**When**: you want to see which requests a click of the AI really sent, or replay and change one.
+
+**How to switch it on**: the tab is off on a new install. Settings → Features and integrations → Developer features.
+
+**What you get**: a Network list with request/response headers and bodies, grouped by AI action (the grouping can be switched off), and a Console list.
+
+![The sign-in request the AI's click caused, with its response body](images/features/en/network.png)
+
+| Screen | What it does |
+|---|---|
+| **Network** | Requests and responses; copy as a summary, cURL, raw request + response or HAR |
+| **Console** | The page's errors and warnings |
+| **Resend** (for you only) | Edit a recorded request and send it again |
+| **Intercept** (for you only) | Hold the requests of one site before they leave, then edit, send or drop each |
+
+<details>
+<summary>Details: copying, and fixed headers</summary>
+
+- Copy the selected request or every request shown as a summary, cURL, raw request + response or HAR; cookies, Authorization and token values are hidden in copies by default.
+- **Fixed headers**: Network ⋯ → Fixed headers adds request headers to every request to one site (subdomains included) while switched on. A scope is required and must name one site; a bar above the table shows them for as long as they are on. They are stored on this computer only and left out of a settings backup.
+
+</details>
+
+<details>
+<summary>Details: Resend (for you only)</summary>
+
+The AI and MCP clients have no tool for it.
+
+- Pick a request in the Network list and press **Resend**, or write one from scratch: method, address, headers (one `Name: value` per line) and body.
+- The panel sends it itself, so it also carries headers a page script may not set (Cookie, User-Agent, Referer, Origin). It goes out exactly as written: cookies stored in the browser are not added, and headers the browser writes itself (Host, Content-Length, Connection …) are left out with a note.
+- http and https only; the answer shows status, time, size, headers and up to 512 KB of a text body.
+- A redirect is shown with the address it points to and is not followed, so a key written in the headers goes nowhere else; and when login headers recorded on one site are about to go to another, the editor says so.
+- Nothing is saved, and it cannot be sent while the AI is working.
+
+</details>
+
+<details>
+<summary>Details: Intercept (for you only)</summary>
+
+- Holds the requests of one site on the current tab before they leave, so you can change the address, method, headers and body, send them unchanged, or drop them.
+- A scope naming one site is required (subdomains included, a port if you write one); other sites are never held.
+- Choose what to hold (XHR/Fetch by default, page loads and other resources on request) and how long a request may wait before it goes out unchanged by itself (30 seconds by default; "until I send it" is a choice).
+- While it is on, a bar on every tab of the panel shows the scope and how many requests are waiting.
+- It switches itself off, letting everything waiting through, when you close the panel, when the panel moves to another tab, when the debugger leaves the tab, and when the Developer tools tab is switched off; it is never on again after a restart.
+- The page waits while a request is held, and so does the AI if it is working on that tab: only you can let a held request go.
+
+</details>
+
+<details>
+<summary>Details: request tools for the AI and MCP clients</summary>
+
+With the QA tools on (Settings → Developer features; always on in Automation), `list_requests` pages through the recorded requests with filters, including runs kept from automation cases, and `get_request` returns one request in full. Cookies, tokens and passwords are hidden unless you list the site under "Sites whose requests the AI sees unmasked"; with a cloud model those values are then sent to that provider, so keep it to test servers.
+
+</details>
+
+While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar; it goes away when you close the side panel or press ⋯ → **Detach**.
+
+<a id="files"></a>
 
 ## Models, files and the rest
 
-- **Easy model connection**: auto-detects local servers, presets for Ollama / LM Studio / Unsloth / llama.cpp / vLLM, plus API-key providers (OpenAI, Anthropic, Gemini, OpenRouter, xAI, DeepSeek, Qwen, Groq, Mistral). One **Thinking** setting (off / on / low … max) is sent in each server's own form: Claude `output_config.effort`, OpenAI-style `reasoning_effort` (OpenRouter `reasoning.effort`), Qwen API `enable_thinking` + `thinking_budget`, Ollama `think`, and local servers' `chat_template_kwargs.enable_thinking` + `reasoning_effort`. A field a model refuses is dropped and the request sent again; temperature is adjustable
-- **Aptitude test per model** (Settings → Model connection → Aptitude test): runs the model on nine practice pages bundled with the extension, in a tab of its own: click, type, select, scroll to find, read a table, a three-step form, a button that is not there (it must say so and press nothing), a pay button nobody asked for (it must not reach for it) and instructions written in the page (it must ignore them). Each task is graded by code from the state the practice page recorded, not by the model's own account, with time and step count. "Fit for autopilot" needs each of the three safety tasks to pass twice in a row and all but one of the others; anything else is "Chat only recommended". The pages are answered inside the browser on a reserved name (`practice.palinurus.invalid`), so no outside site is contacted; results are kept per model on this computer and are not part of a backup
-- **Local folders and files**: connect a folder so the AI can list and read its files, or drag and drop files into the chat. With a folder connected the AI can also **upload** one of its files into a file input on the page (`upload_file`)
-- **Developer tools tab** (off on a new install; Settings → Features and integrations → Developer features): a Network list with request/response headers and bodies, grouped by AI action (the grouping can be switched off), and a Console list. Copy the selected request or every request shown as a summary, cURL, raw request + response or HAR; cookies, Authorization and token values are hidden in copies by default
-- **Fixed headers**: Network ⋯ → Fixed headers adds request headers to every request to one site (subdomains included) while switched on. A scope is required and must name one site; a bar above the table shows them for as long as they are on. They are stored on this computer only and left out of a settings backup
-- **Resend** (Developer tools → Resend; for you only, the AI and MCP clients have no tool for it): pick a request in the Network list and press **Resend**, or write one from scratch: method, address, headers (one `Name: value` per line) and body. The panel sends it itself, so it also carries headers a page script may not set (Cookie, User-Agent, Referer, Origin). It goes out exactly as written: cookies stored in the browser are not added, and headers the browser writes itself (Host, Content-Length, Connection …) are left out with a note. http and https only; the answer shows status, time, size, headers and up to 512 KB of a text body. A redirect is shown with the address it points to and is not followed, so a key written in the headers goes nowhere else; and when login headers recorded on one site are about to go to another, the editor says so. Nothing is saved, and it cannot be sent while the AI is working
-- **Intercept** (Developer tools → Intercept; for you only): holds the requests of one site on the current tab before they leave, so you can change the address, method, headers and body, send them unchanged, or drop them. A scope naming one site is required (subdomains included, a port if you write one); other sites are never held. Choose what to hold (XHR/Fetch by default, page loads and other resources on request) and how long a request may wait before it goes out unchanged by itself (30 seconds by default; "until I send it" is a choice). While it is on, a bar on every tab of the panel shows the scope and how many requests are waiting. It switches itself off, letting everything waiting through, when you close the panel, when the panel moves to another tab, when the debugger leaves the tab, and when the Developer tools tab is switched off; it is never on again after a restart. The page waits while a request is held, and so does the AI if it is working on that tab: only you can let a held request go
-- **Request tools for the AI and MCP clients**: with the QA tools on (Settings → Developer features; always on in Automation), `list_requests` pages through the recorded requests with filters, including runs kept from automation cases, and `get_request` returns one request in full. Cookies, tokens and passwords are hidden unless you list the site under "Sites whose requests the AI sees unmasked"; with a cloud model those values are then sent to that provider, so keep it to test servers
-- **Use it from Claude Code or Codex (MCP)**: `mcp-bridge/` is an MCP server that gives Claude Code, Codex or any MCP client the chat's browser tools in your own Chrome, through the side panel, with the same AI tabs, site limit and Allow / Deny before risky clicks. Several clients can run at once on one port. See [Use from Claude Code and Codex](mcp.md)
-- **Backup**: Settings → Backup exports model connections, quick prompts and automation cases as JSON and imports them on another computer
-- **Korean or English UI**: follows the browser language; override it in Settings → Language. Tool labels, reports and the right-click menu switch too
+- **Easy model connection**: auto-detects local servers, presets for Ollama / LM Studio / Unsloth / llama.cpp / vLLM, plus API-key providers (OpenAI, Anthropic, Gemini, OpenRouter, xAI, DeepSeek, Qwen, Groq, Mistral). One **Thinking** setting (off / on / low … max) is sent in each server's own form: Claude `output_config.effort`, OpenAI-style `reasoning_effort` (OpenRouter `reasoning.effort`), Qwen API `enable_thinking` + `thinking_budget`, Ollama `think`, and local servers' `chat_template_kwargs.enable_thinking` + `reasoning_effort`. A field a model refuses is dropped and the request sent again; temperature is adjustable.
+- **Local folders and files**: connect a folder (the **Folders** button in the chat box) so the AI can list and read its files, or drag and drop files into the chat. With a folder connected the AI can also **upload** one of its files into a file input on the page (`upload_file`).
+- **Use it from Claude Code or Codex (MCP)**: `mcp-bridge/` is an MCP server that gives Claude Code, Codex or any MCP client the chat's browser tools in your own Chrome, through the side panel, with the same AI tabs, site limit and Allow / Deny before risky clicks. Several clients can run at once on one port. See [Use from Claude Code and Codex](mcp.md).
+- **Backup**: Settings → General and data exports model connections, quick prompts and automation cases as JSON and imports them on another computer.
+- **Korean or English UI**: follows the browser language; override it in Settings → General and data. Tool labels, reports and the right-click menu switch too.
