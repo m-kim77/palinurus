@@ -24,8 +24,8 @@
 Palinurus puts an AI model you choose next to your current tab. It reads the page, clicks, types and scrolls for you, runs test cases written in plain language, and translates pages and the text inside images.
 
 USE YOUR OWN MODEL
-• Local: Ollama, LM Studio, llama.cpp, vLLM, Unsloth Studio (found automatically). Nothing leaves your computer.
-• API key: OpenAI, Anthropic, Google Gemini, OpenRouter, xAI, DeepSeek, Groq, Mistral.
+• Run a model on your own computer with a local server such as Ollama or LM Studio. Palinurus finds it automatically, and nothing leaves your computer.
+• Or connect a cloud model with your own API key from providers such as OpenAI, Anthropic or Google.
 
 WHAT IT DOES
 • Chat about the current page: "summarize this page", "fill in this form", "list the products with prices as a table".
@@ -49,7 +49,7 @@ While the AI controls a tab, Chrome shows a "Palinurus started debugging this br
 
 Palinurus는 사용자가 고른 AI 모델이 현재 탭을 읽고 클릭·입력·스크롤하게 해 주고, 자연어로 쓴 테스트 케이스를 실행하며, 페이지와 이미지 속 글자를 번역합니다.
 
-• 로컬 모델(Ollama, LM Studio, llama.cpp 등) 또는 API 키(OpenAI, Anthropic, Gemini 등) 중 선택
+• 내 컴퓨터에서 돌리는 로컬 모델이나, 내 API 키로 연결하는 클라우드 모델 중에서 선택
 • 현재 페이지 요약, 폼 입력, 표 추출을 채팅으로 요청
 • 자동화 탭: 자연어 테스트 케이스를 실행해 PASS/FAIL 판정, 실패 요청·JS 오류·스크린샷을 증거로 남기고 Playwright 스크립트로 내보내기
 • 네트워크 로그(헤더·본문, HAR, cURL)
