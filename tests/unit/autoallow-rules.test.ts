@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { AUTONOMY_LEVELS, BURST_LIMIT, BURST_WINDOW_MS, DEFAULT_AUTONOMY, LEVEL_KINDS, TOTAL_BURST_LIMIT, categoryOf, decide, isAutonomy, kindName, levelText, ruleLabel } from '../../src/lib/autoallow/rules';
+import { AUTONOMY_LEVELS, BURST_LIMIT, BURST_WINDOW_MS, DEFAULT_AUTONOMY, LEVEL_KINDS, SHOWN_KINDS, TOTAL_BURST_LIMIT, categoryOf, decide, isAutonomy, kindName, levelText, ruleLabel } from '../../src/lib/autoallow/rules';
 import { setLang } from '../../src/lib/i18n';
 
 beforeEach(() => setLang('ko'));
@@ -25,11 +25,19 @@ describe('the three levels', () => {
     for (const bad of ['all', '', undefined, null, 3, 'HIGH']) expect(isAutonomy(bad), String(bad)).toBe(false);
   });
 
-  it('are named and explained as the slider shows them', () => {
-    expect(levelText('low')).toMatchObject({ name: '최소 자율성', title: '매번 허락 받기' });
-    expect(levelText('mid')).toMatchObject({ name: '중간 자율성', title: '되돌리기 힘든 일만 허락 받기' });
-    expect(levelText('high')).toMatchObject({ name: '최고 자율성', title: '필요할 때만 허락 받기' });
+  it('are named by what they still ask about, in our own words', () => {
+    expect(levelText('low').name).toBe('매번 묻기');
+    expect(levelText('mid').name).toBe('되돌리기 힘든 것만 묻기');
+    expect(levelText('high').name).toBe('결제·계정만 묻기');
     for (const level of AUTONOMY_LEVELS) expect(levelText(level).desc.length, level).toBeGreaterThan(10);
+  });
+
+  it('show each kind of action once, as done unasked or asked first, with paying always asked', () => {
+    expect(SHOWN_KINDS).toEqual(['save', 'upload', 'send', 'delete', 'pay']);
+    for (const level of AUTONOMY_LEVELS) {
+      const unasked = SHOWN_KINDS.filter((k) => (LEVEL_KINDS[level] as readonly string[]).includes(k));
+      expect(unasked, level).not.toContain('pay');
+    }
   });
 });
 
@@ -142,6 +150,6 @@ describe('ruleLabel and kindName', () => {
   });
 
   it('names each kind of action', () => {
-    expect(['save', 'send', 'delete', 'upload', 'pay', 'other'].map((k) => kindName(k as never))).toEqual(['저장·적용', '발행·전송', '삭제', '파일 올리기', '결제·구매', '그 밖']);
+    expect(['save', 'send', 'delete', 'upload', 'pay', 'other'].map((k) => kindName(k as never))).toEqual(['승인·적용', '발행·전송', '삭제', '파일 올리기', '결제·구매', '그 밖']);
   });
 });

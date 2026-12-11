@@ -8,7 +8,6 @@ import type { BridgeState } from '../bridge';
 import type { TargetTab } from '../hooks';
 import { Files } from './Files';
 import { Translate } from './Translate';
-import { AllowedSitesList } from './settings/AllowedSitesList';
 import { AutonomySection, useAutoAllow } from './autoallow/AutoAllow';
 import { BackupButtons } from './settings/BackupButtons';
 import { BridgeSection } from './settings/BridgeSection';
@@ -149,7 +148,7 @@ export function SettingsView({ settings, save, bridge, target, folders = [], rel
   if (screen === 'home') {
     const provider = activeProvider(settings);
     const asks = settings.confirmRisky !== false;
-    const levelName = levelText(autonomy).title;
+    const levelName = levelText(autonomy).name;
     const quick = effectiveQuickPrompts(settings).length;
     const safetyDesc = [
       asks ? levelName : t('동작 전 확인 꺼짐', 'does not ask'),
@@ -192,7 +191,7 @@ export function SettingsView({ settings, save, bridge, target, folders = [], rel
         )}
         {!provider && <div className="set-label">{t('모델 연결 뒤에 필요할 때', 'For later, once a model is connected')}</div>}
         <div className="set-card">
-          <GroupRow group="safety" title={groupTitle('safety')} desc={safetyDesc} badge={!asks ? { kind: 'warn', text: t('확인 꺼짐', 'Not asking') } : autonomy === 'low' ? { kind: 'ok', text: t('보호 켜짐', 'Protected') } : { kind: 'plain', text: levelText(autonomy).name }} onOpen={open} />
+          <GroupRow group="safety" title={groupTitle('safety')} desc={safetyDesc} badge={!asks ? { kind: 'warn', text: t('확인 꺼짐', 'Not asking') } : autonomy === 'low' ? { kind: 'ok', text: t('보호 켜짐', 'Protected') } : autonomy === 'high' ? { kind: 'warn', text: t('결제·계정만 확인', 'Payments only') } : { kind: 'plain', text: t('일부만 확인', 'Partly') }} onOpen={open} />
           <GroupRow group="chat" title={groupTitle('chat')} desc={chatDesc} onOpen={open} />
           <GroupRow group="tools" title={groupTitle('tools')} desc={toolsDesc} onOpen={open} />
           <GroupRow group="data" title={groupTitle('data')} desc={[lang, t('사용량', 'usage'), t('백업', 'backup')].join(' · ')} onOpen={open} />
@@ -216,7 +215,6 @@ export function SettingsView({ settings, save, bridge, target, folders = [], rel
         {screen === 'safety' && (
           <>
             <AutonomySection settings={settings} save={save} />
-            <AllowedSitesList settings={settings} save={save} />
             <SiteLimitSection settings={settings} save={save} />
             <VaultSection />
           </>

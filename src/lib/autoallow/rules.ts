@@ -96,30 +96,30 @@ export function ruleLabel(level: Autonomy, category: ActionCategory): string {
   return `${LEVEL_WORDS[level]} · ${KIND_WORDS[category]}`;
 }
 
-/** The level's name under the slider, its title and what it means, in the user's language. */
-export function levelText(level: Autonomy): { name: string; title: string; desc: string } {
+/** The kinds of action the settings screen lists for each level, in order of weight. */
+export const SHOWN_KINDS: readonly ActionCategory[] = ['save', 'upload', 'send', 'delete', 'pay'];
+
+/** A level's name (what it still asks about) and one sentence on it, in the user's language. */
+export function levelText(level: Autonomy): { name: string; desc: string } {
   if (level === 'high')
     return {
-      name: t('최고 자율성', 'High autonomy'),
-      title: t('필요할 때만 허락 받기', 'Ask only when needed'),
-      desc: t('보내기·삭제·승인·파일 올리기까지 알아서 하고, 결제처럼 꼭 필요한 일만 물어봐요.', 'Sends, deletes, approves and uploads files on its own, and asks only where it must, such as paying.'),
+      name: t('결제·계정만 묻기', 'Ask only for payments and accounts'),
+      desc: t('보내기·삭제까지 바로 합니다. 결제, 계정·본인인증, 비밀번호 양식은 묻습니다.', 'Sends and deletes on its own. Payments, accounts and identity, and password forms are asked about.'),
     };
   if (level === 'mid')
     return {
-      name: t('중간 자율성', 'Medium autonomy'),
-      title: t('되돌리기 힘든 일만 허락 받기', 'Ask only for what is hard to undo'),
-      desc: t('승인·확인 버튼이나 파일 올리기 정도는 알아서 하고, 보내기·삭제·결제 같은 일은 먼저 허락을 받아요.', 'Presses approve and confirm buttons and uploads files on its own; asks before sending, deleting or paying.'),
+      name: t('되돌리기 힘든 것만 묻기', 'Ask only for what is hard to undo'),
+      desc: t('승인과 파일 올리기는 바로 하고, 보내기·삭제·결제는 묻습니다.', 'Approves and uploads files on its own; asks before sending, deleting or paying.'),
     };
   return {
-    name: t('최소 자율성', 'Low autonomy'),
-    title: t('매번 허락 받기', 'Ask every time'),
-    desc: t('결제·삭제·보내기·승인 버튼과 파일 올리기는 모두 누르기 전에 먼저 허락을 받아요.', 'Asks before every pay, delete, send or approve button and every file upload.'),
+    name: t('매번 묻기', 'Ask every time'),
+    desc: t('위험한 버튼과 파일 올리기는 누르기 전에 모두 묻습니다.', 'Asks before every risky button and every file upload.'),
   };
 }
 
 /** The kind of action, in the user's language. */
 export function kindName(category: ActionCategory): string {
-  if (category === 'save') return t('저장·적용', 'Save / apply');
+  if (category === 'save') return t('승인·적용', 'Approve / apply');
   if (category === 'send') return t('발행·전송', 'Publish / send');
   if (category === 'delete') return t('삭제', 'Delete');
   if (category === 'upload') return t('파일 올리기', 'File upload');

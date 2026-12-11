@@ -100,8 +100,8 @@ function withLogLock<T>(job: () => Promise<T>): Promise<T> {
 
 const burstNote = (what: string, sameButton: boolean): string =>
   sameButton
-    ? t(`"${what.slice(0, 40)}" 버튼이 1분 안에 ${BURST_LIMIT}번 넘게 눌려 '매번 허락 받기'로 돌렸습니다. 설정에서 다시 바꿀 수 있습니다.`, `Back to "Ask every time": "${what.slice(0, 40)}" was pressed more than ${BURST_LIMIT} times within a minute. You can change it again in Settings.`)
-    : t("1분 안에 묻지 않고 누른 동작이 너무 많아 '매번 허락 받기'로 돌렸습니다. 설정에서 다시 바꿀 수 있습니다.", 'Back to "Ask every time": too many actions went through unasked within a minute. You can change it again in Settings.');
+    ? t(`"${what.slice(0, 40)}" 버튼이 1분 안에 ${BURST_LIMIT}번 넘게 눌려 '매번 묻기'로 돌렸습니다. 설정에서 다시 바꿀 수 있습니다.`, `Back to "Ask every time": "${what.slice(0, 40)}" was pressed more than ${BURST_LIMIT} times within a minute. You can change it again in Settings.`)
+    : t("1분 안에 묻지 않고 누른 동작이 너무 많아 '매번 묻기'로 돌렸습니다. 설정에서 다시 바꿀 수 있습니다.", 'Back to "Ask every time": too many actions went through unasked within a minute. You can change it again in Settings.');
 
 export class AutoAllow {
   state: AutoAllowState = { level: DEFAULT_AUTONOMY };

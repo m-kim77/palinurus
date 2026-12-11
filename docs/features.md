@@ -122,15 +122,15 @@ In the chat, a click on a control whose name or test id says pay, buy, place ord
 
 ### Permission levels (how much the AI does on its own)
 
-**When**: pressing Allow every time is too much. One level applies to every site; there is no list of sites to keep. The default is **Low autonomy**.
+**When**: pressing Allow every time is too much. One level applies to every site; there is no list of sites to keep. The default is **Ask every time**.
 
-**How to change it** (Settings → Safety and control → **Permissions**): pick a stop on the slider and press **Apply**; nothing changes before that.
+**How to change it** (Settings → Safety and control → **Permissions**): pick a level in the list and it applies at once. Under it, the chosen level shows what it does unasked and what it asks about first. **Ask only for payments and accounts** takes a second press.
 
 | Level | Done without asking | Asked about first |
 | --- | --- | --- |
-| **Low autonomy** · Ask every time | nothing | pay, delete, send and approve buttons; file uploads |
-| **Medium autonomy** · Ask only for what is hard to undo | approve and confirm buttons; file uploads | send, delete, pay |
-| **High autonomy** · Ask only when needed | send, delete and approve buttons; file uploads | pay / buy |
+| **Ask every time** (default) | nothing | approve, send, delete and pay buttons; file uploads |
+| **Ask only for what is hard to undo** | approve and apply buttons; file uploads | send, delete, pay |
+| **Ask only for payments and accounts** | send, delete and approve buttons; file uploads | pay / buy |
 
 <details>
 <summary>Details: what is asked at every level, the record</summary>

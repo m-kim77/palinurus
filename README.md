@@ -177,7 +177,7 @@ Settings → Model connections → **Aptitude test** runs the model on nine prac
 ## You stay in control
 
 - **A "yes" before risky clicks.** In the chat, pay, buy, delete and send buttons are pressed only after you **allow** it. Site-test runs are unattended and do not ask, so keep irreversible steps out of test cases on real data.
-- **Permission levels** (default: ask every time). One slider sets how much the AI does on its own: ask every time / ask only for what is hard to undo / ask only when needed. It applies on every site, and whatever is done unasked is recorded. Paying and buying are asked about at every level. Only a person can change it.
+- **Permission levels** (default: ask every time). One choice sets how much the AI does on its own: ask every time / ask only for what is hard to undo / ask only for payments and accounts. It applies on every site, and whatever is done unasked is recorded. Paying and buying are asked about at every level. Only a person can change it.
 - **The AI stays in its tabs.** It uses only the tabs you give it, shown as a "🤖 Pilot" tab group. Other tabs are refused in code, not just in the prompt.
 - **Site limit** (off by default). List the sites the AI may use and the ones it must never touch.
 - **Web pages only.** The AI can open `http` and `https` addresses, never local files or the browser's own pages.

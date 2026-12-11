@@ -828,7 +828,7 @@ test('a click on a pay/delete/send control waits for the user; deny stops the mo
   await target.goto(site.url + '/');
 });
 
-test('asking switched off in an older version: nothing is asked until a level is applied', async ({ openPanel }) => {
+test('asking switched off in an older version: nothing is asked until asking is put back', async ({ openPanel }) => {
   const { page, target } = await openPanel(site.url + '/', { ...mockSettings(llm.url), confirmRisky: false });
   await page.getByTestId('chat-input').fill('결제해줘 scenario:pay');
   await page.getByTestId('send').click();
@@ -837,7 +837,7 @@ test('asking switched off in an older version: nothing is asked until a level is
 
   await openSettings(page, 'confirm');
   await expect(page.getByTestId('autonomy-not-asking')).toBeVisible();
-  await page.getByTestId('autonomy-apply').click();
+  await page.getByTestId('autonomy-resume').click();
   await expect(page.getByTestId('autonomy-not-asking')).toHaveCount(0);
   await page.getByTestId('tab-chat').click();
   await page.getByTestId('new-chat').click();
@@ -870,7 +870,8 @@ test('a pay button is asked about every time, also on an always-allowed site, ev
   });
   await openSettings(page, 'confirm');
   await page.getByTestId('autonomy-high').click();
-  await page.getByTestId('autonomy-apply').click();
+  await page.getByTestId('autonomy-high-confirm').click();
+  await expect(page.getByTestId('autonomy-high')).toBeChecked();
   await page.getByTestId('tab-chat').click();
   await page.getByTestId('new-chat').click();
   await target.goto(site.url + '/');

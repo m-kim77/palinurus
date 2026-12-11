@@ -24,12 +24,12 @@ test.afterAll(() => {
   llm.close();
 });
 
-/** Picks a level on the slider in Settings and applies it. */
+/** Picks a level in Settings; the loosest one is confirmed a second time. */
 async function pickLevel(page: Page, level: 'low' | 'mid' | 'high') {
   await openSettings(page, 'autoallow');
   await page.getByTestId(`autonomy-${level}`).click();
-  await page.getByTestId('autonomy-apply').click();
-  await expect(page.getByTestId('autonomy-apply')).toHaveCount(0);
+  if (level === 'high') await page.getByTestId('autonomy-high-confirm').click();
+  await expect(page.getByTestId(`autonomy-${level}`)).toBeChecked();
 }
 
 /** Opens the record of what was done without asking. */
@@ -47,31 +47,37 @@ async function press(page: Page, button: string, times = 1) {
   await page.getByTestId('send').click();
 }
 
-test('the slider starts at asking every time, explains each level, and changes only when applied', async ({ openPanel }) => {
+test('the levels start at asking every time, take effect when picked, and the loosest asks a second time', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/autoallow', mockSettings(llm.url));
+  const stored = () => page.evaluate(async () => (await chrome.storage.local.get('autonomy')).autonomy);
   await openSettings(page, 'autoallow');
-  await expect(page.getByTestId('autonomy-low')).toHaveAttribute('aria-checked', 'true');
-  await expect(page.getByTestId('autonomy-desc')).toContainText('매번 허락 받기');
-  await expect(page.getByTestId('autonomy-apply')).toHaveCount(0);
+  await expect(page.getByTestId('autonomy-low')).toBeChecked();
+  await expect(page.getByTestId('autonomy-unasked')).toContainText('없음');
+  await expect(page.getByTestId('autonomy-asked')).toContainText('결제·구매');
   // No site list, no hours.
   await expect(page.getByTestId('auto-allow-sites')).toHaveCount(0);
 
   await page.getByTestId('autonomy-mid').click();
-  await expect(page.getByTestId('autonomy-desc')).toContainText('되돌리기 힘든 일만 허락 받기');
-  await page.getByTestId('autonomy-high').click();
-  await expect(page.getByTestId('autonomy-desc')).toContainText('필요할 때만 허락 받기');
-  await expect(page.getByTestId('autonomy-apply')).toBeVisible();
-  // Not applied yet: nothing stored.
-  expect(await page.evaluate(async () => (await chrome.storage.local.get('autonomy')).autonomy)).toBeUndefined();
+  await expect(page.getByTestId('autonomy-mid')).toBeChecked();
+  await expect.poll(stored).toBe('mid');
+  await expect(page.getByTestId('autonomy-unasked')).toContainText('승인·적용');
+  await expect(page.getByTestId('autonomy-unasked')).toContainText('파일 올리기');
+  await expect(page.getByTestId('autonomy-asked')).toContainText('발행·전송');
 
-  await page.getByTestId('autonomy-apply').click();
-  await expect(page.getByTestId('autonomy-apply')).toHaveCount(0);
-  expect(await page.evaluate(async () => (await chrome.storage.local.get('autonomy')).autonomy)).toBe('high');
-  // The arrow keys move along the stops.
-  await page.getByTestId('autonomy-high').press('ArrowLeft');
-  await expect(page.getByTestId('autonomy-mid')).toHaveAttribute('aria-checked', 'true');
+  // The loosest level waits for a second press, and can be left as it was.
+  await page.getByTestId('autonomy-high').click();
+  await expect(page.getByTestId('autonomy-high-warning')).toBeVisible();
+  await page.getByTestId('autonomy-high-keep').click();
+  await expect(page.getByTestId('autonomy-mid')).toBeChecked();
+  expect(await stored()).toBe('mid');
+  await page.getByTestId('autonomy-high').click();
+  await page.getByTestId('autonomy-high-confirm').click();
+  await expect(page.getByTestId('autonomy-high')).toBeChecked();
+  await expect.poll(stored).toBe('high');
+  await expect(page.getByTestId('autonomy-unasked')).toContainText('삭제');
+  await expect(page.getByTestId('autonomy-asked')).toHaveText('결제·구매');
   await page.getByTestId('settings-back').click();
-  await expect(page.getByTestId('settings-group-safety')).toContainText('필요할 때만 허락 받기');
+  await expect(page.getByTestId('settings-group-safety')).toContainText('결제·계정만 묻기');
 });
 
 test('at the lowest level every risky button is asked about', async ({ openPanel }) => {
@@ -135,7 +141,7 @@ test('at the highest level sending and deleting go through unasked on any site, 
   await expect(rows.nth(1)).toContainText('발행·전송');
   await expect(rows.nth(1)).toContainText('Auto-allow test');
   await expect(rows.nth(1)).toContainText(`${host}/autoallow`);
-  await expect(rows.nth(1)).toContainText('최고 자율성');
+  await expect(rows.nth(1)).toContainText('결제·계정만 묻기');
   await expect(rows.nth(1)).not.toContainText('abc123');
   await page.getByTestId('auto-allow-log-clear').click();
   await expect(rows).toHaveCount(0);
