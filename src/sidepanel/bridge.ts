@@ -11,7 +11,7 @@ import type { SnapshotMemo } from '../lib/browser/delta';
 import { TabScope } from '../lib/browser/tabscope';
 import { isFolderPermissionError, type FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
-import { rawRequestSites, sitePolicy, type Settings } from '../lib/settings';
+import { rawRequestSites, readerChoice, sitePolicy, type Settings } from '../lib/settings';
 import { loadVaultEntries, VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
 import type { IdentityHint } from '../lib/identity/profile';
 import { loadIdentityHints } from '../lib/identity/store';
@@ -91,7 +91,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const port = cfg?.port ?? DEFAULT_PORT;
   const token = cfg?.token ?? '';
   const sites = settings ? sitePolicy(settings) : undefined;
-  const tools = settings ? bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, hasVault, identity }) : [];
+  const tools = settings ? bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings) }) : [];
   const toolsKey = JSON.stringify(tools);
 
   const push = (r: Omit<BridgeRecord, 'id' | 'at'>) => {
@@ -141,7 +141,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
     const identityNow = await loadIdentityHints();
     // Enforced here, not only by the list: a client may call a tool it was not offered.
-    if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, vault, identity: identityNow }).some((d) => d.name === call.name)) {
+    const reader = readerChoice(settings);
+    if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, vault, identity: identityNow, reader }).some((d) => d.name === call.name)) {
       return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected: the user connects one with the Folders button under the chat box in the Palinurus side panel)' : ''}.`, error: true };
     }
     if (runLock.busy) return { text: BUSY, error: true };
@@ -184,6 +185,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         pageDetail: settings.pageDetail,
         vault,
         identity: identityNow,
+        reader,
         // The user is likely in the terminal: a notification points to the notice; the call waits as long as approvals do.
         captchaNotice: captchaAsker(setCaptchaPending, client, (n) =>
           attention(`bridge-captcha-${uid++}`, t(`${client}의 작업이 "${n.tabTitle}" 탭의 보안 확인(CAPTCHA)에 막혔습니다. 직접 풀어 주세요.`, `${client} is blocked by a CAPTCHA in the tab "${n.tabTitle}". Only you can solve it.`)),

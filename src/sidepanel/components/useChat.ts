@@ -21,7 +21,7 @@ import { ChatSessionDeletedError, deleteChatSession, listChatSessions, loadChatS
 import { loadVaultEntries } from '../../lib/vault/store';
 import { loadIdentityHints } from '../../lib/identity/store';
 import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from '../identity-ask';
-import { activeProvider, rawRequestSites, sitePolicy, webToolOptions, type Settings } from '../../lib/settings';
+import { activeProvider, rawRequestSites, readerChoice, sitePolicy, webToolOptions, type Settings } from '../../lib/settings';
 import type { TargetTab } from '../hooks';
 import type { UIItem } from './chatItems';
 import type { ChatSnapshot, RestoredChat } from './chatStore';
@@ -383,6 +383,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       confirmIdentity: identityAsker(ctrl.signal, setIdentityPending),
       // Waits until the user solves it or presses Skip (or Stop): the user is here, in the panel.
       captchaNotice: captchaAsker(setCaptchaPending),
+      reader: readerChoice(settings, provider),
       unlockVault: vaultUnlocker(ctrl.signal, setUnlockPending),
       activeSecrets: secrets.current,
       requestUserAction: (reason, message) => waitForResume('tool', reason, message),

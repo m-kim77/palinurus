@@ -15,7 +15,7 @@ const SOME_TABS = new TabScope([], 0, new Map());
 export const IMAGE_TOOLS = new Set(['screenshot', 'read_file', 'view_images']);
 
 /** The tools an MCP client gets: the chat's (getToolDefs) under the same site limit, vault and tool-group settings. */
-export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'identity'>): ToolDef[] {
+export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'identity' | 'reader'>): ToolDef[] {
   return getToolDefs({
     folders: ctx.folders,
     vision: true,
@@ -26,5 +26,6 @@ export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'lin
     vault: ctx.vault,
     hasVault: ctx.hasVault,
     identity: ctx.identity,
+    reader: ctx.reader,
   }).filter((d) => !LEFT_OUT.has(d.name));
 }

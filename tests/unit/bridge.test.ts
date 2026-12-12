@@ -58,8 +58,14 @@ describe('bridge tools', () => {
     expect(names(bridgeToolDefs({ folders: [], sites: makeSitePolicy('example.com', ''), toolGroups: { qa: true } }))).toContain('navigate');
   });
 
+  it('offers ask_page only when a reader model connection exists', () => {
+    expect(names(bridgeToolDefs({ folders: [], toolGroups: {} }))).not.toContain('ask_page');
+    const reader = { provider: { id: 'p', name: 'Local', kind: 'openai' as const, baseUrl: 'http://localhost:1234/v1', model: 'm' } };
+    expect(names(bridgeToolDefs({ folders: [], toolGroups: {}, reader }))).toContain('ask_page');
+  });
+
   it("the bridge's list for before the panel connects is the full list (vitest run -u rewrites it)", async () => {
-    const full = JSON.stringify(bridgeToolDefs({ folders: [FOLDER], toolGroups: { qa: true, dev: true }, hasVault: true, identity: [{ label: 'x' }] }), null, 2) + '\n';
+    const full = JSON.stringify(bridgeToolDefs({ folders: [FOLDER], toolGroups: { qa: true, dev: true }, hasVault: true, identity: [{ label: 'x' }], reader: {} }), null, 2) + '\n';
     await expect(full).toMatchFileSnapshot('../../mcp-bridge/src/tools.json');
   });
 });

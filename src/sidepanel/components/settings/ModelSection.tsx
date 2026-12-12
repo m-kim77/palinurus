@@ -6,6 +6,7 @@ import { t } from '../../../lib/i18n';
 import type { Settings } from '../../../lib/settings';
 import { aptitudeKey, loadAptitude, type AptitudeStore } from '../../../lib/aptitude/store';
 import { AptitudePanel, VerdictPill } from './AptitudePanel';
+import { ReaderModelField } from './ReaderModelField';
 
 export function newProvider(preset: Preset, model = ''): ProviderConfig {
   return {
@@ -108,6 +109,7 @@ export function ModelSection({ settings, save, onEdit, onAdd, autoDetect }: Mode
           </div>
         );
       })}
+      <ReaderModelField settings={settings} save={save} />
 
       <div className="row">
         <button className="grow" onClick={detect} disabled={detecting} data-testid="detect">
