@@ -59,7 +59,22 @@ Fill in this form from my file
 - **Nothing lost in virtualized lists**: lists that remove rows once they scroll away are read along the way. Until the page navigates, `get_page_text` and `search_text` read that collected text when it is longer than what the page holds now, and say so.
 - **Search instead of paging**: `search_text` greps the page text (plain or regular expression, case-insensitive) and returns each match with its character offset and the lines around it, so the model reads only that part with `get_page_text`. A pattern that would run away is stopped after a few seconds. `find` is still the tool for elements to click or type into.
 - **Images as text, then as one picture**: `list_images` lists the page's images (img, picture, video posters, CSS backgrounds) one line each with an id, sizes, alt text, address, link and whether it is in view. With a vision model, `view_images` puts up to 16 of them on one numbered contact sheet. Images come from what the tab already loaded; one the page has not loaded yet is fetched without cookies and only inside the site limit, and a refused or failed one shows as a grey cell with the reason in the text.
+- **Frames of other sites**: `get_page_text`, `search_text` and what `load_all` collects include the text of frames from other sites (up to 3 deep, 20 frames, 10,000 characters each), each under a `[frame: origin]` line in document order; hidden and zero-size frames are skipped. A frame on a site outside the site limit is named but not read. Elements inside such frames are not listed or clickable.
+- **HTML of chosen elements**: `get_html` returns the HTML of up to 30 refs at once, or of their ancestors (`up`, e.g. the `<form>` around a field), with children to a chosen depth. It shortens by structure, never mid-tag: every tag and attribute name stays, long texts and attribute values keep their start with a count of what was left out, runs of look-alike siblings show three, deeper levels become a comment with their count and size, and inline scripts keep their first 500 characters. The total per call depends on the page detail (4,000 / 12,000 / 40,000 characters) and is shared among the elements. Values of hidden and password inputs and of token-, csrf-, session- or key-like attributes are hidden unless the site is listed in Settings → Developer → "Sites whose requests the AI sees unmasked". Read-only: it sends no request.
+- **Text that flashes by**: while an action runs, text that appears and goes again before the page is read (a toast, a status line, an alert in a live region) is listed in the action's result with how long it was visible, at most 5 entries.
 - Saved secrets are hidden in everything these tools return, as in the page text.
+
+### Page detail
+
+Settings → Chat and tasks → **Page detail** sets how much a page snapshot shows, for the chat, automation and MCP clients alike:
+
+| Level | Elements (off-screen) | Visible text | Extras | `get_html` budget |
+|---|---|---|---|---|
+| Compact | 80 (20) | 1,000 chars | — | 4,000 chars |
+| Standard (default) | 150 (40) | 2,500 chars | — | 12,000 chars |
+| Full | 400 (150) | 8,000 chars | heading outline, tables (size and headers), forms (action, method, hidden inputs), id/name/data-* on each element | 40,000 chars |
+
+The model can ask for another level for one `get_page` call (`detail`); action results keep the setting. Hidden input values at Full follow the same rule as `get_html`.
 
 ### Handy to know
 

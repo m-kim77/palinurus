@@ -95,6 +95,12 @@ Ask for "the products with their prices as a table" and the chat shows a table t
 
 ![Products and prices pulled from a shop page into a table](docs/images/features/en/table.png)
 
+### How much of the page the AI reads
+
+Settings → Chat and tasks → **Page detail**: **Compact** for small local models, **Standard** (the default), or **Full**, which adds the heading outline, tables, forms with their hidden inputs, and the id, name and data-* attributes of every element. The AI can also read the HTML of chosen elements (`get_html`), the text of frames from other sites, and text that flashed by during an action (a toast). Hidden input values and token-like attributes stay hidden unless you open the site up in Settings → Developer.
+
+→ More: [Features · Page detail](docs/features.md#page-detail)
+
 ### Web search
 
 When the answer is not on the page (news, documentation, prices, fact checks), the AI searches the web and reads the result pages **without leaving your tab**, then answers with the source. The query does go to the search engine; switch it off with the **Web search** button in the chat box if you do not want that.
@@ -164,7 +170,7 @@ Every request an AI action triggered, with headers and bodies; copy them as a su
 | llama.cpp | `http://localhost:8080/v1` | `llama-server --jinja` (needed for tool calling) |
 | API key | — | OpenAI, Anthropic, Gemini, OpenRouter, xAI, DeepSeek, Groq, Mistral |
 
-A context window of 16K or more is recommended for page snapshots. Image translation needs a vision model. Which models were tried, and how they did: [docs/test-results.md](docs/test-results.md).
+A context window of 16K or more is recommended for page snapshots (for a smaller one, set Page detail to Compact). Image translation needs a vision model. Which models were tried, and how they did: [docs/test-results.md](docs/test-results.md).
 
 ### Is my model up to it? The aptitude test
 

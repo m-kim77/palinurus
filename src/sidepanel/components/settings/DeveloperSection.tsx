@@ -50,8 +50,8 @@ export function DeveloperSection({ settings, save }: DeveloperSectionProps) {
       )}
       <p className={`hint small${settings.rawRequestSites ? ' warn' : ''}`} data-testid="raw-request-warning">
         {t(
-          '한 줄에 사이트 하나. 비워 두면 list_requests와 get_request는 쿠키·토큰·비밀번호를 항상 가립니다. 여기 적은 사이트의 요청은 가리지 않고 모델에게 넘어가므로, 클라우드 모델이나 MCP 클라이언트를 쓰면 그 값이 그 회사로 전송됩니다. 테스트 서버에만 쓰세요.',
-          'One site per line. Left empty, list_requests and get_request always hide cookies, tokens and passwords. Requests to the sites written here reach the model unmasked, so with a cloud model or an MCP client those values are sent to that company. Use it for test servers only.',
+          '한 줄에 사이트 하나. 비워 두면 list_requests와 get_request는 쿠키·토큰·비밀번호를, get_html과 "자세히" 페이지 읽기는 숨은 입력과 토큰처럼 보이는 값을 항상 가립니다. 여기 적은 사이트의 요청은 가리지 않고 모델에게 넘어가므로, 클라우드 모델이나 MCP 클라이언트를 쓰면 그 값이 그 회사로 전송됩니다. 테스트 서버에만 쓰세요.',
+          'One site per line. Left empty, list_requests and get_request always hide cookies, tokens and passwords, and get_html and the full page detail hide hidden inputs and token-like values. Requests to the sites written here reach the model unmasked, so with a cloud model or an MCP client those values are sent to that company. Use it for test servers only.',
         )}
       </p>
     </section>
