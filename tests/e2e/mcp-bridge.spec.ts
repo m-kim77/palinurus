@@ -135,10 +135,20 @@ test('settings: the connection is off by default; turning it on makes a token an
   await expect(page.getByTestId('bridge-indicator')).toBeVisible();
   const token = await page.getByTestId('bridge-token').inputValue();
   expect(token).toMatch(/^[0-9a-f]{64}$/);
-  await expect(page.getByTestId('bridge-mcp-json')).toContainText('"PALINURUS_TOKEN": "${PALINURUS_TOKEN}"');
-  await expect(page.getByTestId('bridge-mcp-json')).toContainText('"PALINURUS_PORT": "18741"');
+  // The token stays out of the snippets until Show; Copy takes the real one either way.
+  await expect(page.getByTestId('bridge-claude-add')).toContainText('claude mcp add palinurus --scope user -e PALINURUS_TOKEN=•');
+  await expect(page.getByTestId('bridge-claude-add')).not.toContainText(token);
+  await expect(page.getByTestId('bridge-codex-toml')).not.toContainText(token);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.getByTestId('bridge-claude-add-copy').click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`claude mcp add palinurus --scope user -e PALINURUS_TOKEN=${token} -e PALINURUS_PORT=18741 -- node /path/to/palinurus/mcp-bridge/src/index.ts`);
+  await page.getByTestId('bridge-token-show').click();
+  await expect(page.getByTestId('bridge-claude-add')).toContainText(`PALINURUS_TOKEN=${token}`);
   await expect(page.getByTestId('bridge-codex-toml')).toContainText(`PALINURUS_TOKEN = "${token}"`);
   await expect(page.getByTestId('bridge-codex-toml')).toContainText('[mcp_servers.palinurus]');
+  await page.getByTestId('bridge-mcp-json-fold').locator('summary').click();
+  await expect(page.getByTestId('bridge-mcp-json')).toContainText('"PALINURUS_TOKEN": "${PALINURUS_TOKEN}"');
+  await expect(page.getByTestId('bridge-mcp-json')).toContainText('"PALINURUS_PORT": "18741"');
   await page.getByTestId('bridge-token-new').click();
   await expect(page.getByTestId('bridge-token')).not.toHaveValue(token);
   // Off again: the token stays for next time.

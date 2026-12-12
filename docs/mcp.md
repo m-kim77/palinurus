@@ -18,13 +18,13 @@ You need three things.
 
 ### 1. Turn on the MCP connection in the extension
 
-In the side panel open **Settings** → **Features and integrations**, unfold **Developers and integrations** at the bottom and turn on **MCP connection (Claude Code · Codex)** (it is off by default). A pairing token is created; take it with **Copy**. The port is 18741 unless you change it (the port in the picture is an example).
+In the side panel open **Settings** → **Features and integrations**, unfold **Developers and integrations** at the bottom and turn on **MCP connection (Claude Code · Codex)** (it is off by default). A pairing token is created, and under it appear a one-line command for Claude Code with the token filled in and the config for Codex. The token is hidden on screen, but **Copy** takes the real one. The port is 18741 unless you change it (the port in the picture is an example).
 
-![Settings → Features and integrations with the Developers and integrations block unfolded, the MCP connection turned on and the token's Copy button](images/features/en/mcp-setup.png)
+![Settings → Features and integrations with the Developers and integrations block unfolded, the MCP connection turned on and the command with the token filled in](images/features/en/mcp-setup.png)
 
 ### 2. Register it with the client
 
-**Claude Code**: run this one line in a terminal. Replace `<token>` with the value copied in step 1 and the path with where you cloned the repository.
+**Claude Code**: **Copy** the command line from the screen in step 1, paste it into a terminal, and change only the path to where you cloned the repository. Written by hand it is the line below, where `<token>` is the pairing token from Settings.
 
 macOS · Linux
 

@@ -136,13 +136,23 @@ export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
   );
 }
 
-export function CopyBlock({ text, testId }: { text: string; testId: string }) {
+interface CopyBlockProps {
+  text: string;
+  /** What the block displays when that differs from what Copy takes (a hidden token). */
+  shown?: string;
+  /** A single long line (a shell command) is folded to the panel's width; Copy still takes one line. */
+  wrap?: boolean;
+  testId: string;
+}
+
+export function CopyBlock({ text, shown, wrap = false, testId }: CopyBlockProps) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="copy-block">
-      <pre data-testid={testId}>{text}</pre>
+    <div className={wrap ? 'copy-block wrap' : 'copy-block'}>
+      <pre data-testid={testId}>{shown ?? text}</pre>
       <button
         className="ghost"
+        data-testid={`${testId}-copy`}
         onClick={async () => {
           await navigator.clipboard.writeText(text);
           setCopied(true);
@@ -153,6 +163,17 @@ export function CopyBlock({ text, testId }: { text: string; testId: string }) {
       </button>
     </div>
   );
+}
+
+const HIDDEN_TOKEN = '••••••••';
+/** A snippet as it is displayed while the token is hidden; Copy still takes the real one. */
+export function hideToken(snippet: string, token: string): string {
+  return token ? snippet.replaceAll(token, HIDDEN_TOKEN) : snippet;
+}
+
+/** One line that registers the bridge with Claude Code for the user: no environment variable to set. */
+export function claudeAddCommand(port: number, token: string): string {
+  return `claude mcp add palinurus --scope user -e PALINURUS_TOKEN=${token} -e PALINURUS_PORT=${port} -- node ${SCRIPT}`;
 }
 
 export function mcpJson(port: number): string {

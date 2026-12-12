@@ -671,7 +671,7 @@ for (const language of LANGS) {
     await compose(helper, 'mcp-setup', target, panel, [
       { on: 'panel', at: fold },
       { on: 'panel', at: panel.getByTestId('bridge-enabled').locator('xpath=..') },
-      { on: 'panel', at: panel.getByTestId('bridge-token-copy'), side: 'top' },
+      { on: 'panel', at: panel.getByTestId('bridge-claude-add') },
     ]);
   });
 

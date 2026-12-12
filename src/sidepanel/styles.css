@@ -639,6 +639,7 @@ details.fold[open] > summary { border-bottom: 1px solid var(--border); }
 .copy-block { position: relative; margin: 4px 0 8px; }
 /* Config snippets keep their lines: a broken line pastes fine but reads as a different file. */
 .copy-block pre { background: var(--bg2); border-radius: 6px; padding: 6px 8px; padding-right: 56px; white-space: pre; word-break: normal; overflow-x: auto; }
+.copy-block.wrap pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .copy-block button { position: absolute; top: 4px; right: 4px; padding: 2px 8px; font-size: 11px; }
 
 /* chat rating & usage dashboard */
