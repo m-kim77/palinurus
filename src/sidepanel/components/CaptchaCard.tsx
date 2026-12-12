@@ -44,7 +44,10 @@ export function CaptchaCard({ pending, testPrefix }: { pending: CaptchaPending; 
               value={answer}
               autoComplete="off"
               placeholder={t('그림의 글자', 'Text in the image')}
-              onChange={(e) => setAnswer(e.target.value)}
+              onChange={(e) => {
+                setAnswer(e.target.value);
+                setTyped('');
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void send();
               }}
