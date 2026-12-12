@@ -148,3 +148,36 @@ describe('access verdicts', () => {
     expect(text).toMatch(/\[14\].*skipped.*resend_request with as/);
   });
 });
+
+describe('D2: an Authorization keeps the origin it was captured from', () => {
+  const auth = (origin: string): Identity => ({ ...B, cookies: [], authorization: 'Bearer bob-token', authorizationOrigin: origin });
+  const authOf = (url: string, who: Identity) => {
+    const r = substituteIdentity(req({ url }), who);
+    return r.ok ? r.request.headers.Authorization : 'refused';
+  };
+
+  it('goes only to https on the site when captured over https', () => {
+    const who = auth('https://api.shop.test');
+    expect(authOf('https://api.shop.test/x', who)).toBe('Bearer bob-token');
+    expect(authOf('https://www.shop.test/x', who)).toBe('Bearer bob-token');
+    expect(authOf('http://api.shop.test/x', who)).toBeUndefined();
+    expect(authOf('http://shop.test/x', who)).toBeUndefined();
+  });
+
+  it('captured over plain http on a public host, still goes only to https', () => {
+    const who = auth('http://shop.test');
+    expect(authOf('http://shop.test/x', who)).toBeUndefined();
+    expect(authOf('https://shop.test/x', who)).toBe('Bearer bob-token');
+  });
+
+  it('captured over http on a localhost-style host, goes to that host over http', () => {
+    const local: Identity = { ...auth('http://localhost:3000'), site: 'localhost' };
+    expect(authOf('http://localhost:3000/x', local)).toBe('Bearer bob-token');
+    const loop: Identity = { ...auth('http://127.0.0.1:8080'), site: '127.0.0.1' };
+    expect(authOf('http://127.0.0.1:8080/x', loop)).toBe('Bearer bob-token');
+  });
+
+  it('without a known origin (stored before this change), is sent nowhere', () => {
+    expect(authOf('https://shop.test/x', { ...B, cookies: [] })).toBeUndefined();
+  });
+});
