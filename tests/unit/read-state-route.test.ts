@@ -9,7 +9,7 @@ vi.stubGlobal('chrome', {
 });
 
 const { executeTool } = await import('../../src/lib/agent/tools');
-const { forgetTab, rememberCollected } = await import('../../src/lib/read/store');
+const { currentReadState, forgetTab, rememberCollected, rememberImages } = await import('../../src/lib/read/store');
 const { BrowserController } = await import('../../src/lib/browser/actions');
 const { stitchFrameTexts } = await import('../../src/lib/read/frames');
 type BrowserControllerT = import('../../src/lib/browser/actions').BrowserController;
@@ -46,6 +46,22 @@ describe('read state after a route change in a single-page app', () => {
     expect(out.text).not.toContain('Inbox row 1');
     expect(out.text).toContain('Settings');
     expect((await executeTool('search_text', { query: 'Inbox row 1' }, ctxFor(b))).text).toMatch(/No matches/);
+  });
+
+  it('keeps nothing of another route when state is stored on this one: text or image ids from there never come back here', async () => {
+    const { page, b } = spaPage(URL_A, 'Inbox row 40');
+    const SETTINGS = 'https://mail.test/settings';
+    rememberCollected(7, { url: URL_A, token: 't1' }, COLLECTED);
+    // list_images on the next route of the same document.
+    page.url = SETTINGS;
+    rememberImages(7, { url: SETTINGS, token: 't1' }, [{ id: 1, src: 'https://mail.test/gear.png', alt: 'Gear' } as never]);
+    const here = await currentReadState({ tabId: 7, readToken: async () => 't1', tab: async () => ({ url: SETTINGS }) });
+    expect(here?.collected).toBeUndefined();
+    expect(here?.images).toHaveLength(1);
+    expect((await executeTool('get_page_text', {}, ctxFor(b))).text).not.toContain('Inbox row 1\n');
+    // load_all on yet another route drops the image ids of this one.
+    rememberCollected(7, { url: URL_A, token: 't1' }, COLLECTED);
+    expect((await currentReadState({ tabId: 7, readToken: async () => 't1', tab: async () => ({ url: URL_A }) }))?.images).toBeUndefined();
   });
 
   it('treats a hash route as a route, and a plain #fragment as the same page', async () => {

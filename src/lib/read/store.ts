@@ -63,18 +63,18 @@ function dropWhere(pred: (e: Entry) => boolean): void {
   states = new Map([...states].filter(([, e]) => !pred(e)));
 }
 
-/** The state of this tab for this client, when it was recorded on the same document. */
-function sameDocument(tabId: number, client: ReadClient, mark: PageMark): TabReadState | undefined {
+/** The state of this tab for this client, when it was recorded on the same document and route. */
+function samePage(tabId: number, client: ReadClient, mark: PageMark): TabReadState | undefined {
   const s = states.get(keyOf(tabId, client))?.state;
-  return s && s.mark.token === mark.token ? s : undefined;
+  return s && s.mark.token === mark.token && routeOf(s.mark.url) === routeOf(mark.url) ? s : undefined;
 }
 
 export function rememberCollected(tabId: number, mark: PageMark, collected: string, client?: ReadClient): void {
-  put(tabId, client, { ...sameDocument(tabId, client, mark), mark, collected });
+  put(tabId, client, { ...samePage(tabId, client, mark), mark, collected });
 }
 
 export function rememberImages(tabId: number, mark: PageMark, images: readonly ImageItem[], client?: ReadClient): void {
-  put(tabId, client, { ...sameDocument(tabId, client, mark), mark, images });
+  put(tabId, client, { ...samePage(tabId, client, mark), mark, images });
 }
 
 /** Forgets what every client kept for this tab (closed). */
