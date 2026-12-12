@@ -79,6 +79,19 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
   const meta: ElementMeta[] = [];
   const secretEls: WeakSet<Element> | undefined = W.__bpSecretEls;
   W.__bp = { refs, meta };
+  // A password field a page switched to text ("show password") stays hidden: remembered once seen as a
+  // password, or known by its autocomplete, name or id. Defined here: this function runs in the page.
+  const wasPassword: WeakSet<Element> = W.__bpWasPassword ?? (W.__bpWasPassword = new WeakSet<Element>());
+  const PASSWORD_NAME = /pass(?:word|wd|code)?(?![a-z])|(?:^|[-_.\s])(?:pwd|pin|otp)(?:[-_.\s]|$)|secret/i;
+  const passwordLike = (input: HTMLInputElement): boolean => {
+    if (input.type === 'password') {
+      wasPassword.add(input);
+      return true;
+    }
+    if (wasPassword.has(input)) return true;
+    if (/password|one-time-code/i.test(input.getAttribute('autocomplete') ?? '')) return true;
+    return PASSWORD_NAME.test(input.name || '') || PASSWORD_NAME.test(input.id || '');
+  };
 
   const SELECTOR = [
     'a[href]', 'button', 'input:not([type=hidden])', 'select', 'textarea', 'summary', 'label[for]',
@@ -359,7 +372,7 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
       if (tag === 'input' && !['text', 'search', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image'].includes(t)) entry.inputType = t;
       if (input.type === 'checkbox' || input.type === 'radio') entry.checked = input.checked;
       else if (!['button', 'submit', 'reset', 'image', 'file'].includes(input.type)) {
-        const isSecretEl = input.type === 'password' || !!secretEls?.has(el);
+        const isSecretEl = (tag === 'input' && passwordLike(input)) || !!secretEls?.has(el);
         entry.value = isSecretEl ? (input.value ? '••••' : '') : clean(input.value, 60);
       }
     } else if (tag === 'select') {

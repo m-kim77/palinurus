@@ -193,9 +193,22 @@ export function locateRef(ref: number, highlight: boolean, scroll = true): Eleme
  * them in window.__bp so the returned [ref] numbers can be used immediately by click/type/drag.
  */
 export function findElements(query: string, max = 20): { ref: number; role: string; name: string; tag: string; hint?: string; inView: boolean }[] {
+  const W = window as any;
+  const wasPassword: WeakSet<Element> = W.__bpWasPassword ?? (W.__bpWasPassword = new WeakSet<Element>());
+  const PASSWORD_NAME = /pass(?:word|wd|code)?(?![a-z])|(?:^|[-_.\s])(?:pwd|pin|otp)(?:[-_.\s]|$)|secret/i;
+  const CREDENTIAL_PARAM = /([?&#;][^=&#]*(?:token|secret|pass|key|auth|session|sid|sig|code|csrf|xsrf|jwt|nonce|ticket)[^=&#]*=)[^&#]*/gi;
+  const isPasswordLike = (el: Element): boolean => {
+    if (el.tagName !== 'INPUT') return false;
+    const input = el as HTMLInputElement;
+    if (input.type === 'password') {
+      wasPassword.add(input);
+      return true;
+    }
+    if (wasPassword.has(input) || /password|one-time-code/i.test(input.getAttribute('autocomplete') ?? '')) return true;
+    return PASSWORD_NAME.test(input.name || '') || PASSWORD_NAME.test(input.id || '');
+  };
   const q = query.trim().toLowerCase();
   if (!q) return [];
-  const W = window as any;
   if (!W.__bp) W.__bp = { refs: [], meta: [] };
   const refs: WeakRef<Element>[] = W.__bp.refs;
   const meta: ElementMeta[] = W.__bp.meta;
@@ -293,9 +306,10 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
       if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
       const name = nameOf(el);
       const { hint, hintAttr } = hintOf(el);
-      const href = el.getAttribute('href') ?? '';
-      // A field filled from the vault is never searched by value: hit-or-miss answers would spell the value out.
-      const hidden = (el as HTMLInputElement).type === 'password' || !!(window as any).__bpSecretEls?.has(el);
+      // Credential-named query and fragment values are not searched: hits would spell them out.
+      const href = (el.getAttribute('href') ?? '').replace(CREDENTIAL_PARAM, '$1');
+      // A field filled from the vault, or a password field (also one switched to text), is never searched by value.
+      const hidden = isPasswordLike(el) || !!(window as any).__bpSecretEls?.has(el);
       const val = isInput(el) && !hidden ? ((el as HTMLInputElement).value ?? '') : '';
       const hay = `${name} ${hint ?? ''} ${href} ${val}`.toLowerCase();
       if (!hay.includes(q)) continue;
