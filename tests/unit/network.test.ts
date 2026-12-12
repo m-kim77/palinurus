@@ -133,3 +133,40 @@ describe('redactUrl', () => {
   });
 });
 
+
+describe('socket frames in the network log', () => {
+  const feed = (log: InstanceType<typeof NetworkLog>, method: string, params: object) => (log as unknown as { handle: (t: number, m: string, p: object) => void }).handle(4, method, params);
+
+  it('records a WebSocket as a request with its frames, and its close', () => {
+    const log = new NetworkLog();
+    feed(log, 'Network.webSocketCreated', { requestId: 'w1', url: 'ws://chat.test/s' });
+    feed(log, 'Network.webSocketHandshakeResponseReceived', { requestId: 'w1', response: { status: 101, statusText: 'Switching Protocols', headers: { Upgrade: 'websocket' } } });
+    feed(log, 'Network.webSocketFrameSent', { requestId: 'w1', response: { opcode: 1, payloadData: 'ping' } });
+    feed(log, 'Network.webSocketFrameReceived', { requestId: 'w1', response: { opcode: 1, payloadData: 'pong' } });
+    feed(log, 'Network.webSocketClosed', { requestId: 'w1' });
+    expect(log.entries[0]).toMatchObject({ requestId: 'w1', resourceType: 'WebSocket', method: 'GET', url: 'ws://chat.test/s', status: 101 });
+    expect(log.entries[0].endedAt).toBeTypeOf('number');
+    const [c] = log.frames.list(4);
+    expect(c.frames.map((f) => f.text)).toEqual(['ping', 'pong']);
+    expect(c.closedAt).toBeTypeOf('number');
+  });
+
+  it('records server-sent events on an EventSource request', () => {
+    const log = new NetworkLog();
+    feed(log, 'Network.requestWillBeSent', { requestId: 'e1', type: 'EventSource', request: { method: 'GET', url: 'http://x.test/events', headers: {} } });
+    feed(log, 'Network.eventSourceMessageReceived', { requestId: 'e1', eventName: 'tick', data: '{"n":1}' });
+    expect(log.frames.list(4)[0]).toMatchObject({ kind: 'sse', url: 'http://x.test/events' });
+    expect(log.frames.list(4)[0].frames[0]).toMatchObject({ event: 'tick', text: '{"n":1}' });
+  });
+
+  it('records nothing while recording is paused, and clear forgets frames', () => {
+    const log = new NetworkLog();
+    log.recording = false;
+    feed(log, 'Network.webSocketCreated', { requestId: 'w1', url: 'ws://chat.test/s' });
+    expect(log.frames.list(4)).toEqual([]);
+    log.recording = true;
+    feed(log, 'Network.webSocketCreated', { requestId: 'w2', url: 'ws://chat.test/s' });
+    log.clear();
+    expect(log.frames.list(4)).toEqual([]);
+  });
+});
