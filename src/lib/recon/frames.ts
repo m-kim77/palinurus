@@ -2,7 +2,8 @@
  * WebSocket and server-sent event frames, recorded per connection with fixed limits, and the text
  * list_sockets and get_frames give the model. Free of browser APIs: the network recorder feeds it.
  */
-import { redactBody, redactUrl } from '../browser/redact';
+import { redactBody, redactUrl, secretValuesInJson } from '../browser/redact';
+import { maskCredentialText } from '../read/credentials';
 
 export const FRAME_LIMITS = {
   /** Text frames up to this many characters are kept whole. */
@@ -200,12 +201,23 @@ export function socketsText(conns: readonly SocketConn[], droppedConnections: nu
   return [`${conns.length} connection${conns.length === 1 ? '' : 's'} (times in UTC). Use get_frames with an id.`, ...lines, ...more, note].join('\n');
 }
 
+type Mask = (text: string) => string;
+
+/**
+ * How payloads of one connection are masked: credential fields of JSON payloads, the values those
+ * fields carried wherever they show up again (an echo inside plain text), and credential-looking text.
+ */
+function connectionMask(conn: SocketConn): Mask {
+  const secrets = [...new Set(conn.frames.flatMap((f) => (f.binary ? [] : secretValuesInJson(f.text ?? f.prefix ?? ''))))].sort((a, b) => b.length - a.length);
+  return (text) => maskCredentialText(secrets.reduce((acc, v) => acc.split(v).join('(redacted)'), redactBody(text)));
+}
+
 /** A frame's payload as the model may see it, before cutting. */
-function payloadOf(f: Frame, raw: boolean): string {
+function payloadOf(f: Frame, mask: Mask | undefined): string {
   if (f.binary) return `binary, ${f.length} bytes: ${f.prefix ?? ''}${f.length > FRAME_LIMITS.binaryPrefixBytes ? '…' : ''}`;
-  if (f.text != null) return raw ? f.text : redactBody(f.text);
-  const start = raw ? f.prefix ?? '' : redactBody(f.prefix ?? '');
-  return `${start}… (${f.length} chars; only the start was kept)`;
+  const show = mask ?? ((t: string) => t);
+  if (f.text != null) return show(f.text);
+  return `${show(f.prefix ?? '')}… (${f.length} chars; only the start was kept)`;
 }
 
 function cut(text: string, max: number): string {
@@ -213,9 +225,10 @@ function cut(text: string, max: number): string {
 }
 
 export function framesText(conn: SocketConn, args: FrameArgs, opts: FrameTextOptions): string {
+  const mask = opts.raw ? undefined : connectionMask(conn);
   const shown = conn.frames
     .filter((f) => args.direction === 'all' || f.direction === args.direction)
-    .map((f) => ({ f, payload: payloadOf(f, opts.raw) }))
+    .map((f) => ({ f, payload: payloadOf(f, mask) }))
     // Searched after masking: a filter must not tell whether a hidden value is there.
     .filter(({ payload }) => !args.filter || payload.toLowerCase().includes(args.filter));
   const head = `[${conn.id}] ${kindName(conn.kind)} ${opts.raw ? conn.url : redactUrl(conn.url)}${conn.dropped ? ` · ${conn.dropped} oldest frames dropped` : ''}`;
@@ -230,7 +243,7 @@ export function framesText(conn: SocketConn, args: FrameArgs, opts: FrameTextOpt
   });
   return [
     head,
-    `Frames ${args.offset + 1}-${end}, ${page.length} of ${shown.length} matching.${end < shown.length ? ` Next page: offset=${end}.` : ''}${opts.raw ? '' : ' Credential fields of JSON payloads are hidden.'}`,
+    `Frames ${args.offset + 1}-${end}, ${page.length} of ${shown.length} matching.${end < shown.length ? ` Next page: offset=${end}.` : ''}${opts.raw ? '' : ' Credential fields of JSON payloads, and their values wherever they appear again, are hidden.'}`,
     ...lines,
   ].join('\n');
 }

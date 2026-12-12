@@ -142,6 +142,17 @@ describe('frame text', () => {
     expect(text).toMatch(/offset=2/);
   });
 
+  it('hides a credential a JSON frame carried wherever it shows up again, such as an echo inside plain text', () => {
+    const s = chat();
+    s.frame('r', 'received', 1, 'echo:{"type":"auth","token":"tok-very-secret","user":"alice"}');
+    s.frame('r', 'received', 1, 'session eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXNpZ25hdHVyZQ in text');
+    const text = framesText(s.list(1)[0], readFrameArgs({}), opts);
+    expect(text).toContain('echo:');
+    expect(text).not.toContain('tok-very-secret');
+    expect(text).not.toContain('c2lnbmF0dXJlLXNpZ25hdHVyZQ');
+    expect(framesText(s.list(1)[0], readFrameArgs({ filter: 'tok-very' }), opts)).toMatch(/No frames match/);
+  });
+
   it('shows everything for a site the user opened up', () => {
     const c = chat().list(1)[0];
     expect(framesText(c, readFrameArgs({}), { raw: true })).toContain('tok-very-secret');

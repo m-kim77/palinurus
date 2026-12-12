@@ -96,3 +96,30 @@ export function redactBody(body: string): string {
   }
   return body;
 }
+
+/** Shortest credential value worth hiding elsewhere: shorter ones would blank ordinary words. */
+const MIN_SECRET_VALUE = 4;
+
+/** Values a JSON body carries under credential-named keys, to hide them wherever they appear again. */
+export function secretValuesInJson(body: string): string[] {
+  const text = body.trim();
+  const start = text.search(/[[{]/);
+  if (start < 0) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.slice(start));
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== 'object') return;
+    for (const [k, x] of Object.entries(v)) {
+      if (SECRET_KEY.test(k) && (typeof x === 'string' || typeof x === 'number') && String(x).length >= MIN_SECRET_VALUE) out.push(String(x));
+      else walk(x);
+    }
+  };
+  walk(parsed);
+  return out;
+}
