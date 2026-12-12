@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, effectiveQuickPrompts, normalizeSettings, validSettingsFields } from '../../src/lib/settings-store';
 
 describe('normalizeSettings', () => {
@@ -66,5 +66,19 @@ describe('normalizeSettings', () => {
       'https://example.com',
       'http://localhost:5173',
     ]);
+  });
+});
+
+describe('sites whose requests are shown unmasked', () => {
+  it('refuse an entry that is itself a public suffix, keeping real sites', async () => {
+    vi.stubGlobal('chrome', { debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } }, tabs: { onCreated: { addListener: () => {} }, onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} } }, runtime: { id: 'ext' }, storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} }, onChanged: { addListener: () => {} } } });
+    const { rawRequestSites, publicSuffixRawSites } = await import('../../src/lib/settings-store');
+    const { isRawSite } = await import('../../src/lib/agent/request-tools');
+    const s = { ...DEFAULT_SETTINGS, rawRequestSites: 'co.uk\nhttps://github.io/\n*.seoul.kr\nstaging.shop.test\nlocalhost:3000\nalice.github.io' };
+    expect(rawRequestSites(s)).toEqual(['staging.shop.test', 'localhost:3000', 'alice.github.io']);
+    expect(publicSuffixRawSites(s)).toEqual(['co.uk', 'https://github.io/', '*.seoul.kr']);
+    expect(isRawSite('https://bbc.co.uk/x', rawRequestSites(s))).toBe(false);
+    expect(isRawSite('https://bob.github.io/x', rawRequestSites(s))).toBe(false);
+    expect(isRawSite('https://alice.github.io/x', rawRequestSites(s))).toBe(true);
   });
 });

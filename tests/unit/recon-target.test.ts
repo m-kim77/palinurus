@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { makeSitePolicy } from '../../src/lib/agent/sites';
 import { registrableSite, resendTargetRefusal } from '../../src/lib/recon/target';
+import { isPublicSuffix } from '../../src/lib/browser/public-suffix';
 
 describe('registrableSite', () => {
   it.each([
@@ -18,6 +19,52 @@ describe('registrableSite', () => {
     ['shop-a.myshopify.com', 'shop-a.myshopify.com'],
     ['abc.execute-api.us-east-1.amazonaws.com', 'abc.execute-api.us-east-1.amazonaws.com'],
   ])('%s → %s', (host, site) => expect(registrableSite(host)).toBe(site));
+});
+
+describe('registrableSite from the Public Suffix List (ICANN and PRIVATE sections)', () => {
+  it.each([
+    ['a.seoul.kr', 'a.seoul.kr'],
+    ['www.a.seoul.kr', 'a.seoul.kr'],
+    ['x.y.me.uk', 'y.me.uk'],
+    ['app.us-east-1.elasticbeanstalk.com', 'app.us-east-1.elasticbeanstalk.com'],
+    ['s.z13.web.core.windows.net', 'z13.web.core.windows.net'],
+    ['foo.eu.org', 'foo.eu.org'],
+    ['www.foo.eu.org', 'foo.eu.org'],
+    ['abc.ngrok.app', 'abc.ngrok.app'],
+    ['q.trycloudflare.com', 'q.trycloudflare.com'],
+    ['tenant.blob.core.windows.net', 'tenant.blob.core.windows.net'],
+    ['foo.blogspot.com', 'foo.blogspot.com'],
+    ['shop.test', 'shop.test'],
+    ['api.shop.test', 'shop.test'],
+    ['app.localhost', 'app.localhost'],
+    ['10.0.0.1', '10.0.0.1'],
+    ['intranet', 'intranet'],
+    ['co.uk', 'co.uk'],
+    ['github.io', 'github.io'],
+    ['x.r2.dev', 'x.r2.dev'],
+    ['a.b.cloudapp.net', 'a.b.cloudapp.net'],
+  ])('%s → %s', (host, site) => expect(registrableSite(host)).toBe(site));
+
+  it('keeps two tenants of a private suffix apart', () => {
+    expect(resendTargetRefusal('https://a.ngrok.app/x', 'https://b.ngrok.app/x')).toBeDefined();
+    expect(resendTargetRefusal('https://a.seoul.kr/x', 'https://b.seoul.kr/x')).toBeDefined();
+    expect(resendTargetRefusal('https://a.trycloudflare.com/x', 'https://b.trycloudflare.com/x')).toBeDefined();
+  });
+});
+
+describe('isPublicSuffix', () => {
+  it.each([
+    ['co.uk', true],
+    ['github.io', true],
+    ['seoul.kr', true],
+    ['web.core.windows.net', true],
+    ['com', true],
+    ['shop.test', false],
+    ['bbc.co.uk', false],
+    ['alice.github.io', false],
+    ['localhost', false],
+    ['127.0.0.1', false],
+  ])('%s → %s', (host, yes) => expect(isPublicSuffix(host)).toBe(yes));
 });
 
 describe('resendTargetRefusal', () => {
