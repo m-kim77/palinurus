@@ -274,3 +274,13 @@ export function sourceSearchText(r: SourceSearchResult, meta: SourceMeta): strin
 export function maskSecrets(text: string): string {
   return masked(text, 0, text.length, secretSpans(text), shorten);
 }
+
+const INLINE_SCRIPT = /<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script\s*>/gi;
+
+/** The inline <script> elements of a document's HTML (not empty), with the 1-based line each opens on. */
+export function inlineScripts(html: string): { text: string; line: number }[] {
+  return [...html.matchAll(INLINE_SCRIPT)].flatMap((m) => {
+    if (!m[1].trim()) return [];
+    return [{ text: m[1], line: html.slice(0, m.index).split('\n').length }];
+  });
+}
