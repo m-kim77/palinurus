@@ -110,6 +110,20 @@ export class NetworkLog {
     return set.size;
   }
 
+  /**
+   * Adds a request the extension made itself (resend_request), which the tab's debugger never sees.
+   * Recorded even while recording is paused: the model needs its id to look at it again.
+   */
+  record(entry: NetEntry) {
+    this.byKey.set(entry.key, entry);
+    this.entries.push(entry);
+    if (this.entries.length > MAX_ENTRIES) {
+      const removed = this.entries.splice(0, this.entries.length - MAX_ENTRIES);
+      for (const r of removed) this.byKey.delete(r.key);
+    }
+    this.notify();
+  }
+
   clear() {
     this.entries = [];
     this.actions = [];

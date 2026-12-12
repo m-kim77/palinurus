@@ -27,7 +27,9 @@ import { makeMaskFn } from './tool-mask';
 import { fillFormTool, runStepsTool } from './run-steps-tool';
 import { checkCaptcha, type CaptchaNotice, type CaptchaNoticeHandle } from './captcha-check';
 import { askPageTool, type ReaderSetup } from './ask-tool';
-import { devToolsEnabled, qaToolsEnabled, READ_ONLY, type ToolGroupFlags } from './tool-defs';
+import { devToolsEnabled, qaToolsEnabled, READ_ONLY, reconToolsEnabled, type ToolGroupFlags } from './tool-defs';
+import { resendRequestTool } from './resend-tool';
+import { endpointMapTool, securityHeadersTool } from './recon-tools';
 import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
 import { getHtmlTool } from './html-tool';
@@ -140,6 +142,8 @@ export interface ToolContext {
   clientId?: string;
   /** ask_page's reader model; present = a model connection exists and ask_page is offered. */
   reader?: ReaderSetup;
+  /** resend_request: the user's rate (per second, shared by every caller) and cap (per conversation or MCP session); absent: the defaults. */
+  resendLimits?: { perSecond?: number; cap?: number };
 }
 
 export interface ToolOutput {
@@ -173,6 +177,7 @@ export interface ToolOutput {
 }
 
 const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console', 'list_requests', 'get_request']);
+const RECON_TOOL_NAMES = new Set(['resend_request', 'endpoint_map', 'check_security_headers']);
 
 function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ToolOutput {
   const variants = collectMaskSecrets(ctx);
@@ -219,6 +224,15 @@ async function getRequest(args: Record<string, unknown>, ctx: ToolContext): Prom
   return { text: requestDetailText(entry, { raw: isRawSite(entry.url, ctx.rawRequestSites ?? []), mask: makeMaskFn(ctx), maxBody: Number(args.max_body) || undefined }) };
 }
 
+/** Runs a recon read over the tab's requests, or a saved run's. */
+async function reconSource(args: Record<string, unknown>, ctx: ToolContext, run: (entries: NetEntry[]) => ToolOutput | Promise<ToolOutput>): Promise<ToolOutput> {
+  const entries = await requestSource(args.run, ctx.browser.tabId);
+  if (!entries) return { text: NO_SAVED_RUN, error: true };
+  const out = await run(entries);
+  const mask = makeMaskFn(ctx);
+  return mask ? { ...out, text: mask(out.text) } : out;
+}
+
 async function savedConsole(run: string, level: 'all' | 'error' | 'warning', query: string, limit: number, ctx: ToolContext): Promise<ToolOutput> {
   const set = await loadSavedRequests(run);
   if (!set) return { text: NO_SAVED_RUN, error: true };
@@ -254,6 +268,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   if (ctx.readOnly && !READ_ONLY.has(name)) return { text: `"${name}" is not available here: this run may only look at the page, not change it.`, error: true };
   if (QA_TOOL_NAMES.has(name) && !qaToolsEnabled(ctx)) return { text: `${name} is turned off (Settings → Tool groups → QA).`, error: true };
   if (name === 'evaluate_js' && !devToolsEnabled(ctx)) return { text: 'evaluate_js is turned off (Settings → Tool groups → Dev).', error: true };
+  if (RECON_TOOL_NAMES.has(name) && !reconToolsEnabled(ctx)) return { text: `${name} is turned off (Settings → Developer features → Recon tools).`, error: true };
   if (name === 'web_search' && ctx.sites) return { text: 'Web search is off while the site limit is on: it would read pages of other sites.', error: true };
   if (name === 'finish_item') return finishItem(args, ctx);
   if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab' || name === 'close_tab') return tabTool(name, args, ctx);
@@ -286,6 +301,9 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'list_requests') return await listRequests(args, ctx);
     if (name === 'get_request') return await getRequest(args, ctx);
     if (name === 'evaluate_js') return await evaluateJs(args, ctx);
+    if (name === 'resend_request') return await resendRequestTool(args, ctx);
+    if (name === 'endpoint_map') return await reconSource(args, ctx, (entries) => endpointMapTool(args, entries));
+    if (name === 'check_security_headers') return await reconSource({}, ctx, async (entries) => securityHeadersTool(args, entries, (await b.tab().catch(() => undefined))?.url ?? ''));
     if (name === 'screenshot') return await screenshotTool(b, args, collectMaskSecrets(ctx));
     if (name === 'present_table') {
       const table = normalizeTable(args);

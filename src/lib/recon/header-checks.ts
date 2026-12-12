@@ -197,9 +197,9 @@ export const HEADER_CHECKS: readonly HeaderCheck[] = [
 ];
 
 /** Every check run on every response; the same observation on several responses is one finding with all their ids. */
-export function runHeaderChecks(responses: readonly ObservedResponse[]): Finding[] {
+export function runHeaderChecks(responses: readonly ObservedResponse[], checks: readonly HeaderCheck[] = HEADER_CHECKS): Finding[] {
   const merged = new Map<string, Finding>();
-  for (const check of HEADER_CHECKS) {
+  for (const check of checks) {
     for (const r of responses) {
       for (const f of check.run(r)) {
         const key = `${check.id}\n${f.verdict}\n${f.seen}`;

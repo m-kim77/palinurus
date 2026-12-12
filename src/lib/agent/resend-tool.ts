@@ -1,0 +1,239 @@
+/**
+ * resend_request: a recorded request sent again with changes, the way the user's own resend in the
+ * Developer tools tab sends it (src/lib/resend/): from the side panel with credentials: 'omit', the
+ * recorded headers as they were (Cookie, User-Agent, Referer, Origin through a one-request header
+ * rule), redirects not followed. Same site and site limit only, approval like a risky click for
+ * anything that can change data, and the shared rate limit.
+ */
+import { maskHeader } from '../browser/net-copy';
+import { networkLog, redactBody, redactUrl, type NetEntry } from '../browser/network';
+import { applyChanges, describeChanges, readResendChanges, type RequestShape } from '../recon/changes';
+import { compareResponses, comparisonText } from '../recon/compare';
+import { bodyFieldNames } from '../recon/endpoints';
+import { clampCap, clampPerSecond, capReason, resendLimiter } from '../recon/limiter';
+import { resendTargetRefusal } from '../recon/target';
+import { headerLines, planResend, type ResendPlan } from '../resend/request';
+import { sendResend, type ResendResult } from '../resend/send';
+import { answerOf } from './action';
+import { originOfUrl } from './allow';
+import { isRawSite } from './request-tools';
+import { isRiskyLabel, isRiskyUrl } from './risky';
+import { isSecretName } from '../browser/network';
+import { makeMaskFn } from './tool-mask';
+import type { ToolContext, ToolOutput } from './tools';
+
+export const RESEND_BODY_DEFAULT = 4_000;
+export const RESEND_BODY_MAX = 40_000;
+const RESEND_BODY_MIN = 200;
+const NOTE_MAX = 300;
+/** Shorter values are not scrubbed from results: they would match ordinary text. */
+const MIN_SCRUB_LENGTH = 4;
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+/** Words auto-allow reads the kind of action from (see autoallow/rules categoryOf). */
+const METHOD_WORDS: Record<string, string> = { POST: 'send', PUT: 'update', PATCH: 'update', DELETE: 'delete' };
+/** The count of callers that have no conversation object of their own. */
+const SHARED_KEY = {};
+
+let resendSeq = 0;
+
+function findEntry(id: string, tabId: number): NetEntry | undefined {
+  return networkLog.entries.find((e) => e.key === id && e.tabId === tabId);
+}
+
+function shapeOf(e: NetEntry): RequestShape {
+  const headers = Object.fromEntries(Object.entries(e.requestHeaders).filter(([name]) => !name.startsWith(':')));
+  return { method: e.method.toUpperCase(), url: e.url, headers, ...(e.postData != null ? { body: e.postData } : {}) };
+}
+
+/** The values a masked view hides: whole header values and, for cookies and schemes, their parts. */
+export function hiddenValues(headers: Record<string, string>): string[] {
+  const out = new Set<string>();
+  for (const [name, raw] of Object.entries(headers)) {
+    const value = String(raw);
+    if (maskHeader(name, value) === value) continue;
+    out.add(value);
+    for (const part of value.split(/[;,]/)) {
+      const v = part.includes('=') ? part.slice(part.indexOf('=') + 1).trim() : part.trim();
+      if (v) out.add(v);
+    }
+    const token = /^(?:bearer|basic|digest|token)\s+(.+)$/i.exec(value)?.[1];
+    if (token) out.add(token);
+  }
+  return [...out].filter((v) => v.length >= MIN_SCRUB_LENGTH).sort((a, b) => b.length - a.length);
+}
+
+function scrubber(values: readonly string[]): (s: string) => string {
+  return (s) => values.reduce((acc, v) => acc.split(v).join('(hidden)'), s);
+}
+
+function addressLabel(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.host}${u.pathname}${u.search ? '?…' : ''}`;
+  } catch {
+    return url.slice(0, 80);
+  }
+}
+
+function needsApproval(req: RequestShape): boolean {
+  if (!SAFE_METHODS.has(req.method)) return true;
+  return isRiskyUrl(req.url) || (!!req.body && isRiskyLabel(req.body));
+}
+
+function headerRecord(pairs: readonly [string, string][]): Record<string, string> {
+  return pairs.reduce<Record<string, string>>((acc, [k, v]) => ({ ...acc, [k]: acc[k] != null ? `${acc[k]}\n${v}` : v }), {});
+}
+
+function cut(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}… (${text.length} chars, cut at ${max}; ask again with a larger max_body_chars)` : text;
+}
+
+function sentHeaders(plan: ResendPlan): Record<string, string> {
+  return Object.fromEntries([...plan.fetchHeaders, ...plan.ruleHeaders.map((h): [string, string] => [h.name, h.value])]);
+}
+
+function recordResend(from: NetEntry, plan: ResendPlan, startedAt: number, outcome: { result?: ResendResult; error?: string }, note?: string): NetEntry {
+  const r = outcome.result;
+  const entry: NetEntry = {
+    key: `r${++resendSeq}`,
+    requestId: `resend-${resendSeq}`,
+    tabId: from.tabId,
+    method: plan.method,
+    url: plan.url,
+    resourceType: 'Fetch',
+    startedAt,
+    endedAt: startedAt + (r?.ms ?? 0),
+    requestHeaders: sentHeaders(plan),
+    ...(plan.body != null ? { postData: plan.body } : {}),
+    resentFrom: from.key,
+    ...(note ? { resendNote: note } : {}),
+    ...(r
+      ? {
+          status: r.status,
+          statusText: r.statusText,
+          responseHeaders: headerRecord(r.headers),
+          mimeType: r.headers.find(([k]) => k.toLowerCase() === 'content-type')?.[1].split(';')[0],
+          responseBody: r.body,
+          encodedSize: r.bytes,
+          ...(r.redirectTo ? { redirectedTo: r.redirectTo } : {}),
+          ...(r.bodyNote ? { bodyNote: r.bodyNote } : {}),
+        }
+      : { failed: true, errorText: outcome.error }),
+  };
+  networkLog.record(entry);
+  return entry;
+}
+
+interface Prepared {
+  entry: NetEntry;
+  request: RequestShape;
+  plan: ResendPlan;
+  changes: string[];
+}
+
+function prepare(args: Record<string, unknown>, ctx: ToolContext): Prepared | ToolOutput {
+  const id = String(args.id ?? '').replace(/^\[|\]$/g, '').trim();
+  const entry = id ? findEntry(id, ctx.browser.tabId) : undefined;
+  if (!entry) return { text: `No request with the id "${id}" in this tab. Use an id in brackets from list_requests.`, error: true };
+  const read = readResendChanges(args);
+  if (!read.ok) return { text: `Not sent: ${read.error}`, error: true };
+  const applied = applyChanges(shapeOf(entry), read.changes);
+  if (!applied.ok) return { text: `Not sent: ${applied.error}`, error: true };
+  const refused = resendTargetRefusal(entry.url, applied.request.url, ctx.sites);
+  if (refused) return { text: refused, error: true };
+  const planned = planResend({ method: applied.request.method, url: applied.request.url, headers: headerLines(Object.entries(applied.request.headers).map(([name, value]) => ({ name, value }))), body: applied.request.body ?? '' });
+  if (!planned.ok) return { text: `Not sent: ${planned.error}`, error: true };
+  return { entry, request: applied.request, plan: planned.plan, changes: describeChanges(read.changes) };
+}
+
+/** Asks like a risky click; returns the line for the result, or the declined result. */
+async function approve(p: Prepared, ctx: ToolContext): Promise<{ note: string } | ToolOutput> {
+  if (!needsApproval(p.request) || !ctx.confirm) return { note: '' };
+  const tab = await ctx.browser.tab().catch(() => undefined);
+  const what = `Resend ${p.plan.method} ${addressLabel(p.plan.url)} — ${p.changes.join('; ')}`;
+  const context = `${METHOD_WORDS[p.plan.method] ?? ''} ${addressLabel(p.plan.url)}`.trim();
+  const sensitive = bodyFieldNames(p.request.body).some((k) => isSecretName(k));
+  const answer = answerOf(await ctx.confirm(what, 'click', originOfUrl(tab?.url), { url: tab?.url, tabId: ctx.browser.tabId, tabTitle: tab?.title, context, sensitive }));
+  if (answer.ok) return { note: answer.note };
+  return {
+    text: `The user declined resending ${p.plan.method} ${addressLabel(p.plan.url)}. Nothing was sent.${answer.note ? ` ${answer.note}` : ''} Do not retry it or look for another way to do it; tell the user.`,
+    declined: true,
+    error: true,
+  };
+}
+
+interface Shown {
+  headers: Record<string, string>;
+  body: string;
+}
+
+function shownResponse(e: Pick<NetEntry, 'responseHeaders' | 'responseBody' | 'responseBodyBase64'>, raw: boolean, scrub: (s: string) => string): Shown {
+  const headers = Object.fromEntries(Object.entries(e.responseHeaders ?? {}).map(([k, v]) => [k, raw ? v : scrub(maskHeader(k, String(v)))]));
+  const body = e.responseBody == null || e.responseBodyBase64 ? '' : raw ? e.responseBody : scrub(redactBody(e.responseBody));
+  return { headers, body };
+}
+
+function resultText(p: Prepared, rec: NetEntry, result: ResendResult, opts: { raw: boolean; scrub: (s: string) => string; max: number; approval: string; waitedMs: number }): string {
+  const now = shownResponse(rec, opts.raw, opts.scrub);
+  const before = shownResponse(p.entry, opts.raw, opts.scrub);
+  const url = opts.raw ? rec.url : redactUrl(rec.url);
+  const comparison = compareResponses({ status: p.entry.status, headers: before.headers, body: p.entry.responseBody == null ? undefined : before.body }, { status: result.status, headers: now.headers, body: now.body });
+  const lines = [
+    `Resent as [${rec.key}] (from [${p.entry.key}]): ${rec.method} ${url} → ${result.status} ${result.statusText} in ${result.ms} ms.`,
+    `Sent by Palinurus (not the page) with the recorded headers and cookies; sent header names: ${Object.keys(rec.requestHeaders).join(', ') || '(none)'}. Redirects are not followed.${opts.raw ? '' : ' Cookies, tokens and passwords are hidden.'}`,
+    `Changes: ${p.changes.join('; ')}`,
+    ...(p.plan.notes.length ? [`Notes: ${p.plan.notes.join(' ')}`] : []),
+    ...(opts.approval ? [opts.approval] : []),
+    ...(opts.waitedMs > 0 ? [`Waited ${opts.waitedMs} ms for the rate limit.`] : []),
+    ...(result.redirectTo ? [`Redirect (not followed) to ${opts.raw ? result.redirectTo : redactUrl(result.redirectTo)}`] : []),
+    ...(result.warning ? [`Warning: ${result.warning}`] : []),
+    '',
+    '--- Response headers ---',
+    Object.entries(now.headers)
+      .map(([k, v]) => `${k}: ${v}`)
+      .join('\n'),
+    '',
+    `--- Body ---`,
+    result.bodyNote ? `${result.bodyNote}\n${cut(now.body, opts.max)}` : cut(now.body, opts.max) || '(empty)',
+    '',
+    `--- Compared with the original [${p.entry.key}] ---`,
+    comparisonText(comparison),
+  ];
+  return lines.join('\n');
+}
+
+function maxBody(v: unknown): number {
+  const n = Math.floor(Number(v) || RESEND_BODY_DEFAULT);
+  return Math.min(RESEND_BODY_MAX, Math.max(RESEND_BODY_MIN, n));
+}
+
+export async function resendRequestTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  const prepared = prepare(args, ctx);
+  if ('text' in prepared) return prepared;
+  const limits = { perSecond: clampPerSecond(ctx.resendLimits?.perSecond), cap: clampCap(ctx.resendLimits?.cap) };
+  const key = ctx.memo ?? SHARED_KEY;
+  // Refused before the user is asked: a yes would only lead to a refusal.
+  if (resendLimiter.remaining(key, limits.cap) <= 0) return { text: capReason(limits.cap), error: true };
+  const approval = await approve(prepared, ctx);
+  if ('text' in approval) return approval;
+  const turn = await resendLimiter.acquire(key, limits, ctx.signal);
+  if (!turn.ok) return { text: turn.reason, error: true };
+
+  const raw = isRawSite(prepared.plan.url, ctx.rawRequestSites ?? []) && isRawSite(prepared.entry.url, ctx.rawRequestSites ?? []);
+  const scrub = raw ? (s: string) => s : scrubber(hiddenValues({ ...prepared.entry.requestHeaders, ...sentHeaders(prepared.plan) }));
+  const note = typeof args.note === 'string' ? args.note.slice(0, NOTE_MAX) : undefined;
+  const startedAt = Date.now();
+  const signal = ctx.signal ?? new AbortController().signal;
+  let result: ResendResult;
+  try {
+    result = await sendResend(prepared.plan, signal);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    const rec = recordResend(prepared.entry, prepared.plan, startedAt, { error: message }, note);
+    return { text: scrub(`The resend [${rec.key}] failed: ${message} It may or may not have reached the server.`), error: true };
+  }
+  const rec = recordResend(prepared.entry, prepared.plan, startedAt, { result }, note);
+  const text = resultText(prepared, rec, result, { raw, scrub, max: maxBody(args.max_body_chars), approval: approval.note, waitedMs: turn.waitedMs });
+  const mask = makeMaskFn(ctx);
+  return { text: mask ? mask(text) : text };
+}

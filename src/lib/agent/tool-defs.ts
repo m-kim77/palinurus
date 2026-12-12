@@ -7,6 +7,8 @@ export interface ToolGroupFlags {
   qa?: boolean;
   /** Developer tools: evaluate_js. Default off everywhere unless enabled in Settings. */
   dev?: boolean;
+  /** Recon tools for authorized security testing: resend_request, endpoint_map, check_security_headers. Off unless enabled in Settings; never in automation or autopilot. */
+  recon?: boolean;
 }
 
 const REF = { type: 'integer', description: 'Element number shown in [brackets] in the latest page snapshot' };
@@ -328,6 +330,58 @@ const DEV_TOOLS: ToolDef[] = [
   },
 ];
 
+const RECON_TOOLS: ToolDef[] = [
+  {
+    name: 'resend_request',
+    description:
+      "Send a recorded request again, with changes, and compare the answer with the recorded one (status, length, differing response headers, changed JSON keys or a text similarity). It is sent by Palinurus with the recorded headers and cookies (values hidden from you stay hidden but are sent as recorded unless you replace or remove them), only to the same site as the original and inside the site limit; redirects are not followed. Anything but GET, HEAD or OPTIONS, and any address or body that reads like paying or deleting, waits for the user's approval. Rate-limited; every resend is recorded as its own request (marked resent, with your note) for list_requests, get_request and another resend. Use it only on sites the user is allowed to test.",
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'The id in brackets from list_requests (a resent one works too)' },
+        method: { type: 'string', description: 'Another method (GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS)' },
+        url: { type: 'string', description: 'Another full address on the same site, e.g. with another id in the path' },
+        set_headers: { type: 'object', description: 'Header name → value to set or replace, e.g. {"X-User-Id": "2"}' },
+        remove_headers: { type: 'array', items: { type: 'string' }, description: 'Header names to leave out, e.g. ["Cookie"] to try without the login' },
+        body: { type: 'string', description: 'A whole new body (replaces the recorded one)' },
+        set_query: { type: 'object', description: 'Query parameter name → value, or null to remove it' },
+        set_json: { type: 'object', description: 'For a JSON body: dotted path → new value, e.g. {"user.id": 2, "items.0.qty": 5}' },
+        max_body_chars: { type: 'integer', description: 'Characters of the answer body to return (default 4000, max 40000)' },
+        note: { type: 'string', description: 'Free text kept with the recorded resend, to tell attempts apart (e.g. "as user B")' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'endpoint_map',
+    description:
+      "The site's endpoints at a glance, from the recorded requests only (sends nothing): grouped by host, method and path template ({id} for numeric, UUID and token-like parts), one line each with count, statuses, query and body field names (never values), response type, whether credentials were sent, and an example request id.",
+    parameters: {
+      type: 'object',
+      properties: {
+        host: { type: 'string', description: 'Only this host (or part of it)' },
+        path_prefix: { type: 'string', description: 'Only paths starting with this, e.g. /api/' },
+        include_static: { type: 'boolean', description: 'Also list images, fonts, CSS and scripts (default false: only counted)' },
+        offset: { type: 'integer', description: 'Skip this many (for the next page)' },
+        limit: { type: 'integer', description: 'Lines per page (default 50, max 200)' },
+        run: { type: 'string', description: 'Id of a saved run (from list_requests run="list") to map instead' },
+      },
+    },
+  },
+  {
+    name: 'check_security_headers',
+    description:
+      'A passive check of recorded responses (sends nothing): CSP, HSTS, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, cookie flags (names only), CORS, caching of answers to requests with credentials, and plain-http resources on an https page. Findings are grouped as likely issue / worth a look / fine, each with the request ids that show it; they are observations to verify, not confirmed vulnerabilities.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: "One request to check (default: the tab's main document)" },
+        include_api: { type: 'boolean', description: "Also the recorded XHR/fetch answers of the same site, at most 30 (default true)" },
+      },
+    },
+  },
+];
+
 const SCREENSHOT_TOOL: ToolDef = {
   name: 'screenshot',
   description:
@@ -491,6 +545,8 @@ export const READ_ONLY = new Set([
   'list_requests',
   'get_request',
   'list_tabs',
+  'endpoint_map',
+  'check_security_headers',
 ]);
 
 export function qaToolsEnabled(ctx: Pick<ToolContext, 'toolGroups' | 'linkCheck'>): boolean {
@@ -501,6 +557,10 @@ export function qaToolsEnabled(ctx: Pick<ToolContext, 'toolGroups' | 'linkCheck'
 
 export function devToolsEnabled(ctx: Pick<ToolContext, 'toolGroups'>): boolean {
   return !!ctx.toolGroups?.dev;
+}
+
+export function reconToolsEnabled(ctx: Pick<ToolContext, 'toolGroups'>): boolean {
+  return !!ctx.toolGroups?.recon;
 }
 
 /** finish_item: how an autopilot item reports its result. Offered only in autopilot runs. */
@@ -535,12 +595,14 @@ export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' 
 function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'identity' | 'reader'>): ToolDef[] {
   const qa = qaToolsEnabled(ctx);
   const dev = devToolsEnabled(ctx);
+  const recon = reconToolsEnabled(ctx);
   const hasVault = ctx.hasVault ?? !!(ctx.vault && ctx.vault.length > 0);
   return [
     ...CORE_TOOLS,
     ...(ctx.reader ? [ASK_PAGE_TOOL] : []),
     ...(qa ? QA_TOOLS : []),
     ...(dev ? DEV_TOOLS : []),
+    ...(recon ? RECON_TOOLS : []),
     ...(ctx.tabs ? TAB_TOOLS : []),
     ...(ctx.web && !ctx.sites ? [WEB_TOOL] : []),
     ...(ctx.vision ? [SCREENSHOT_TOOL, VIEW_IMAGES_TOOL] : []),

@@ -68,10 +68,16 @@ export function isRawSite(url: string, sites: string[]): boolean {
   });
 }
 
+/** "resent from [12] · note: as user B" for a resend_request entry, '' otherwise. */
+export function resentWords(e: Pick<NetEntry, 'resentFrom' | 'resendNote'>): string {
+  if (!e.resentFrom) return '';
+  return `resent from [${e.resentFrom}]${e.resendNote ? ` · note: ${e.resendNote.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`;
+}
+
 function listLine(e: NetEntry, rawSites: string[]): string {
   const status = e.failed ? `FAILED ${e.errorText ?? ''}`.trim() : String(e.status ?? 'pending');
   const url = isRawSite(e.url, rawSites) ? e.url : redactUrl(e.url);
-  const extras = [e.resourceType, formatBytes(e.encodedSize), formatDuration(e), e.actionLabel ? `during: ${e.actionLabel}` : ''].filter(Boolean);
+  const extras = [e.resourceType, formatBytes(e.encodedSize), formatDuration(e), e.actionLabel ? `during: ${e.actionLabel}` : '', resentWords(e)].filter(Boolean);
   return `[${e.key}] ${e.method} ${status} ${url} · ${extras.join(' · ')}`;
 }
 
@@ -110,7 +116,7 @@ export function requestDetailText(entry: NetEntry, opts: RequestDetailOptions): 
     postData: e.postData == null ? e.postData : cut(e.postData, max),
     responseBody: e.responseBody == null || e.responseBodyBase64 ? e.responseBody : cut(e.responseBody, max),
   };
-  const timing = [formatBytes(e.encodedSize), formatDuration(e), e.fromCache ? 'from cache' : '', e.actionLabel ? `during: ${e.actionLabel}` : '', e.redirectedTo ? `redirected to ${e.redirectedTo}` : ''].filter(Boolean);
+  const timing = [formatBytes(e.encodedSize), formatDuration(e), e.fromCache ? 'from cache' : '', e.actionLabel ? `during: ${e.actionLabel}` : '', e.redirectedTo ? `redirected to ${e.redirectedTo}` : '', resentWords(e)].filter(Boolean);
   const text = [
     opts.raw ? 'Shown unmasked: the user allowed it for this site.' : 'Cookies, tokens and passwords are hidden.',
     `${e.resourceType}${timing.length ? ` · ${timing.join(' · ')}` : ''}`,
