@@ -94,7 +94,8 @@ describe('CAPTCHA after an action', () => {
       notice = n;
       return { skipped: new Promise<void>(() => {}), close: () => {} };
     });
-    const pending = executeTool('click', { ref: 1 }, ctxFor(b, { captchaNotice, captchaPollMs: 20 }));
+    // An attended run hides the answer for its turn (ToolContext.turnSecrets).
+    const pending = executeTool('click', { ref: 1 }, ctxFor(b, { captchaNotice, captchaPollMs: 20, turnSecrets: new Set<string>() }));
     await vi.waitFor(() => expect(captchaNotice).toHaveBeenCalled());
     expect(notice.image).toBe('data:image/png;base64,SECRETIMAGE');
     expect(await notice.answer?.('x7k2p')).toBe(true);

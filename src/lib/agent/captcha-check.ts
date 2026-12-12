@@ -42,15 +42,16 @@ export async function captchaShown(b: BrowserController): Promise<CaptchaFinding
   return findCaptcha(b).catch(() => null);
 }
 
+/** `secrets`: this turn's own list (ToolContext.turnSecrets); without one the answer is not offered, as it could not be hidden. */
 async function noticeFor(b: BrowserController, f: CaptchaFinding, secrets?: Set<string>): Promise<CaptchaNotice> {
   const tab = await b.tab().catch(() => undefined);
   const base: CaptchaNotice = { tabId: b.tabId, tabTitle: tab?.title || tab?.url || `#${b.tabId}`, label: f.label };
-  if (f.kind !== 'plain' || f.plainIndex == null) return base;
+  if (f.kind !== 'plain' || f.plainIndex == null || !secrets) return base;
   const index = f.plainIndex;
   const image = await b.captchaImage(index).catch(() => undefined);
   const answer = (text: string): Promise<boolean> => {
-    // Also hidden from page text and results the model gets later, as a typed secret is.
-    secrets?.add(text);
+    // Hidden from page text and results the model gets for the rest of the turn; kept with nothing else.
+    secrets.add(text);
     return b.captchaAnswer(index, text).catch(() => false);
   };
   return { ...base, ...(image ? { image } : {}), answer };
@@ -65,7 +66,7 @@ export async function checkCaptcha(ctx: ToolContext): Promise<string> {
   const found = await findCaptcha(b).catch(() => null);
   if (!found) return '';
   if (!ctx.captchaNotice) return captchaText(found, 'unattended');
-  const handle = ctx.captchaNotice(await noticeFor(b, found, ctx.activeSecrets));
+  const handle = ctx.captchaNotice(await noticeFor(b, found, ctx.turnSecrets));
   const started = Date.now();
   try {
     const outcome = await waitForCaptchaGone(

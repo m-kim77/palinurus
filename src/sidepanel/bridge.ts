@@ -170,6 +170,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     if (!session) sessions.current.set(call.session, (session = { memo: {}, current: null, secrets: new Set(), allowance: newSessionAllowance() }));
     const own = session;
     runLock.set(true);
+    // The user's CAPTCHA answer: hidden for this call only, kept nowhere, gone when it returns.
+    const turnSecrets = new Set<string>();
     const scope = new TabScope(ids, own.current ?? ids[0], aliases.current, {
       signal,
       closable: closableTabs.current,
@@ -204,6 +206,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         confirmIdentity: identityAsker(signal, setIdentityPending, client, () => notifyIdentity(client)),
         unlockVault: vaultUnlocker(signal, setUnlockPending, client, () => notifyIdentity(client)),
         activeSecrets: own.secrets,
+        turnSecrets,
         confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
         confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, host, offer) => ask(what, kind, client, signal, host, offer), own.allowance, undefined, { by: client, check: (action) => autoAllow.check(action) }),
         // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
@@ -227,6 +230,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       patch(id, { status: 'error', detail: (e as Error).message });
       return { text: `Error: ${(e as Error).message}`, error: true };
     } finally {
+      turnSecrets.clear();
       scope.end();
       own.current = scope.current;
       runLock.set(false);

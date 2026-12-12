@@ -372,6 +372,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         setPending({ what, kind, host, offerRule: !!offer?.rule, answer: done });
       });
     const vision = !!provider.vision;
+    // The user's CAPTCHA answer: hidden for this request only, never in the chat's snapshot, gone when it ends.
+    const turnSecrets = new Set<string>();
     const ctx: ToolContext = {
       browser: scope.browser(),
       tabs: scope,
@@ -394,6 +396,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       reader: readerChoice(settings, provider),
       unlockVault: vaultUnlocker(ctrl.signal, setUnlockPending),
       activeSecrets: secrets.current,
+      turnSecrets,
       requestUserAction: (reason, message) => waitForResume('tool', reason, message),
       confirmEval: (expression) => ask(expression, 'eval').then((c) => c !== 'deny'),
       confirm: settings.confirmRisky === false ? undefined : allowingConfirm(ask, allowance.current, undefined, { by: 'chat', check: (action) => autoAllow.check(action) }),
@@ -421,6 +424,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         // Read for each turn: the vault may have been opened in the chat, or have locked itself, since the run began.
         ...(await vaultForTurn()),
         activeSecrets: secrets.current,
+        turnSecrets,
         detail: settings.pageDetail,
         rawSites: rawRequestSites(settings),
       });
@@ -674,6 +678,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         setCurrentTab(scope.current);
         runFrom.current = null;
       }
+      turnSecrets.clear();
       runLock.set(false);
       setRunning(false);
       setThinking(false);

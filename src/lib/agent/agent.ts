@@ -6,7 +6,7 @@ import { announcesAction, delegatesAction, pruneHistory } from './history';
 import { REPEAT_WARNING, isRepeating, rememberStep, stepSignature } from './repeat';
 import { executeTool, getToolDefs, type ToolContext, type ToolOutput, type UserActionResult } from './tools';
 import { maskSecrets } from './steps';
-import { expandSecretVariants, sessionActiveSecrets } from '../vault/store';
+import { collectMaskSecrets } from '../vault/store';
 import { sitePolicyLines } from './sites';
 import { forgetSnapshot, rememberSnapshot } from '../browser/delta';
 import { resolveDetail } from '../read/detail';
@@ -300,10 +300,7 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         if (!pausedResult.resumed || signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
         if (hasStepLeft(step + 1)) {
           if (ctx.memo) forgetSnapshot(ctx.memo);
-          const allSecrets = new Set<string>(sessionActiveSecrets);
-          if (ctx.activeSecrets) for (const s of ctx.activeSecrets) allSecrets.add(s);
-          if (ctx.vault) for (const e of ctx.vault) if (e.kind === 'secret' && e.value) allSecrets.add(e.value);
-          const maskList = expandSecretVariants(allSecrets);
+          const maskList = collectMaskSecrets(ctx);
           let snap = '';
           try {
             const detail = resolveDetail(undefined, ctx.pageDetail);

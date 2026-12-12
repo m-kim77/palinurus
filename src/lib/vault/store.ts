@@ -103,10 +103,11 @@ export function expandSecretVariants(secrets: Iterable<string>): string[] {
   return [...out].sort((a, b) => b.length - a.length);
 }
 
-/** Collects all active secret values (session-wide, per-run, and unlocked vault secrets) expanded into masking variants. */
-export function collectMaskSecrets(ctx: { activeSecrets?: Iterable<string>; vault?: readonly VaultEntry[] }): string[] {
+/** Collects all active secret values (session-wide, per-run, this turn's, and unlocked vault secrets) expanded into masking variants. */
+export function collectMaskSecrets(ctx: { activeSecrets?: Iterable<string>; turnSecrets?: Iterable<string>; vault?: readonly VaultEntry[] }): string[] {
   const all = new Set<string>(sessionActiveSecrets);
   if (ctx.activeSecrets) for (const s of ctx.activeSecrets) all.add(s);
+  if (ctx.turnSecrets) for (const s of ctx.turnSecrets) all.add(s);
   if (ctx.vault) for (const e of ctx.vault) if (e.kind === 'secret' && e.value) all.add(e.value);
   return expandSecretVariants(all);
 }

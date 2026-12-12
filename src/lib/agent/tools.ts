@@ -129,6 +129,11 @@ export interface ToolContext {
   /** Secret values injected in this session; masked out of all subsequent tool outputs and screenshots. */
   activeSecrets?: Set<string>;
   /**
+   * Values hidden for this turn only (the user's CAPTCHA answer): masked like activeSecrets while the
+   * turn runs, never stored with the chat or its session, and cleared when the turn ends.
+   */
+  turnSecrets?: Set<string>;
+  /**
    * Nobody is watching this run (autopilot): an address that reads like pay/delete/send is asked
    * about like such a button, and saved logins and identity profiles are not used.
    */
@@ -190,7 +195,7 @@ export interface ToolOutput {
 
 const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console', 'list_requests', 'get_request']);
 
-function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ToolOutput {
+function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'turnSecrets' | 'vault'>): ToolOutput {
   const variants = collectMaskSecrets(ctx);
   if (!variants.length) return out;
   const maskedText = maskSecrets(out.text, variants);
