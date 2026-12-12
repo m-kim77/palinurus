@@ -14,6 +14,9 @@ describe('registrableSite', () => {
     ['localhost', 'localhost'],
     ['[::1]', '[::1]'],
     ['EXAMPLE.com.', 'example.com'],
+    ['a.gouv.fr', 'a.gouv.fr'],
+    ['shop-a.myshopify.com', 'shop-a.myshopify.com'],
+    ['abc.execute-api.us-east-1.amazonaws.com', 'abc.execute-api.us-east-1.amazonaws.com'],
   ])('%s → %s', (host, site) => expect(registrableSite(host)).toBe(site));
 });
 
@@ -44,6 +47,11 @@ describe('resendTargetRefusal', () => {
     const sites = makeSitePolicy('api.shop.example.com', '');
     expect(resendTargetRefusal(orig, 'https://api.shop.example.com/x', sites)).toBeUndefined();
     expect(resendTargetRefusal(orig, 'https://admin.example.com/x', sites)).toMatch(/not one of the allowed sites/);
+  });
+
+  it('refuses moving a request recorded over https to plain http', () => {
+    expect(resendTargetRefusal(orig, 'http://api.shop.example.com/users/1')).toMatch(/clear text/);
+    expect(resendTargetRefusal('http://shop.test/a', 'https://shop.test/a')).toBeUndefined();
   });
 
   it('refuses addresses that are not http(s) or cannot be read', () => {

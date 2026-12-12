@@ -2,7 +2,7 @@
 import { siteRefusal, type SitePolicy } from '../agent/sites';
 
 /** Second-level labels under a country code that are registries, not sites ("co.uk", "go.kr"). */
-const REGISTRY_SECOND_LEVEL = new Set(['co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'ne', 'or', 'go', 're', 'mil', 'nic', 'ltd', 'plc', 'gob', 'gen']);
+const REGISTRY_SECOND_LEVEL = new Set(['co', 'com', 'net', 'org', 'gov', 'gouv', 'edu', 'ac', 'ne', 'or', 'go', 're', 'mil', 'nic', 'ltd', 'plc', 'gob', 'gen', 'idv', 'nhs', 'police', 'sch', 'info', 'biz']);
 /** Shared hosts where each subdomain is someone else's site. */
 const SHARED_SUFFIXES = [
   'github.io',
@@ -23,8 +23,18 @@ const SHARED_SUFFIXES = [
   'ngrok.io',
   'ngrok-free.app',
   'repl.co',
-  's3.amazonaws.com',
+  'myshopify.com',
+  'wordpress.com',
+  'run.app',
+  'azureedge.net',
+  'blob.core.windows.net',
+  'firebaseio.com',
+  'surge.sh',
+  'glitch.me',
+  'deno.dev',
 ];
+/** Hosts under these belong to many unrelated tenants at any depth: each whole host is its own site. */
+const HOST_IS_SITE = ['amazonaws.com', 'cloudapp.net', 'azure-api.net', 'r2.dev'];
 
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
@@ -35,6 +45,7 @@ const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 export function registrableSite(hostname: string): string {
   const host = hostname.toLowerCase().replace(/\.$/, '');
   if (!host.includes('.') || IPV4.test(host) || host.startsWith('[')) return host;
+  if (HOST_IS_SITE.some((s) => host.endsWith(`.${s}`))) return host;
   const labels = host.split('.');
   const shared = SHARED_SUFFIXES.find((s) => host.endsWith(`.${s}`));
   if (shared) return labels.slice(-(shared.split('.').length + 1)).join('.');
@@ -64,6 +75,8 @@ export function resendTargetRefusal(originalUrl: string, targetUrl: string, site
     const why = siteRefusal(to.href, sites);
     if (why) return `Not sent: ${why} A resend may only go to the allowed sites.`;
   }
+  // Recorded cookies and keys must not travel in clear text.
+  if (from.protocol === 'https:' && to.protocol === 'http:') return `Not sent: the request was recorded over https and would go over plain http (${to.host}), carrying its recorded headers in clear text.`;
   const fromSite = registrableSite(from.hostname);
   const toSite = registrableSite(to.hostname);
   if (fromSite !== toSite) return `Not sent: ${to.hostname} is not on the same site as the recorded request (${fromSite}). A resend may only go to the site the request was recorded on.`;
