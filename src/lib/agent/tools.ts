@@ -23,6 +23,7 @@ import type { WebOptions } from '../web/search';
 import { runWebTool } from '../web/tool';
 import { siteRefusal, type SitePolicy } from './sites';
 import { ACTIONS, answerOf, extrasText, performAction } from './action';
+import { stoppedWhileAsking } from './stopped';
 import { offSite, siteLimitRefusal, siteLimitStop } from './site-guard';
 import { maskContextOf, typedSecretMask } from '../mask/context';
 import { inspectRequestText } from './inspect-request';
@@ -418,6 +419,7 @@ async function singleAction(name: string, args: Record<string, unknown>, ctx: To
   if (r.status === 'failed') return { text: `Error: ${r.msg}`, error: true, fatal: r.fatal };
   if (r.status === 'declined') return { text: r.msg, error: true, declined: true };
   if (r.status === 'stopped') return { text: r.msg, error: true, fatal: true, step: r.step };
+  if (r.status === 'aborted') return { text: r.msg, error: true, aborted: true, ...(r.step ? { step: r.step } : {}) };
   const extras = extrasText(r.extras);
   const captcha = await checkCaptcha(ctx);
   const out = await pageAfterAction(ctx, [r.msg, extras, captcha].filter(Boolean).join('\n'), true);
@@ -444,6 +446,8 @@ async function evaluateJs(args: Record<string, unknown>, ctx: ToolContext): Prom
   const ask = ctx.confirmEval ?? (ctx.confirm ? async (expr: string) => answerOf(await ctx.confirm!(expr, 'eval')).ok : undefined);
   if (!ask) return { text: 'evaluate_js requires interactive user confirmation and cannot run unattended.', error: true };
   if (!(await ask(expression))) {
+    // An approval card answers Stop with no: that is the user's stop, not a decline.
+    if (ctx.signal?.aborted) return { text: stoppedWhileAsking('running this JavaScript expression'), error: true, aborted: true };
     return { text: 'The user declined running this JavaScript expression. The run was stopped; nothing was run.', error: true, declined: true };
   }
   let out: ToolOutput;

@@ -176,7 +176,8 @@ export async function loadAll(b: BrowserController, args: LoadAllArgs, signal?: 
     }
     return await finish(c, { args, first, textBefore, live, collected, rounds, reason: reason ?? 'end reached', scroller, height });
   } catch (e) {
-    if (e instanceof TimeUp) return finish(c, { args, first, textBefore, live, collected, rounds, reason: 'time limit', scroller, height });
+    // A wait cut short by Stop looks like time running out: the signal tells them apart.
+    if (e instanceof TimeUp) return finish(c, { args, first, textBefore, live, collected, rounds, reason: signal?.aborted ? 'stopped' : 'time limit', scroller, height });
     if (!(e instanceof Navigated)) throw e;
     // Text read after the navigation may belong to the next document: none of it is reported or kept.
     return { rounds, reason: 'page navigated', direction: args.direction, heightBefore: first.height, heightAfter: height, startTop: first.top, startRowsDropped: false, textBefore, textAfter: '', collected: emptyCollected(), mark: c.mark, scroller };

@@ -37,7 +37,7 @@ function collect(into: Collected, n: number, r: ActionResult): Collected {
   const step = 'step' in r && r.step ? [r.step] : [];
   const secret = r.status === 'done' && r.secretValue ? [r.secretValue] : [];
   const extras = r.status === 'done' ? extrasParts(r.extras).map((p) => tagPart(n, p)) : [];
-  const acted = into.acted || (r.status !== 'refused' && r.status !== 'declined');
+  const acted = into.acted || (r.status !== 'refused' && r.status !== 'declined' && r.status !== 'aborted');
   return { steps: [...into.steps, ...step], secrets: [...into.secrets, ...secret], extras: [...into.extras, ...extras], acted };
 }
 
@@ -53,12 +53,29 @@ function outcomeOf(n: number, step: PlannedStep, r: ActionResult): StepOutcome {
   const label = labelOf(step.tool, step.args, r.status !== 'done' || !!r.secretValue);
   if (r.status === 'done') return { n, label, status: 'done', detail: r.msg, ...(r.navigated ? { navigated: true } : {}), ...(r.extras.dialogNotes.length ? { dialog: true } : {}) };
   if (r.status === 'declined') return { n, label, status: 'declined', detail: r.msg };
+  if (r.status === 'aborted') return { n, label, status: 'stopped', detail: r.msg };
   return { n, label, status: 'failed', detail: r.msg };
 }
 
+interface BatchFlags {
+  navigated: boolean;
+  declined: boolean;
+  failed: boolean;
+  /** The user pressed Stop while a step waited. */
+  stopped: boolean;
+  label: string;
+}
+
+/** What the steps that ran leave in the result: the recorded steps and typed secrets. */
+function batchRecord(got: Collected, label: string): Partial<ToolOutput> {
+  return { ...(got.steps.length ? { steps: got.steps } : {}), ...(got.secrets.length ? { secretValues: got.secrets, label } : {}) };
+}
+
 /** A batch result's page part and flags, shared by run_steps and fill_form. */
-async function finish(ctx: ToolContext, pageAfter: PageAfter, body: string, got: Collected, flags: { navigated: boolean; declined: boolean; failed: boolean; label: string }): Promise<ToolOutput> {
-  // After Stop or a decline the run is over: nobody is waited for.
+async function finish(ctx: ToolContext, pageAfter: PageAfter, body: string, got: Collected, flags: BatchFlags): Promise<ToolOutput> {
+  // After Stop the run is over: the page is not read again.
+  if (flags.stopped) return { text: [body, ...got.extras].filter(Boolean).join('\n'), error: true, aborted: true, ...batchRecord(got, flags.label) };
+  // After a decline the run is over: nobody is waited for.
   const captcha = ctx.signal?.aborted || flags.declined ? '' : await checkCaptcha(ctx);
   const prefix = [body, ...got.extras, captcha].filter(Boolean).join('\n');
   const page = await pageAfter(ctx, prefix, !flags.navigated, got.acted);
@@ -66,8 +83,7 @@ async function finish(ctx: ToolContext, pageAfter: PageAfter, body: string, got:
     ...page,
     ...(flags.failed || flags.declined ? { error: true } : {}),
     ...(flags.declined ? { declined: true } : {}),
-    ...(got.steps.length ? { steps: got.steps } : {}),
-    ...(got.secrets.length ? { secretValues: got.secrets, label: flags.label } : {}),
+    ...batchRecord(got, flags.label),
   };
 }
 
@@ -96,7 +112,7 @@ export async function runStepsTool(args: Record<string, unknown>, ctx: ToolConte
   const declined = ended?.status === 'declined';
   const body = [formatRunHead(outcomes), outcomeLines(outcomes), declined ? `Step ${ended!.n}: ${DECLINED_TAIL}` : ''].filter(Boolean).join('\n');
   const label = `${describeCall('run_steps', args)}`;
-  return finish(ctx, pageAfter, body, got, { navigated: outcomes.some((o) => o.navigated), declined, failed: ended?.status === 'failed', label });
+  return finish(ctx, pageAfter, body, got, { navigated: outcomes.some((o) => o.navigated), declined, failed: ended?.status === 'failed', stopped: ended?.status === 'stopped', label });
 }
 
 /** A step that brought up a CAPTCHA ends the run: the later steps would act on the challenge page. */
@@ -122,7 +138,8 @@ async function fillOne(ctx: ToolContext, field: PlannedField, n: number, total: 
   if ('already' in call) return { outcome: { ref: field.ref, status: 'unchanged', detail: call.already } };
   const r = await performAction(call.tool, call.args, ctx, { logLabel: `fill_form ${n}/${total}: [${field.ref}]`, trackDocument: true, stepNote: `field ${n} of ${total} of fill_form` });
   if (r.status === 'done') return { result: r, outcome: { ref: field.ref, status: 'done', detail: r.msg } };
-  return { result: r, outcome: { ref: field.ref, status: r.status === 'declined' ? 'declined' : 'failed', detail: r.msg } };
+  const status = r.status === 'declined' ? 'declined' : r.status === 'aborted' ? 'stopped' : 'failed';
+  return { result: r, outcome: { ref: field.ref, status, detail: r.msg } };
 }
 
 /** fill_form: every field is tried; a failed one does not stop the others. A decline or a page change stops what is left. */
@@ -143,11 +160,13 @@ export async function fillFormTool(args: Record<string, unknown>, ctx: ToolConte
     if (result?.status === 'stopped' || (result?.status === 'failed' && result.fatal)) return { text: result.msg, error: true, fatal: true, ...(got.steps.length ? { steps: got.steps } : {}) };
     outcomes.push(outcome);
     if (outcome.status === 'declined') stopNote = `[${field.ref}]: ${DECLINED_TAIL.replace('the steps', 'the fields')}`;
+    else if (outcome.status === 'stopped') stopNote = `The user stopped the run at [${field.ref}]; the fields after it were not tried.`;
     else if (result?.status === 'done' && result.navigated) stopNote = `The page moved to another document after [${field.ref}]; the fields after it were not tried.`;
     else if (result?.status === 'done' && result.extras.dialogNotes.length) stopNote = `A dialog opened after [${field.ref}]; the fields after it were not tried.`;
     else if (result?.status === 'done' && i + 1 < total && (await captchaShown(ctx.browser))) stopNote = `A CAPTCHA appeared after [${field.ref}]; the fields after it were not tried.`;
   }
   const declined = outcomes.some((o) => o.status === 'declined');
+  const stopped = outcomes.some((o) => o.status === 'stopped');
   const body = [formatFillHead(outcomes), fieldLines(outcomes), stopNote].filter(Boolean).join('\n');
-  return finish(ctx, pageAfter, body, got, { navigated: !!stopNote && !declined, declined, failed: outcomes.some((o) => o.status === 'failed'), label: describeCall('fill_form', args) });
+  return finish(ctx, pageAfter, body, got, { navigated: !!stopNote && !declined && !stopped, declined, failed: outcomes.some((o) => o.status === 'failed'), stopped, label: describeCall('fill_form', args) });
 }

@@ -18,6 +18,7 @@ import { listIdentities } from '../recon/identity-store';
 import { CREDENTIAL_HEADER, headerLines, planResend, type ResendPlan } from '../resend/request';
 import { sendResend, type ResendResult } from '../resend/send';
 import { answerOf } from './action';
+import { stoppedWhileAsking } from './stopped';
 import { originOfUrl } from './allow';
 import { isRiskyLabel, isRiskyUrl } from './risky';
 import { isSecretName } from '../browser/redact';
@@ -276,6 +277,8 @@ async function approve(p: Prepared, ctx: ToolContext): Promise<{ note: string } 
   const sensitive = bodyFieldNames(p.request.body).some((k) => isSecretName(k));
   const answer = answerOf(await confirm(what, 'request', originOfUrl(tab?.url), { url: tab?.url, tabId: ctx.browser.tabId, tabTitle: tab?.title, context, sensitive }));
   if (answer.ok) return { note: answer.note };
+  // An approval card answers Stop with no: that is the user's stop, not a decline.
+  if (ctx.signal?.aborted) return { text: stoppedWhileAsking(`resending ${p.plan.method} ${addressLabel(p.plan.url)}`), error: true, aborted: true };
   return {
     text: `The user declined resending ${p.plan.method} ${addressLabel(p.plan.url)}. Nothing was sent.${answer.note ? ` ${answer.note}` : ''} Do not retry it or look for another way to do it; tell the user.`,
     declined: true,

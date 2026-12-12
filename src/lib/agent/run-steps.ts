@@ -57,7 +57,7 @@ export function validateSteps(raw: unknown): StepsCheck {
   return { ok: true, steps: checked as PlannedStep[] };
 }
 
-export type StepStatus = 'done' | 'failed' | 'declined' | 'not_run';
+export type StepStatus = 'done' | 'failed' | 'declined' | 'stopped' | 'not_run';
 
 export interface StepOutcome {
   /** 1-based. */
@@ -74,12 +74,12 @@ export interface StepOutcome {
   captcha?: boolean;
 }
 
-/** The run ends after a step that failed, was declined, moved the tab to another document or opened a dialog. */
+/** The run ends after a step that failed, was declined or stopped by the user, moved the tab to another document or opened a dialog. */
 export function stopsRun(o: StepOutcome): boolean {
-  return o.status === 'failed' || o.status === 'declined' || !!o.navigated || !!o.dialog || !!o.captcha;
+  return o.status === 'failed' || o.status === 'declined' || o.status === 'stopped' || !!o.navigated || !!o.dialog || !!o.captcha;
 }
 
-const STATUS_WORD: Record<StepStatus, string> = { done: 'done', failed: 'failed', declined: 'declined', not_run: 'not run' };
+const STATUS_WORD: Record<StepStatus, string> = { done: 'done', failed: 'failed', declined: 'declined', stopped: 'stopped by the user', not_run: 'not run' };
 
 function outcomeLine(o: StepOutcome): string {
   if (o.status === 'not_run') return `${o.n}. not run — ${o.label}`;
@@ -97,13 +97,16 @@ export function formatRunHead(outcomes: readonly StepOutcome[]): string {
   const done = outcomes.filter((o) => o.status === 'done').length;
   const stop = outcomes.find(stopsRun);
   if (!stop || (stop.n === total && stop.status === 'done')) return done === total ? `run_steps: all ${total} steps done.` : `run_steps: ${done} of ${total} steps done.`;
-  const where =
-    stop.status === 'declined'
-      ? `stopped at step ${stop.n} (declined by the user)`
-      : stop.status === 'failed'
-        ? `stopped at step ${stop.n} (failed)`
-        : `stopped after step ${stop.n} (${stop.navigated ? 'the page moved to another document' : stop.captcha ? 'a CAPTCHA appeared' : 'a dialog opened'})`;
-  return `run_steps: ${done} of ${total} steps done; ${where}.`;
+  return `run_steps: ${done} of ${total} steps done; ${stopWhere(stop)}.`;
+}
+
+const STOPPED_AT: Partial<Record<StepStatus, string>> = { declined: 'declined by the user', stopped: 'stopped by the user', failed: 'failed' };
+
+/** Where and why a run ended early. */
+function stopWhere(stop: StepOutcome): string {
+  const at = STOPPED_AT[stop.status];
+  if (at) return `stopped at step ${stop.n} (${at})`;
+  return `stopped after step ${stop.n} (${stop.navigated ? 'the page moved to another document' : stop.captcha ? 'a CAPTCHA appeared' : 'a dialog opened'})`;
 }
 
 /** A part of a step's result (its requests, errors, brief text) marked with the step it came from. */

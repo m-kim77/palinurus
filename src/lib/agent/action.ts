@@ -25,6 +25,7 @@ import { parseBool, parseRef } from './history';
 import { loadAllAction } from './read-tools';
 import { within } from '../read/deadline';
 import { riskyAction } from './risky-action';
+import { StoppedByUser, stoppedWhileAsking } from './stopped';
 import { frameAddresses, frameLeftSites, siteLimitRefusal, siteLimitStop } from './site-guard';
 import { isSecretField, MASK, type Step } from './steps';
 import { describeCall } from './tool-labels';
@@ -61,7 +62,9 @@ export type ActionResult =
   | { status: 'refused'; msg: string }
   | { status: 'declined'; msg: string; what: string }
   /** The page left the allowed sites: the run ends. */
-  | { status: 'stopped'; msg: string; step?: Step };
+  | { status: 'stopped'; msg: string; step?: Step }
+  /** The user pressed Stop (or the MCP call was cancelled) while the action waited: the run ends. */
+  | { status: 'aborted'; msg: string; step?: Step };
 
 export interface ActionOptions {
   /** Shown in the network log instead of the action's own label (a step of run_steps names its run). */
@@ -81,10 +84,19 @@ interface Ran {
 /** Runs one action through every check a single call has. Never throws: a failure is a result. */
 export async function performAction(name: string, args: Record<string, unknown>, ctx: ToolContext, opts: ActionOptions = {}): Promise<ActionResult> {
   try {
-    return await performChecked(name, args, ctx, opts);
+    return stoppedIfAborted(await performChecked(name, args, ctx, opts), ctx);
   } catch (e) {
-    return { status: 'failed', msg: (e as Error).message, fatal: e instanceof FatalPageError };
+    if (e instanceof StoppedByUser) return { status: 'aborted', msg: e.message };
+    return stoppedIfAborted({ status: 'failed', msg: (e as Error).message, fatal: e instanceof FatalPageError }, ctx);
   }
+}
+
+/** A "no" or a failure that came from Stop (an approval card answers Stop with no) is the user's stop. */
+function stoppedIfAborted(r: ActionResult, ctx: ToolContext): ActionResult {
+  if (!ctx.signal?.aborted) return r;
+  if (r.status === 'declined') return { status: 'aborted', msg: stoppedWhileAsking(`"${r.what}"`) };
+  if (r.status === 'failed') return { status: 'aborted', msg: `Stopped by the user: ${r.msg}`, ...(r.step ? { step: r.step } : {}) };
+  return r;
 }
 
 /** Refusals before anything happens: unattended vault use, look-only navigation, the site limit. */
@@ -351,14 +363,18 @@ async function drag(b: BrowserController, args: Record<string, unknown>): Promis
 async function wait(b: BrowserController, args: Record<string, unknown>, signal?: AbortSignal): Promise<Ran> {
   const until = String(args.until_text ?? '').trim();
   const s = Math.min(30, Math.max(0.5, Number(args.seconds) || (until ? 10 : 2)));
+  const started = Date.now();
   let msg: string;
   if (until) {
-    const took = await b.waitForText(until, s * 1000);
+    // Bounded here too, so Stop ends it even where the page check does not watch the run's signal.
+    const r = await within(b.waitForText(until, s * 1000), s * 1000, signal);
+    const took = r.done ? r.value : null;
     msg = took != null ? `"${until}" appeared after ${took}s` : `Waited ${s}s but "${until}" did not appear on the page`;
   } else {
     await sleep(s * 1000, signal);
     msg = `Waited ${s}s`;
   }
+  if (signal?.aborted) throw new StoppedByUser(`Stopped by the user during the wait, after ${Math.round((Date.now() - started) / 100) / 10}s of ${s}s.`);
   return { msg, step: { action: 'wait', value: until || undefined, seconds: s } };
 }
 

@@ -19,6 +19,7 @@ import { CaptchaWithheld } from '../read/captcha';
 import { renderSheet } from '../read/sheet-render';
 import { currentReadState, hasReadState, rememberCollected, rememberImages, type ReadClient } from '../read/store';
 import type { Step } from './steps';
+import { StoppedByUser } from './stopped';
 import type { ToolOutput } from './tools';
 
 type Mask = (s: string) => string;
@@ -91,6 +92,7 @@ export async function loadAllAction(b: BrowserController, args: Record<string, u
   const navigated = run.reason === 'page navigated';
   const text = collectedText(run.collected);
   if (!navigated) rememberCollected(b.tabId, run.mark, text, client);
+  if (run.reason === 'stopped') throw new StoppedByUser(`Stopped by the user while load_all was scrolling, after ${run.rounds} round${run.rounds === 1 ? '' : 's'}; the text collected so far is kept for get_page_text and search_text.`);
   const msg = loadAllSummary({
     rounds: run.rounds,
     reason: run.reason,

@@ -94,7 +94,7 @@ export function fieldCall(field: PlannedField, meta: FieldMeta): FieldCall {
   return { error: `[${field.ref}] is a <${meta.tag}${type ? ` type="${type}"` : ''}>, not a field fill_form can fill (use click or upload_file for it)` };
 }
 
-export type FieldStatus = 'done' | 'unchanged' | 'failed' | 'declined' | 'not_run';
+export type FieldStatus = 'done' | 'unchanged' | 'failed' | 'declined' | 'stopped' | 'not_run';
 
 export interface FieldOutcome {
   ref: number;
@@ -102,7 +102,7 @@ export interface FieldOutcome {
   detail: string;
 }
 
-const FIELD_WORD: Record<Exclude<FieldStatus, 'not_run'>, string> = { done: 'set', unchanged: 'unchanged', failed: 'failed', declined: 'declined' };
+const FIELD_WORD: Record<Exclude<FieldStatus, 'not_run'>, string> = { done: 'set', unchanged: 'unchanged', failed: 'failed', declined: 'declined', stopped: 'stopped by the user' };
 
 export function fieldLines(outcomes: readonly FieldOutcome[]): string {
   return outcomes.map((o) => (o.status === 'not_run' ? `[${o.ref}] not tried` : `[${o.ref}] ${FIELD_WORD[o.status]} — ${o.detail}`)).join('\n');
@@ -113,6 +113,7 @@ export function formatFillHead(outcomes: readonly FieldOutcome[]): string {
   const set = outcomes.filter((o) => o.status === 'done' || o.status === 'unchanged').length;
   const failed = outcomes.filter((o) => o.status === 'failed').length;
   const declined = outcomes.some((o) => o.status === 'declined');
-  const parts = [`fill_form: ${set} of ${outcomes.length} fields as asked`, failed ? `${failed} failed` : '', declined ? 'stopped where the user declined' : ''].filter(Boolean);
+  const stopped = outcomes.some((o) => o.status === 'stopped');
+  const parts = [`fill_form: ${set} of ${outcomes.length} fields as asked`, failed ? `${failed} failed` : '', declined ? 'stopped where the user declined' : '', stopped ? 'stopped by the user' : ''].filter(Boolean);
   return `${parts.join('; ')}. fill_form pressed no submit button (a field's own change handler may still have acted: check the page).`;
 }
