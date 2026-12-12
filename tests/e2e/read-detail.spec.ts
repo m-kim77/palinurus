@@ -136,13 +136,15 @@ test('snapshot sizes at each detail level (for tuning)', async ({ openPanel }) =
   const { client } = await connect(openPanel, '/detail.html');
   try {
     const sizes: string[] = [];
-    for (const path of ['/detail.html', '/index.html', '/infinite.html']) {
+    for (const path of ['/detail.html', '/index.html', '/infinite.html', '/long.html']) {
       await call(client, 'navigate', { url: site.url + path });
       const row: number[] = [];
       for (const detail of ['compact', 'standard', 'full']) row.push((await call(client, 'get_page', { detail })).length);
       sizes.push(`${path}: compact ${row[0]}, standard ${row[1]}, full ${row[2]}`);
       expect(row[0]).toBeLessThanOrEqual(row[1]);
       expect(row[1]).toBeLessThanOrEqual(row[2]);
+      // Only a page larger than every level shows all three apart.
+      if (path === '/long.html') expect(row[0] < row[1] && row[1] < row[2]).toBe(true);
     }
     test.info().annotations.push({ type: 'snapshot sizes', description: sizes.join('; ') });
     console.log(`Snapshot sizes: ${sizes.join('; ')}`);

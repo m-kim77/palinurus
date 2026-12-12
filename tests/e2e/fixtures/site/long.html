@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Long catalogue</title></head>
+<body>
+  <h1>Catalogue</h1>
+  <main id="main"></main>
+  <script>
+    // A page larger than every detail level: 300 linked items with a sentence each, in 6 sections.
+    const main = document.getElementById('main');
+    for (let s = 0; s < 6; s++) {
+      const sec = document.createElement('section');
+      sec.innerHTML = `<h2>Section ${s + 1}</h2><table><thead><tr><th>Item</th><th>Price</th></tr></thead><tbody><tr><td>a</td><td>1</td></tr></tbody></table>`;
+      const ul = document.createElement('ul');
+      for (let i = 0; i < 50; i++) {
+        const n = s * 50 + i + 1;
+        const li = document.createElement('li');
+        li.innerHTML = `<a href="/item/${n}" data-item="${n}">Item ${n}</a> <span>A plain sentence about item ${n} so the page has text to read.</span>`;
+        ul.append(li);
+      }
+      sec.append(ul);
+      main.append(sec);
+    }
+  </script>
+</body>
+</html>
