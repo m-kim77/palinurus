@@ -2,6 +2,7 @@ import { t } from '../../../lib/i18n';
 import { effectiveQuickPrompts, type Settings } from '../../../lib/settings';
 import { Check, LimitField } from './fields';
 import { QuickPromptsEditor } from './QuickPromptsEditor';
+import { PageDetailField } from './PageDetailField';
 
 interface SectionProps {
   settings: Settings;
@@ -28,6 +29,7 @@ export function ChatSection({ settings, save }: SectionProps) {
           label={t('AI가 쓰는 탭을 그룹으로 묶기', "Group the AI's tabs")}
           desc={t('"🤖 Pilot" 탭 그룹에 탭을 끌어 넣거나 빼면 AI 탭에 더하거나 뺍니다.', 'Drag a tab in or out of the "🤖 Pilot" tab group to add or remove it.')}
         />
+        <PageDetailField settings={settings} save={save} />
       </section>
       <section id="set-quick">
         <h3>{t('빠른 작업 버튼', 'Quick action buttons')}</h3>

@@ -19,7 +19,17 @@ const CORE_TOOLS: ToolDef[] = [
   {
     name: 'get_page',
     description: 'Get a fresh snapshot of the current page: URL, title, numbered interactive elements and visible text.',
-    parameters: { type: 'object', properties: {} },
+    parameters: {
+      type: 'object',
+      properties: {
+        detail: {
+          type: 'string',
+          enum: ['compact', 'standard', 'full'],
+          description:
+            "For this call only, instead of the user's setting: compact (fewer elements and less text), standard, or full (more of both, plus the heading outline, tables, forms with their hidden inputs, and id/name/data-* on each element).",
+        },
+      },
+    },
   },
   {
     name: 'get_page_text',
