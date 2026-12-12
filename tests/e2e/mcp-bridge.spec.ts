@@ -249,3 +249,43 @@ test('with the vault locked, an MCP client may use the saved logins it is offere
     await claude.close();
   }
 });
+
+test('a screenshot is refused while a frame of a site the extension may not reach is shown, and taken when it is not', async ({ context, extensionId, openPanel }) => {
+  // The user lets Palinurus reach 127.0.0.1 only (chrome://extensions → Site access → On specific sites):
+  // Chrome then leaves frames.test frames out of the hiding script without an error.
+  const settings = await context.newPage();
+  await settings.goto('chrome://extensions');
+  await settings.evaluate(async (id) => {
+    const dp = (chrome as unknown as { developerPrivate: { updateExtensionConfiguration(c: object): Promise<void>; addHostPermission(id: string, host: string): Promise<void> } }).developerPrivate;
+    await dp.updateExtensionConfiguration({ extensionId: id, hostAccess: 'ON_SPECIFIC_SITES' });
+    await dp.addHostPermission(id, 'http://127.0.0.1/*');
+  }, extensionId);
+  await settings.close();
+  const port = await freePort();
+  const token = randomBytes(32).toString('hex');
+  const { page, target } = await openPanel(site.url + '/shot-frames.html?hide=1', { bridge: { enabled: true, port, token } });
+  const claude = await mcpClient('claude-code', port, token);
+  const shoot = () => claude.callTool({ name: 'screenshot', arguments: {} });
+  try {
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    // The other site's frame is hidden; the page's own frame and Chrome's error page for the refused one do not stop it.
+    await expect(target.frameLocator('#own').locator('p')).toHaveText('Own frame');
+    const hidden = await shoot();
+    expect(hidden.isError).toBeUndefined();
+    expect((hidden.content as Content).some((c) => c.type === 'image')).toBe(true);
+
+    await target.goto(site.url + '/shot-frames.html');
+    await expect(target.frameLocator('#other').locator('button')).toBeVisible();
+    const refused = await shoot();
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toMatch(/스크린샷을 찍지 않았습니다.*프레임\(http:\/\/frames\.test:\d+\)/);
+    expect((refused.content as Content).some((c) => c.type === 'image')).toBe(false);
+
+    // A frame too small to show a field does not stop it.
+    await target.goto(site.url + '/shot-frames.html?tiny=1');
+    await expect(target.locator('#other')).toBeAttached();
+    expect((await shoot()).isError).toBeUndefined();
+  } finally {
+    await claude.close();
+  }
+});

@@ -33,6 +33,7 @@ vi.stubGlobal('chrome', {
         if (probe === 'fails') throw new Error('Cannot access contents of the page');
         return [{ frameId: 0, result: probe }];
       }
+      if (func.name === 'frameLayout') return [{ frameId: 0, result: { path: [], shown: [] } }];
       // maskDomSecrets, restoreDomSecrets and the rest: nothing to hide.
       return [{ frameId: 0, result: 0 }];
     }),

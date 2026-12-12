@@ -41,6 +41,8 @@ import { startBriefWatch, stopBriefWatch } from '../read/injected-brief';
 import { BRIEF_SAFETY_MS, type BriefRaw } from '../read/brief';
 import { stitchFrameTexts } from '../read/frames';
 import { sliceChars } from '../read/text-range';
+import { failedFrameLoads, framesLeftOut } from './shot-frames';
+import { frameLayout } from './injected-shot-frames';
 import { siteRefusal, type SitePolicy } from '../agent/sites';
 import type { FieldMeta } from '../agent/fill-form';
 import type { HtmlItem } from '../read/html-tree';
@@ -274,10 +276,29 @@ export class BrowserController {
     if (!results.length || results.some((r) => typeof r?.result !== 'number')) throw new ShotRefused('a frame did not run it');
     const masked = results.reduce((sum, r) => sum + (r.result ?? 0), 0);
     try {
+      await this.assertNoFrameLeftOut();
       return await fn();
     } finally {
       if (masked > 0) await execAllFrames(this.tabId, restoreDomSecrets, []).catch(() => {});
     }
+  }
+
+  /** Throws ShotRefused when a shown frame was left out of the hiding script (Chrome skips some frames without an error). */
+  private async assertNoFrameLeftOut(): Promise<void> {
+    const refuse = (e: unknown) => new ShotRefused(e instanceof Error ? e.message : String(e));
+    const results = await chrome.scripting.executeScript({ target: { tabId: this.tabId, allFrames: true }, func: frameLayout, world: 'ISOLATED' }).catch((e: unknown) => {
+      throw refuse(e);
+    });
+    const failed = await failedFrameLoads((method, params) => debuggerManager.send(this.tabId, method, params));
+    let leftOut: string[];
+    try {
+      leftOut = framesLeftOut(results.map((r) => r?.result ?? { path: null, shown: [] }), failed);
+    } catch (e) {
+      throw refuse(e);
+    }
+    if (!leftOut.length) return;
+    const from = [...new Set(leftOut)].join(', ');
+    throw new ShotRefused(t(`페이지에 보이는 프레임(${from})에서 실행할 수 없습니다`, `it cannot run in a frame shown on the page (from ${from})`));
   }
 
   /** Throws CaptchaWithheld while a CAPTCHA is shown, or when the page cannot be checked for one (see captcha.ts). */

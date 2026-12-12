@@ -48,7 +48,7 @@ function comparePaths(a: number[], b: number[]): number {
 }
 
 /** The origin a frame is named by: scheme and host for web pages, about:blank / about:srcdoc as such, the bare scheme otherwise (a data: address can be long and carry anything). */
-function originLabel(url: string): string {
+export function originLabel(url: string): string {
   try {
     const u = new URL(url);
     if (/^https?:$/.test(u.protocol)) return u.origin;

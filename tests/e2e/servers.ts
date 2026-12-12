@@ -57,6 +57,9 @@ export async function startSite() {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
     log.push({ path: url.pathname, headers: req.headers });
+    if (url.pathname === '/no-framing') {
+      return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'DENY' }).end('<p>Not in a frame</p>');
+    }
     if (url.pathname === '/autoallow') {
       // Buttons of each kind auto-allow tells apart; each press is counted on the page.
       return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<!doctype html><html><head><title>Auto-allow test</title></head><body>

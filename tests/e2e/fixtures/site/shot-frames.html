@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Frames for screenshots</title>
+<style>body { font: 16px sans-serif; margin: 20px; } iframe { border: 1px solid #999; }</style></head>
+<body>
+  <h1>Frames</h1>
+  <!-- A frame of the page's own: the hiding script runs in it. -->
+  <iframe id="own" width="300" height="80" srcdoc="<p>Own frame</p>"></iframe>
+  <!-- Another site's frame: shown, hidden (?hide=1) or 1px high (?tiny=1). -->
+  <iframe id="other" width="400"></iframe>
+  <!-- A frame whose load the server refuses (X-Frame-Options): Chrome shows its own error page there. -->
+  <iframe id="refused" width="300" height="80"></iframe>
+  <script>
+    const q = new URLSearchParams(location.search);
+    const other = document.getElementById('other');
+    other.height = q.get('tiny') === '1' ? '1' : '160';
+    if (q.get('hide') === '1') other.style.display = 'none';
+    other.src = `http://frames.test:${location.port}/frame-inner.html`;
+    document.getElementById('refused').src = `${location.origin}/no-framing`;
+  </script>
+</body>
+</html>
