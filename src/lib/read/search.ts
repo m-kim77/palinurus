@@ -12,6 +12,8 @@ export const SEARCH_BUDGET_MS = 1500;
 const MAX_COUNTED = 10_000;
 /** A context line longer than this is cut around the match. */
 const LINE_CHARS = 240;
+/** The listed matches stop at about this many characters; the rest are counted, not shown. */
+export const SEARCH_OUTPUT_CHARS = 16_000;
 
 export interface SearchMatch {
   offset: number;
@@ -120,9 +122,29 @@ function clipLine(line: string, column: number): string {
   return `${start > 0 ? '…' : ''}${line.slice(start, start + LINE_CHARS)}${start + LINE_CHARS < line.length ? '…' : ''}`;
 }
 
-function formatMatch(m: SearchMatch, n: number): string {
-  const body = m.context.map((l, i) => `${i === m.at ? '>' : ' '} ${i === m.at ? clipLine(l, m.column) : clipLine(l, 0)}`);
+/** A match with its context, leaving out context lines up to `shownTo` (already shown for the match before). */
+function formatMatch(m: SearchMatch, n: number, shownTo: number): string {
+  const first = m.line - m.at;
+  const body = m.context.flatMap((l, i) => {
+    if (i === m.at) return [`> ${clipLine(l, m.column)}`];
+    return first + i <= shownTo ? [] : [`  ${clipLine(l, 0)}`];
+  });
   return [`#${n} offset ${m.offset} (line ${m.line}):`, ...body].join('\n');
+}
+
+/** The matches as text blocks, as many as fit in SEARCH_OUTPUT_CHARS (always the first). */
+function matchBlocks(matches: readonly SearchMatch[]): string[] {
+  const blocks: string[] = [];
+  let used = 0;
+  let shownTo = 0;
+  for (const [i, m] of matches.entries()) {
+    const block = formatMatch(m, i + 1, shownTo);
+    if (blocks.length && used + block.length > SEARCH_OUTPUT_CHARS) break;
+    blocks.push(block);
+    used += block.length + 2;
+    shownTo = Math.max(shownTo, m.line - m.at + m.context.length - 1);
+  }
+  return blocks;
 }
 
 export interface SearchSource {
@@ -140,14 +162,17 @@ export function formatSearch(r: SearchResult, args: SearchArgs, src: SearchSourc
     return `No matches for the ${kind} in ${what}${notes}.`;
   }
   const count = `${r.total}${r.countCapped ? '+' : ''}`;
+  const blocks = matchBlocks(r.matches);
+  const cut = blocks.length < r.matches.length;
   const head =
-    r.matches.length < r.total
-      ? `Showing ${r.matches.length} of ${count} matches for the ${kind} "${args.query}" in ${what}; raise max_matches or narrow the query for the rest.`
+    blocks.length < r.total
+      ? `Showing ${blocks.length} of ${count} matches for the ${kind} "${args.query}" in ${what}; ${cut ? 'narrow the query or lower context' : 'raise max_matches or narrow the query'} for the rest.`
       : `${count} match${r.total === 1 ? '' : 'es'} for the ${kind} "${args.query}" in ${what}.`;
   const notes = [
+    cut ? `The output limit (about ${SEARCH_OUTPUT_CHARS} chars) was reached after ${blocks.length} matches.` : '',
     r.timedOut ? 'Stopped at the time budget: there may be more matches further on.' : '',
     r.truncatedAt ? `Only the first ${r.truncatedAt} chars were searched.` : '',
-    'Read around a match with get_page_text offset=<offset>.',
+    'Context lines already shown for the match before are not repeated. Read around a match with get_page_text offset=<offset>.',
   ].filter(Boolean);
-  return [head, ...notes, '', r.matches.map((m, i) => formatMatch(m, i + 1)).join('\n\n')].join('\n');
+  return [head, ...notes, '', blocks.join('\n\n')].join('\n');
 }

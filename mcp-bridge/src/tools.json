@@ -101,7 +101,7 @@
         },
         "max_matches": {
           "type": "integer",
-          "description": "Matches to show (default 20, max 100); the total is reported either way"
+          "description": "Matches to show (default 20, max 100; at most about 16000 characters of output in all); the total is reported either way"
         }
       },
       "required": [
@@ -790,11 +790,11 @@
         },
         "context": {
           "type": "integer",
-          "description": "Characters shown on each side of a match (default 80, max 300)"
+          "description": "Characters shown on each side of a match (default 80, max 300); a match longer than 200 characters is shown cut"
         },
         "max_matches": {
           "type": "integer",
-          "description": "Matches shown in all (default 30, max 200)"
+          "description": "Matches shown in all (default 30, max 200; at most about 30000 characters of matches); the total is reported either way"
         },
         "url_filter": {
           "type": "string",

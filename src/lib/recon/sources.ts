@@ -98,7 +98,12 @@ export const SOURCE_LIMITS = {
   totalChars: 20_000_000,
   /** Matches counted past max_matches, to say how many there are. */
   countedMax: 10_000,
+  /** A longer match is shown cut to this many characters (with its context before it). */
+  matchShownChars: 200,
 } as const;
+
+/** The listed matches stop at about this many characters; the rest are counted, not shown. */
+export const SOURCE_OUTPUT_CHARS = 30_000;
 
 export interface SourceSearchArgs {
   query: string;
@@ -233,11 +238,17 @@ function toMatch(text: string, starts: readonly number[], hit: Hit, args: Source
   const lineStart = starts[li];
   const lineEnd = li + 1 < starts.length ? starts[li + 1] - 1 : text.length;
   const from = Math.max(lineStart, hit.start - args.context);
-  const to = Math.min(lineEnd, hit.end + args.context);
+  // A long match (a regex over a minified line) is cut, and its context then ends at the cut.
+  const end = Math.min(hit.end, hit.start + SOURCE_LIMITS.matchShownChars);
+  const cut = end < hit.end ? '…' : '';
+  const to = cut ? end : Math.min(lineEnd, hit.end + args.context);
   const replace = args.preset === 'secrets' ? shorten : () => '••••';
   const show = (a: number, b: number) => (raw ? text.slice(a, b) : masked(text, a, b, spans, replace));
-  return { line: li + 1, column: hit.start - lineStart + 1, match: show(hit.start, hit.end), context: show(from, to), ...(hit.kind ? { kind: hit.kind } : {}) };
+  return { line: li + 1, column: hit.start - lineStart + 1, match: show(hit.start, end) + cut, context: show(from, to) + cut, ...(hit.kind ? { kind: hit.kind } : {}) };
 }
+
+/** What a match takes in the result text, roughly. */
+const matchChars = (m: SourceMatch) => m.context.length + (m.kind ? m.match.length : 0) + 24;
 
 /**
  * The hits of one script. Unless the script is shown as it is, the query runs on the blanked text and
@@ -253,6 +264,7 @@ function scriptHits(text: string, args: SourceSearchArgs, spans: readonly Span[]
 
 export function searchSources(sources: readonly Source[], args: SourceSearchArgs, opts: Opts): SourceSearchResult {
   let shown = 0;
+  let used = 0;
   let countCapped = false;
   const scripts: ScriptResult[] = [];
   for (const s of sources) {
@@ -264,9 +276,16 @@ export function searchSources(sources: readonly Source[], args: SourceSearchArgs
     if (hits.length >= SOURCE_LIMITS.countedMax) countCapped = true;
     if (!hits.length) continue;
     const starts = lineStarts(s.text);
-    const room = Math.max(0, args.maxMatches - shown);
-    const matches = hits.slice(0, room).map((h) => toMatch(s.text, starts, h, args, spans, raw));
-    shown += matches.length;
+    const matches: SourceMatch[] = [];
+    for (const h of hits) {
+      if (shown >= args.maxMatches) break;
+      const m = toMatch(s.text, starts, h, args, spans, raw);
+      // The output limit, past the first match: the rest are counted.
+      if (shown && used + matchChars(m) > SOURCE_OUTPUT_CHARS) break;
+      matches.push(m);
+      shown++;
+      used += matchChars(m);
+    }
     scripts.push({ id: s.id, url: s.url, total: hits.length, matches });
   }
   const total = scripts.reduce((n, s) => n + s.total, 0);
@@ -289,7 +308,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 'es'}`
 export function sourceSearchText(r: SourceSearchResult, meta: SourceMeta): string {
   const total = r.scripts.reduce((n, s) => n + s.total, 0);
   const head = total
-    ? `${plural(total, 'match')}${r.countCapped ? '+' : ''} in ${r.scripts.length} of ${meta.scripts} scripts.${r.more ? ' Not all are shown: narrow the query or url_filter, or raise max_matches.' : ''}`
+    ? `${plural(total, 'match')}${r.countCapped ? '+' : ''} in ${r.scripts.length} of ${meta.scripts} scripts.${r.more ? ` Not all are shown (at most max_matches, and about ${SOURCE_OUTPUT_CHARS} characters of matches): narrow the query or url_filter, lower context, or raise max_matches.` : ''}`
     : `No matches in ${meta.scripts} scripts.`;
   const groups = r.scripts.flatMap((s) => [
     `[${s.id}] ${s.url} · ${plural(s.total, 'match')}${s.matches.length < s.total ? ` (${s.matches.length} shown)` : ''}`,

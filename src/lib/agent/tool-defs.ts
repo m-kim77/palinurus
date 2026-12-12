@@ -77,7 +77,7 @@ const CORE_TOOLS: ToolDef[] = [
         query: { type: 'string', description: 'Text to look for (case-insensitive)' },
         regex: { type: 'boolean', description: 'Treat query as a regular expression (default false; case-insensitive either way)' },
         context: { type: 'integer', description: 'Lines to show before and after each match (default 1, max 5)' },
-        max_matches: { type: 'integer', description: 'Matches to show (default 20, max 100); the total is reported either way' },
+        max_matches: { type: 'integer', description: 'Matches to show (default 20, max 100; at most about 16000 characters of output in all); the total is reported either way' },
       },
       required: ['query'],
     },
