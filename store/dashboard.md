@@ -34,9 +34,12 @@ WHAT IT DOES
 • Network log of every request an AI action caused: headers, bodies, HAR export, cURL copy.
 • Translates pages in place into 24 languages, and translates the text in comics, webtoons and screenshots right on the picture.
 • Web search with source links, a link checker and an accessibility audit.
+• Saved logins and personal details in an encrypted vault (your passphrase), filled only on the sites you set. The AI model gets their names, never the values.
+• Optional MCP connection (off by default): a local AI client such as Claude Code or Codex can use the same tools in the tabs you give it.
+• Optional Recon tools for authorized testing of your own sites (off by default): resend a recorded request with changes, compare what a second account or no login gets back, read cookies, storage and the scripts a page loaded.
 
 YOU STAY IN CONTROL
-• Clicks on pay, buy, delete or send wait for your Allow.
+• By default, clicks on pay, buy, delete or send wait for your Allow. You choose how much the AI may do on its own; password and card forms and resends that change data are always asked about.
 • The AI only uses the tabs you give it. An optional site limit restricts it to sites you list.
 
 PRIVACY
@@ -54,7 +57,9 @@ Palinurus는 사용자가 고른 AI 모델이 현재 탭을 읽고 클릭·입�
 • 자동화 탭: 자연어 테스트 케이스를 실행해 PASS/FAIL 판정, 실패 요청·JS 오류·스크린샷을 증거로 남기고 Playwright 스크립트로 내보내기
 • 네트워크 로그(헤더·본문, HAR, cURL)
 • 페이지 번역(24개 언어)과 만화·웹툰·스크린샷 이미지 번역
-• 결제·구매·삭제·전송 클릭 전에는 사용자 확인
+• 로그인·본인정보는 사용자 암호로 암호화한 보관함에 저장, 지정한 사이트에서만 입력(AI 모델에는 값이 가지 않음)
+• 선택 기능(기본 꺼짐): 로컬 MCP 클라이언트 연결, 내 사이트의 승인된 보안 테스트용 Recon 도구
+• 기본값에서는 결제·구매·삭제·전송 클릭 전에 사용자 확인. 비밀번호·카드 양식과 데이터를 바꾸는 재전송은 항상 확인
 • 계정·분석 도구·개발자 서버 없음. 데이터는 사용자가 설정한 모델 서버로만 전송
 
 AI가 탭을 조작하는 동안 Chrome이 "Palinurus에서 이 브라우저를 디버깅하기 시작했습니다" 알림줄을 띄웁니다. 디버거 API를 쓰는 모든 확장에 Chrome이 표시하는 것이며, 사이드 패널을 닫으면 사라집니다.
@@ -117,7 +122,7 @@ Runs the extension's own packaged functions and its packaged translate.js in the
 
 **debugger**
 ```
-The AI's clicks, typing, key presses and scrolling are sent as trusted input with the Chrome DevTools Protocol (Input domain), so they work on sites that ignore synthetic events and in a background tab without moving the user's mouse. The same connection records the page's network requests and JavaScript errors for the Network log and for test verdicts (Network domain), answers JavaScript dialogs so a run does not hang (Page.handleJavaScriptDialog), and takes screenshots for vision models (Page.captureScreenshot). It is attached only to the tabs the user gave the AI and detached when the side panel closes; Chrome shows its "started debugging this browser" bar meanwhile.
+The AI's clicks, typing, key presses and scrolling are sent as trusted input with the Chrome DevTools Protocol (Input domain), so they work on sites that ignore synthetic events and in a background tab without moving the user's mouse. The same connection records the page's network requests and JavaScript errors for the Network log and for test verdicts (Network domain), answers JavaScript dialogs so a run does not hang (Page.handleJavaScriptDialog), and takes screenshots for vision models (Page.captureScreenshot). When the user turns on the optional Intercept or Recon tools, it also holds the requests the user chose for editing (Fetch domain) and reads the site's cookies (Network domain). It is attached only to the tabs the user gave the AI and detached when the side panel closes; Chrome shows its "started debugging this browser" bar meanwhile.
 ```
 
 **declarativeNetRequest**
@@ -151,14 +156,14 @@ The user can ask the AI to read and operate whatever site they are on (their own
 
 ### 데이터 사용 (Data usage)
 
-아래 4개에 체크합니다. 데이터는 사용자가 설정한 모델 서버(로컬이면 사용자 컴퓨터)로만 갑니다.
+아래 5개에 체크합니다. 데이터는 사용자가 설정한 모델 서버(로컬이면 사용자 컴퓨터)로만 갑니다.
 
 | 항목 | 체크 | 이유 |
 |---|---|---|
-| Personally identifiable information | ☐ | |
+| Personally identifiable information | ☑ | 사용자가 저장한 본인정보 프로필(이름·생년월일·휴대폰)과 로그인 아이디를 이 기기에 암호화해 두고, 지정한 사이트의 입력란에만 넣음 |
 | Health information | ☐ | |
 | Financial and payment information | ☐ | |
-| Authentication information | ☑ | 사용자가 입력한 API 키를 고른 제공자에게 보냄 |
+| Authentication information | ☑ | 사용자가 입력한 API 키를 고른 제공자에게 보냄. 저장한 비밀번호를 지정한 사이트에 입력. Recon에서 캡처한 계정 쿠키를 같은 사이트로만 보냄 |
 | Personal communications | ☐ | |
 | Location | ☐ | |
 | Web history | ☑ | AI에게 맡긴 탭의 URL·제목을 모델에 보냄 |
