@@ -109,4 +109,17 @@ describe('createResendLimiter', () => {
     expect(r.ok).toBe(false);
     expect(limiter.remaining(key, 2)).toBe(1);
   });
+
+  it('gives the time back too when the latest booking is stopped', async () => {
+    const clock = fakeClock();
+    const limiter = createResendLimiter(clock);
+    await limiter.acquire({}, { perSecond: 1, cap: 10 });
+    const ctrl = new AbortController();
+    const waiting = limiter.acquire({}, { perSecond: 1, cap: 10 }, ctrl.signal);
+    ctrl.abort();
+    await waiting;
+    await clock.advance(1000);
+    const next = await limiter.acquire({}, { perSecond: 1, cap: 10 });
+    expect(next.ok && next.waitedMs).toBe(0);
+  });
 });

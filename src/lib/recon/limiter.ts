@@ -82,6 +82,8 @@ export function createResendLimiter(clock: LimiterClock): ResendLimiter {
         return { ok: true, waitedMs: booked.waitMs };
       } catch {
         used.set(key, Math.max(0, count(key) - 1));
+        // The latest booking was given up: the next caller need not wait for it.
+        if (slot === booked.state) slot = { nextAt: Math.max(clock.now(), booked.state.nextAt - MS_PER_SECOND / opts.perSecond) };
         return { ok: false, reason: 'Not sent: the call was stopped while it waited for its turn.' };
       }
     },

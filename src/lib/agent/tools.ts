@@ -142,6 +142,11 @@ export interface ToolContext {
   clientId?: string;
   /** ask_page's reader model; present = a model connection exists and ask_page is offered. */
   reader?: ReaderSetup;
+  /**
+   * resend_request: asks before a resend that can change data, like a risky click (auto-allow rules
+   * apply), even when risky-click questions are off. Absent: `confirm`; neither: such resends are refused.
+   */
+  confirmResend?: (what: string, kind: ConfirmKind, host?: string, detail?: ConfirmDetail) => Promise<ConfirmAnswer>;
   /** resend_request: the user's rate (per second, shared by every caller) and cap (per conversation or MCP session); absent: the defaults. */
   resendLimits?: { perSecond?: number; cap?: number };
 }

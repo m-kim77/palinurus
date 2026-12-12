@@ -391,6 +391,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       confirmEval: (expression) => ask(expression, 'eval').then((c) => c !== 'deny'),
       confirm: settings.confirmRisky === false ? undefined : allowingConfirm(ask, allowance.current, undefined, { by: 'chat', check: (action) => autoAllow.check(action) }),
       // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
+      // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
+      confirmResend: allowingConfirm(ask, allowance.current, undefined, { by: 'chat', check: (action) => autoAllow.check(action) }),
       confirmUpload: allowingUpload((what, host) => ask(what, 'upload', host).then((c) => c !== 'deny'), { by: 'chat', check: (action) => autoAllow.check(action) }),
     };
 

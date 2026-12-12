@@ -158,12 +158,15 @@ function prepare(args: Record<string, unknown>, ctx: ToolContext): Prepared | To
 
 /** Asks like a risky click; returns the line for the result, or the declined result. */
 async function approve(p: Prepared, ctx: ToolContext): Promise<{ note: string } | ToolOutput> {
-  if (!needsApproval(p.request) || !ctx.confirm) return { note: '' };
+  if (!needsApproval(p.request)) return { note: '' };
+  const confirm = ctx.confirmResend ?? ctx.confirm;
+  // Nobody to ask: a request that can change data is not sent unasked.
+  if (!confirm) return { text: `Not sent: resending ${p.plan.method} ${addressLabel(p.plan.url)} needs the user's approval, and nobody can be asked in this run. GET, HEAD and OPTIONS resends still work.`, error: true };
   const tab = await ctx.browser.tab().catch(() => undefined);
   const what = `Resend ${p.plan.method} ${addressLabel(p.plan.url)} — ${p.changes.join('; ')}`;
   const context = `${METHOD_WORDS[p.plan.method] ?? ''} ${addressLabel(p.plan.url)}`.trim();
   const sensitive = bodyFieldNames(p.request.body).some((k) => isSecretName(k));
-  const answer = answerOf(await ctx.confirm(what, 'click', originOfUrl(tab?.url), { url: tab?.url, tabId: ctx.browser.tabId, tabTitle: tab?.title, context, sensitive }));
+  const answer = answerOf(await confirm(what, 'click', originOfUrl(tab?.url), { url: tab?.url, tabId: ctx.browser.tabId, tabTitle: tab?.title, context, sensitive }));
   if (answer.ok) return { note: answer.note };
   return {
     text: `The user declined resending ${p.plan.method} ${addressLabel(p.plan.url)}. Nothing was sent.${answer.note ? ` ${answer.note}` : ''} Do not retry it or look for another way to do it; tell the user.`,

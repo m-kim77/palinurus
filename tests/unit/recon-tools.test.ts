@@ -122,6 +122,17 @@ describe('resend_request', () => {
     expect(sent).toHaveLength(0);
   });
 
+  it('refuses a POST when nobody can be asked, and asks through confirmResend when risky-click questions are off', async () => {
+    const none = await tools.executeTool('resend_request', { id: '7:p' }, ctx());
+    expect(none.error).toBe(true);
+    expect(none.text).toMatch(/needs the user's approval/);
+    expect(sent).toHaveLength(0);
+    const confirmResend = vi.fn(async () => true);
+    const asked = await tools.executeTool('resend_request', { id: '7:p' }, ctx({ confirmResend }));
+    expect(confirmResend).toHaveBeenCalledTimes(1);
+    expect(asked.error).toBeFalsy();
+  });
+
   it('sends a POST the user allowed, with the changed body', async () => {
     const out = await tools.executeTool('resend_request', { id: '7:p', set_json: { qty: 5 } }, ctx({ confirm: async () => ({ ok: true, note: 'The user allowed it.' }) }));
     expect(out.error).toBeFalsy();

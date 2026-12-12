@@ -90,6 +90,8 @@ export function setJsonPath(root: unknown, path: string, value: unknown): unknow
     const child = (container: unknown) => (tail.length ? put(container, tail) : value);
     if (Array.isArray(node) && /^\d+$/.test(key)) {
       const i = Number(key);
+      // At most one past the end: a huge index would make a body of millions of nulls.
+      if (i > node.length) throw new Error(`Index ${key} in "${path}" is past the end of a list of ${node.length}; use at most ${node.length} to add one.`);
       const copy = [...node];
       copy[i] = child(node[i]);
       return copy;

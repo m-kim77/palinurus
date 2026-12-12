@@ -105,3 +105,10 @@ describe('describeChanges', () => {
     expect(describeChanges({})).toEqual(['no changes (sent as recorded)']);
   });
 });
+
+describe('setJsonPath limits', () => {
+  it('refuses an index far past the end of a list', () => {
+    expect(() => setJsonPath({ items: [1] }, 'items.4000000000', 1)).toThrow(/past the end/);
+    expect(setJsonPath({ items: [1] }, 'items.1', 2)).toEqual({ items: [1, 2] });
+  });
+});
