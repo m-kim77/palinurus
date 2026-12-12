@@ -20,6 +20,8 @@ export const HTML_RULES = {
 
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 const RAW_TEXT_TAGS = new Set(['script', 'style']);
+/** Never folded into a run: each one may differ in name, type or value (a hidden input among text inputs). */
+const UNFOLDED_TAGS = new Set(['input', 'select', 'textarea', 'button', 'option']);
 const INDENT = '  ';
 
 export interface RenderOptions {
@@ -60,7 +62,7 @@ class Renderer {
   }
 
   private runKey(n: HtmlNode): string | undefined {
-    if (n.kind !== 'element') return undefined;
+    if (n.kind !== 'element' || UNFOLDED_TAGS.has(n.tag)) return undefined;
     const cls = n.attrs.find((a) => a.name === 'class')?.value ?? '';
     return `${n.tag}${cls ? ` class="${escapeAttr(cls)}"` : ''}`;
   }
@@ -119,19 +121,21 @@ export function renderHtml(node: HtmlElement, opts: RenderOptions): Rendered {
 export interface Fitted extends Rendered {
   /** The depth the element is shown to. */
   depthShown: number;
+  /** Within the budget; false when even depth 0 with short attribute values is too long. */
+  fits: boolean;
 }
 
 /**
  * The element within `budget` characters, showing fewer levels until it fits; at depth 0 the
- * attribute values are cut shorter as a last resort (which may still exceed a tiny budget).
+ * attribute values are cut shorter as a last resort; `fits` is false when even that is too long.
  */
 export function fitHtml(node: HtmlElement, depth: number, budget: number): Fitted {
   for (let d = depth; d >= 0; d--) {
     const r = renderHtml(node, { depth: d });
-    if (r.html.length <= budget) return { ...r, shortened: r.shortened || d < depth, depthShown: d };
+    if (r.html.length <= budget) return { ...r, shortened: r.shortened || d < depth, depthShown: d, fits: true };
   }
   const tight = renderHtml(node, { depth: 0, attrMax: HTML_RULES.attrMaxTight });
-  return { ...tight, shortened: true, depthShown: 0 };
+  return { ...tight, shortened: true, depthShown: 0, fits: tight.html.length <= budget };
 }
 
 /**

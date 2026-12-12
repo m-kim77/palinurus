@@ -31,6 +31,23 @@ function blockHeader(item: FoundItem, upAsked: number, shortened: boolean, depth
   return `[${item.ref}]${up} <${item.tag}> — ${item.outer} chars${left}${short}`;
 }
 
+/** Stands in for an element that does not fit even at depth 0 in what is left of the budget. */
+const notShown = (item: FoundItem) => `[${item.ref}] <${item.tag}> — ${item.outer} chars, not shown: no room left; ask for [${item.ref}] alone\n`;
+
+/** The blocks that fit in `total` characters in order, and the refs of those left out. */
+function withinTotal(blocks: string[], found: FoundItem[], total: number): { shown: string[]; dropped: number[] } {
+  const shown: string[] = [];
+  const dropped: number[] = [];
+  let used = 0;
+  blocks.forEach((b, i) => {
+    if (used + b.length <= total) {
+      shown.push(b);
+      used += b.length;
+    } else dropped.push(found[i].ref);
+  });
+  return { shown, dropped };
+}
+
 function notes(items: HtmlItem[], extraRefs: number, masked: boolean): string[] {
   const missing = items.filter((i) => i.status === 'missing').map((i) => `[${i.ref}]`);
   const same = new Map<number, number[]>();
@@ -60,9 +77,11 @@ export async function getHtmlTool(b: BrowserController, args: Record<string, unk
     found.map((item, i) => (budget: number) => {
       const probe = blockHeader(item, a.up, true, a.depth);
       const fit = fitHtml(trees[i], a.depth, Math.max(0, budget - probe.length - 2));
-      return `${blockHeader(item, a.up, fit.shortened, fit.depthShown)}\n${fit.html}\n`;
+      return fit.fits ? `${blockHeader(item, a.up, fit.shortened, fit.depthShown)}\n${fit.html}\n` : notShown(item);
     }),
   );
+  const { shown, dropped } = withinTotal(blocks, found, a.maxChars);
+  const droppedNote = dropped.length ? [`Not shown for lack of room (ask for them in another call): ${dropped.map((r) => `[${r}]`).join(', ')}`] : [];
   const head = `HTML of ${found.length} element${found.length === 1 ? '' : 's'} (${ctx.detail} detail: up to ${a.maxChars} chars in all, children to depth ${a.depth}):`;
-  return { text: [head, '', ...blocks, ...notes(items, a.extraRefs, maskedAny)].join('\n').trimEnd() };
+  return { text: [head, '', ...shown, ...droppedNote, ...notes(items, a.extraRefs, maskedAny)].join('\n').trimEnd() };
 }

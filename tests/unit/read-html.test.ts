@@ -64,6 +64,13 @@ describe('shortening by structure', () => {
     expect(out.shortened).toBe(true);
   });
 
+  it('never folds form controls, so a hidden input among look-alike inputs stays in view', () => {
+    const inputs = Array.from({ length: 6 }, (_, i) => el('input', { type: i === 5 ? 'hidden' : 'text', name: `f${i}` }));
+    const out = renderHtml(el('form', {}, inputs), { depth: 1 });
+    expect(out.html).not.toContain('more <input');
+    expect(out.html).toContain('name="f5"');
+  });
+
   it('leaves a run of exactly 3 alone', () => {
     const rows = Array.from({ length: 3 }, (_, i) => el('li', { class: 'row' }, [text(`Row ${i + 1}`)]));
     expect(renderHtml(el('ul', {}, rows), { depth: 2 }).html).not.toContain('more');
@@ -221,6 +228,16 @@ describe('the get_html tool', () => {
     const out = await executeTool('get_html', { refs: [2], up: 1 }, { browser: b, folders: [], vision: false, pageDetail: 'compact' });
     expect(out.text).toMatch(/\[2\] up 1 → <ul> — 12345 chars, shortened/);
     expect(out.text.length).toBeLessThan(4600);
+  });
+
+  it('keeps the whole answer inside the budget: an element with no room left is named, not shown', async () => {
+    const attrs = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`data-a${i}`, 'v'.repeat(60)]));
+    const items: HtmlItem[] = Array.from({ length: 30 }, (_, i) => ({ ref: i + 1, status: 'ok', tag: 'div', outer: 2000, up: 0, docUrl: 'https://shop.test/', node: el('div', attrs, [text('hello')]) }));
+    const { b } = htmlBrowser(items);
+    const out = await executeTool('get_html', { refs: items.map((i) => i.ref) }, { browser: b, folders: [], vision: false, pageDetail: 'compact' });
+    const notes = out.text.split('\n').filter((l) => /^Not shown/.test(l)).join('\n');
+    expect(out.text.length - notes.length).toBeLessThanOrEqual(4000 + 200);
+    expect(out.text).toMatch(/\[\d+\] <div> — 2000 chars, not shown: no room left/);
   });
 
   it('fails with an actionable message when no ref was given or none is left', async () => {
