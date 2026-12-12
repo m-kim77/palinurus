@@ -120,6 +120,29 @@ describe('masking before shortening', () => {
     expect(masked).toBe(false);
   });
 
+  it('hides credential values written inside inline scripts, textareas and URLs, and known token shapes', () => {
+    const page = el('div', { 'data-config': '{"apiKey":"cfg-999"}' }, [
+      el('script', {}, [text('window.__BOOT={csrfToken:"abc123def", user:"ann", "session_id": "s-77"}; var x = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";')]),
+      el('textarea', {}, [text('token=tx-555&lang=en')]),
+      el('a', { href: '/reset?user=ann&token=link-tok-1&sig=zz9' }, [text('Reset')]),
+      el('img', { src: 'https://cdn.test/a.png?X-Amz-Signature=deadbeef&w=2' }),
+      el('form', { action: '/pay?sid=S1D' }),
+      el('p', {}, [text('Keys like sk-abcdefghijklmnop1234 and AKIAABCDEFGHIJKLMNOP show as written in visible text')]),
+    ]);
+    const { node, masked } = maskHtmlTree(page, { reveal: false });
+    const html = renderHtml(node, { depth: 3 }).html;
+    for (const secret of ['abc123def', 's-77', 'eyJhbGci', 'tx-555', 'link-tok-1', 'zz9', 'deadbeef', 'S1D', 'cfg-999']) expect(html).not.toContain(secret);
+    expect(html).toContain('user:"ann"');
+    expect(html).toContain('lang=en');
+    expect(html).toContain('user=ann');
+    expect(html).toContain('w=2');
+    expect(html).toContain('sk-abcdefghijklmnop1234');
+    expect(masked).toBe(true);
+    const shown = renderHtml(maskHtmlTree(page, { reveal: true }).node, { depth: 3 }).html;
+    expect(shown).toContain('abc123def');
+    expect(shown).toContain('link-tok-1');
+  });
+
   it('masks a secret that straddles the 200-character cut before cutting', () => {
     const secret = 'S3CRET-VALUE-XYZ';
     const long = 'a'.repeat(195) + secret + 'b'.repeat(100);

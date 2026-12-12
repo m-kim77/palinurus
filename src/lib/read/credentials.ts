@@ -7,9 +7,12 @@ import type { PageSnapshot } from '../browser/injected';
 
 export const CREDENTIAL_MASK = '••••';
 
-const CREDENTIAL_WORDS = new Set(['cookie', 'token', 'csrf', 'xsrf', 'auth', 'authorization', 'secret', 'password', 'passwd', 'pwd', 'session', 'nonce', 'key', 'apikey', 'jwt', 'bearer', 'otp']);
-const CREDENTIAL_PREFIXES = ['csrf', 'xsrf', 'session', 'passw', 'secret'];
-const CREDENTIAL_PARTS = ['sessid', 'token'];
+const CREDENTIAL_WORDS = new Set([
+  'cookie', 'token', 'csrf', 'xsrf', 'auth', 'authorization', 'secret', 'password', 'passwd', 'pwd', 'passcode', 'session', 'sid',
+  'nonce', 'key', 'apikey', 'jwt', 'bearer', 'otp', 'signature', 'sig', 'hmac', 'credential', 'credentials', 'ticket',
+]);
+const CREDENTIAL_PREFIXES = ['csrf', 'xsrf', 'session', 'passw', 'secret', 'saml'];
+const CREDENTIAL_PARTS = ['sessid', 'sessionid', 'token'];
 
 /** The words of an attribute or field name: split at -, _, :, ., spaces and camelCase humps, lowercased. */
 function nameWords(name: string): string[] {
@@ -23,6 +26,36 @@ function nameWords(name: string): string[] {
 /** Whether a name (attribute, input name, meta name) reads like it holds a credential: token, csrf, auth, key, session… */
 export function looksLikeCredential(name: string): boolean {
   return nameWords(name).some((w) => CREDENTIAL_WORDS.has(w) || CREDENTIAL_PREFIXES.some((p) => w.startsWith(p)) || CREDENTIAL_PARTS.some((p) => w.includes(p)));
+}
+
+/**
+ * `name = value`, `name: "value"` and `name=value` in a URL query, as written in scripts, JSON and
+ * addresses; the value is replaced when the name reads like a credential.
+ */
+const ASSIGNMENT = /(["']?)([A-Za-z_$][\w$.-]*)\1(\s*[:=]\s*)(?:"([^"\n]*)"|'([^'\n]*)'|([^\s"'`,;&{}()[\]<>:?=#]+))/g;
+
+/** Strings shaped like well-known tokens, whatever they are called: JWTs, OpenAI, GitHub, AWS, Slack and Google keys. */
+const TOKEN_SHAPES = [
+  /\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]{6,}/g,
+  /\bsk-[\w-]{16,}/g,
+  /\bgh[pousr]_\w{20,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bxox[abposr]-[\w-]{10,}/g,
+  /\bAIza[\w-]{30,}/g,
+];
+
+/**
+ * Text that is not shown on the page but may carry credentials (inline scripts, textareas, URLs,
+ * data-* values) with credential-named values and token-shaped strings replaced.
+ */
+export function maskCredentialText(text: string): string {
+  const named = text.replace(ASSIGNMENT, (whole, q: string, name: string, sep: string, dq?: string, sq?: string, bare?: string) => {
+    const value = dq ?? sq ?? bare ?? '';
+    if (!value || !looksLikeCredential(name)) return whole;
+    const quote = dq !== undefined ? '"' : sq !== undefined ? "'" : '';
+    return `${q}${name}${q}${sep}${quote}${CREDENTIAL_MASK}${quote}`;
+  });
+  return TOKEN_SHAPES.reduce((out, re) => out.replace(re, CREDENTIAL_MASK), named);
 }
 
 /** Characters of a hidden input's value shown in the snapshot's forms section (after masking). */
