@@ -36,6 +36,12 @@ export interface Frame {
   text?: string;
   /** The start of a frame that is not kept whole: text, or hex for binary. */
   prefix?: string;
+  /**
+   * A text frame not kept whole: its start as the model may see it, masked from the whole payload
+   * (a start cut inside a JSON value no longer parses), and the credential values that payload held.
+   */
+  maskedPrefix?: string;
+  secrets?: string[];
   /** A server-sent event's name. */
   event?: string;
 }
@@ -77,7 +83,14 @@ function makeFrame(seq: number, direction: FrameDirection, opcode: number, paylo
     return { ...base, binary: true, length: bytes.length, prefix: hex(bytes.subarray(0, FRAME_LIMITS.binaryPrefixBytes)) };
   }
   if (payload.length <= FRAME_LIMITS.textKeep) return { ...base, binary: false, length: payload.length, text: payload };
-  return { ...base, binary: false, length: payload.length, prefix: payload.slice(0, FRAME_LIMITS.textPrefix) };
+  return {
+    ...base,
+    binary: false,
+    length: payload.length,
+    prefix: payload.slice(0, FRAME_LIMITS.textPrefix),
+    maskedPrefix: maskCredentialText(redactBody(payload)).slice(0, FRAME_LIMITS.textPrefix),
+    secrets: secretValuesInJson(payload),
+  };
 }
 
 const copy = (c: SocketConn): SocketConn => ({ ...c, frames: [...c.frames] });
@@ -208,7 +221,7 @@ type Mask = (text: string) => string;
  * fields carried wherever they show up again (an echo inside plain text), and credential-looking text.
  */
 function connectionMask(conn: SocketConn): Mask {
-  const secrets = [...new Set(conn.frames.flatMap((f) => (f.binary ? [] : secretValuesInJson(f.text ?? f.prefix ?? ''))))].sort((a, b) => b.length - a.length);
+  const secrets = [...new Set(conn.frames.flatMap((f) => (f.binary ? [] : f.text != null ? secretValuesInJson(f.text) : (f.secrets ?? []))))].sort((a, b) => b.length - a.length);
   return (text) => maskCredentialText(secrets.reduce((acc, v) => acc.split(v).join('(redacted)'), redactBody(text)));
 }
 
@@ -217,7 +230,8 @@ function payloadOf(f: Frame, mask: Mask | undefined): string {
   if (f.binary) return `binary, ${f.length} bytes: ${f.prefix ?? ''}${f.length > FRAME_LIMITS.binaryPrefixBytes ? '…' : ''}`;
   const show = mask ?? ((t: string) => t);
   if (f.text != null) return show(f.text);
-  return `${show(f.prefix ?? '')}… (${f.length} chars; only the start was kept)`;
+  const start = mask ? mask(f.maskedPrefix ?? f.prefix ?? '') : f.prefix ?? '';
+  return `${start}… (${f.length} chars; only the start was kept)`;
 }
 
 function cut(text: string, max: number): string {

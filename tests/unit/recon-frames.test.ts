@@ -153,6 +153,18 @@ describe('frame text', () => {
     expect(framesText(s.list(1)[0], readFrameArgs({ filter: 'tok-very' }), opts)).toMatch(/No frames match/);
   });
 
+  it('masks a long frame from its whole payload before only its start is kept', () => {
+    const { s } = store();
+    s.open(1, 'r', 'wss://chat.test/socket', 'websocket');
+    const token = 'tok-' + 'q'.repeat(200);
+    s.frame('r', 'sent', 1, JSON.stringify({ token, pad: 'x'.repeat(5_000) }));
+    s.frame('r', 'received', 1, `echo ${token}`);
+    const text = framesText(s.list(1)[0], readFrameArgs({ max_chars: 4000 }), opts);
+    expect(text).not.toMatch(/qqqqqqqqqq/);
+    expect(text).toMatch(/only the start was kept/);
+    expect(framesText(s.list(1)[0], readFrameArgs({ max_chars: 4000 }), { raw: true })).toMatch(/qqqqqqqqqq/);
+  });
+
   it('shows everything for a site the user opened up', () => {
     const c = chat().list(1)[0];
     expect(framesText(c, readFrameArgs({}), { raw: true })).toContain('tok-very-secret');
