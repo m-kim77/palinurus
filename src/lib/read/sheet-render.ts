@@ -9,6 +9,9 @@ export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
 const JPEG_QUALITY = 0.8;
 const LABEL_FONT_PX = 18;
+/** Grey around the images, so a white image's edges and the cell borders stay visible. */
+const SHEET_BACKGROUND = '#e4e4e4';
+const CELL_BORDER = '#888';
 
 export interface SheetImage {
   id: string;
@@ -123,7 +126,7 @@ export async function renderSheet(images: readonly SheetImage[], signal?: AbortS
   const canvas = new OffscreenCanvas(layout.width, layout.height);
   const g = canvas.getContext('2d');
   if (!g) throw new Error('The browser could not create a canvas to draw the images on.');
-  g.fillStyle = '#ffffff';
+  g.fillStyle = SHEET_BACKGROUND;
   g.fillRect(0, 0, layout.width, layout.height);
   const failed = new Map<string, string>();
   const decoded = await Promise.all(
@@ -143,7 +146,7 @@ export async function renderSheet(images: readonly SheetImage[], signal?: AbortS
       g.drawImage(bmp, x + fit.x, y + fit.y, fit.w, fit.h);
       if ('close' in bmp && typeof bmp.close === 'function') bmp.close();
     } else drawPlaceholder(g, x, y, layout.cell);
-    g.strokeStyle = '#fff';
+    g.strokeStyle = CELL_BORDER;
     g.strokeRect(x + 0.5, y + 0.5, layout.cell - 1, layout.cell - 1);
     drawLabel(g, images[i].id, x, y);
   });

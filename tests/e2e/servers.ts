@@ -99,6 +99,14 @@ export async function startSite() {
       res.end(JSON.stringify({ method: req.method, query: url.search, headers: req.headers, body }));
       return;
     }
+    // The infinite-scroll fixture's pages: 10 items each, 5 pages in all.
+    if (url.pathname === '/api/items') {
+      const page = Number(url.searchParams.get('page')) || 1;
+      await new Promise((r) => setTimeout(r, 150));
+      const items = page > 5 ? [] : Array.from({ length: 10 }, (_, i) => `Item ${(page - 1) * 10 + i + 1}`);
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify({ items, more: page < 5 }));
+      return;
+    }
     if (url.pathname === '/api/search') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ results: [`${url.searchParams.get('q')} A`, `${url.searchParams.get('q')} B`] }));

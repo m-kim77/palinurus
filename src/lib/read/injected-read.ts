@@ -80,7 +80,8 @@ export function collectImages(minSize: number): { token: string; url: string; im
   const W = window as unknown as { __bpReadToken?: string };
   if (!W.__bpReadToken) W.__bpReadToken = `${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
   const MAX_IMAGES = 5000;
-  const MAX_SCANNED = 20000;
+  /** Elements whose computed style is read for a background image, at most (the costly part). */
+  const MAX_STYLED = 20000;
   const images: RawImage[] = [];
   const label = (el: Element) => (el.getAttribute('alt') || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
   const linkOf = (el: Element) => (el.closest('a[href]') as HTMLAnchorElement | null)?.href || undefined;
@@ -97,29 +98,34 @@ export function collectImages(minSize: number): { token: string; url: string; im
     const add = (img: RawImage) => {
       if (images.length < MAX_IMAGES && img.url && !/^about:/i.test(img.url)) images.push(img);
     };
-    doc.querySelectorAll('img').forEach((img) => {
-      const b = box(img);
-      add({
-        url: img.currentSrc || img.src,
-        kind: img.parentElement?.tagName === 'PICTURE' ? 'picture' : 'img',
-        w: b.w,
-        h: b.h,
-        ...(img.naturalWidth ? { nw: img.naturalWidth, nh: img.naturalHeight } : {}),
-        alt: label(img) || undefined,
-        link: linkOf(img),
-        inView: b.inView,
-      });
-    });
-    doc.querySelectorAll('video[poster]').forEach((v) => {
-      const b = box(v);
-      add({ url: (v as HTMLVideoElement).poster, kind: 'poster', w: b.w, h: b.h, alt: label(v) || undefined, link: linkOf(v), inView: b.inView });
-    });
+    // One pass in document order, so the ids follow the page from top to bottom.
     const all = doc.body ? doc.body.querySelectorAll('*') : [];
-    const limit = Math.min(all.length, MAX_SCANNED);
-    for (let i = 0; i < limit; i++) {
+    let styled = 0;
+    for (let i = 0; i < all.length; i++) {
       const el = all[i];
+      if (el.tagName === 'IMG') {
+        const img = el as HTMLImageElement;
+        const b = box(img);
+        add({
+          url: img.currentSrc || img.src,
+          kind: img.parentElement?.tagName === 'PICTURE' ? 'picture' : 'img',
+          w: b.w,
+          h: b.h,
+          ...(img.naturalWidth ? { nw: img.naturalWidth, nh: img.naturalHeight } : {}),
+          alt: label(img) || undefined,
+          link: linkOf(img),
+          inView: b.inView,
+        });
+        continue;
+      }
+      if (el.tagName === 'VIDEO' && (el as HTMLVideoElement).poster) {
+        const b = box(el);
+        add({ url: (el as HTMLVideoElement).poster, kind: 'poster', w: b.w, h: b.h, alt: label(el) || undefined, link: linkOf(el), inView: b.inView });
+      }
+      if (styled >= MAX_STYLED) continue;
       const b = box(el);
       if (b.w < minSize || b.h < minSize) continue;
+      styled++;
       const st = view.getComputedStyle(el);
       if (st.backgroundImage === 'none' || st.visibility === 'hidden' || st.display === 'none') continue;
       const re = /url\(\s*(['"]?)(.*?)\1\s*\)/g;

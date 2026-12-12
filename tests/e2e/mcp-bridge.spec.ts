@@ -1,45 +1,17 @@
 import { randomBytes } from 'node:crypto';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { WebSocketServer } from 'ws';
 import { expect, openSettings, test } from './fixtures';
+import { freePort, mcpClient, textOf, type Content } from './mcp-client';
 import { startSite } from './servers';
 
 // The MCP path end to end: real bridge processes on stdio (as Claude Code and Codex start them),
 // the real extension's side panel on the other side of the WebSocket.
-const BRIDGE = join(import.meta.dirname, '../../mcp-bridge/src/index.ts');
 
 let site: Awaited<ReturnType<typeof startSite>>;
 test.beforeAll(async () => {
   site = await startSite();
 });
 test.afterAll(() => site.close());
-
-async function freePort(): Promise<number> {
-  const s = createServer();
-  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
-  const { port } = s.address() as AddressInfo;
-  await new Promise((r) => s.close(r));
-  return port;
-}
-
-async function mcpClient(name: string, port: number, token: string) {
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [BRIDGE],
-    env: { ...getDefaultEnvironment(), PALINURUS_TOKEN: token, PALINURUS_PORT: String(port) },
-    stderr: 'pipe',
-  });
-  const client = new Client({ name, version: '1.0.0' });
-  await client.connect(transport);
-  return client;
-}
-
-type Content = { type: string; text?: string; data?: string; mimeType?: string }[];
-const textOf = (r: { content?: unknown }) => ((r.content as Content)[0]?.text ?? '') as string;
 
 test('Claude Code and Codex share one bridge port and drive the panel under its settings', async ({ openPanel }) => {
   const port = await freePort();

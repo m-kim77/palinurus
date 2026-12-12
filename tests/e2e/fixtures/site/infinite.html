@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Infinite feed</title>
+<style>body { margin: 20px; font: 16px sans-serif; } .item { height: 120px; border-bottom: 1px solid #ccc; }</style></head>
+<body>
+  <h1>Feed</h1>
+  <p id="pattern-bait">aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac</p>
+  <div id="list"></div>
+  <!-- load_all must only scroll: this button counts its presses. -->
+  <button id="more" onclick="this.dataset.pressed = String(Number(this.dataset.pressed || 0) + 1)" data-pressed="0">Load more</button>
+  <script>
+    let page = 0, loading = false, done = false;
+    async function next() {
+      if (loading || done) return;
+      loading = true;
+      page++;
+      const r = await (await fetch('/api/items?page=' + page)).json();
+      for (const t of r.items) {
+        const d = document.createElement('div');
+        d.className = 'item';
+        d.textContent = t;
+        document.getElementById('list').appendChild(d);
+      }
+      done = !r.more;
+      loading = false;
+    }
+    next();
+    addEventListener('scroll', () => {
+      if (innerHeight + scrollY >= document.documentElement.scrollHeight - 200) next();
+    });
+  </script>
+</body>
+</html>

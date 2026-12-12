@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Virtual list</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font: 16px sans-serif; }
+  #feed { position: absolute; top: 60px; left: 0; right: 0; bottom: 0; overflow-y: auto; }
+  #spacer { position: relative; }
+  .row { position: absolute; left: 0; right: 0; height: 30px; line-height: 30px; }
+</style></head>
+<body>
+  <h1 style="margin:10px">Virtual list</h1>
+  <!-- Only the rows in view (plus a few) are in the DOM, like react-window. -->
+  <div id="feed"><div id="spacer"></div></div>
+  <script>
+    const TOTAL = 500, ROW = 30, feed = document.getElementById('feed'), spacer = document.getElementById('spacer');
+    spacer.style.height = TOTAL * ROW + 'px';
+    function render() {
+      const first = Math.max(0, Math.floor(feed.scrollTop / ROW) - 3);
+      const last = Math.min(TOTAL, Math.ceil((feed.scrollTop + feed.clientHeight) / ROW) + 3);
+      spacer.textContent = '';
+      for (let i = first; i < last; i++) {
+        const d = document.createElement('div');
+        d.className = 'row';
+        d.style.top = i * ROW + 'px';
+        d.textContent = 'Virtual row ' + (i + 1);
+        spacer.appendChild(d);
+      }
+    }
+    feed.addEventListener('scroll', render);
+    render();
+  </script>
+</body>
+</html>
