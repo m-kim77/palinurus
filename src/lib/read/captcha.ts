@@ -85,6 +85,29 @@ export function detectCaptcha(p: CaptchaProbe): CaptchaFinding | null {
   return fromFrames(p.frames) ?? fromWidgets(p.widgets) ?? fromPlain(p.plain);
 }
 
+/**
+ * No picture of the page goes to a model while a CAPTCHA is shown (screenshots, the picture after an
+ * action, view_images): the puzzle is for the user's eyes only. A page that cannot be checked first
+ * gives no picture either.
+ */
+export class CaptchaWithheld extends Error {
+  constructor(label?: string) {
+    super(
+      label
+        ? `No picture given: a CAPTCHA (${label}) is shown on this page and is waiting for the user. Pictures of the page are not given while it is shown. ${ONLY_USER}`
+        : 'No picture given: the page could not be checked for a CAPTCHA first.',
+    );
+  }
+}
+
+/** The CaptchaWithheld for what the probe reports, or undefined when no challenge is shown. */
+export function captchaWithheld(p: CaptchaProbe | undefined): CaptchaWithheld | undefined {
+  // A probe that did not run, or came back in another shape: not checked, so no picture.
+  if (!p || !Array.isArray(p.frames) || !Array.isArray(p.widgets) || !Array.isArray(p.cfMarkers) || !Array.isArray(p.plain)) return new CaptchaWithheld();
+  const found = detectCaptcha(p);
+  return found ? new CaptchaWithheld(found.label) : undefined;
+}
+
 export type CaptchaOutcome = 'gone' | 'skipped' | 'timeout' | 'aborted';
 
 export interface CaptchaWaitDeps {

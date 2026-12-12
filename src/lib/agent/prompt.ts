@@ -4,6 +4,7 @@ import { rememberSnapshot, type SnapshotMemo } from '../browser/delta';
 import { DEFAULT_PAGE_DETAIL, type PageDetail } from '../read/detail';
 import { TabScope } from '../browser/tabscope';
 import { maskSecrets } from './steps';
+import { pageShot } from './screenshot-tool';
 import { collectMaskSecrets, lockedVaultHint, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 
 export interface Attachment {
@@ -61,7 +62,12 @@ export async function buildUserTurn(opts: {
         parts.push(`Current page:\n${shown}`);
         // Store raw unmasked snapshot in memo so future diff baselines stay accurate; mask only what goes to the model.
         if (opts.memo) rememberSnapshot(opts.memo, opts.browser.tabId, snap, detail);
-        if (opts.vision) images.push(await opts.browser.screenshot(maskList));
+        if (opts.vision) {
+          // No picture while a CAPTCHA is shown (or secrets could not be hidden): the model is told why.
+          const shot = await pageShot(opts.browser, maskList);
+          if (shot.image) images.push(shot.image);
+          if (shot.note) parts.push(shot.note);
+        }
       } catch (e) {
         parts.push(`(Could not read the current page: ${(e as Error).message})`);
       }

@@ -38,7 +38,7 @@ import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
 import { getHtmlTool } from './html-tool';
 import { listImagesTool, pageTextTool, searchTextTool, viewImagesTool } from './read-tools';
-import { screenshotTool } from './screenshot-tool';
+import { pageShot, screenshotTool } from './screenshot-tool';
 import { readFinishArgs, type FinishCall } from '../autopilot/judge';
 import type { ResultColumn } from '../autopilot/types';
 
@@ -552,7 +552,8 @@ async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean, d
     pageUrl = /^URL:\s*(.+)$/m.exec(snap)?.[1]?.trim() ?? '';
   }
   const maskList = collectMaskSecrets(ctx);
-  const images = ctx.vision ? [await ctx.browser.screenshot(maskList).catch(() => '')].filter(Boolean) : undefined;
+  const shot = ctx.vision ? await pageShot(ctx.browser, maskList) : {};
+  const images = ctx.vision ? [shot.image ?? ''].filter(Boolean) : undefined;
   const memo = ctx.memo;
   // Store raw unmasked snapshot in memo so future diff baselines stay accurate; mask only what goes to the model.
   const delta = allowDelta && canDiff(memo, ctx.browser.tabId, detail) ? diffSnapshot(memo.text, snap) : null;
@@ -565,7 +566,7 @@ async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean, d
       ? ''
       : `\n\nNote: a CAPTCHA widget is visible on this page. Only the user can solve it: do not try to solve it or get around it. ${ctx.requestUserAction ? 'Call request_user_action with reason "captcha" so the user can solve it.' : 'Tell the user it needs them.'}`;
   return {
-    text: (prefix ? prefix + '\n\n' : '') + (vaultHint ? vaultHint + '\n\n' : '') + shown + captchaHint,
+    text: (prefix ? prefix + '\n\n' : '') + (vaultHint ? vaultHint + '\n\n' : '') + shown + captchaHint + (shot.note ? `\n\n${shot.note}` : ''),
     images,
   };
 }

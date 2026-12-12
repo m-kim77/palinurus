@@ -5,8 +5,10 @@ let scriptingWorks = true;
 vi.stubGlobal('chrome', {
   debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} }, attach: async () => {}, sendCommand: async (_t: unknown, method: string) => (captured.push(method), { data: 'AAAA' }), getTargets: async () => [] },
   scripting: {
-    executeScript: async () => {
+    executeScript: async ({ func }: { func: { name: string } }) => {
       if (!scriptingWorks) throw new Error('Cannot access contents of the page');
+      // The CAPTCHA probe that runs before every picture: none shown.
+      if (func.name === 'captchaProbe') return [{ frameId: 0, result: { url: 'https://shop.test/', title: '', frames: [], widgets: [], cfMarkers: [], plain: [] } }];
       return [{ frameId: 0, result: 0 }];
     },
   },

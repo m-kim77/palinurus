@@ -34,7 +34,7 @@ import { sleep } from '../timers';
 import { collectImages, documentMark, readToken, scrollStep, type ScrollMode, type ScrollState } from '../read/injected-read';
 import { collectHtml } from '../read/injected-html';
 import { captchaAnswer, captchaImageRect, captchaProbe } from '../read/injected-captcha';
-import type { CaptchaProbe } from '../read/captcha';
+import { captchaWithheld, type CaptchaProbe } from '../read/captcha';
 import { frameTextReport } from '../read/injected-frames';
 import { focusedPressTarget, frameAddress, pressTargets, type FocusReport, type PressRequest, type PressWhere } from './injected-press';
 import { startBriefWatch, stopBriefWatch } from '../read/injected-brief';
@@ -277,8 +277,23 @@ export class BrowserController {
     }
   }
 
-  async screenshot(secrets?: Iterable<string>): Promise<string> {
+  /** Throws CaptchaWithheld while a CAPTCHA is shown, or when the page cannot be checked for one (see captcha.ts). */
+  async assertPicturesAllowed(): Promise<void> {
+    const probe = await exec(this.tabId, captchaProbe, []).catch(() => undefined);
+    const withheld = captchaWithheld(probe ?? undefined);
+    if (withheld) throw withheld;
+  }
+
+  /** A capture for a model: with secret values hidden, and never while a CAPTCHA is shown (looked for right before it). */
+  private async pictureFor<T>(secrets: Iterable<string> | undefined, fn: () => Promise<T>): Promise<T> {
     return this.withSecretsHidden(secrets, async () => {
+      await this.assertPicturesAllowed();
+      return fn();
+    });
+  }
+
+  async screenshot(secrets?: Iterable<string>): Promise<string> {
+    return this.pictureFor(secrets, async () => {
       const res = await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', {
         format: 'jpeg',
         quality: 60,
@@ -292,15 +307,18 @@ export class BrowserController {
    * screenshot's overview or screen-height parts (see page-shots.ts), with secret values hidden for
    * every piece as in screenshot(). Hidden again right before each capture: rows a page renders
    * while it is scrolled or laid out for the capture did not exist when an earlier piece was taken.
+   * A CAPTCHA is looked for before each piece too.
    */
   async pageScreenshots(req: Extract<ShotRequest, { kind: 'overview' | 'parts' }>, secrets?: Iterable<string>): Promise<PageShots> {
+    // Before the page is measured or scrolled for the pieces.
+    await this.assertPicturesAllowed();
     const port: ShotPort = {
       measure: async () => {
         const state = await this.scrollStep('none');
         return { state, metrics: await exec(this.tabId, shotMetrics, []) };
       },
       capture: (clip, beyond) =>
-        this.withSecretsHidden(secrets, async () => (await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', { format: 'jpeg', quality: 60, clip, captureBeyondViewport: beyond })).data),
+        this.pictureFor(secrets, async () => (await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', { format: 'jpeg', quality: 60, clip, captureBeyondViewport: beyond })).data),
       scrollTo: (y) => this.scrollStep('to', y),
       hideTopFixed: async (hide) => void (await exec(this.tabId, hideTopFixed, [hide])),
       pause: (ms) => sleep(ms, this.signal),

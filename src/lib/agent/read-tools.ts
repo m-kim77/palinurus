@@ -15,6 +15,7 @@ import { formatSearch } from '../read/search';
 import { runSearch } from '../read/search-run';
 import { loadImageBytes, type ImageSourceDeps } from '../read/image-source';
 import { chromeNetWatch } from '../read/image-fetch';
+import { CaptchaWithheld } from '../read/captcha';
 import { renderSheet } from '../read/sheet-render';
 import { currentReadState, hasReadState, rememberCollected, rememberImages, type ReadClient } from '../read/store';
 import type { Step } from './steps';
@@ -128,6 +129,17 @@ export interface ViewImagesContext {
   client?: ReadClient;
 }
 
+/** Why no picture of this page may be given now (see BrowserController.assertPicturesAllowed), or undefined. */
+async function picturesWithheld(b: BrowserController): Promise<string | undefined> {
+  if (typeof b.assertPicturesAllowed !== 'function') return undefined;
+  try {
+    await b.assertPicturesAllowed();
+    return undefined;
+  } catch (e) {
+    return e instanceof CaptchaWithheld ? e.message : new CaptchaWithheld().message;
+  }
+}
+
 function defaultImageDeps(): ImageSourceDeps {
   return { entries: networkLog.entries, send: (tabId, method, params) => debuggerManager.send(tabId, method, params), fetch: (...a) => fetch(...a), watch: chromeNetWatch() };
 }
@@ -144,6 +156,9 @@ export async function viewImagesTool(b: BrowserController, args: Record<string, 
   const known = ids.filter((id) => byId.has(id));
   const unknown = ids.filter((id) => !byId.has(id));
   if (!known.length) return { text: `None of ${ids.join(', ')} is in the latest list_images result (ids i1–i${table.length}). Call list_images again if the page changed.`, error: true };
+  // While a CAPTCHA is shown no picture goes to the model: its image may be one of these.
+  const withheld = await picturesWithheld(b);
+  if (withheld) return { text: withheld, error: true };
   const tabUrl = (await b.tab()).url ?? '';
   const deps = ctx.deps ?? defaultImageDeps();
   const sheet = await renderSheet(
