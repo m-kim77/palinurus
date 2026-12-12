@@ -19,6 +19,7 @@ import { isAllowedSecretOrigin, loadVaultEntries, originMatches, sessionActiveSe
 import { originOfUrl } from './allow';
 import { parseBool, parseRef } from './history';
 import { loadAllAction } from './read-tools';
+import { within } from '../read/deadline';
 import { riskyAction } from './risky-action';
 import { siteLimitRefusal, siteLimitStop } from './site-guard';
 import { isSecretField, MASK, type Step } from './steps';
@@ -27,6 +28,9 @@ import { makeMaskFn } from './tool-mask';
 import type { ConfirmAnswer, ToolContext } from './tools';
 
 /** The tools that act on the page (or move it) and go through performAction. */
+/** The settle after load_all, at most: it settled the page in every round already. */
+const LOAD_ALL_SETTLE_MS = 500;
+
 export const ACTIONS = new Set(['click', 'type', 'fill_saved', 'fill_identity', 'select_option', 'hover', 'drag', 'press_key', 'scroll', 'load_all', 'navigate', 'go_back', 'go_forward', 'reload', 'wait', 'upload_file']);
 
 const UPLOAD_LIMIT_BYTES = 20 * 1024 * 1024;
@@ -126,7 +130,9 @@ async function performChecked(name: string, args: Record<string, unknown>, ctx: 
   try {
     ran = await runAction(name, args, ctx, actionId, dialog);
     if ('declined' in ran) return { status: 'declined', what: name, msg: ran.declined };
-    await b.settle();
+    // load_all let the network settle in every round and holds its own time limit: a short look is enough.
+    if (name === 'load_all') await within(b.settle(LOAD_ALL_SETTLE_MS), LOAD_ALL_SETTLE_MS, ctx.signal);
+    else await b.settle();
   } finally {
     if (watching) brief = await stopBrief(b);
     networkLog.endAction(actionId);
