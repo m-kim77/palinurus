@@ -92,6 +92,16 @@ export function readToken(): string {
 }
 
 /**
+ * The same mark, set now when the document has none (and `create`): it stays until the tab loads
+ * another document, so run_steps can tell a step that moved the page from one that changed it in place.
+ */
+export function documentMark(create: boolean): string {
+  const W = window as unknown as { __bpReadToken?: string };
+  if (!W.__bpReadToken && create) W.__bpReadToken = `${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+  return W.__bpReadToken ?? '';
+}
+
+/**
  * Every image of the page (and of same-origin frames): <img> by currentSrc, <picture>, <video poster>,
  * and the CSS background-image of visible elements at least `minSize` px on both sides.
  * Small <img>s are listed too, so the caller can count what it skips.

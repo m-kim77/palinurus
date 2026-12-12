@@ -9,29 +9,26 @@ import { debuggerManager } from '../browser/debugger';
 import { canDiff, diffSnapshot, forgetSnapshot, rememberSnapshot, type SnapshotMemo } from '../browser/delta';
 import { parsePageDetail, resolveDetail, snapshotOptions, type PageDetail } from '../read/detail';
 import { consoleLog } from '../browser/console';
-import { dialogs } from '../browser/dialogs';
 import { networkLog, type NetEntry } from '../browser/network';
-import { sleep } from '../timers';
 import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFile, fileToDataUrl, type FolderSource } from '../files/store';
-import { parseBool, parseRef } from './history';
+import { parseBool } from './history';
 import { normalizeTable, type TableData } from './table';
-import { isSecretField, MASK, maskSecrets, type Step } from './steps';
-import { identityHintForUrl, isIdentitySubmit } from '../identity/hints';
-import { defaultIdentityDeps, runIdentityFill, type IdentityConfirm } from '../identity/fill';
+import { MASK, maskSecrets, type Step } from './steps';
+import { identityHintForUrl } from '../identity/hints';
+import type { IdentityConfirm } from '../identity/fill';
 import type { IdentityHint } from '../identity/profile';
-import { collectMaskSecrets, isAllowedSecretOrigin, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
-import { originOfUrl } from './allow';
-import { riskyAction } from './risky-action';
-import { bringTabToFront } from '../browser/focus';
+import { collectMaskSecrets, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 import type { WebOptions } from '../web/search';
 import { runWebTool } from '../web/tool';
 import { siteRefusal, type SitePolicy } from './sites';
+import { ACTIONS, answerOf, extrasText, performAction } from './action';
+import { offSite, siteLimitRefusal, siteLimitStop } from './site-guard';
+import { makeMaskFn } from './tool-mask';
 import { devToolsEnabled, qaToolsEnabled, READ_ONLY, type ToolGroupFlags } from './tool-defs';
 import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
 import { getHtmlTool } from './html-tool';
-import { briefSection, type BriefRaw } from '../read/brief';
-import { listImagesTool, loadAllAction, pageTextTool, searchTextTool, viewImagesTool } from './read-tools';
+import { listImagesTool, pageTextTool, searchTextTool, viewImagesTool } from './read-tools';
 import { readFinishArgs, type FinishCall } from '../autopilot/judge';
 import type { ResultColumn } from '../autopilot/types';
 
@@ -60,10 +57,6 @@ export interface ConfirmDetail {
 
 /** Yes or no; or yes or no with a line for the tool result saying how the answer came about (auto-allowed, waited for the user). */
 export type ConfirmAnswer = boolean | { ok: boolean; note?: string };
-
-function answerOf(answer: ConfirmAnswer): { ok: boolean; note: string } {
-  return typeof answer === 'boolean' ? { ok: answer, note: '' } : { ok: answer.ok === true, note: answer.note ?? '' };
-}
 
 export interface ToolContext {
   /** The tab actions apply to; with `tabs`, the scope's current tab (switch_tab and open_tab change it). */
@@ -153,13 +146,7 @@ export interface ToolOutput {
   secretValue?: string;
 }
 
-const ACTIONS = new Set(['click', 'type', 'fill_saved', 'fill_identity', 'select_option', 'hover', 'drag', 'press_key', 'scroll', 'load_all', 'navigate', 'go_back', 'go_forward', 'reload', 'wait', 'upload_file']);
 const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console', 'list_requests', 'get_request']);
-
-function makeMaskFn(ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ((s: string) => string) | undefined {
-  const variants = collectMaskSecrets(ctx);
-  return variants.length ? (s: string) => maskSecrets(s, variants) : undefined;
-}
 
 function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ToolOutput {
   const variants = collectMaskSecrets(ctx);
@@ -348,317 +335,26 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       }
     }
     if (!ACTIONS.has(name)) return { text: `Unknown tool "${name}".`, error: true };
-    if (ctx.unattended && (name === 'fill_saved' || name === 'fill_identity')) return { text: 'Saved logins and identity profiles are not used in an unattended run.', error: true };
-
-    // Dialogs and the network log need the debugger from the first action on, not
-    // only once a click or keystroke happens to attach it. Best effort: navigate
-    // must still work from a page that can't be attached (new tab page).
-    await debuggerManager.attach(b.tabId).catch(() => {});
-    if (ctx.readOnly && name === 'navigate') {
-      const here = safeOrigin((await b.tab()).url);
-      if (!here || safeOrigin(String(args.url ?? '')) !== here) return { text: 'This run may only open pages of the current site.', error: true };
-    }
-    if (ctx.sites) {
-      const refused = await siteLimitRefusal(name, args, b, ctx.sites);
-      if (refused) return { text: refused, error: true };
-    }
-    const confirm = confirmerFor(name, ctx);
-    let confirmNote = '';
-    if (confirm) {
-      const risky = await riskyAction(name, args, b, !!ctx.unattended);
-      if (risky) {
-        const tab = await b.tab().catch(() => undefined);
-        const answer = answerOf(await confirm(risky.what, risky.kind, originOfUrl(tab?.url), { url: tab?.url, tabId: b.tabId, tabTitle: tab?.title, sensitive: risky.sensitive, context: risky.context ?? '' }));
-        if (!answer.ok) return { text: `The user declined "${risky.what}". The run was stopped; nothing was done.${answer.note ? ` ${answer.note}` : ''}`, error: true, declined: true };
-        confirmNote = answer.note;
-      }
-    }
-    const label = describeCall(name, args);
-    const actionId = networkLog.beginAction(label, b.tabId);
-    const startedAt = Date.now();
-    consoleLog.setAction(label);
-    const dialog = parseBool(args.accept_dialog, false);
-    dialogs.setAccept(b.tabId, dialog);
-    let msg: string;
-    let step: Step | undefined;
-    let secretValue: string | undefined;
-    let brief: BriefRaw[] | null = null;
-    b.lastTarget = undefined;
-    const watching = await startBrief(b);
-    try {
-      switch (name) {
-        case 'click': {
-          const double = parseBool(args.double, false);
-          const clicked = await b.describe(parseRef(args.ref)).catch(() => undefined);
-          if (clicked && isIdentitySubmit((await b.tab().catch(() => undefined))?.url, clicked.name)) {
-            throw new Error('This button sends an identity-verification request to the user\'s phone. You cannot press it with click: call fill_identity (it presses it on sites the user pre-approved), or ask the user to press it.');
-          }
-          msg = await b.click(parseRef(args.ref), double);
-          step = { action: 'click', target: b.lastTarget, double, dialog };
-          break;
-        }
-        case 'type': {
-          const text = String(args.text ?? '');
-          const submit = parseBool(args.submit, false);
-          const clear = parseBool(args.clear, true);
-          msg = await b.type(parseRef(args.ref), text, { clear, submit });
-          // A password, code or card number stays out of the action log, reports and exported scripts.
-          if (isSecretField(b.lastTarget) && text) {
-            secretValue = text;
-            ctx.activeSecrets?.add(text);
-            sessionActiveSecrets.add(text);
-            msg = msg.replace(JSON.stringify(text.length > 60 ? text.slice(0, 60) + '…' : text), `"${MASK}"`);
-            step = { action: 'type', target: b.lastTarget, submit, dialog, secret: true, append: !clear || undefined };
-          } else step = { action: 'type', target: b.lastTarget, value: text, submit, dialog, append: !clear || undefined };
-          break;
-        }
-        case 'fill_saved': {
-          const key = String(args.key ?? '').trim();
-          const ref = parseRef(args.ref);
-          const submit = parseBool(args.submit, false);
-          // Always resolve from live vault state so locking or idle-expiry stops in-flight fills.
-          const liveVault = await loadVaultEntries();
-          if (!liveVault) throw new Error('The vault is locked or empty. Ask the user to unlock it in Settings.');
-          const info = await b.refOriginInfo(ref);
-          if (!info?.ok) throw new Error(info?.error ?? `ref ${ref} not found.`);
-          const entry = liveVault.find((e) => e.key === key && originMatches(info.origin, e.origins));
-          // Uniform error prevents cross-origin key existence probing.
-          if (!entry) throw new Error(`Saved key "${key}" is not available for origin "${info.origin || '(unknown)'}".`);
-          if (entry.kind === 'secret' && (!info.origin || !isAllowedSecretOrigin(info.origin))) {
-            throw new Error(`Saved secret "${key}" requires HTTPS (http:// is only allowed for localhost, 127.0.0.1, or [::1]); refused on "${info.origin || '(unknown)'}".`);
-          }
-          if (entry.kind === 'secret' && info.inputType !== 'password') {
-            throw new Error(`Saved secret "${key}" can only be filled into a password field (target is <${info.tag ?? 'unknown'}${info.inputType ? ` type="${info.inputType}"` : ''}>).`);
-          }
-          if (entry.kind === 'secret' && info.formActionError) {
-            throw new Error(info.formActionError);
-          }
-          await touchVaultActivity();
-          // Register secret BEFORE injecting so downstream masking still applies even if injection throws.
-          if (entry.kind === 'secret') {
-            secretValue = entry.value;
-            ctx.activeSecrets?.add(entry.value);
-            sessionActiveSecrets.add(entry.value);
-          }
-          if (typeof b.fillSaved === 'function') {
-            await b.fillSaved(ref, entry.value, { requirePassword: entry.kind === 'secret', allowedOrigins: entry.origins, submit });
-          } else {
-            await b.type(ref, entry.value, { clear: true, submit });
-          }
-          if (entry.kind === 'secret') {
-            msg = `Filled saved secret "${entry.key}" into [${ref}] (value hidden)${submit ? ' and pressed Enter' : ''}`;
-            step = { action: 'type', target: b.lastTarget, submit, dialog, secret: true, secretKey: entry.key };
-          } else {
-            msg = `Filled saved snippet "${entry.key}" into [${ref}]${submit ? ' and pressed Enter' : ''}`;
-            step = { action: 'type', target: b.lastTarget, value: entry.value, submit, dialog };
-          }
-          break;
-        }
-        case 'fill_identity': {
-          const filled = await runIdentityFill(
-            {
-              browser: b,
-              mode: 'agent',
-              profileLabel: args.profile != null ? String(args.profile) : undefined,
-              confirm: ctx.confirmIdentity,
-              unlock: ctx.unattended ? undefined : ctx.unlockVault,
-            },
-            {
-              ...defaultIdentityDeps,
-              // Also in the run's own set, which masks its reports and exported scripts.
-              registerSecrets: (values) => {
-                defaultIdentityDeps.registerSecrets(values);
-                for (const v of values) ctx.activeSecrets?.add(v);
-              },
-            },
-          );
-          if (filled.declined) return { text: filled.message, error: true, declined: true };
-          if (!filled.ok) throw new Error(filled.message);
-          // The form often sits in a popup window behind the browser: the user has to see it now.
-          await bringTabToFront(b.tabId);
-          msg = filled.message;
-          step = { action: 'identity', value: filled.profileLabel };
-          break;
-        }
-        case 'select_option': {
-          b.lastSelected = undefined;
-          msg = await b.select(parseRef(args.ref), String(args.option ?? ''));
-          const chosen = b.lastSelected as { value: string; label: string } | undefined;
-          step = { action: 'select', target: b.lastTarget, value: chosen?.value || undefined, label: chosen?.label ?? String(args.option ?? '') };
-          break;
-        }
-        case 'hover':
-          msg = await b.hover(parseRef(args.ref));
-          step = { action: 'hover', target: b.lastTarget };
-          break;
-        case 'drag': {
-          const fromRef = parseRef(args.from_ref);
-          const toRef = args.to_ref != null ? parseRef(args.to_ref) : undefined;
-          const dx = args.dx != null ? Number(args.dx) : undefined;
-          const dy = args.dy != null ? Number(args.dy) : undefined;
-          const hasDelta = (dx !== undefined && Number.isFinite(dx)) || (dy !== undefined && Number.isFinite(dy));
-          if (toRef == null && !hasDelta) throw new Error('drag needs either to_ref or numeric dx/dy.');
-          msg = await b.drag(fromRef, { toRef, dx: Number.isFinite(dx) ? dx : 0, dy: Number.isFinite(dy) ? dy : 0 });
-          step = { action: 'drag', target: b.lastTarget, ...(b.lastDropTarget ? { toTarget: b.lastDropTarget } : { dx: Number.isFinite(dx) ? dx : 0, dy: Number.isFinite(dy) ? dy : 0 }) };
-          break;
-        }
-        case 'upload_file': {
-          const file = await getFile(ctx.folders, String(args.path ?? ''));
-          if (file.size > 20 * 1024 * 1024) throw new Error(`${file.name} is too large to upload through the extension (${formatSize(file.size)}; limit 20 MB).`);
-          msg = await b.setFile(parseRef(args.ref), file);
-          step = { action: 'upload', target: b.lastTarget, value: file.name };
-          break;
-        }
-        case 'press_key':
-          await b.pressKey(String(args.key ?? 'Enter'));
-          msg = `Pressed ${args.key}`;
-          step = { action: 'press', value: String(args.key ?? 'Enter'), dialog };
-          break;
-        case 'scroll': {
-          const dir = String(args.direction ?? 'down').toLowerCase() as 'up' | 'down' | 'left' | 'right';
-          msg = await b.scroll(dir, args.amount != null ? Number(args.amount) : undefined, args.ref != null ? parseRef(args.ref) : undefined);
-          step = { action: 'scroll', value: dir, amount: Number(/(\d+)px/.exec(msg)?.[1]) || undefined };
-          break;
-        }
-        case 'load_all':
-          ({ msg, step } = await loadAllAction(b, args, actionId, makeMaskFn(ctx), ctx.signal, ctx.sites));
-          break;
-        case 'navigate':
-          msg = await b.navigate(String(args.url ?? ''));
-          step = { action: 'goto', value: msg.replace(/^Navigated to /, '') };
-          break;
-        case 'go_back':
-          msg = await b.back();
-          step = { action: 'back' };
-          break;
-        case 'go_forward':
-          msg = await b.forward();
-          step = { action: 'forward' };
-          break;
-        case 'reload': {
-          const hard = parseBool(args.hard, false);
-          msg = await b.reload(hard);
-          step = { action: 'reload', hard: hard || undefined };
-          break;
-        }
-        default: {
-          const until = String(args.until_text ?? '').trim();
-          const s = Math.min(30, Math.max(0.5, Number(args.seconds) || (until ? 10 : 2)));
-          if (until) {
-            const took = await b.waitForText(until, s * 1000);
-            msg = took != null ? `"${until}" appeared after ${took}s` : `Waited ${s}s but "${until}" did not appear on the page`;
-          } else {
-            await sleep(s * 1000, ctx.signal);
-            msg = `Waited ${s}s`;
-          }
-          step = { action: 'wait', value: until || undefined, seconds: s };
-        }
-      }
-      await b.settle();
-    } finally {
-      if (watching) brief = await stopBrief(b);
-      networkLog.endAction(actionId);
-      consoleLog.setAction(undefined);
-      dialogs.setAccept(b.tabId, false);
-    }
-    const stop = await siteLimitStop(b, ctx, name === 'go_back');
-    if (stop) return { ...stop, step };
-    const notes = dialogs.takeNotes(b.tabId);
-    const net = networkLog.summarizeAction(actionId, b.tabId);
-    const js = consoleLog.summarize(b.tabId, startedAt);
-    const opened = (await ctx.tabs?.takeOpened()) ?? [];
-    const tabs = opened.length
-      ? `\nThe page opened ${opened.length === 1 ? 'a new tab' : 'new tabs'}, now among your tabs: ${opened.join('; ')}. You are still in ${ctx.tabs!.alias(b.tabId)}; use switch_tab to work in ${opened.length === 1 ? 'it' : 'one'}.`
-      : '';
-    const shownBriefly = brief ? briefSection(brief, makeMaskFn(ctx)) : '';
-    const out = await withPage(
-      ctx,
-      msg + (confirmNote ? `\n${confirmNote}` : '') + (notes.length ? `\n${notes.join('\n')}` : '') + (shownBriefly ? `\n${shownBriefly}` : '') + tabs + (net ? `\n${net}` : '') + (js ? `\n${js}` : ''),
-      true,
-    );
-    return {
-      ...out,
-      step,
-      ...(secretValue
-        ? {
-            label: name === 'type' ? describeCall(name, { ...args, text: MASK }) : describeCall(name, args),
-            secretValue,
-          }
-        : {}),
-    };
+    return await singleAction(name, args, ctx);
   } catch (e) {
     return { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
   }
 }
 
-/** Starts the brief-text watch for an action; false when the page (or a test double) cannot run it. */
-async function startBrief(b: BrowserController): Promise<boolean> {
-  if (typeof b.startBrief !== 'function') return false;
-  return b.startBrief().then(
-    () => true,
-    () => false,
-  );
-}
-
-/** What came and went during the action; null when the document changed (a navigation) or the page cannot be read. */
-async function stopBrief(b: BrowserController): Promise<BriefRaw[] | null> {
-  return b.stopBrief().catch(() => null);
-}
-
-/** Who asks the user before this action: an upload has its own question, asked even with risky-click confirmation off. */
-function confirmerFor(name: string, ctx: ToolContext): ToolContext['confirm'] {
-  const ask = name === 'upload_file' ? ctx.confirmUpload : undefined;
-  return ask ? (what, _kind, host, detail) => ask(what, host, detail) : ctx.confirm;
-}
-
-/** Why the site limit refuses this action before it runs, or undefined. */
-async function siteLimitRefusal(name: string, args: Record<string, unknown>, b: BrowserController, sites: SitePolicy): Promise<string | undefined> {
-  if (name === 'navigate') {
-    const why = siteRefusal(String(args.url ?? ''), sites);
-    return why && `Not opened: ${why} Only the allowed sites can be opened; tell the user if the task needs another one.`;
-  }
-  // On a page outside the limit (where the chat started, say) the AI may only look, or navigate away.
-  const tab = await b.tab();
-  const here = tab.url || tab.pendingUrl || '';
-  const hereWhy = here ? siteRefusal(here, sites) : undefined;
-  if (hereWhy) return `"${name}" is not allowed on this page: ${hereWhy} You can read it, or use navigate to open an allowed site.`;
-  if (name === 'click') {
-    const to = await b.navTarget(parseRef(args.ref));
-    const why = /^https?:/i.test(to) ? siteRefusal(to, sites) : undefined;
-    if (why) return `Not clicked: [${args.ref}] leads to ${to}, and ${why} Only the allowed sites can be opened.`;
-  }
-  return undefined;
-}
-
-/** The tab's address and why the site limit refuses it, when it is outside the allowed sites. */
-async function offSite(b: BrowserController, sites: SitePolicy): Promise<{ url: string; why: string } | undefined> {
-  const tab = await b.tab().catch(() => null);
-  const url = tab?.pendingUrl || tab?.url || '';
-  const why = url ? siteRefusal(url, sites) : undefined;
-  return why ? { url, why: why.replace(/\.$/, '') } : undefined;
-}
-
-/**
- * After an action: a redirect, a script or a form can still take the page off the allowed sites.
- * The page is sent back once and the run stops, so the AI does not keep working there.
- */
-async function leftSites(b: BrowserController, sites: SitePolicy, wentBack: boolean): Promise<string | undefined> {
-  const off = await offSite(b, sites);
-  if (!off) return undefined;
-  // go_back that left the sites is undone by going forward, anything else by going back.
-  const undo = wentBack ? chrome.tabs.goForward(b.tabId).then(() => b.settle()) : b.back();
-  const back = await undo.then(
-    () => (wentBack ? ' and went forward again' : ' and went back'),
-    () => '',
-  );
-  return `Stopped: the page went to ${off.url}, outside the allowed sites (${off.why})${back}. The run ends here; tell the user what happened.`;
-}
-
-/** The result that ends the run when an action (or evaluate_js) took the page off the allowed sites, or undefined. */
-async function siteLimitStop(b: BrowserController, ctx: ToolContext, wentBack = false): Promise<ToolOutput | undefined> {
-  if (!ctx.sites) return undefined;
-  const left = await leftSites(b, ctx.sites, wentBack);
-  return left ? { text: left, error: true, fatal: true } : undefined;
+/** One action as its own call: the action, then the page (only what changed when possible). */
+async function singleAction(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  const r = await performAction(name, args, ctx);
+  if (r.status === 'refused') return { text: r.msg, error: true };
+  if (r.status === 'failed') return { text: `Error: ${r.msg}`, error: true, fatal: r.fatal };
+  if (r.status === 'declined') return { text: r.msg, error: true, declined: true };
+  if (r.status === 'stopped') return { text: r.msg, error: true, fatal: true, step: r.step };
+  const extras = extrasText(r.extras);
+  const out = await withPage(ctx, r.msg + (extras ? `\n${extras}` : ''), true);
+  return {
+    ...out,
+    step: r.step,
+    ...(r.secretValue ? { label: name === 'type' ? describeCall(name, { ...args, text: MASK }) : describeCall(name, args), secretValue: r.secretValue } : {}),
+  };
 }
 
 /**
@@ -686,15 +382,6 @@ async function evaluateJs(args: Record<string, unknown>, ctx: ToolContext): Prom
     out = { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
   }
   return (await siteLimitStop(b, ctx)) ?? out;
-}
-
-function safeOrigin(url?: string) {
-  try {
-    const u = new URL(url ?? '');
-    return /^https?:$/.test(u.protocol) ? u.origin : '';
-  } catch {
-    return '';
-  }
 }
 
 /** list_tabs / switch_tab / open_tab. Only tabs of the chat's scope can be reached: the check is here, not in the prompt. */

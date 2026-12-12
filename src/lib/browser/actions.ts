@@ -26,7 +26,7 @@ import {
   type PageSnapshot,
 } from './injected';
 import { sleep } from '../timers';
-import { collectImages, readToken, scrollStep, type ScrollMode, type ScrollState } from '../read/injected-read';
+import { collectImages, documentMark, readToken, scrollStep, type ScrollMode, type ScrollState } from '../read/injected-read';
 import { collectHtml } from '../read/injected-html';
 import { frameTextReport } from '../read/injected-frames';
 import { startBriefWatch, stopBriefWatch } from '../read/injected-brief';
@@ -199,6 +199,11 @@ export class BrowserController {
   /** The mark load_all and list_images left in this document, or '' (a new document since). */
   async readToken(): Promise<string> {
     return (await exec(this.tabId, readToken, [])) ?? '';
+  }
+
+  /** A mark of the document the tab shows, set when `create` and missing; another value (or '') after a navigation. */
+  async documentMark(create = true): Promise<string> {
+    return (await exec(this.tabId, documentMark, [create])) ?? '';
   }
 
   async collectImages(minSize: number): Promise<{ token: string; url: string; images: RawImage[] }> {
