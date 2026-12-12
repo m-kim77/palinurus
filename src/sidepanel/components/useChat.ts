@@ -5,7 +5,7 @@ import type { AgentEvent, StepStatus } from '../../lib/agent/agent';
 import { runTask } from '../../lib/agent/split';
 import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
 import { autoAllow } from '../../lib/autoallow/store';
-import { allowingConfirm, allowingUpload, newSessionAllowance, type AskKind, type ConfirmChoice } from '../../lib/agent/allow';
+import { allowingConfirm, allowingUpload, newSessionAllowance, type AskKind, type AskOffer, type ConfirmChoice } from '../../lib/agent/allow';
 import { runLock } from '../../lib/agent/runlock';
 import { describeCall } from '../../lib/agent/tools';
 import type { SnapshotMemo } from '../../lib/browser/delta';
@@ -44,7 +44,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const sessionCreatedAt = useRef<number>(0);
   /** Bumped on reset/openSession to ignore stale async saves or loads. */
   const chatGen = useRef(0);
-  const [pending, setPending] = useState<{ what: string; kind: AskKind; host?: string; answer: (c: ConfirmChoice) => void } | null>(null);
+  const [pending, setPending] = useState<{ what: string; kind: AskKind; host?: string; offerRule?: boolean; answer: (c: ConfirmChoice) => void } | null>(null);
   const [identityPending, setIdentityPending] = useState<IdentityPending | null>(null);
   const [captchaPending, setCaptchaPending] = useState<CaptchaPending | null>(null);
   const [unlockPending, setUnlockPending] = useState<UnlockPending | null>(null);
@@ -358,7 +358,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       },
     });
     /** Shows the confirm bar and waits for the user's answer; stopping the run denies. */
-    const ask = (what: string, kind: AskKind, host?: string) =>
+    const ask = (what: string, kind: AskKind, host?: string, offer?: AskOffer) =>
       new Promise<ConfirmChoice>((resolve) => {
         // Stopped while the allowed sites were read: an abort listener added now would never fire.
         if (ctrl.signal.aborted) return resolve('deny');
@@ -369,7 +369,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         };
         const onAbort = () => done('deny');
         ctrl.signal.addEventListener('abort', onAbort);
-        setPending({ what, kind, host, answer: done });
+        setPending({ what, kind, host, offerRule: !!offer?.rule, answer: done });
       });
     const vision = !!provider.vision;
     const ctx: ToolContext = {

@@ -14,7 +14,7 @@ vi.stubGlobal('chrome', {
     setBadgeBackgroundColor: vi.fn(async () => {}),
   },
 });
-const { ANSWER_WAIT_MS, attention, bridgeAsk } = await import('../../src/sidepanel/bridge-ask');
+const { ANSWER_WAIT_MS, MCP_RULE_NAME_MAX, attention, bridgeAsk } = await import('../../src/sidepanel/bridge-ask');
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -76,5 +76,30 @@ describe('attention', () => {
     await flush();
     expect(badge).toBe('OK');
     expect(notes.size).toBe(0);
+  });
+});
+
+describe('bridgeAsk and the rule choice', () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+  afterEach(() => vi.useRealTimers());
+
+  const ask = (what: string) => {
+    const shown: { offerRule?: boolean; answer: (c: string) => void }[] = [];
+    const asked = bridgeAsk({ what, kind: 'pay', offer: { rule: true }, signal: new AbortController().signal, show: (p) => p && shown.push(p as never), notify: () => () => {} });
+    return { card: shown[0], asked };
+  };
+
+  it('offers it for a short button name', async () => {
+    const { card, asked } = ask('Subscribe');
+    expect(card.offerRule).toBe(true);
+    card.answer('rule');
+    await expect(asked).resolves.toBe('rule');
+  });
+
+  it(`does not offer it for a page-controlled name longer than ${MCP_RULE_NAME_MAX} characters, and takes a "rule" answer as once`, async () => {
+    const { card, asked } = ask('x'.repeat(MCP_RULE_NAME_MAX + 1));
+    expect(card.offerRule).toBe(false);
+    card.answer('rule');
+    await expect(asked).resolves.toBe('once');
   });
 });

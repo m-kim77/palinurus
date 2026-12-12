@@ -4,10 +4,12 @@
  * toolbar icon, and the call stops waiting after a while: the client then learns the user has
  * not answered yet and can tell them so, instead of hanging until its own time limit.
  */
-import type { AskKind, ConfirmChoice } from '../lib/agent/allow';
+import type { AskKind, AskOffer, ConfirmChoice } from '../lib/agent/allow';
 
 /** How long an MCP call waits for Allow / Deny before telling the client to ask the user. */
 export const ANSWER_WAIT_MS = 90_000;
+/** A button name longer than this came from the page and is hard to read on the card: no rule is offered from it. */
+export const MCP_RULE_NAME_MAX = 60;
 
 export interface BridgePending {
   what: string;
@@ -15,6 +17,8 @@ export interface BridgePending {
   client: string;
   /** The page's host, offered for "always allow on this site". */
   host?: string;
+  /** Offer "Don't ask again for this button on this site". */
+  offerRule?: boolean;
   answer: (c: ConfirmChoice) => void;
 }
 
@@ -23,6 +27,7 @@ interface BridgeAskOptions {
   kind: AskKind;
   client?: string;
   host?: string;
+  offer?: AskOffer;
   signal: AbortSignal;
   /** Shows the approval card in the panel, or takes it away (null). */
   show: (p: BridgePending | null) => void;
@@ -42,7 +47,8 @@ export function notAnsweredText(waitMs: number): string {
 }
 
 /** Shows the approval card and resolves with the user's answer; rejects if none comes in time. */
-export function bridgeAsk({ what, kind, client = '', host, signal, show, notify, waitMs = ANSWER_WAIT_MS }: BridgeAskOptions): Promise<ConfirmChoice> {
+export function bridgeAsk({ what, kind, client = '', host, offer, signal, show, notify, waitMs = ANSWER_WAIT_MS }: BridgeAskOptions): Promise<ConfirmChoice> {
+  const offerRule = !!offer?.rule && what.length <= MCP_RULE_NAME_MAX;
   return new Promise<ConfirmChoice>((resolve, reject) => {
     // Stopped while the allowed sites were read: an abort listener added now would never fire.
     if (signal.aborted) return resolve('deny');
@@ -55,7 +61,8 @@ export function bridgeAsk({ what, kind, client = '', host, signal, show, notify,
     };
     const done = (c: ConfirmChoice) => {
       finish();
-      resolve(c);
+      // A rule is made only where the card offered it.
+      resolve(c === 'rule' && !offerRule ? 'once' : c);
     };
     const onAbort = () => done('deny');
     const timer = setTimeout(() => {
@@ -63,7 +70,7 @@ export function bridgeAsk({ what, kind, client = '', host, signal, show, notify,
       reject(new Error(notAnsweredText(waitMs)));
     }, waitMs);
     signal.addEventListener('abort', onAbort);
-    show({ what, kind, client, host, answer: done });
+    show({ what, kind, client, host, offerRule, answer: done });
     stopNotice = notify();
   });
 }

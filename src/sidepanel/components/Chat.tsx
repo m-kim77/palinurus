@@ -574,7 +574,7 @@ export function Chat({
                   : t('AI가 누르려고 합니다', 'The AI is about to click')}
             : {chat.pending.kind === 'eval' ? <pre className="eval-code">{chat.pending.what}</pre> : <b>{chat.pending.what}</b>}
           </span>
-          <ConfirmButtons kind={chat.pending.kind} host={chat.pending.host} answer={(c) => chat.pending?.answer(c)} testPrefix="confirm" />
+          <ConfirmButtons kind={chat.pending.kind} host={chat.pending.host} offerRule={chat.pending.offerRule} answer={(c) => chat.pending?.answer(c)} testPrefix="confirm" />
         </div>
       )}
       {chat.captchaPending && <CaptchaCard pending={chat.captchaPending} testPrefix="captcha" />}
