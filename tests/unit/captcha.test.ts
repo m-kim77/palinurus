@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { captchaText, detectCaptcha, waitForCaptchaGone, type CaptchaProbe } from '../../src/lib/read/captcha';
 
-const probe = (p: Partial<CaptchaProbe> = {}): CaptchaProbe => ({ url: 'https://shop.example/login', title: 'Log in', frames: [], widgets: [], cfMarkers: [], plain: [], ...p });
+const probe = (p: Partial<CaptchaProbe> = {}): CaptchaProbe => ({ url: 'https://shop.example/login', origin: 'https://shop.example', title: 'Log in', frames: [], widgets: [], cfMarkers: [], plain: [], ...p });
 
 describe('detectCaptcha: positive cases', () => {
   it.each([
@@ -33,9 +33,9 @@ describe('detectCaptcha: positive cases', () => {
     [{ name: 'code', id: '', label: '보안문자 입력', placeholder: '' }],
     [{ name: 'answer', id: '', label: '', placeholder: '자동입력 방지문자' }],
   ])('finds the plain kind: an image next to a text field that says captcha (%j)', (field) => {
-    const r = detectCaptcha(probe({ plain: [{ ...field, imageNear: true, visible: true }] }));
+    const r = detectCaptcha(probe({ plain: [{ ...field, token: 't0', imageNear: true, visible: true, secretLike: false }] }));
     expect(r?.kind).toBe('plain');
-    expect(r?.plainIndex).toBe(0);
+    expect(r?.plainToken).toBe('t0');
   });
 
   it('names the kind for people', () => {
@@ -64,12 +64,12 @@ describe('detectCaptcha: negative cases', () => {
   });
 
   it('ignores a code field with an image that does not say captcha (a 2FA code next to a logo)', () => {
-    expect(detectCaptcha(probe({ plain: [{ name: 'otp', id: 'code', label: 'Verification code', placeholder: '', imageNear: true, visible: true }] }))).toBeNull();
+    expect(detectCaptcha(probe({ plain: [{ token: 't0', name: 'otp', id: 'code', label: 'Verification code', placeholder: '', imageNear: true, visible: true, secretLike: false }] }))).toBeNull();
   });
 
   it('ignores a captcha-named field without an image next to it, or a hidden one', () => {
-    expect(detectCaptcha(probe({ plain: [{ name: 'captcha', id: '', label: '', placeholder: '', imageNear: false, visible: true }] }))).toBeNull();
-    expect(detectCaptcha(probe({ plain: [{ name: 'captcha', id: '', label: '', placeholder: '', imageNear: true, visible: false }] }))).toBeNull();
+    expect(detectCaptcha(probe({ plain: [{ token: 't0', name: 'captcha', id: '', label: '', placeholder: '', imageNear: false, visible: true, secretLike: false }] }))).toBeNull();
+    expect(detectCaptcha(probe({ plain: [{ token: 't0', name: 'captcha', id: '', label: '', placeholder: '', imageNear: true, visible: false, secretLike: false }] }))).toBeNull();
   });
 
   it('needs a Cloudflare marker, not just the title', () => {

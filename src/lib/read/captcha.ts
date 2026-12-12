@@ -7,6 +7,10 @@
 /** What the injected probe reports about the page. Only structure: the page's text is never read for this. */
 export interface CaptchaProbe {
   url: string;
+  /** The origin of the document probed, as the extension's own world sees it (the page cannot change it). */
+  origin: string;
+  /** The document probed (chrome.scripting's documentId), filled in by the controller: the answer goes to this document only. */
+  documentId?: string;
   title: string;
   /** Iframes of the page with their address. */
   frames: { src: string; visible: boolean }[];
@@ -14,8 +18,12 @@ export interface CaptchaProbe {
   widgets: { className: string; id: string; hasSitekey: boolean; size: string; visible: boolean }[];
   /** Cloudflare interstitial marks found: element ids (challenge-form, cf-challenge-running, challenge-stage) and the _cf_chl_opt script variable. */
   cfMarkers: string[];
-  /** Text fields that have an image (or canvas) next to them, with what names them. */
-  plain: { name: string; id: string; label: string; placeholder: string; imageNear: boolean; visible: boolean }[];
+  /**
+   * Text fields that have an image (or canvas) next to them, with what names them. `token` names the
+   * element for as long as it lives; `secretLike`: the page shows it as a password, one-time-code or
+   * card field (autocomplete, masked text).
+   */
+  plain: { token: string; name: string; id: string; label: string; placeholder: string; imageNear: boolean; visible: boolean; secretLike: boolean }[];
 }
 
 export type CaptchaKind = 'recaptcha' | 'hcaptcha' | 'turnstile' | 'cloudflare' | 'sitekey' | 'plain';
@@ -24,8 +32,8 @@ export interface CaptchaFinding {
   kind: CaptchaKind;
   /** The kind as people call it. */
   label: string;
-  /** The plain kind: which of the probe's text fields it is (the user's answer goes there). */
-  plainIndex?: number;
+  /** The plain kind: the token of the probe's text field it is (the user's answer goes there, and only there). */
+  plainToken?: string;
 }
 
 const LABELS: Record<CaptchaKind, string> = {
@@ -52,7 +60,20 @@ const CONTAINER_CLASSES: { kind: CaptchaKind; re: RegExp }[] = [
 /** Words that name a CAPTCHA field (English and Korean). A one-time code or "verification code" is a 2FA field, not this. */
 const CAPTCHA_WORDS = /captcha|보안\s*문자|자동\s*입력\s*방지/i;
 
-const finding = (kind: CaptchaKind, plainIndex?: number): CaptchaFinding => ({ kind, label: LABELS[kind], ...(plainIndex != null ? { plainIndex } : {}) });
+/**
+ * Words of a field the user must never be asked to type into from a CAPTCHA notice: passwords,
+ * sign-in and one-time codes, card and account numbers (English and Korean). A page can call any
+ * field a CAPTCHA; one named like this is not offered, whatever else it says.
+ */
+const SECRET_WORDS =
+  /pass(?:word|wd|code|phrase)|pwd|비밀\s*번호|암호|(?:^|[^a-z])(?:otp|pin|ssn|2fa|mfa)(?:$|[^a-z])|one[\s_-]*time|일회용|인증\s*(?:번호|코드)|verif\w*[\s_-]*code|(?:sign|log)[\s_-]*in[\s_-]*code|card|카드|cvc|cvv|security[\s_-]*number|account[\s_-]*number|계좌|주민/i;
+
+const finding = (kind: CaptchaKind, plainToken?: string): CaptchaFinding => ({ kind, label: LABELS[kind], ...(plainToken ? { plainToken } : {}) });
+
+/** A field that is, or is dressed as, a password, code or card field. */
+function looksSecret(p: CaptchaProbe['plain'][number]): boolean {
+  return p.secretLike || SECRET_WORDS.test(`${p.name} ${p.id} ${p.label} ${p.placeholder}`);
+}
 
 /** Invisible reCAPTCHA (v3, or v2 on a button) shows nothing until it decides to challenge. */
 const isInvisible = (src: string): boolean => /[?&]size=invisible(?:&|$)/i.test(src);
@@ -75,8 +96,8 @@ function fromWidgets(widgets: CaptchaProbe['widgets']): CaptchaFinding | null {
 }
 
 function fromPlain(plain: CaptchaProbe['plain']): CaptchaFinding | null {
-  const at = plain.findIndex((p) => p.visible && p.imageNear && CAPTCHA_WORDS.test(`${p.name} ${p.id} ${p.label} ${p.placeholder}`));
-  return at >= 0 ? finding('plain', at) : null;
+  const hit = plain.find((p) => p.visible && p.imageNear && !looksSecret(p) && CAPTCHA_WORDS.test(`${p.name} ${p.id} ${p.label} ${p.placeholder}`));
+  return hit?.token ? finding('plain', hit.token) : null;
 }
 
 /** The challenge shown on the page, or null. A page that only mentions the word is not one. */

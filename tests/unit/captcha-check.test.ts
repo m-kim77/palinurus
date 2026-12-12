@@ -20,9 +20,9 @@ const { executeTool } = await import('../../src/lib/agent/tools');
 
 setLang('en');
 
-const empty: CaptchaProbe = { url: 'https://example.com/', title: 'Shop', frames: [], widgets: [], cfMarkers: [], plain: [] };
+const empty: CaptchaProbe = { url: 'https://example.com/', origin: 'https://example.com', title: 'Shop', frames: [], widgets: [], cfMarkers: [], plain: [] };
 const recaptcha: CaptchaProbe = { ...empty, widgets: [{ className: 'g-recaptcha', id: '', hasSitekey: true, size: '', visible: true }] };
-const plainKind: CaptchaProbe = { ...empty, plain: [{ name: 'captcha', id: '', label: '', placeholder: '', imageNear: true, visible: true }] };
+const plainKind: CaptchaProbe = { ...empty, plain: [{ token: 'tok-0', name: 'captcha', id: '', label: '', placeholder: '', imageNear: true, visible: true, secretLike: false }] };
 
 function fakeBrowser(probes: CaptchaProbe[]) {
   let i = 0;
@@ -35,7 +35,8 @@ function fakeBrowser(probes: CaptchaProbe[]) {
     submitLabel: async () => '',
     navTarget: async () => '',
     click: vi.fn(async (ref: number) => `Clicked [${ref}]`),
-    captchaProbe: vi.fn(async () => probes[Math.min(i++, probes.length - 1)]),
+    // The controller adds the id of the document it read.
+    captchaProbe: vi.fn(async () => ({ ...probes[Math.min(i++, probes.length - 1)], documentId: 'doc-1' })),
     captchaImage: vi.fn(async () => 'data:image/png;base64,SECRETIMAGE'),
     captchaAnswer: vi.fn(async () => true),
     snapshotText: vi.fn(async () => '<page_snapshot>\nURL: https://example.com/\nfresh page\n</page_snapshot>'),
@@ -99,7 +100,7 @@ describe('CAPTCHA after an action', () => {
     await vi.waitFor(() => expect(captchaNotice).toHaveBeenCalled());
     expect(notice.image).toBe('data:image/png;base64,SECRETIMAGE');
     expect(await notice.answer?.('x7k2p')).toBe(true);
-    expect(b.captchaAnswer).toHaveBeenCalledWith(0, 'x7k2p');
+    expect(b.captchaAnswer).toHaveBeenCalledWith('tok-0', 'x7k2p', 'doc-1');
     const r = await pending;
     expect(r.text).not.toContain('x7k2p');
     expect(r.text).not.toContain('SECRETIMAGE');

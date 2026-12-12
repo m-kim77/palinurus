@@ -19,9 +19,9 @@ vi.mock('../../src/lib/browser/debugger', () => ({
 }));
 
 type Probe = import('../../src/lib/read/captcha').CaptchaProbe;
-const NONE: Probe = { url: 'https://shop.example.com/', title: 'Shop', frames: [], widgets: [], cfMarkers: [], plain: [] };
+const NONE: Probe = { url: 'https://shop.example.com/', origin: 'https://shop.example.com', title: 'Shop', frames: [], widgets: [], cfMarkers: [], plain: [] };
 const HCAPTCHA: Probe = { ...NONE, widgets: [{ className: 'h-captcha', id: '', hasSitekey: true, size: '', visible: true }] };
-const PLAIN: Probe = { ...NONE, plain: [{ name: 'captcha_code', id: 'captcha_code', label: 'Security code', placeholder: '', imageNear: true, visible: true }] };
+const PLAIN: Probe = { ...NONE, plain: [{ token: 'tok-0', name: 'captcha_code', id: 'captcha_code', label: 'Security code', placeholder: '', imageNear: true, visible: true, secretLike: false }] };
 
 let probe: Probe | 'fails' = NONE;
 vi.stubGlobal('chrome', {

@@ -327,22 +327,41 @@ export class BrowserController {
     return pageShots(port, req);
   }
 
-  /** The page's structure as CAPTCHA detection reads it (frames, site-key widgets, Cloudflare marks, image-and-text fields). */
+  /**
+   * The page's structure as CAPTCHA detection reads it (frames, site-key widgets, Cloudflare marks,
+   * image-and-text fields), with the id of the document it was read from.
+   */
   async captchaProbe(): Promise<CaptchaProbe> {
-    return exec(this.tabId, captchaProbe, []);
+    try {
+      const [res] = await chrome.scripting.executeScript({ target: { tabId: this.tabId }, func: captchaProbe, args: [], world: 'ISOLATED' });
+      return { ...(res.result as CaptchaProbe), documentId: res.documentId };
+    } catch {
+      // The same words as any other script that cannot run here.
+      return exec(this.tabId, captchaProbe, []);
+    }
   }
 
-  /** A picture of the plain CAPTCHA's image (from the latest captchaProbe), clipped from a screenshot. Shown to the user only. */
-  async captchaImage(index: number): Promise<string | undefined> {
-    const rect = await exec(this.tabId, captchaImageRect, [index]);
+  /** Runs `func` in that one document of the tab, or not at all (it navigated, or it is gone). */
+  private async inDocument<A extends unknown[], R>(documentId: string | undefined, func: (...args: A) => R, args: A): Promise<R | undefined> {
+    if (!documentId) return undefined;
+    const [res] = await chrome.scripting.executeScript({ target: { tabId: this.tabId, documentIds: [documentId] }, func, args, world: 'ISOLATED' }).catch(() => []);
+    return res?.result as R | undefined;
+  }
+
+  /** A picture of the plain CAPTCHA's image (the field `token` of document `documentId`), clipped from a screenshot. Shown to the user only. */
+  async captchaImage(token: string, documentId: string | undefined): Promise<string | undefined> {
+    const rect = await this.inDocument(documentId, captchaImageRect, [token]);
     if (!rect || rect.width < 1 || rect.height < 1) return undefined;
     const res = await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', { format: 'png', clip: { ...rect, scale: 1 }, captureBeyondViewport: false });
     return `data:image/png;base64,${res.data}`;
   }
 
-  /** Types the user's own answer into the plain CAPTCHA's field; false when it is gone. */
-  async captchaAnswer(index: number, text: string): Promise<boolean> {
-    return (await exec(this.tabId, captchaAnswer, [index, text])) === true;
+  /**
+   * Types the user's own answer into the plain CAPTCHA's field `token`, in document `documentId` only;
+   * false, with nothing typed, when that document or element is gone or changed.
+   */
+  async captchaAnswer(token: string, text: string, documentId: string | undefined): Promise<boolean> {
+    return (await this.inDocument(documentId, captchaAnswer, [token, text])) === true;
   }
 
   async refOriginInfo(ref: number) {

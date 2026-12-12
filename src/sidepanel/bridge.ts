@@ -200,7 +200,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         reader,
         // The user is likely in the terminal: a notification points to the notice; the call waits as long as approvals do.
         captchaNotice: captchaAsker(setCaptchaPending, client, (n) =>
-          attention(`bridge-captcha-${uid++}`, t(`${client}의 작업이 "${n.tabTitle}" 탭의 보안 확인(CAPTCHA)에 막혔습니다. 직접 풀어 주세요.`, `${client} is blocked by a CAPTCHA in the tab "${n.tabTitle}". Only you can solve it.`)),
+          // The origin, not the tab's title: the page writes its title, and a notification looks like Palinurus speaking.
+          attention(`bridge-captcha-${uid++}`, t(`${client}의 작업이 ${n.origin || '페이지'}의 보안 확인(CAPTCHA)에 막혔습니다. Palinurus 패널에서 확인해 주세요.`, `${client} is blocked by a CAPTCHA on ${n.origin || 'a page'}. See the Palinurus panel.`)),
         ),
         captchaWaitMs: ANSWER_WAIT_MS,
         confirmIdentity: identityAsker(signal, setIdentityPending, client, () => notifyIdentity(client)),

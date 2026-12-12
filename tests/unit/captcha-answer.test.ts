@@ -22,8 +22,8 @@ const { sessionActiveSecrets } = await import('../../src/lib/vault/store');
 setLang('en');
 
 const ANSWER = 'x7k2p';
-const empty: CaptchaProbe = { url: 'https://example.com/', title: 'Shop', frames: [], widgets: [], cfMarkers: [], plain: [] };
-const plainKind: CaptchaProbe = { ...empty, plain: [{ name: 'captcha', id: '', label: '', placeholder: '', imageNear: true, visible: true }] };
+const empty: CaptchaProbe = { url: 'https://example.com/', origin: 'https://example.com', title: 'Shop', frames: [], widgets: [], cfMarkers: [], plain: [] };
+const plainKind: CaptchaProbe = { ...empty, plain: [{ token: 'tok-0', name: 'captcha', id: '', label: '', placeholder: '', imageNear: true, visible: true, secretLike: false }] };
 
 /** A page whose CAPTCHA goes away once the user's answer is typed into it. */
 function fakeBrowser() {
@@ -37,7 +37,7 @@ function fakeBrowser() {
     submitLabel: async () => '',
     navTarget: async () => '',
     click: vi.fn(async (ref: number) => `Clicked [${ref}]`),
-    captchaProbe: vi.fn(async () => (answered ? empty : plainKind)),
+    captchaProbe: vi.fn(async () => ({ ...(answered ? empty : plainKind), documentId: 'doc-1' })),
     captchaImage: vi.fn(async () => 'data:image/png;base64,IMG'),
     captchaAnswer: vi.fn(async () => (answered = true)),
     // The page says back what was typed: the answer must not reach the model through it.

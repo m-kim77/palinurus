@@ -53,32 +53,59 @@ export function captchaProbe(): CaptchaProbe {
       .join(' ');
     return `${byFor} ${byIds} ${input.getAttribute('aria-label') || ''}`.replace(/\s+/g, ' ').trim().slice(0, 120);
   };
-  const kept: { input: WeakRef<HTMLInputElement>; image: WeakRef<Element> | null }[] = [];
+  // Each field keeps one random token for as long as it lives, in this extension's isolated world only:
+  // the answer goes to that element and no other (see captchaAnswer).
+  const W = window as unknown as { __bpCaptchaIds?: WeakMap<Element, string>; __bpCaptchaEls?: Map<string, { input: WeakRef<HTMLInputElement>; image: WeakRef<Element> | null }> };
+  const ids = W.__bpCaptchaIds ?? (W.__bpCaptchaIds = new WeakMap<Element, string>());
+  const els = W.__bpCaptchaEls ?? (W.__bpCaptchaEls = new Map());
+  const tokenOf = (input: HTMLInputElement): string => {
+    const known = ids.get(input);
+    if (known) return known;
+    const token = [...crypto.getRandomValues(new Uint8Array(16))].map((n) => n.toString(16).padStart(2, '0')).join('');
+    ids.set(input, token);
+    return token;
+  };
+  // Shown as a password, a one-time code or a card field: never offered for a CAPTCHA answer.
+  const secretLike = (input: HTMLInputElement): boolean => {
+    const auto = (input.getAttribute('autocomplete') || '').toLowerCase();
+    if (/(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?:$|\s)/.test(auto)) return true;
+    const masked = getComputedStyle(input).getPropertyValue('-webkit-text-security') || input.style.getPropertyValue('-webkit-text-security');
+    return input.type === 'password' || (!!masked && masked !== 'none');
+  };
+  for (const [token, kept] of els) if (!kept.input.deref()?.isConnected) els.delete(token);
   const plain = [...document.querySelectorAll<HTMLInputElement>('input:not([type]), input[type=text], input[type=tel], input[type=number]')].slice(0, MAX_FIELDS).map((input) => {
     const img = imageNear(input);
-    kept.push({ input: new WeakRef(input), image: img ? new WeakRef(img) : null });
-    return { name: input.name, id: input.id, label: labelOf(input), placeholder: input.placeholder || '', imageNear: !!img, visible: visible(input) };
+    const token = tokenOf(input);
+    els.set(token, { input: new WeakRef(input), image: img ? new WeakRef(img) : null });
+    return { token, name: input.name, id: input.id, label: labelOf(input), placeholder: input.placeholder || '', imageNear: !!img, visible: visible(input), secretLike: secretLike(input) };
   });
-  // Kept for captchaImageRect and captchaAnswer, in this extension's isolated world only.
-  (window as unknown as { __bpCaptcha?: unknown }).__bpCaptcha = kept;
-  return { url: location.href, title: document.title, frames, widgets, cfMarkers, plain };
+  return { url: location.href, origin: location.origin, title: document.title, frames, widgets, cfMarkers, plain };
 }
 
-/** Where the plain kind's image is, in document coordinates (scrolled into view first); null when it is gone. */
-export function captchaImageRect(index: number): { x: number; y: number; width: number; height: number } | null {
-  const kept = (window as unknown as { __bpCaptcha?: { image: WeakRef<Element> | null }[] }).__bpCaptcha;
-  const img = kept?.[index]?.image?.deref();
-  if (!img || !img.isConnected) return null;
+/** Where the plain kind's image is (the field named by `token`), in document coordinates (scrolled into view first); null when it is gone. */
+export function captchaImageRect(token: string): { x: number; y: number; width: number; height: number } | null {
+  const kept = (window as unknown as { __bpCaptchaEls?: Map<string, { input: WeakRef<HTMLInputElement>; image: WeakRef<Element> | null }> }).__bpCaptchaEls?.get(token);
+  const img = kept?.image?.deref();
+  if (!img || !img.isConnected || !kept?.input.deref()?.isConnected) return null;
   img.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
   const r = img.getBoundingClientRect();
   return { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height };
 }
 
-/** Types the user's own answer into the plain kind's field, as typing would (input and change events). */
-export function captchaAnswer(index: number, text: string): boolean {
-  const kept = (window as unknown as { __bpCaptcha?: { input: WeakRef<HTMLInputElement> }[] }).__bpCaptcha;
-  const input = kept?.[index]?.input?.deref();
+/**
+ * Types the user's own answer into the plain kind's field named by `token`, as typing would (input
+ * and change events). False, and nothing typed, when that element is gone or was replaced, or the
+ * page has since made it a password, one-time-code or card field.
+ */
+export function captchaAnswer(token: string, text: string): boolean {
+  const kept = (window as unknown as { __bpCaptchaEls?: Map<string, { input: WeakRef<HTMLInputElement> }> }).__bpCaptchaEls?.get(token);
+  const input = kept?.input.deref();
   if (!input || !input.isConnected) return false;
+  if (!['', 'text', 'tel', 'number'].includes((input.getAttribute('type') || '').toLowerCase()) || input.type === 'password') return false;
+  const auto = (input.getAttribute('autocomplete') || '').toLowerCase();
+  if (/(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?:$|\s)/.test(auto)) return false;
+  const masked = getComputedStyle(input).getPropertyValue('-webkit-text-security') || input.style.getPropertyValue('-webkit-text-security');
+  if (masked && masked !== 'none') return false;
   // The user's answer is theirs: snapshots show this field's value as hidden, like a password.
   const W = window as unknown as { __bpSecretEls?: WeakSet<Element> };
   (W.__bpSecretEls ?? (W.__bpSecretEls = new WeakSet<Element>())).add(input);
