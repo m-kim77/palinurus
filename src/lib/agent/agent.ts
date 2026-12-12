@@ -40,7 +40,10 @@ const ITEM_RULES = `
 - Do only what the goal says. If the item would need paying, buying, sending, deleting or another irreversible action the goal does not name, do not do it: call finish_item with status "failed" and say why.
 - Result values must be read from the page. Leave a value empty rather than guess it.`;
 
-export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'finishItem' | 'reader'>, now = new Date()) {
+const RECON_RULES = `
+- Recon tools (on only because the user turned them on, for sites they are allowed to test): endpoint_map lists the site's endpoints from recorded requests and check_security_headers reads recorded response headers; neither sends anything. resend_request sends a recorded request again with changes (another id, a header removed) and compares the answer with the original: same site only, rate-limited, and anything but GET/HEAD/OPTIONS waits for the user's approval. Keep the number of resends small and purposeful, use note to tell attempts apart, and report findings as observations to verify, not confirmed vulnerabilities.`;
+
+export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'finishItem' | 'reader' | 'toolGroups'>, now = new Date()) {
   const siteRules = ctx.sites
     ? `\n- Site limit (${sitePolicyLines(ctx.sites)}): open, click and navigate only within these sites. Opening another site is refused, and the run stops if a page takes you elsewhere. If the task needs another site, say so instead of trying.`
     : '';
@@ -63,7 +66,7 @@ Rules:
 - get_html shows the HTML of chosen refs (attributes, hidden inputs, the form around a field with up=1) when the snapshot is not enough. An action result may list text that was "Shown briefly during this action" (a toast that is gone again).
 - Never invent information that is not on the page, in a file${ctx.web ? ' or in web results' : ''}.
 - Tool results list the network requests and JavaScript errors an action caused. Treat an error response (4xx/5xx) or a page error as a failure of that step, mention it in your final answer, and use inspect_request when the details matter.
-- Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.readOnly ? READ_ONLY_RULES : BATCH_RULES}${ctx.reader ? READER_RULES : ''}${ctx.finishItem ? ITEM_RULES : ''}${siteRules}${ctx.tabs ? TAB_RULES : ''}${ctx.web && !ctx.sites ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough; for a long page take screenshot overview: true first, then part: n for the parts you need.' : ''}${folderLine}`;
+- Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.readOnly ? READ_ONLY_RULES : BATCH_RULES}${ctx.reader ? READER_RULES : ''}${ctx.toolGroups?.recon && !ctx.readOnly ? RECON_RULES : ''}${ctx.finishItem ? ITEM_RULES : ''}${siteRules}${ctx.tabs ? TAB_RULES : ''}${ctx.web && !ctx.sites ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough; for a long page take screenshot overview: true first, then part: n for the parts you need.' : ''}${folderLine}`;
 }
 
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed';

@@ -35,3 +35,17 @@ describe('batch and reader lines', () => {
     for (const name of ['run_steps', 'fill_form', 'ask_page']) expect(INSTRUCTIONS).toContain(name);
   });
 });
+
+describe('recon lines', () => {
+  it('the chat prompt explains the recon tools only when the group is on', () => {
+    expect(buildSystemPrompt({ folders: [], vision: false })).not.toMatch(/resend_request/);
+    const on = buildSystemPrompt({ folders: [], vision: false, toolGroups: { recon: true } });
+    expect(on).toMatch(/resend_request/);
+    expect(on).toMatch(/allowed to test/);
+    expect(on).toMatch(/not confirmed vulnerabilities/);
+  });
+  it('the MCP instructions name the recon tools and the approval and rate limit', () => {
+    for (const name of ['resend_request', 'endpoint_map', 'check_security_headers']) expect(INSTRUCTIONS).toContain(name);
+    expect(INSTRUCTIONS).toMatch(/rate-limited/);
+  });
+});
