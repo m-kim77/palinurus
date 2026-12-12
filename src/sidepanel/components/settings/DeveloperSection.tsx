@@ -46,8 +46,8 @@ export function DeveloperSection({ settings, save }: DeveloperSectionProps) {
         onChange={(on) => save({ ...settings, toolGroups: { ...settings.toolGroups, recon: on } })}
         label={t('Recon 도구 (요청 다시 보내기 · 엔드포인트 지도 · 보안 헤더 점검)', 'Recon tools (resend requests, endpoint map, security headers)')}
         desc={t(
-          '이 도구는 사용자의 로그인으로 요청을 보냅니다. 테스트가 허락된 사이트에서만 켜세요. 채팅과 MCP에서 resend_request, endpoint_map, check_security_headers를 켭니다. GET이 아닌 요청은 매번 확인을 받고, 자동화에는 들어가지 않습니다.',
-          "These tools send requests with your login: turn them on only for sites you are allowed to test. Enables resend_request, endpoint_map and check_security_headers in Chat and MCP. Anything but GET asks first; never offered in Automation.",
+          '이 도구는 사용자의 로그인으로 요청을 보냅니다. 테스트가 허락된 사이트에서만 켜세요. 채팅과 MCP에서 resend_request, compare_access(보내기)와 endpoint_map, check_security_headers, get_storage, search_sources, get_source, list_sockets, get_frames(읽기만)를 켭니다. GET이 아닌 요청은 매번 확인을 받고, 자동화에는 들어가지 않습니다. 다른 계정 비교용 신원은 개발자 도구 → 다시 보내기에서 저장합니다.',
+          "These tools send requests with your login: turn them on only for sites you are allowed to test. Enables resend_request and compare_access (they send) and endpoint_map, check_security_headers, get_storage, search_sources, get_source, list_sockets and get_frames (read only) in Chat and MCP. Anything but GET asks first; never offered in Automation. Identities for comparing another account are saved under Developer tools → Resend.",
         )}
       />
       {settings.toolGroups?.recon && (

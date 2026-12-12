@@ -7,6 +7,7 @@ import { ConsoleView, consoleRowsFor } from './devtools/ConsoleView';
 import { InterceptView, useIntercept } from './devtools/InterceptView';
 import { NetworkView } from './devtools/NetworkView';
 import { ResendView } from './devtools/ResendView';
+import { IdentitiesPanel } from './devtools/IdentitiesPanel';
 import { useLogs } from './devtools/shared';
 
 interface DevToolsProps {
@@ -85,6 +86,7 @@ export function DevTools({ target, settings, save, saved, onCloseSaved, view, on
       {view === 'resend' && (
         <div className="dev-view">
           <ResendView />
+          {settings.toolGroups?.recon && <IdentitiesPanel target={target} />}
         </div>
       )}
       {view === 'intercept' && (
