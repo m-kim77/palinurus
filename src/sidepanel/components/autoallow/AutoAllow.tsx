@@ -1,19 +1,40 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { AUTONOMY_LEVELS, LEVEL_KINDS, SHOWN_KINDS, kindName, levelText, type Autonomy } from '../../../lib/autoallow/rules';
-import { autoAllow, clearAllowLog, loadAllowLog, onAllowLogChange, type AutoAllowEntry, type AutoAllowState } from '../../../lib/autoallow/store';
+import { NAMED_LEVELS, levelText, type AllowKind, type Autonomy, type NamedLevel } from '../../../lib/autoallow/rules';
+import { autoAllow, loadRules, onRulesChange, removeRule, saveRule, type AutoAllowState } from '../../../lib/autoallow/store';
+import type { UserRule } from '../../../lib/autoallow/user-rules';
 import { t } from '../../../lib/i18n';
 import type { Settings } from '../../../lib/settings';
 import { AllowedSitesList } from '../settings/AllowedSitesList';
-
-const LOG_SHOWN = 50;
-/** How the store names a press made from the chat (see useChat). */
-const CHAT = 'chat';
+import { AllowLog } from './AllowLog';
+import { LevelChips } from './LevelChips';
+import { LevelWarning, alwaysAsked } from './LevelWarning';
+import { UserRulesList } from './UserRulesList';
 
 const subscribe = (l: () => void) => autoAllow.subscribe(l);
 const snapshot = () => autoAllow.state;
 
 export function useAutoAllow(): AutoAllowState {
   return useSyncExternalStore(subscribe, snapshot);
+}
+
+/** The user's rules as stored, kept up to date when this panel or another changes them. */
+function useRules(): UserRule[] {
+  const [rules, setRules] = useState<UserRule[]>([]);
+  useEffect(() => {
+    let live = true;
+    const read = () =>
+      void loadRules().then(
+        (next) => live && setRules(next),
+        () => live && setRules([]),
+      );
+    read();
+    const stop = onRulesChange(read);
+    return () => {
+      live = false;
+      stop();
+    };
+  }, []);
+  return rules;
 }
 
 /** Across the top of the panel, whatever tab is shown, when the level went back to asking by itself. */
@@ -33,60 +54,25 @@ export function AutoAllowBar({ onOpen }: { onOpen: () => void }) {
   );
 }
 
-const clock = (at: number) => new Date(at).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
-function useAllowLog(): AutoAllowEntry[] {
-  const [log, setLog] = useState<AutoAllowEntry[]>([]);
-  useEffect(() => {
-    let live = true;
-    const read = () =>
-      void loadAllowLog().then(
-        (entries) => live && setLog(entries),
-        // Unreadable storage shows as an empty record; the rule itself refuses to allow what it cannot write down.
-        () => live && setLog([]),
-      );
-    read();
-    const stop = onAllowLogChange(read);
-    return () => {
-      live = false;
-      stop();
-    };
-  }, []);
-  return log;
+interface LevelRowProps {
+  level: Autonomy;
+  current: Autonomy;
+  onPick: (level: Autonomy) => void;
 }
 
-/** What auto-allow let through, newest first. */
-function AllowLog() {
-  const log = useAllowLog();
+function LevelRow({ level, current, onPick }: LevelRowProps) {
+  const text = levelText(level);
   return (
-    <div className="aa-log" data-testid="auto-allow-log">
-      <div className="card-head">
-        <small className="muted">{t(`자동 허용 기록 ${log.length}건`, `Auto-allow record · ${log.length}`)}</small>
-        <span className="spacer" />
-        {log.length > 0 && (
-          <button className="ghost small-btn" data-testid="auto-allow-log-clear" onClick={() => void clearAllowLog()}>
-            {t('기록 지우기', 'Clear')}
-          </button>
-        )}
-      </div>
-      {!log.length && <p className="hint small">{t('아직 자동 허용한 동작이 없습니다.', 'Nothing has been auto-allowed yet.')}</p>}
-      {log.slice(0, LOG_SHOWN).map((entry, i) => (
-        <div key={`${entry.at}-${i}`} className="aa-row" data-testid="auto-allow-log-row">
-          <div className="aa-what">
-            <b>{entry.what}</b>
-            <span className="badge">{kindName(entry.category)}</span>
-          </div>
-          <small className="muted ell" title={entry.url}>
-            {clock(entry.at)} · {entry.tabTitle || t('탭', 'tab')}
-            {entry.tabId != null ? ` (#${entry.tabId})` : ''} · {entry.by === CHAT ? t('채팅', 'chat') : entry.by}
-          </small>
-          <small className="muted ell" title={entry.url}>
-            {entry.url} · {entry.level ? levelText(entry.level).name : `${t('규칙', 'rule')} ${entry.pattern ?? ''}`}
-          </small>
-        </div>
-      ))}
-      {log.length > LOG_SHOWN && <p className="hint small">{t(`최근 ${LOG_SHOWN}건만 보여 줍니다.`, `Showing the latest ${LOG_SHOWN}.`)}</p>}
-    </div>
+    <label className={`lvl-row${level === current ? ' on' : ''}`}>
+      <input type="radio" name="autonomy" data-testid={`autonomy-${level}`} checked={level === current} onChange={() => onPick(level)} />
+      <span className="set-main">
+        <span className="set-title">
+          {text.name}
+          {level === 'low' && <span className="pill plain">{t('기본', 'Default')}</span>}
+        </span>
+        <span className="set-desc">{text.desc}</span>
+      </span>
+    </label>
   );
 }
 
@@ -95,45 +81,27 @@ interface AutonomySectionProps {
   save: (s: Settings) => Promise<void> | void;
 }
 
-/** What the chosen level does with each kind of action: done unasked, or asked first. */
-function LevelSummary({ level }: { level: Autonomy }) {
-  const unasked = SHOWN_KINDS.filter((k) => (LEVEL_KINDS[level] as readonly string[]).includes(k));
-  const asked = SHOWN_KINDS.filter((k) => !unasked.includes(k));
-  return (
-    <div className="lvl-sum" data-testid="autonomy-summary">
-      <span className="lvl-sum-key">{t('묻지 않고', 'Unasked')}</span>
-      <span className="lvl-sum-chips" data-testid="autonomy-unasked">
-        {unasked.length ? unasked.map((k) => <span key={k} className="pill warn">{kindName(k)}</span>) : <span className="muted">{t('없음', 'Nothing')}</span>}
-      </span>
-      <span className="lvl-sum-key">{t('먼저 물어봄', 'Asked first')}</span>
-      <span className="lvl-sum-chips" data-testid="autonomy-asked">
-        {asked.map((k) => (
-          <span key={k} className="pill ok">
-            {kindName(k)}
-          </span>
-        ))}
-      </span>
-    </div>
-  );
-}
+/** A level that takes a second, deliberate press, as turning a safeguard off does elsewhere. */
+const needsWarning = (level: NamedLevel): level is 'high' | 'full' => level === 'high' || level === 'full';
 
 /**
- * Settings → Safety: how much the AI may do without asking, for every site at once. Like every
- * other setting it takes effect when picked; the loosest level takes a second, deliberate press,
- * as turning a safeguard off does elsewhere.
+ * Settings → Safety: how much the AI may do without asking, for every site at once, plus the
+ * user's own rules for single buttons. Like every other setting it takes effect when picked; the
+ * loosest levels take a second, deliberate press.
  */
 export function AutonomySection({ settings, save }: AutonomySectionProps) {
-  const { level } = useAutoAllow();
-  const [confirmingHigh, setConfirmingHigh] = useState(false);
+  const { level, kinds } = useAutoAllow();
+  const rules = useRules();
+  const [warning, setWarning] = useState<'high' | 'full' | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** "Ask before risky actions" was switched off in an older version: nothing is asked at all then. */
   const notAsking = settings.confirmRisky === false;
 
-  const apply = async (next: Autonomy) => {
-    setConfirmingHigh(false);
+  const run = async (job: () => Promise<void>) => {
+    setWarning(null);
     setError(null);
     try {
-      await autoAllow.setLevel(next);
+      await job();
       // A level means asking as it says: the older switches that asked less are put back.
       if (notAsking || settings.alwaysAskPay === false) await save({ ...settings, confirmRisky: true, alwaysAskPay: undefined });
     } catch (e) {
@@ -141,71 +109,53 @@ export function AutonomySection({ settings, save }: AutonomySectionProps) {
     }
   };
   const pick = (next: Autonomy) => {
-    if (next === 'high' && level !== 'high') return setConfirmingHigh(true);
-    void apply(next);
+    if (next === 'custom' || next === level) return;
+    if (needsWarning(next)) return setWarning(next);
+    void run(() => autoAllow.setLevel(next));
   };
+  const toggle = (kind: AllowKind) => void run(() => autoAllow.toggleKind(kind));
+  const shown: readonly Autonomy[] = level === 'custom' ? [...NAMED_LEVELS, 'custom'] : NAMED_LEVELS;
 
   return (
     <section id="set-autoallow" data-testid="auto-allow-settings">
       <h3 id="set-confirm">{t('권한', 'Permissions')}</h3>
       <p className="hint small lvl-lead">{t('AI가 버튼을 누르기 전에 얼마나 물어볼지 정합니다. 모든 사이트에 적용됩니다.', 'How much the AI asks before pressing a button. Applies on every site.')}</p>
       <div className="lvl-list" role="radiogroup" aria-label={t('권한', 'Permissions')}>
-        {AUTONOMY_LEVELS.map((l) => {
-          const text = levelText(l);
-          return (
-            <label key={l} className={`lvl-row${l === level ? ' on' : ''}`}>
-              <input type="radio" name="autonomy" data-testid={`autonomy-${l}`} checked={l === level} onChange={() => pick(l)} />
-              <span className="set-main">
-                <span className="set-title">
-                  {text.name}
-                  {l === 'low' && <span className="pill plain">{t('기본', 'Default')}</span>}
-                </span>
-                <span className="set-desc">{text.desc}</span>
-              </span>
-            </label>
-          );
-        })}
+        {shown.map((l) => (
+          <LevelRow key={l} level={l} current={level} onPick={pick} />
+        ))}
       </div>
-      {confirmingHigh && (
-        <div className="warn-box" role="alertdialog" data-testid="autonomy-high-warning">
-          <b>{t('결제·계정만 묻도록 바꿀까요?', 'Ask only for payments and accounts?')}</b>
-          <p>{t('AI가 메시지 보내기와 삭제를 묻지 않고 누릅니다. 되돌리기 어려운 일입니다.', 'The AI will send messages and delete things without asking. That is hard to undo.')}</p>
-          <div className="row tight end">
-            <button className="ghost small-btn" data-testid="autonomy-high-keep" onClick={() => setConfirmingHigh(false)}>
-              {t('그대로 두기', 'Keep as is')}
-            </button>
-            <button className="danger small-btn" data-testid="autonomy-high-confirm" onClick={() => void apply('high')}>
-              {t('바꾸기', 'Change')}
-            </button>
-          </div>
-        </div>
-      )}
+      {warning && <LevelWarning level={warning} onKeep={() => setWarning(null)} onConfirm={() => void run(() => autoAllow.setLevel(warning))} />}
       {notAsking && (
         <div className="warn-box" data-testid="autonomy-not-asking">
           <b>{t('지금은 아무것도 묻지 않습니다', 'Nothing is asked now')}</b>
           <p>{t('예전 버전에서 "위험한 동작 전에 묻기"를 꺼 두어, 버튼을 묻지 않고 누릅니다.', '"Ask before risky actions" was switched off in an older version, so buttons are pressed without asking.')}</p>
           <div className="row tight end">
-            <button className="small-btn" data-testid="autonomy-resume" onClick={() => void apply(level)}>
+            <button className="small-btn" data-testid="autonomy-resume" onClick={() => void run(async () => undefined)}>
               {t('다시 묻기', 'Ask again')}
             </button>
           </div>
         </div>
       )}
-      <LevelSummary level={level} />
+      <LevelChips kinds={kinds} onToggle={toggle} />
+      <p className="hint small">{t('항목을 누르면 반대쪽으로 옮겨지고 "직접 설정"이 됩니다.', 'Press an item to move it to the other side; the level becomes "Custom".')}</p>
       {error && (
         <p className="hint small warn" role="alert" data-testid="autonomy-error">
           {error}
         </p>
       )}
-      <p className="hint small">{t('비밀번호·카드 입력 양식과 JavaScript 실행은 어느 단계에서도 묻습니다.', 'Password and card forms, and running JavaScript, are asked about at every level.')}</p>
+      <p className="hint small" data-testid="autonomy-always-asked">
+        {t(`${alwaysAsked().join(', ')}은 어느 단계에서도 묻습니다.`, `${alwaysAsked().join(', ')} are asked about at every level.`)}
+      </p>
+      <UserRulesList rules={rules} onSave={saveRule} onRemove={removeRule} />
       <AllowedSitesList settings={settings} save={save} />
       <details className="lvl-more" data-testid="auto-allow-log-fold">
         <summary>{t('묻지 않고 한 동작 기록', 'What was done without asking')}</summary>
         <AllowLog />
         <p className="hint small">
           {t(
-            '같은 버튼이 1분 안에 10번 넘게(통틀어 30번 넘게) 묻지 않고 눌리면 "매번 묻기"로 돌아갑니다. 단계는 사람만 이 화면에서 바꿀 수 있고, 자동화 탭의 실행은 단계와 상관없이 묻지 않습니다.',
-            'If the same button is pressed unasked more than 10 times within a minute (30 presses in all), the level goes back to "Ask every time". Only a person can change it, here; Automation runs do not ask, whatever the level.',
+            '같은 버튼이 1분 안에 10번 넘게(통틀어 30번 넘게) 묻지 않고 눌리면 "매번 묻기"로 돌아갑니다. 단계와 규칙은 사람만 이 화면에서 바꿀 수 있고, 자동화 탭의 실행은 단계와 상관없이 묻지 않습니다.',
+            'If the same button is pressed unasked more than 10 times within a minute (30 presses in all), the level goes back to "Ask every time". Only a person can change the level and the rules, here; Automation runs do not ask, whatever the level.',
           )}
         </p>
       </details>
