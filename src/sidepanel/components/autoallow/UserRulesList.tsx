@@ -1,13 +1,7 @@
 import { useState } from 'react';
 import type { SaveRuleResult } from '../../../lib/autoallow/rule-store';
-import { RULE_EFFECTS, type RuleEffect, type UserRule } from '../../../lib/autoallow/user-rules';
+import { RULE_EFFECTS, effectName, type RuleEffect, type UserRule } from '../../../lib/autoallow/user-rules';
 import { t } from '../../../lib/i18n';
-
-export function effectName(effect: RuleEffect): string {
-  if (effect === 'allow') return t('바로 실행', 'Run right away');
-  if (effect === 'ask') return t('확인 후 실행', 'Ask first');
-  return t('항상 거절', 'Always refuse');
-}
 
 type Draft = Omit<UserRule, 'id'> & { id?: string };
 const EMPTY: Draft = { site: '', text: '', effect: 'allow' };

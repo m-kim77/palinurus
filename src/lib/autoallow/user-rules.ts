@@ -4,6 +4,7 @@
  * panel stores them (store.ts) and only the user writes them, on the Permissions screen or from the
  * approval card.
  */
+import { t } from '../i18n';
 
 export type RuleEffect = 'allow' | 'ask' | 'refuse';
 export const RULE_EFFECTS: readonly RuleEffect[] = ['allow', 'ask', 'refuse'];
@@ -108,4 +109,16 @@ export function matchingRules(rules: readonly UserRule[], url: string | undefine
 /** The rule "Don't ask again for this button on this site" makes, or null when the site or name cannot make one. */
 export function ruleFromCard(site: string | undefined, what: string): UserRule | null {
   return validRule({ site: site ?? '', text: what, effect: 'allow' });
+}
+
+/** What a rule does, in the user's language. */
+export function effectName(effect: RuleEffect): string {
+  if (effect === 'allow') return t('바로 실행', 'Run right away');
+  if (effect === 'ask') return t('확인 후 실행', 'Ask first');
+  return t('항상 거절', 'Always refuse');
+}
+
+/** "site · "text" · effect", as lists and reviews show a rule. */
+export function ruleSummary(rule: Pick<UserRule, 'site' | 'text' | 'effect'>): string {
+  return `${rule.site} · "${rule.text}" · ${effectName(rule.effect)}`;
 }
