@@ -2,7 +2,7 @@
 
 [← README](../README.md)
 
-`mcp-bridge/` is an MCP server that lets Claude Code, Codex or any other MCP client use Palinurus's browser tools (`get_page`, `click`, `type`, `navigate`, `screenshot`, `get_html`, `load_all`, `search_text`, `run_steps`, `fill_form`, `ask_page`, `list_images`, `view_images`, `list_tabs`, `check_links`, `inspect_request`, `list_requests`, `get_request`, …) in your own Chrome:
+`mcp-bridge/` is an MCP server that lets Claude Code, Codex or any other MCP client use Palinurus's browser tools (`get_page`, `click`, `type`, `navigate`, `screenshot`, `get_html`, `load_all`, `search_text`, `run_steps`, `fill_form`, `ask_page`, `list_images`, `view_images`, `list_tabs`, `check_links`, `inspect_request`, `list_requests`, `get_request`, and when turned on the recon tools `resend_request`, `endpoint_map`, `check_security_headers`, …) in your own Chrome:
 
 ```
 Claude Code / Codex ─(MCP over stdio)─> mcp-bridge ─(WebSocket on 127.0.0.1 + token)─> side panel ─> the chat's tools

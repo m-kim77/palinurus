@@ -2,7 +2,7 @@
 
 [← README](../README.ko.md)
 
-`mcp-bridge/`는 Claude Code, Codex 같은 MCP 클라이언트가 이 확장의 브라우저 도구(`get_page`, `click`, `type`, `navigate`, `screenshot`, `get_html`, `load_all`, `search_text`, `run_steps`, `fill_form`, `ask_page`, `list_images`, `view_images`, `list_tabs`, `check_links`, `inspect_request`, `list_requests`, `get_request` …)를 내 Chrome에서 쓰게 하는 MCP 서버입니다.
+`mcp-bridge/`는 Claude Code, Codex 같은 MCP 클라이언트가 이 확장의 브라우저 도구(`get_page`, `click`, `type`, `navigate`, `screenshot`, `get_html`, `load_all`, `search_text`, `run_steps`, `fill_form`, `ask_page`, `list_images`, `view_images`, `list_tabs`, `check_links`, `inspect_request`, `list_requests`, `get_request`, 켜 두면 Recon 도구 `resend_request`·`endpoint_map`·`check_security_headers` …)를 내 Chrome에서 쓰게 하는 MCP 서버입니다.
 
 ```
 Claude Code / Codex ─(MCP stdio)─> mcp-bridge ─(127.0.0.1 WebSocket + 토큰)─> 사이드 패널 ─> 채팅과 같은 도구

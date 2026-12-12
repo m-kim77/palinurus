@@ -475,6 +475,19 @@ With the QA tools on (Settings → Developer features; always on in Automation),
 
 </details>
 
+<details>
+<summary>Details: recon tools for authorized security testing</summary>
+
+Off by default: Settings → Developer features → **Recon tools**. They send requests with your login, so turn them on only for sites you are allowed to test (a bug-bounty scope, your own staging). Never offered in Automation or Autopilot runs.
+
+- `resend_request` sends a recorded request again with changes: `method`, `url`, `set_headers`, `remove_headers`, `body`, `set_query` (null removes), `set_json` (dotted path → value), `max_body_chars` (default 4,000, max 40,000) and a `note` kept with the record. It is sent the way the panel's own Resend sends it: by the side panel with `credentials: 'omit'`, carrying the recorded headers as they were (Cookie, User-Agent, Referer, Origin through a one-request header rule), with Host, Content-Length and connection headers written by the browser, and redirects not followed (the result says where one points). Values hidden from the model stay hidden in the result, even when the server echoes them. It only goes to the same registrable site as the original and inside the site limit; anything else is refused before a request is made. Anything but GET, HEAD or OPTIONS, and an address or body that reads like paying or deleting, is asked about like a risky click (auto-allow rules apply). The result compares the answer with the recorded one (status, length, response headers that differ, changed JSON keys or a similarity and the first difference), and every resend is recorded as its own request, marked as resent with its note, for `list_requests`, `get_request` and another resend.
+- Rate limit: **Resends per second** (default 2, 1–10), shared by the chat and every MCP client: a burst waits its turn. **Most per conversation or MCP session** (default 200): a resend past it is refused.
+- `endpoint_map` groups the recorded requests by host, method and path template (`{id}` for numeric, UUID, hash-like and long token segments): count, statuses, query and body field names (never values), response type, whether credentials were sent, and an example id. Static files are counted and left out unless `include_static`. Sends nothing.
+- `check_security_headers` reads the recorded main document (or one request) and up to 30 API answers of the same site: CSP, HSTS, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, cookie flags (names only), CORS, caching of answers to requests with credentials, and plain-http resources on an https page. Findings are grouped as likely issue / worth a look / fine, with the request ids that show them, and worded as observations to verify. Sends nothing.
+- **Export HAR** (Developer tools → Copy) saves the requests shown, live or from a saved run, as HAR 1.2. With "Hide secrets" on, cookies, authorization and other credential values are masked except for the sites in "Sites whose requests the AI sees unmasked", and the file says so in its comments; bodies cut at the 256 KB recording limit are marked truncated. There is no tool for writing a HAR: connected folders are read-only for the extension.
+
+</details>
+
 While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar; it goes away when you close the side panel or press ⋯ → **Detach**.
 
 <a id="files"></a>
