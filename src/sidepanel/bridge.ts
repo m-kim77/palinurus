@@ -6,14 +6,14 @@ import { runLock } from '../lib/agent/runlock';
 import { describeCall, executeTool, type ToolContext } from '../lib/agent/tools';
 import { MASK } from '../lib/agent/steps';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
-import { bridgeToolDefs, IMAGE_TOOLS } from '../lib/bridge/tools';
+import { bridgeToolDefs, bridgeVault, IMAGE_TOOLS } from '../lib/bridge/tools';
 import type { SnapshotMemo } from '../lib/browser/delta';
 import { endClient, forgetClient } from '../lib/read/store';
 import { TabScope } from '../lib/browser/tabscope';
 import { isFolderPermissionError, type FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
 import { rawRequestSites, readerChoice, sitePolicy, type Settings } from '../lib/settings';
-import { getVaultStatus, loadVaultEntries, VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
+import { VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
 import type { IdentityHint } from '../lib/identity/profile';
 import { loadIdentityHints } from '../lib/identity/store';
 import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from './identity-ask';
@@ -78,8 +78,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   useEffect(() => {
     const refresh = () => {
       // Offered while the vault is locked too: the call gets the user to open it in the panel.
-      loadVaultEntries()
-        .then(async (list) => setHasVault(list ? list.length > 0 : (await getVaultStatus()) === 'locked'))
+      bridgeVault()
+        .then((v) => setHasVault(!!v.vault?.length || v.vaultLocked))
         .catch(() => setHasVault(false));
       loadIdentityHints()
         .then(setIdentity)
@@ -156,11 +156,12 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     const { settings, target, folders } = latest.current;
     if (!settings) return { text: 'Palinurus is still starting.', error: true };
     const sites = sitePolicy(settings);
-    const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
+    // The same reading as the offered list's: a locked vault is offered, and so it is run.
+    const { vault, vaultLocked } = await bridgeVault();
     const identityNow = await loadIdentityHints();
     // Enforced here, not only by the list: a client may call a tool it was not offered.
     const reader = readerChoice(settings);
-    if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, vault, identity: identityNow, reader }).some((d) => d.name === call.name)) {
+    if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, vault, vaultLocked, identity: identityNow, reader }).some((d) => d.name === call.name)) {
       return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected: the user connects one with the Folders button under the chat box in the Palinurus side panel)' : ''}.`, error: true };
     }
     if (runLock.busy) return { text: BUSY, error: true };
@@ -209,6 +210,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         resendLimits: { perSecond: settings.resendPerSecond, cap: settings.resendCap },
         pageDetail: settings.pageDetail,
         vault,
+        vaultLocked,
         identity: identityNow,
         reader,
         // The user is likely in the terminal: a notification points to the notice; the call waits as long as approvals do.

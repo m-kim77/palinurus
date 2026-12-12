@@ -209,3 +209,43 @@ test('a tab one MCP client opened can be closed by that client only', async ({ o
     await claude.close();
   }
 });
+
+test('with the vault locked, an MCP client may use the saved logins it is offered: the user is asked to open the vault', async ({ openPanel }) => {
+  const port = await freePort();
+  const token = randomBytes(32).toString('hex');
+  const { page } = await openPanel(site.url + '/', { bridge: { enabled: true, port, token } });
+  const claude = await mcpClient('claude-code', port, token);
+  const names = async () => (await claude.listTools()).tools.map((t) => t.name);
+  try {
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    await openSettings(page, 'vault');
+    await page.getByTestId('vault-passphrase').fill('correct horse battery');
+    await page.getByTestId('vault-unlock-btn').click();
+    await page.getByTestId('login-name').fill('Example shop');
+    await page.getByTestId('login-id').fill('made-up-id');
+    await page.getByTestId('login-password').fill('made-up-pw-123');
+    await page.getByTestId('login-origins').fill('https://shop.example');
+    await page.getByTestId('login-save-btn').click();
+    await expect(page.getByTestId('login-entry')).toBeVisible();
+    await page.getByTestId('vault-lock-btn').click();
+    await expect(page.getByTestId('vault-passphrase')).toBeVisible();
+    await expect.poll(names, { timeout: 10_000 }).toContain('fill_saved');
+
+    const snap = textOf(await claude.callTool({ name: 'get_page', arguments: {} }));
+    const email = Number(/\[(\d+)\] textbox(\([a-z-]+\))? "Email/.exec(snap)?.[1]);
+    expect(email).toBeGreaterThan(0);
+    for (const call of [
+      { name: 'fill_saved', arguments: { ref: email } },
+      { name: 'fill_form', arguments: { fields: [{ ref: email, saved: 'shop_id' }] } },
+    ]) {
+      const pending = claude.callTool(call);
+      await expect(page.getByTestId('bridge-vault-unlock-bar')).toBeVisible();
+      await page.getByTestId('bridge-vault-unlock-cancel').click();
+      const out = textOf(await pending);
+      expect(out).toMatch(/vault is locked and the user did not open it/);
+      expect(out).not.toMatch(/not available/);
+    }
+  } finally {
+    await claude.close();
+  }
+});

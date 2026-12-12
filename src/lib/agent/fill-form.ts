@@ -28,7 +28,7 @@ function readField(raw: unknown, vault: boolean): string | PlannedField {
   const ref = refOf(raw.ref);
   if (ref == null) return 'needs ref (an element number from the latest snapshot)';
   if (typeof raw.saved === 'string' && raw.saved.trim()) {
-    return vault ? { ref, saved: raw.saved.trim() } : 'saved values are not available (the vault is locked or has no entry for this site); give value instead';
+    return vault ? { ref, saved: raw.saved.trim() } : 'saved values are not available here (no vault entries are saved); give value instead';
   }
   if (raw.value === undefined || raw.value === null) return 'needs value';
   if (typeof raw.value === 'boolean' || typeof raw.value === 'string') return { ref, value: raw.value };

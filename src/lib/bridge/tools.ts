@@ -1,6 +1,7 @@
 import { getToolDefs, type ToolContext } from '../agent/tools';
 import { TabScope } from '../browser/tabscope';
 import type { ToolDef } from '../providers/types';
+import { getVaultStatus, loadVaultEntries, type VaultEntry } from '../vault/store';
 
 /**
  * Left out for MCP clients (Claude Code, Codex): they show tables and search the web themselves,
@@ -15,7 +16,7 @@ const SOME_TABS = new TabScope([], 0, new Map());
 export const IMAGE_TOOLS = new Set(['screenshot', 'read_file', 'view_images']);
 
 /** The tools an MCP client gets: the chat's (getToolDefs) under the same site limit, vault and tool-group settings. */
-export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'identity' | 'reader'>): ToolDef[] {
+export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'>): ToolDef[] {
   return getToolDefs({
     folders: ctx.folders,
     vision: true,
@@ -25,7 +26,24 @@ export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'lin
     toolGroups: ctx.toolGroups,
     vault: ctx.vault,
     hasVault: ctx.hasVault,
+    vaultLocked: ctx.vaultLocked,
     identity: ctx.identity,
     reader: ctx.reader,
   }).filter((d) => !LEFT_OUT.has(d.name));
+}
+
+/** The vault as an MCP call sees it: the open vault's entries, or that one exists but is locked. */
+export interface BridgeVault {
+  vault?: VaultEntry[];
+  vaultLocked: boolean;
+}
+
+/**
+ * Read for the list the clients are offered and again for each call, so both agree: a locked vault
+ * offers fill_saved (and fill_form's saved), and a call of it gets the user to open the vault.
+ */
+export async function bridgeVault(): Promise<BridgeVault> {
+  const entries = await loadVaultEntries().catch(() => null);
+  if (entries) return { vault: entries, vaultLocked: false };
+  return { vaultLocked: (await getVaultStatus().catch(() => 'empty')) === 'locked' };
 }
