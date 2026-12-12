@@ -7,37 +7,38 @@ vi.stubGlobal('chrome', {
 
 const { briefSection, BRIEF } = await import('../../src/lib/read/brief');
 const { executeTool } = await import('../../src/lib/agent/tools');
+const P = { raw: false, mask: (s: string) => s };
 type BrowserController = import('../../src/lib/browser/actions').BrowserController;
 
 describe('text shown briefly during an action', () => {
   it('lists each text with how long it was visible', () => {
-    expect(briefSection([{ text: 'Saved!', ms: 512 }, { text: 'Uploading…', ms: 1830 }])).toBe('Shown briefly during this action:\n- "Saved!" (visible 0.5 s)\n- "Uploading…" (visible 1.8 s)');
+    expect(briefSection([{ text: 'Saved!', ms: 512 }, { text: 'Uploading…', ms: 1830 }], P)).toBe('Shown briefly during this action:\n- "Saved!" (visible 0.5 s)\n- "Uploading…" (visible 1.8 s)');
   });
 
   it('is empty when nothing came and went', () => {
-    expect(briefSection([])).toBe('');
-    expect(briefSection([{ text: ' x ', ms: 300 }])).toBe('');
+    expect(briefSection([], P)).toBe('');
+    expect(briefSection([{ text: ' x ', ms: 300 }], P)).toBe('');
   });
 
   it('merges duplicates, keeping the longest time and counting them', () => {
-    expect(briefSection([{ text: 'Saved', ms: 400 }, { text: ' Saved ', ms: 900 }, { text: 'Saved', ms: 100 }])).toBe('Shown briefly during this action:\n- "Saved" (visible 0.9 s, 3 times)');
+    expect(briefSection([{ text: 'Saved', ms: 400 }, { text: ' Saved ', ms: 900 }, { text: 'Saved', ms: 100 }], P)).toBe('Shown briefly during this action:\n- "Saved" (visible 0.9 s, 3 times)');
   });
 
   it('keeps at most 5 entries of 200 characters, masked before they are cut', () => {
     const many = Array.from({ length: 8 }, (_, i) => ({ text: `Toast ${i}`, ms: 200 }));
-    const lines = briefSection(many).split('\n');
+    const lines = briefSection(many, P).split('\n');
     expect(lines).toHaveLength(1 + BRIEF.maxEntries);
     expect(lines.at(-1)).toContain('Toast 4');
     const secret = 'S3CRET-CODE';
     const long = 'w'.repeat(195) + secret + 'v'.repeat(50);
-    const one = briefSection([{ text: long, ms: 300 }], (s) => s.replaceAll(secret, '••••'));
+    const one = briefSection([{ text: long, ms: 300 }], { raw: false, mask: (s) => s.replaceAll(secret, '••••') });
     expect(one).not.toContain('S3C');
     expect(one).toContain(`${'w'.repeat(195)}••••v`);
     expect(one).toContain('…');
   });
 
   it('says less than 0.1 s for a flash', () => {
-    expect(briefSection([{ text: 'Flash', ms: 40 }])).toContain('(visible <0.1 s)');
+    expect(briefSection([{ text: 'Flash', ms: 40 }], P)).toContain('(visible <0.1 s)');
   });
 });
 

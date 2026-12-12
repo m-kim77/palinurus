@@ -28,14 +28,14 @@ describe('console log', () => {
     emit('Runtime.consoleAPICalled', { type: 'log', args: [{ type: 'string', value: 'ignored' }] });
     emit('Log.entryAdded', { entry: { level: 'error', source: 'network', text: 'Failed to load resource' } });
     consoleLog.setAction(undefined);
-    const s = consoleLog.summarize(7, t0);
+    const s = consoleLog.summarize(7, t0, { rawSites: [] });
     expect(s).toContain('JavaScript errors on the page during this action');
     expect(s).toContain("Uncaught TypeError: Cannot set properties of null (setting 'textContent') (/:94)");
     expect(s).toContain('console.error: save failed 500 ×2');
     expect(s).not.toContain('ignored');
     expect(s).not.toContain('Failed to load resource');
     expect(consoleLog.entries.every((e) => e.actionLabel === '클릭 [3]')).toBe(true);
-    expect(consoleLog.summarize(8, t0)).toBe('');
-    expect(consoleLog.summarize(7, Date.now() + 1000)).toBe('');
+    expect(consoleLog.summarize(8, t0, { rawSites: [] })).toBe('');
+    expect(consoleLog.summarize(7, Date.now() + 1000, { rawSites: [] })).toBe('');
   });
 });

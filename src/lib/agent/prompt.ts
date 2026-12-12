@@ -1,4 +1,5 @@
 import { isControllableUrl, type BrowserController } from '../browser/actions';
+import { typedSecretMask } from '../mask/context';
 import { rememberSnapshot, type SnapshotMemo } from '../browser/delta';
 import { DEFAULT_PAGE_DETAIL, type PageDetail } from '../read/detail';
 import { TabScope } from '../browser/tabscope';
@@ -44,7 +45,7 @@ export async function buildUserTurn(opts: {
   const parts: string[] = [];
   const images: string[] = [];
   if (opts.tabs && opts.tabs.size > 1) {
-    parts.push(`Your tabs (the only ones you can use; the page below is the current one):\n${TabScope.describe(await opts.tabs.list())}`);
+    parts.push(`Your tabs (the only ones you can use; the page below is the current one):\n${TabScope.describe(await opts.tabs.list(), { rawSites: opts.rawSites ?? [], mask: typedSecretMask({ activeSecrets: opts.activeSecrets, vault: opts.vault }) })}`);
   }
   const vaultHint = vaultHintsForUrl(opts.vault, opts.tabUrl);
   if (vaultHint) parts.push(vaultHint);

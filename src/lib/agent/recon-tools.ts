@@ -5,6 +5,7 @@ import { findingsText, HEADER_CHECKS, runHeaderChecks, type ObservedResponse } f
 import { registrableSite } from '../recon/target';
 import { parseBool } from './history';
 import type { ToolOutput } from './tools';
+import { entryPolicy, maskedPolicy, shown, type MaskContext } from '../mask';
 
 /** check_security_headers reads at most this many API answers besides the page. */
 export const HEADER_CHECK_API_MAX = 30;
@@ -37,7 +38,10 @@ function observed(e: NetEntry, pageUrl: string): ObservedResponse {
   return { id: e.key, url: e.url, resourceType: e.resourceType, status: e.status, requestHeaders: e.requestHeaders, responseHeaders: e.responseHeaders ?? {}, pageUrl };
 }
 
-export function securityHeadersTool(args: Record<string, unknown>, entries: readonly NetEntry[], tabUrl: string): ToolOutput {
+export function securityHeadersTool(args: Record<string, unknown>, entries: readonly NetEntry[], tabUrl: string, ctx: MaskContext): ToolOutput {
+  // Findings quote addresses: each address is masked under its request's policy before any check cuts it.
+  // Header values stay whole for the checks (cookie flags, CSP); the findings text is masked as a whole below.
+  const observedMasked = (e: NetEntry, pageUrl: string): ObservedResponse => ({ ...observed(e, pageUrl), url: shown('url', e.url, entryPolicy(e, ctx)) });
   const id = optionalText(args.id)?.replace(/^\[|\]$/g, '');
   const target = id ? entries.find((e) => e.key === id) : mainDocument(entries, tabUrl);
   if (!target) {
@@ -58,12 +62,12 @@ export function securityHeadersTool(args: Record<string, unknown>, entries: read
         .slice(0, HEADER_CHECK_API_MAX)
     : [];
   const checked = [target, ...api];
-  const findings = runHeaderChecks(checked.map((e) => observed(e, pageUrl)));
+  const findings = runHeaderChecks(checked.map((e) => observedMasked(e, pageUrl)));
   // Plain-http resources are looked for among every recorded request of the page, images included.
   const others = entries.filter((e) => !checked.includes(e) && e.url.startsWith('http:'));
   const mixed = runHeaderChecks(
-    others.map((e) => observed(e, pageUrl)),
+    others.map((e) => observedMasked(e, pageUrl)),
     HEADER_CHECKS.filter((c) => c.id === 'mixed-content'),
   );
-  return { text: findingsText([...findings, ...mixed], checked.length) };
+  return { text: shown('text', findingsText([...findings, ...mixed], checked.length), maskedPolicy(ctx)) };
 }

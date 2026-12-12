@@ -309,14 +309,14 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const query = String(args.query ?? '');
       const limit = Number(args.limit) || 30;
       if (args.run) return savedConsole(String(args.run), level, query, limit, ctx);
-      return { text: consoleLog.formatQuery(b.tabId, { level, query, limit }) };
+      return { text: consoleLog.formatQuery(b.tabId, { level, query, limit }, maskContextOf(ctx)) };
     }
     if (name === 'list_requests') return await listRequests(args, ctx);
     if (name === 'get_request') return await getRequest(args, ctx);
     if (name === 'evaluate_js') return await evaluateJs(args, ctx);
     if (name === 'resend_request') return await resendRequestTool(args, ctx);
     if (name === 'endpoint_map') return await reconSource(args, ctx, (entries) => endpointMapTool(args, entries));
-    if (name === 'check_security_headers') return await reconSource({}, ctx, async (entries) => securityHeadersTool(args, entries, (await b.tab().catch(() => undefined))?.url ?? ''));
+    if (name === 'check_security_headers') return await reconSource({}, ctx, async (entries) => securityHeadersTool(args, entries, (await b.tab().catch(() => undefined))?.url ?? '', maskContextOf(ctx)));
     if (RECON_DEEP_TOOLS.has(name)) return await reconDeepTool(name, args, ctx);
     if (name === 'screenshot') return await screenshotTool(b, args, collectMaskSecrets(ctx));
     if (name === 'present_table') {
@@ -450,7 +450,7 @@ async function tabTool(name: string, args: Record<string, unknown>, ctx: ToolCon
   try {
     if (name === 'list_tabs') {
       const tabs = await scope.list();
-      return { text: `Your tabs (the only ones you can use):\n${TabScope.describe(tabs)}` };
+      return { text: `Your tabs (the only ones you can use):\n${TabScope.describe(tabs, maskContextOf(ctx))}` };
     }
     let step: Step;
     let prefix: string;

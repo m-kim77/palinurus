@@ -7,6 +7,7 @@
  */
 import { BrowserController, isControllableUrl, webUrl } from './actions';
 import { debuggerManager } from './debugger';
+import { policyFor, shown, type MaskContext } from '../mask';
 import { dialogs } from './dialogs';
 import { newTabs } from './newtabs';
 
@@ -169,8 +170,9 @@ export class TabScope {
   }
 
   /** One line per tab for the model. */
-  static describe(tabs: ScopeTab[]): string {
-    return tabs.map((t) => `${t.alias} "${t.title || '(no title)'}" — ${t.url || '(empty)'}${t.current ? ' (current)' : ''}${isControllableUrl(t.url) ? '' : ' (cannot be controlled; navigate it to a web page first)'}`).join('\n');
+  /** One line per tab; each address masked under the policy of its own site. */
+  static describe(tabs: ScopeTab[], ctx: MaskContext): string {
+    return tabs.map((t) => `${t.alias} "${t.title ? shown('text', t.title, policyFor(t.url, ctx)) : '(no title)'}" — ${t.url ? shown('url', t.url, policyFor(t.url, ctx)) : '(empty)'}${t.current ? ' (current)' : ''}${isControllableUrl(t.url) ? '' : ' (cannot be controlled; navigate it to a web page first)'}`).join('\n');
   }
 
   /** Opens url in a new background tab next to the current one; the tab joins the scope and becomes current. */

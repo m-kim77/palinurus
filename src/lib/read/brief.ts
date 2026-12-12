@@ -1,3 +1,5 @@
+import { cut as cutMasked, shown, type MaskPolicy, type Masked } from '../mask';
+
 /**
  * Text that appeared and went again while an action ran (toasts, "Saved", alerts in live regions):
  * the snapshot after the action no longer shows it. The page side (injected-brief.ts) records each
@@ -16,7 +18,7 @@ export interface BriefRaw {
 }
 
 interface BriefEntry {
-  text: string;
+  text: Masked;
   ms: number;
   count: number;
 }
@@ -26,10 +28,10 @@ function seconds(ms: number): string {
 }
 
 /** Duplicates merged (longest time kept), short texts dropped, masked before cut, in the order they appeared. */
-function entries(raw: BriefRaw[], mask: (s: string) => string): BriefEntry[] {
+function entries(raw: BriefRaw[], policy: MaskPolicy): BriefEntry[] {
   const byText = new Map<string, BriefEntry>();
   for (const r of raw) {
-    const text = mask(r.text.replace(/\s+/g, ' ').trim());
+    const text = shown('text', r.text.replace(/\s+/g, ' ').trim(), policy);
     if (text.length < BRIEF.minChars) continue;
     const prev = byText.get(text);
     byText.set(text, prev ? { ...prev, ms: Math.max(prev.ms, r.ms), count: prev.count + 1 } : { text, ms: r.ms, count: 1 });
@@ -37,11 +39,11 @@ function entries(raw: BriefRaw[], mask: (s: string) => string): BriefEntry[] {
   return [...byText.values()].slice(0, BRIEF.maxEntries);
 }
 
-const cut = (s: string) => (s.length > BRIEF.maxChars ? `${s.slice(0, BRIEF.maxChars)}…` : s);
+const cut = (s: Masked) => cutMasked(s, BRIEF.maxChars, () => '…');
 
 /** The "Shown briefly during this action:" section, or '' when nothing came and went. */
-export function briefSection(raw: BriefRaw[], mask: (s: string) => string = (s) => s): string {
-  const list = entries(raw, mask);
+export function briefSection(raw: BriefRaw[], policy: MaskPolicy): string {
+  const list = entries(raw, policy);
   if (!list.length) return '';
   const lines = list.map((e) => `- "${cut(e.text)}" (visible ${seconds(e.ms)}${e.count > 1 ? `, ${e.count} times` : ''})`);
   return ['Shown briefly during this action:', ...lines].join('\n');

@@ -4,6 +4,8 @@
  * handling, the step recorded for replay, and network/console attribution all happen here, so a
  * batch cannot take a shorter path than a single call. The page snapshot is the caller's.
  */
+import { maskContextOf } from '../mask/context';
+import { policyFor } from '../mask';
 import { FatalPageError, type BrowserController } from '../browser/actions';
 import { consoleLog } from '../browser/console';
 import { debuggerManager } from '../browser/debugger';
@@ -151,12 +153,14 @@ async function gatherExtras(ctx: ToolContext, actionId: number, startedAt: numbe
   const b = ctx.browser;
   const dialogNotes = dialogs.takeNotes(b.tabId);
   const net = networkLog.summarizeAction(actionId, b.tabId);
-  const js = consoleLog.summarize(b.tabId, startedAt);
+  const mctx = maskContextOf(ctx);
+  const js = consoleLog.summarize(b.tabId, startedAt, mctx);
   const opened = (await ctx.tabs?.takeOpened()) ?? [];
   const tabs = opened.length
     ? `The page opened ${opened.length === 1 ? 'a new tab' : 'new tabs'}, now among your tabs: ${opened.join('; ')}. You are still in ${ctx.tabs!.alias(b.tabId)}; use switch_tab to work in ${opened.length === 1 ? 'it' : 'one'}.`
     : '';
-  const shownBriefly = brief ? briefSection(brief, makeMaskFn(ctx)) : '';
+  // Text shown briefly belongs to the page: masked under the policy of the tab's own address.
+  const shownBriefly = brief ? briefSection(brief, policyFor((await b.tab().catch(() => undefined))?.url, mctx)) : '';
   return { confirmNote, dialogNotes, shownBriefly, tabs, net, js };
 }
 

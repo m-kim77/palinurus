@@ -6,6 +6,7 @@
  * failure instead of "nothing happened". The Developer tools tab lists them under Console.
  */
 import { debuggerManager } from './debugger';
+import { find, policyFor, shown, type MaskContext, type Masked } from '../mask';
 
 export interface ConsoleEntry {
   id: number;
@@ -17,6 +18,8 @@ export interface ConsoleEntry {
   text: string;
   url?: string;
   line?: number;
+  /** The text was cut at MAX_TEXT when it was recorded. */
+  truncated?: boolean;
   /** Agent action that was running, if any. */
   actionLabel?: string;
 }
@@ -46,6 +49,17 @@ function stripOrigin(url?: string) {
   } catch {
     return url;
   }
+}
+
+/**
+ * One entry as the model may see it: masked under the policy of the script it came from (no script
+ * address: masked), a text cut at capture with its end treated as secret, then nothing else changed.
+ */
+export function shownConsoleLine(e: ConsoleEntry, ctx: MaskContext): { text: Masked; place: Masked } {
+  const policy = policyFor(e.url, ctx);
+  const text = shown('text', e.text, policy, { truncated: e.truncated });
+  const place = (e.url ? ` (${stripOrigin(shown('url', e.url, policy))}${e.line ? `:${e.line}` : ''})` : '') as Masked;
+  return { text: (e.truncated ? `${text}…` : text) as Masked, place };
 }
 
 export class ConsoleLog {
@@ -80,29 +94,25 @@ export class ConsoleLog {
     return this.entries.filter((e) => e.tabId === tabId && e.at >= since);
   }
 
-  /** Queries buffered console/error entries of a tab with optional level, substring and count cap. */
-  query(tabId: number, opts: { level?: 'all' | 'error' | 'warning'; query?: string; limit?: number } = {}): { entries: ConsoleEntry[]; total: number } {
+  /** Masked entries of a tab with optional level, substring (searched in the masked text) and count cap. */
+  query(tabId: number, opts: { level?: 'all' | 'error' | 'warning'; query?: string; limit?: number }, ctx: MaskContext): { entries: (ConsoleEntry & { shown: { text: Masked; place: Masked } })[]; total: number } {
     const level = opts.level ?? 'all';
-    const q = (opts.query ?? '').trim().toLowerCase();
     const limit = Math.min(100, Math.max(1, opts.limit ?? 30));
-    const matched = this.entries.filter((e) => {
-      if (e.tabId !== tabId) return false;
-      if (level !== 'all' && e.level !== level) return false;
-      if (q && !e.text.toLowerCase().includes(q) && !(e.url ?? '').toLowerCase().includes(q)) return false;
-      return true;
-    });
+    const matched = this.entries
+      .filter((e) => e.tabId === tabId && (level === 'all' || e.level === level))
+      .map((e) => ({ ...e, shown: shownConsoleLine(e, ctx) }))
+      .filter((e) => find(e.shown.text, opts.query ?? '') || find(e.shown.place, opts.query ?? ''));
     return { entries: matched.slice(-limit), total: matched.length };
   }
 
   /** Formats queried entries for the model with a total character cap. */
-  formatQuery(tabId: number, opts: { level?: 'all' | 'error' | 'warning'; query?: string; limit?: number } = {}, maxChars = 6000): string {
-    const { entries, total } = this.query(tabId, opts);
+  formatQuery(tabId: number, opts: { level?: 'all' | 'error' | 'warning'; query?: string; limit?: number }, ctx: MaskContext, maxChars = 6000): string {
+    const { entries, total } = this.query(tabId, opts, ctx);
     if (!entries.length) return 'No matching console entries recorded for this tab.';
     const lines: string[] = [];
     let chars = 0;
     for (const e of entries) {
-      const loc = e.url ? ` (${stripOrigin(e.url)}${e.line ? `:${e.line}` : ''})` : '';
-      const line = `[${e.level}/${e.source}] ${e.text}${loc}`;
+      const line = `[${e.level}/${e.source}] ${e.shown.text}${e.shown.place}`;
       if (chars + line.length + 1 > maxChars) {
         lines.push('…(truncated)');
         break;
@@ -118,14 +128,15 @@ export class ConsoleLog {
    * Short text for the model about errors during an action. Identical
    * messages are collapsed; warnings are only mentioned when there are no errors.
    */
-  summarize(tabId: number, since: number, limit = 4): string {
+  summarize(tabId: number, since: number, ctx: MaskContext, limit = 4): string {
     const list = this.since(tabId, since);
     const errors = list.filter((e) => e.level === 'error');
     const pick = errors.length ? errors : list;
     if (!pick.length) return '';
     const counts = new Map<string, number>();
     for (const e of pick) {
-      const key = `${e.text}${e.url ? ` (${stripOrigin(e.url)}${e.line ? `:${e.line}` : ''})` : ''}`;
+      const line = shownConsoleLine(e, ctx);
+      const key = `${line.text}${line.place}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     const lines = [...counts.entries()].slice(0, limit).map(([k, n]) => `- ${k}${n > 1 ? ` ×${n}` : ''}`);
@@ -139,7 +150,8 @@ export class ConsoleLog {
   private add(e: Omit<ConsoleEntry, 'id' | 'at' | 'actionLabel'>) {
     const text = e.text.replace(/\s+/g, ' ').trim();
     if (!text) return;
-    this.entries.push({ ...e, text: text.length > MAX_TEXT ? text.slice(0, MAX_TEXT - 1) + '…' : text, id: this.nextId++, at: Date.now(), actionLabel: this.currentAction });
+    const cutAtCapture = text.length > MAX_TEXT;
+    this.entries.push({ ...e, text: cutAtCapture ? text.slice(0, MAX_TEXT - 1) : text, ...(cutAtCapture ? { truncated: true } : {}), id: this.nextId++, at: Date.now(), actionLabel: this.currentAction });
     if (this.entries.length > MAX_ENTRIES) this.entries.splice(0, this.entries.length - MAX_ENTRIES);
     this.notify();
   }
