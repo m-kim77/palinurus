@@ -3,6 +3,7 @@
  * Runs in the side panel. The bytes come from `load` (image-source.ts decides where from); images are
  * decoded and drawn one at a time, so only one decoded bitmap is held at once.
  */
+import { pixelRefusal, SIZE_HEADER_BYTES } from './image-size';
 import { cellOrigin, fitInCell, sheetLayout, type SheetLayout } from './sheet';
 
 const JPEG_QUALITY = 0.8;
@@ -25,6 +26,9 @@ export interface SheetResult {
 
 /** A drawable image; SVG, which createImageBitmap refuses, goes through an <img>. */
 async function decode(blob: Blob): Promise<CanvasImageSource & { width: number; height: number }> {
+  // Before any decoding: a small file can declare a bitmap of gigabytes.
+  const refused = pixelRefusal(new Uint8Array(await blob.slice(0, SIZE_HEADER_BYTES).arrayBuffer()));
+  if (refused) throw new Error(refused);
   try {
     return await createImageBitmap(blob);
   } catch {
