@@ -51,10 +51,13 @@ async function findCaptcha(b: BrowserController): Promise<CaptchaFinding | null>
   return (await probeCaptcha(b))?.finding ?? null;
 }
 
+/** The document's origin; empty (the card says "unknown") for an opaque one, such as a data: or sandboxed page. */
 function originOf(probe: CaptchaProbe): string {
-  if (probe.origin && probe.origin !== 'null') return probe.origin;
+  const opaque = (o: string | undefined) => !o || o === 'null';
+  if (!opaque(probe.origin)) return probe.origin;
   try {
-    return new URL(probe.url).origin;
+    const fromUrl = new URL(probe.url).origin;
+    return opaque(fromUrl) ? '' : fromUrl;
   } catch {
     return '';
   }
