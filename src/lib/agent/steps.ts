@@ -267,14 +267,7 @@ export function stepToCode(s: Step): string {
       if (up) lines.push('// load_all upward: older content loads at the top (a chat history).');
       // Jumping straight to the bottom passes the top anyway: from_top needs nothing more here.
       else if (s.fromTop) lines.push('// load_all from the top of the page.');
-      lines.push(
-        `for (let round = 0, last = -1, quiet = 0; round < ${loadAllArgs({ max_rounds: s.amount }).maxRounds} && quiet < 2; round++) {`,
-        `  const height = await page.evaluate(() => { const el = document.scrollingElement ?? document.documentElement; el.scrollTo(0, ${up ? '0' : 'el.scrollHeight'}); return el.scrollHeight; });`,
-        `  await page.waitForLoadState('networkidle').catch(() => {});`,
-        `  quiet = height === last ? quiet + 1 : 0;`,
-        `  last = height;`,
-        `}`,
-      );
+      lines.push(...loadAllLoop(s, up));
       break;
     }
     case 'identity':
@@ -286,6 +279,27 @@ export function stepToCode(s: Step): string {
       break;
   }
   return lines.join('\n');
+}
+
+/** The page's scroller, as load_all finds it: the tallest element that scrolls (a feed in a <div>), else the document. */
+const FIND_SCROLLER =
+  "const root = document.scrollingElement ?? document.documentElement; const el = [root, ...document.querySelectorAll('*')].filter((e) => e.scrollHeight > e.clientHeight + 10 && (e === root || /(auto|scroll)/.test(getComputedStyle(e).overflowY))).sort((a, b) => b.scrollHeight - a.scrollHeight)[0] ?? root;";
+/** How long each round waits for new rows after scrolling. */
+const LOAD_ALL_ROUND_WAIT_MS = 3000;
+
+/** load_all as a loop: scroll the scroller to its end, wait for it to grow, stop after two quiet rounds or the limits. */
+function loadAllLoop(s: Step, up: boolean): string[] {
+  const a = loadAllArgs({ max_rounds: s.amount, max_seconds: s.seconds });
+  return [
+    `for (let round = 0, last = -1, quiet = 0, until = Date.now() + ${a.maxSeconds * 1000}; round < ${a.maxRounds} && quiet < 2 && Date.now() < until; round++) {`,
+    `  const height = await page.evaluate(() => { ${FIND_SCROLLER} el.scrollTo(0, ${up ? '0' : 'el.scrollHeight'}); return el.scrollHeight; });`,
+    `  await page.waitForLoadState('networkidle').catch(() => {});`,
+    `  // New rows come in after the scroll: wait a little for the scroller to grow.`,
+    `  await page.waitForFunction((h) => { ${FIND_SCROLLER} return el.scrollHeight !== h; }, height, { timeout: ${LOAD_ALL_ROUND_WAIT_MS} }).catch(() => {});`,
+    `  quiet = height === last ? quiet + 1 : 0;`,
+    `  last = height;`,
+    `}`,
+  ];
 }
 
 function checkToCode(check: CaseCheck): string {

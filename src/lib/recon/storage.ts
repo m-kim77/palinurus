@@ -28,7 +28,8 @@ export interface StorageItem {
   value: string;
 }
 
-export type StorageKind = 'cookies' | 'local' | 'session' | 'all';
+/** storage: local and session storage, no cookies. */
+export type StorageKind = 'cookies' | 'local' | 'session' | 'storage' | 'all';
 
 export interface StorageArgs {
   kind: StorageKind;
@@ -49,7 +50,7 @@ export const STORAGE_LIMITS = {
   longExpiryDays: 180,
 } as const;
 
-const KINDS: readonly StorageKind[] = ['cookies', 'local', 'session', 'all'];
+const KINDS: readonly StorageKind[] = ['cookies', 'local', 'session', 'storage', 'all'];
 const DAY_S = 86_400;
 const SESSION_WORDS = /sess|sid|auth|login|remember|jwt/i;
 
@@ -155,7 +156,7 @@ function itemRow(i: StorageItem, args: StorageArgs, opts: StorageTextOptions): R
   return { group: `--- ${i.area === 'local' ? 'localStorage' : 'sessionStorage'} of ${i.origin} ---`, line: `${shownKey(i, opts)} · ${i.key.length + i.value.length} chars · ${value}` };
 }
 
-const wants = (args: StorageArgs, kind: StorageKind) => args.kind === 'all' || args.kind === kind;
+const wants = (args: StorageArgs, kind: StorageKind) => args.kind === 'all' || args.kind === kind || (args.kind === 'storage' && kind !== 'cookies');
 const named = (args: StorageArgs, name: string) => !args.filter || name.toLowerCase().includes(args.filter);
 
 function pageLines(rows: readonly Row[]): string[] {

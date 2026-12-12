@@ -18,6 +18,8 @@ const ACCEPT_DIALOG = {
   description: 'Answer OK if the page pops up a confirmation dialog (default: Cancel). Only when the user wants to go ahead.',
 };
 
+const FILL_FORM_FIELDS = '1–30 fields, e.g. [{"ref":3,"value":"Kim"},{"ref":5,"value":"Seoul"},{"ref":7,"value":true}]';
+
 const CORE_TOOLS: ToolDef[] = [
   {
     name: 'get_page',
@@ -145,7 +147,7 @@ const CORE_TOOLS: ToolDef[] = [
       properties: {
         fields: {
           type: 'array',
-          description: '1–30 fields, e.g. [{"ref":3,"value":"Kim"},{"ref":5,"value":"Seoul"},{"ref":7,"value":true}]',
+          description: FILL_FORM_FIELDS,
           items: { type: 'object', description: '{ ref, value }' },
         },
       },
@@ -285,6 +287,10 @@ const QA_TOOLS: ToolDef[] = [
       },
     },
   },
+];
+
+/** The recorded requests: with the QA group, and with recon, whose tools take their ids. */
+const REQUEST_TOOLS: ToolDef[] = [
   {
     name: 'list_requests',
     description:
@@ -316,6 +322,13 @@ const QA_TOOLS: ToolDef[] = [
     },
   },
 ];
+
+/** Tools that come with QA or with recon. */
+export const REQUEST_TOOL_NAMES: ReadonlySet<string> = new Set(['list_requests', 'get_request']);
+
+export function requestToolsEnabled(ctx: Pick<ToolContext, 'toolGroups' | 'linkCheck'>): boolean {
+  return qaToolsEnabled(ctx) || reconToolsEnabled(ctx);
+}
 
 const DEV_TOOLS: ToolDef[] = [
   {
@@ -541,15 +554,36 @@ export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' 
   return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
 }
 
+/** fill_form with `saved` documented: offered with the vault, as fill_saved is. */
+function fillFormWithSaved(d: ToolDef): ToolDef {
+  const props = d.parameters.properties ?? {};
+  const fields = props.fields;
+  return {
+    ...d,
+    parameters: {
+      ...d.parameters,
+      properties: {
+        ...props,
+        fields: {
+          ...fields,
+          description: `${FILL_FORM_FIELDS}. A field may take { ref, saved: "<vault key>" } instead of value: filled from the vault as fill_saved fills it (the value is never shown to you; a locked vault asks the user to open it).`,
+          items: { type: 'object', description: '{ ref, value } or { ref, saved }' },
+        },
+      },
+    },
+  };
+}
+
 function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'>): ToolDef[] {
   const qa = qaToolsEnabled(ctx);
   const dev = devToolsEnabled(ctx);
   const recon = reconToolsEnabled(ctx);
   const hasVault = ctx.hasVault ?? (!!(ctx.vault && ctx.vault.length > 0) || !!ctx.vaultLocked);
   return [
-    ...CORE_TOOLS,
+    ...(hasVault ? CORE_TOOLS.map((d) => (d.name === 'fill_form' ? fillFormWithSaved(d) : d)) : CORE_TOOLS),
     ...(ctx.reader ? [ASK_PAGE_TOOL] : []),
     ...(qa ? QA_TOOLS : []),
+    ...(qa || recon ? REQUEST_TOOLS : []),
     ...(dev ? DEV_TOOLS : []),
     ...(recon ? RECON_TOOLS : []),
     ...(ctx.tabs ? TAB_TOOLS : []),

@@ -472,7 +472,7 @@ The AI and MCP clients have no tool for it.
 <details>
 <summary>Details: request tools for the AI and MCP clients</summary>
 
-With the QA tools on (Settings → Developer features; always on in Automation), `list_requests` pages through the recorded requests with filters, including runs kept from automation cases, and `get_request` returns one request in full. Cookies, tokens and passwords are hidden unless you list the site under "Sites whose requests the AI sees unmasked"; with a cloud model those values are then sent to that provider, so keep it to test servers.
+With the QA tools on (Settings → Developer features; always on in Automation), or the recon tools, `list_requests` pages through the recorded requests with filters, including runs kept from automation cases, and `get_request` returns one request in full. Cookies, tokens and passwords are hidden unless you list the site under "Sites whose requests the AI sees unmasked"; with a cloud model those values are then sent to that provider, so keep it to test servers.
 
 </details>
 

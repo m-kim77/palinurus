@@ -219,10 +219,10 @@
       "properties": {
         "fields": {
           "type": "array",
-          "description": "1–30 fields, e.g. [{\"ref\":3,\"value\":\"Kim\"},{\"ref\":5,\"value\":\"Seoul\"},{\"ref\":7,\"value\":true}]",
+          "description": "1–30 fields, e.g. [{\"ref\":3,\"value\":\"Kim\"},{\"ref\":5,\"value\":\"Seoul\"},{\"ref\":7,\"value\":true}]. A field may take { ref, saved: \"<vault key>\" } instead of value: filled from the vault as fill_saved fills it (the value is never shown to you; a locked vault asks the user to open it).",
           "items": {
             "type": "object",
-            "description": "{ ref, value }"
+            "description": "{ ref, value } or { ref, saved }"
           }
         }
       },
@@ -740,9 +740,10 @@
             "cookies",
             "local",
             "session",
+            "storage",
             "all"
           ],
-          "description": "What to list (default all)"
+          "description": "What to list (default all): storage is local and session storage without cookies"
         },
         "filter": {
           "type": "string",

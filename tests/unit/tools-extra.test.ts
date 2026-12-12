@@ -96,13 +96,15 @@ describe('tool groups and linkCheck migration', () => {
     expect(withQa).toEqual(expect.arrayContaining(['check_links', 'check_accessibility', 'get_console']));
     expect(withQa).not.toContain('evaluate_js');
 
-    // The recon group: off by default, nine tools when on, the ones that send nothing read-only.
+    // The recon group: off by default, nine tools when on, the ones that send nothing read-only; with
+    // list_requests and get_request (which QA also brings), since its tools take their request ids.
     expect(normalizeSettings({ toolGroups: { recon: true } }).toolGroups).toEqual({ recon: true });
     const recon = ['resend_request', 'endpoint_map', 'check_security_headers', 'get_storage', 'search_sources', 'get_source', 'list_sockets', 'get_frames', 'compare_access'];
-    for (const n of recon) expect(defaultChat).not.toContain(n);
+    const requests = ['list_requests', 'get_request'];
+    for (const n of [...recon, ...requests]) expect(defaultChat).not.toContain(n);
     const withRecon = getToolDefs({ folders: [], vision: false, toolGroups: { recon: true } }).map((d) => d.name);
-    expect(withRecon.length - defaultChat.length).toBe(recon.length);
-    expect(withRecon).toEqual(expect.arrayContaining(recon));
+    expect(withRecon.length - defaultChat.length).toBe(recon.length + requests.length);
+    expect(withRecon).toEqual(expect.arrayContaining([...recon, ...requests]));
     for (const n of ['endpoint_map', 'check_security_headers', 'get_storage', 'search_sources', 'get_source', 'list_sockets', 'get_frames']) expect(READ_ONLY.has(n)).toBe(true);
     expect(READ_ONLY.has('resend_request')).toBe(false);
     expect(READ_ONLY.has('compare_access')).toBe(false);

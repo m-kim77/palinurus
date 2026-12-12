@@ -59,7 +59,7 @@ export const RECON_TOOLS: ToolDef[] = [
     parameters: {
       type: 'object',
       properties: {
-        kind: { type: 'string', enum: ['cookies', 'local', 'session', 'all'], description: 'What to list (default all)' },
+        kind: { type: 'string', enum: ['cookies', 'local', 'session', 'storage', 'all'], description: 'What to list (default all): storage is local and session storage without cookies' },
         filter: { type: 'string', description: 'Only names containing this' },
         max_value_chars: { type: 'integer', description: 'Characters of each shown value (default 200, max 4000)' },
         offset: { type: 'integer', description: 'Skip this many rows (for the next page)' },

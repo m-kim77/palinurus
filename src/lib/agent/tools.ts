@@ -31,7 +31,7 @@ import { inspectRequestText } from './inspect-request';
 import { fillFormTool, runStepsTool } from './run-steps-tool';
 import { checkCaptcha, type CaptchaNotice, type CaptchaNoticeHandle } from './captcha-check';
 import { askPageTool, type ReaderSetup } from './ask-tool';
-import { devToolsEnabled, qaToolsEnabled, READ_ONLY, reconToolsEnabled, type ToolGroupFlags } from './tool-defs';
+import { devToolsEnabled, qaToolsEnabled, READ_ONLY, reconToolsEnabled, REQUEST_TOOL_NAMES, requestToolsEnabled, type ToolGroupFlags } from './tool-defs';
 import { resendRequestTool } from './resend-tool';
 import { endpointMapTool, securityHeadersTool } from './recon-tools';
 import { RECON_TOOL_NAMES } from './recon-defs';
@@ -201,7 +201,7 @@ export interface ToolOutput {
   secretValues?: string[];
 }
 
-const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console', 'list_requests', 'get_request']);
+const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console']);
 
 function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'turnSecrets' | 'vault'>): ToolOutput {
   const variants = collectMaskSecrets(ctx);
@@ -292,6 +292,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   // Enforced here, not only by leaving the tools out: a model may call a tool it was not given.
   if (ctx.readOnly && !READ_ONLY.has(name)) return { text: `"${name}" is not available here: this run may only look at the page, not change it.`, error: true };
   if (QA_TOOL_NAMES.has(name) && !qaToolsEnabled(ctx)) return { text: `${name} is turned off (Settings → Tool groups → QA).`, error: true };
+  if (REQUEST_TOOL_NAMES.has(name) && !requestToolsEnabled(ctx)) return { text: `${name} is turned off (Settings → Tool groups → QA, or Developer features → Recon tools).`, error: true };
   if (name === 'evaluate_js' && !devToolsEnabled(ctx)) return { text: 'evaluate_js is turned off (Settings → Tool groups → Dev).', error: true };
   if (RECON_TOOL_NAMES.has(name) && !reconToolsEnabled(ctx)) return { text: `${name} is turned off (Settings → Developer features → Recon tools).`, error: true };
   if (name === 'web_search' && ctx.sites) return { text: 'Web search is off while the site limit is on: it would read pages of other sites.', error: true };
