@@ -53,6 +53,8 @@ npm run build
 2. Click **Load unpacked** and select the `dist` folder the build made.
 3. Click the Palinurus toolbar icon (or press `Alt+Shift+P`): the side panel opens on the right.
 
+> 🔌 **To use it from Claude Code or Codex**, follow [How to connect over MCP](docs/mcp.md#connect) after installing. It goes step by step, with pictures.
+
 ### 2. Connect a model
 
 In the **Settings** tab → **Model connections**, press **Find models on this computer** to find the model servers running on your machine. For a cloud model, pick the provider on the same screen and enter your API key. The addresses of each server are in [the table below](#connect-a-model).
@@ -66,10 +68,6 @@ Summarize this page in 3 lines
 ```
 
 The **quick action** buttons above the chat box do the same with one click. The UI follows the browser language; change it in Settings → General and data.
-
-### 4. Use it from Claude Code or Codex (optional)
-
-To let Claude Code or Codex in your terminal drive your own Chrome, turn on the MCP connection under **Settings → Features and integrations → Developers and integrations** and register it with the client. Step by step, with pictures: [MCP connection](docs/mcp.md#connect)
 
 ## A tour of the features
 
