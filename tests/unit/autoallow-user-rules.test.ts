@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { MAX_RULES, matchingRules, normalizeRuleSite, ruleFromCard, ruleMatches, validRule, validRules, type UserRule } from '../../src/lib/autoallow/user-rules';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { setLang } from '../../src/lib/i18n';
+import { MAX_RULES, matchingRules, normalizeRuleSite, ruleFromCard, ruleMatches, ruleSummary, validRule, validRules, type UserRule } from '../../src/lib/autoallow/user-rules';
 
 const rule = (over: Partial<UserRule> = {}): UserRule => ({ id: 'r1', site: 'https://shop.example.com', text: 'subscribe', effect: 'allow', ...over });
+
+beforeEach(() => setLang('en'));
 
 describe('normalizeRuleSite', () => {
   it('takes an origin or *.domain, lowercased', () => {
@@ -55,7 +58,7 @@ describe('ruleMatches', () => {
   it('matches *.domain on the domain itself and its subdomains, never a look-alike', () => {
     const wide = rule({ site: '*.example.com' });
     expect(ruleMatches(wide, 'https://example.com/', 'Subscribe')).toBe(true);
-    expect(ruleMatches(wide, 'http://a.b.example.com/', 'Subscribe')).toBe(true);
+    expect(ruleMatches(wide, 'https://a.b.example.com/', 'Subscribe')).toBe(true);
     expect(ruleMatches(wide, 'https://badexample.com/', 'Subscribe')).toBe(false);
     expect(ruleMatches(wide, 'https://example.com.evil.io/', 'Subscribe')).toBe(false);
   });
@@ -80,12 +83,46 @@ describe('matchingRules', () => {
 
 describe('ruleFromCard', () => {
   it('makes a run-right-away rule from the site and the button name', () => {
-    expect(ruleFromCard('https://shop.example.com', ' Subscribe ')).toMatchObject({ site: 'https://shop.example.com', text: 'Subscribe', effect: 'allow' });
+    expect(ruleFromCard('https://shop.example.com', ' Subscribe ')).toMatchObject({ site: 'https://shop.example.com', text: 'Subscribe', effect: 'allow', exact: true });
   });
 
   it('makes none from a name too short or a site that is not one', () => {
     expect(ruleFromCard('https://shop.example.com', 'x')).toBeNull();
     expect(ruleFromCard('', 'Subscribe')).toBeNull();
     expect(ruleFromCard(undefined, 'Subscribe')).toBeNull();
+  });
+});
+
+describe('hardening against page-chosen names (security review)', () => {
+  it('a rule from the card matches the whole button name, not a longer name that contains it', () => {
+    const card = ruleFromCard('https://shop.example.com', 'OK')!;
+    expect(card).toMatchObject({ text: 'OK', exact: true });
+    expect(ruleMatches(card, 'https://shop.example.com/', 'ok')).toBe(true);
+    expect(ruleMatches(card, 'https://shop.example.com/', 'OK (Enter)')).toBe(true);
+    expect(ruleMatches(card, 'https://shop.example.com/', 'OK (covers [12])')).toBe(true);
+    expect(ruleMatches(card, 'https://shop.example.com/', 'OK, pay $900')).toBe(false);
+  });
+
+  it('a rule from the card drops the press decorations from the saved name, and is not made from a bare ref', () => {
+    expect(ruleFromCard('https://shop.example.com', 'Subscribe (Enter)')?.text).toBe('Subscribe');
+    expect(ruleFromCard('https://shop.example.com', 'Delete (covers [12])')?.text).toBe('Delete');
+    expect(ruleFromCard('https://shop.example.com', '[12]')).toBeNull();
+  });
+
+  it('characters that do not show cannot hide a word from a rule', () => {
+    const refuse = rule({ text: 'delete', effect: 'refuse' });
+    for (const hidden of ['De­lete', 'De‎lete', 'De‮lete', 'De⁣lete', 'De͏lete', 'Del️ete']) expect(ruleMatches(refuse, 'https://shop.example.com/', hidden), JSON.stringify(hidden)).toBe(true);
+  });
+
+  it('a wildcard site matches https pages on the default port only, and takes no address-like domain', () => {
+    const wide = rule({ site: '*.example.com' });
+    expect(ruleMatches(wide, 'http://a.example.com/', 'Subscribe')).toBe(false);
+    expect(ruleMatches(wide, 'https://a.example.com:8443/', 'Subscribe')).toBe(false);
+    expect(ruleMatches(wide, 'https://a.example.com/', 'Subscribe')).toBe(true);
+    expect(normalizeRuleSite('*.168.1.1')).toBe('');
+  });
+
+  it('shows a rule without control or direction characters', () => {
+    expect(ruleSummary({ site: 'https://a.com', text: 'Pay‮\n now', effect: 'allow' })).toBe('https://a.com · "Pay now" · Run right away');
   });
 });

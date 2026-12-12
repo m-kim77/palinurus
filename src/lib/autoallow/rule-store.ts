@@ -6,6 +6,13 @@ import { t } from '../i18n';
 import { MAX_RULES, MIN_RULE_TEXT, validRule, validRules, type UserRule } from './user-rules';
 
 export const RULES_KEY = 'allowRules';
+const RULES_LOCK = 'palinurus-allow-rules';
+
+/** One panel at a time changes the rules, so a rule saved from the card and one from the screen at once are both kept. */
+function withRulesLock<T>(job: () => Promise<T>): Promise<T> {
+  const locks = (globalThis.navigator as Navigator | undefined)?.locks;
+  return locks ? (locks.request(RULES_LOCK, job) as Promise<T>) : job();
+}
 
 export async function loadRules(): Promise<UserRule[]> {
   return validRules((await chrome.storage.local.get(RULES_KEY))[RULES_KEY]);
@@ -28,16 +35,17 @@ export async function saveRule(raw: Partial<UserRule>): Promise<SaveRuleResult> 
         `Enter a site (an address or *.domain) and at least ${MIN_RULE_TEXT} characters of the button's name.`,
       ),
     };
-  const rules = await loadRules();
-  const exists = rules.some((r) => r.id === rule.id);
-  if (!exists && rules.length >= MAX_RULES) return { ok: false, error: t(`규칙은 ${MAX_RULES}개까지 둘 수 있습니다.`, `At most ${MAX_RULES} rules.`) };
-  await storeRules(exists ? rules.map((r) => (r.id === rule.id ? rule : r)) : [...rules, rule]);
-  return { ok: true, rule };
+  return withRulesLock(async (): Promise<SaveRuleResult> => {
+    const rules = await loadRules();
+    const exists = rules.some((r) => r.id === rule.id);
+    if (!exists && rules.length >= MAX_RULES) return { ok: false, error: t(`규칙은 ${MAX_RULES}개까지 둘 수 있습니다.`, `At most ${MAX_RULES} rules.`) };
+    await storeRules(exists ? rules.map((r) => (r.id === rule.id ? rule : r)) : [...rules, rule]);
+    return { ok: true, rule };
+  });
 }
 
 export async function removeRule(id: string): Promise<void> {
-  const rules = await loadRules();
-  await storeRules(rules.filter((r) => r.id !== id));
+  await withRulesLock(async () => storeRules((await loadRules()).filter((r) => r.id !== id)));
 }
 
 /** Calls back whenever the rules change (this panel or another); returns how to stop. */

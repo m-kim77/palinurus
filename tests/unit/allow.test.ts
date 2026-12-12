@@ -438,3 +438,12 @@ describe("allowingConfirm with the user's own rules", () => {
     expect(await offered('x', 'click', 'https://shop.example.com', { sensitive: false })).toBeUndefined();
   });
 });
+
+describe('the rule choice when an "ask first" rule asked (security review)', () => {
+  it('is not offered: a run-right-away rule would never act there', async () => {
+    const ask = vi.fn(async (..._args: unknown[]): Promise<ConfirmChoice> => 'once');
+    const check = vi.fn(async () => ({ allow: false as const, reason: 'rule-ask' as const }));
+    await allowingConfirm(ask, newSessionAllowance(), makeDeps(), { by: 'chat', check })('Subscribe', 'click', 'https://shop.example.com', { url: 'https://shop.example.com/', sensitive: false });
+    expect(ask.mock.calls[0]?.[3]).toBeUndefined();
+  });
+});

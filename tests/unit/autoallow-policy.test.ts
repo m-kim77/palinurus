@@ -130,3 +130,17 @@ describe("the user's own rules, checked before the level", () => {
     expect(decide(policyOf('low', [], [rule({ text: 'continue' })]), action({ what: 'Continue' }), NOW, [])).toMatchObject({ allow: true, category: 'other' });
   });
 });
+
+describe('a run-right-away rule and weightier presses (security review)', () => {
+  it('does not let through a press weightier than what its own text names', () => {
+    const ok = rule({ text: 'ok' });
+    expect(decide(policyOf('low', [], [ok]), action({ what: 'OK, pay $900' }), NOW, [])).toEqual({ allow: false, reason: 'off' });
+    expect(decide(policyOf('low', [], [ok]), action({ what: 'OK delete account' }), NOW, [])).toEqual({ allow: false, reason: 'off' });
+    expect(decide(policyOf('low', [], [ok]), action({ what: 'OK' }), NOW, [])).toMatchObject({ allow: true, category: 'other' });
+  });
+
+  it('still lets through a press of the same weight, as for "Subscribe"', () => {
+    expect(decide(policyOf('low', [], [rule()]), action({ what: 'Subscribe' }), NOW, [])).toMatchObject({ allow: true, category: 'pay' });
+    expect(decide(policyOf('low', [], [rule({ text: 'post' })]), action({ what: 'Delete post' }), NOW, [])).toEqual({ allow: false, reason: 'off' });
+  });
+});

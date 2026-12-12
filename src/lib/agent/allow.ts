@@ -2,7 +2,7 @@ import { loadSettings, saveSettings } from '../settings-store';
 import { categoryOf, ruleLabel, type Decision, type RefusedReason } from '../autoallow/rules';
 import { saveRule } from '../autoallow/rule-store';
 import type { PressedAction } from '../autoallow/store';
-import { ruleFromCard, type UserRule } from '../autoallow/user-rules';
+import { ruleFromCard, shownText, type UserRule } from '../autoallow/user-rules';
 import type { ConfirmAnswer, ConfirmDetail, ConfirmKind } from './tools';
 
 /**
@@ -221,10 +221,10 @@ async function autoDecision(auto: AutoAllowHook, what: string, detail: ConfirmDe
 
 const autoNote = (decision: Extract<Decision, { allow: true }>): string =>
   decision.rule
-    ? `Auto-allowed without asking the user (the user's rule: "${decision.rule.text}" on ${decision.rule.site}).`
+    ? `Auto-allowed without asking the user (the user's rule: "${shownText(decision.rule.text)}" on ${decision.rule.site}).`
     : `Auto-allowed without asking the user (rule: ${ruleLabel(decision.level, decision.category)}).`;
 const refusedNote = (rule: UserRule | undefined): string =>
-  `Not done: the user's rule refuses this ("${rule?.text ?? ''}" on ${rule?.site ?? 'this site'}); nobody was asked and nothing was pressed. Only the user can change their rules, in the Palinurus side panel.`;
+  `Not done: the user's rule refuses this ("${shownText(rule?.text ?? '')}" on ${rule?.site ?? 'this site'}); nobody was asked and nothing was pressed. Only the user can change their rules, in the Palinurus side panel.`;
 
 /** Whether the card may offer "Don't ask again for this button on this site": a named button press, nothing sensitive, on a site a rule can name. */
 function offersRule(kind: ConfirmKind, what: string, host: string | undefined, detail: ConfirmDetail | undefined): UserRule | null {
@@ -259,7 +259,8 @@ export function allowingConfirm(
       if (session.clicksAllowed) return true;
       if (siteAllowed(host, await siteListOrEmpty(deps))) return true;
     }
-    const offer = offersRule(kind, what, host, detail);
+    // Not where an "ask first" rule asked: a run-right-away rule would never act there.
+    const offer = decision?.reason === 'rule-ask' ? null : offersRule(kind, what, host, detail);
     // The question names the step of a batch; the rules above judged the control's own name.
     const question = detail?.step ? `${what} (${detail.step})` : what;
     const choice = offer ? await ask(question, asked, host, { rule: true }) : await ask(question, asked, host);

@@ -6,7 +6,7 @@
  * about; running JavaScript and uploads never come here as a button press.
  */
 import { t } from '../i18n';
-import { matchingRules, type UserRule } from './user-rules';
+import { matchingRules, stripHidden, type UserRule } from './user-rules';
 
 /** The kinds of action a level, or the user's own set, may let through without asking. */
 export type AllowKind = 'save' | 'upload' | 'send' | 'delete' | 'pay' | 'account';
@@ -73,12 +73,11 @@ const ACCOUNT = /탈퇴|해지|인증|로그아웃|계정|회원|프로필|accou
 const DELETE = /삭제|지우기|제거|휴지통|delete|remove|erase|destroy|wipe|trash/i;
 const SEND = /전송|보내기|발송|발행|게시|공개|등록|공유|send\b|publish|post\b|submit|share/i;
 const SAVE = /저장|적용|승인|확인|수정|save|apply|approve|confirm|update/i;
-const INVISIBLE = /[​-‍⁠﻿]/g;
 
 /** What pressing a button does, as far as its name (and whatever else marked it as risky) says. */
 export function categoryOf(what: string): ActionCategory {
-  // Full-width letters and zero-width characters must not hide a word.
-  const text = what.normalize('NFKC').replace(INVISIBLE, '');
+  // Full-width letters and characters that do not show must not hide a word.
+  const text = stripHidden(what);
   if (PAY.test(text)) return 'pay';
   if (ACCOUNT.test(text)) return 'account';
   if (DELETE.test(text)) return 'delete';
@@ -109,6 +108,13 @@ export type Decision = { allow: true; level: Autonomy; category: ActionCategory;
 
 const firstWith = (rules: readonly UserRule[], effect: UserRule['effect']): UserRule | undefined => rules.find((r) => r.effect === effect);
 
+/** How heavy a kind of press is, for "a rule cannot let through more than it names". */
+const WEIGHT: Record<ActionCategory, number> = { other: 0, save: 1, upload: 1, send: 2, delete: 3, account: 4, pay: 5 };
+
+/** A run-right-away rule that covers this press: one whose own text names a kind at least as heavy, so "OK" never lets "OK, pay $900" through. */
+const allowRuleFor = (rules: readonly UserRule[], category: ActionCategory): UserRule | undefined =>
+  rules.find((r) => r.effect === 'allow' && WEIGHT[category] <= WEIGHT[categoryOf(r.text)]);
+
 const burstReached = (now: number, recent: readonly number[], recentTotal: number): boolean =>
   recentTotal >= TOTAL_BURST_LIMIT || recent.filter((at) => now - at < BURST_WINDOW_MS).length >= BURST_LIMIT;
 
@@ -128,7 +134,7 @@ export function decide(policy: Policy, action: AllowAction, now: number, recent:
   if (action.sensitive && !action.upload) return { allow: false, reason: 'sensitive' };
   const ask = firstWith(rules, 'ask');
   if (ask) return { allow: false, reason: 'rule-ask', rule: ask };
-  const allowRule = firstWith(rules, 'allow');
+  const allowRule = allowRuleFor(rules, category);
   if (!allowRule) {
     if (!policy.kinds.length) return { allow: false, reason: 'off' };
     if (category === 'other' || !policy.kinds.includes(category)) return { allow: false, reason: 'kind' };

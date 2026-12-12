@@ -180,8 +180,15 @@ export class AutoAllow {
   }
 
   /** The user clicked a kind's chip: it moves to the other side, and the level becomes their own set. */
-  async toggleKind(kind: AllowKind): Promise<void> {
-    const current = this.state.kinds;
+  toggleKind(kind: AllowKind): Promise<void> {
+    // In turn with every other change and check: two quick presses each start from the other's result.
+    return this.serial(() => this.moveKind(kind));
+  }
+
+  private async moveKind(kind: AllowKind): Promise<void> {
+    // From storage, not this panel's state: another window may have moved a chip a moment ago.
+    const [level, custom] = await Promise.all([loadAutonomy(), loadCustomKinds()]);
+    const current = kindsOf(level, custom);
     const next = kindsOf('custom', current.includes(kind) ? current.filter((k) => k !== kind) : [...current, kind]);
     await chrome.storage.local.set({ [AUTONOMY_KEY]: 'custom', [KINDS_KEY]: [...next] });
     this.forcedLow = false;
