@@ -89,8 +89,9 @@ async function viaScrolling(j: Job, startTop: number): Promise<string[]> {
     for (const n of j.parts) {
       // A header stuck to the top is shown once, in the first part, not in every part.
       if (n > 1 && !hidden) {
-        await j.port.hideTopFixed(true);
+        // Marked first: a call that fails halfway may have hidden some, and the finally shows them again.
         hidden = true;
+        await j.port.hideTopFixed(true);
       }
       if (n === 1 && hidden) {
         await j.port.hideTopFixed(false);

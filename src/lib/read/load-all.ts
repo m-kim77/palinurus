@@ -21,6 +21,8 @@ const MAX_STEPS_PER_ROUND = 60;
 const SETTLE_MAX_MS = 10_000;
 /** Longest wait for the closing text read, which runs after the time limit too. */
 const END_READ_MS = 800;
+/** A scroll step may take this much past the time left (a step is quick unless the page is stuck). */
+const STEP_GRACE_MS = 500;
 
 export interface LoadAllRun {
   rounds: number;
@@ -40,6 +42,8 @@ export interface LoadAllRun {
 }
 
 class Navigated extends Error {}
+/** A scroll step did not come back within the time left: the page is stuck in a script. */
+class TimeUp extends Error {}
 
 /** The parts of the loop that depend on which way it loads. */
 interface Way {
@@ -71,11 +75,14 @@ const left = (c: Ctx, cap?: number) => remainingMs(c.deadline, Date.now(), cap);
  * began on. The document's mark decides, not its address: feeds change their address with
  * pushState while you scroll and are still the same page.
  */
-async function step(c: Ctx, mode: ScrollMode): Promise<ScrollState> {
+async function step(c: Ctx, mode: ScrollMode, ms = left(c) + STEP_GRACE_MS): Promise<ScrollState> {
   let s: ScrollState;
   try {
-    s = await c.b.scrollStep(mode);
+    const r = await within(c.b.scrollStep(mode), ms, c.signal);
+    if (!r.done) throw new TimeUp();
+    s = r.value;
   } catch (e) {
+    if (e instanceof TimeUp) throw e;
     // A closed tab is reported as itself; a page that could not be scripted mid-load has moved on.
     const tab = await c.b.tab();
     if (tab.url !== c.mark.url || tab.status === 'loading') throw new Navigated();
@@ -156,26 +163,47 @@ export async function loadAll(b: BrowserController, args: LoadAllArgs, signal?: 
       maxHeight = Math.max(maxHeight, after.height);
       chars = collected.chars;
     }
-    // A limit can stop it short of the end: the result promises the page is at the end it was heading for.
-    const end = await step(c, way.end);
-    const textAfter = await readText(c, END_READ_MS, live);
-    return {
-      rounds,
-      reason: reason ?? 'end reached',
-      direction: args.direction,
-      heightBefore: first.height,
-      heightAfter: end.height,
-      startTop: first.top,
-      startRowsDropped: startRowsDropped(textBefore, textAfter),
-      textBefore,
-      textAfter,
-      collected,
-      mark: c.mark,
-      scroller,
-    };
+    return await finish(c, { args, first, textBefore, live, collected, rounds, reason: reason ?? 'end reached', scroller, height });
   } catch (e) {
+    if (e instanceof TimeUp) return finish(c, { args, first, textBefore, live, collected, rounds, reason: 'time limit', scroller, height });
     if (!(e instanceof Navigated)) throw e;
     // Text read after the navigation may belong to the next document: none of it is reported or kept.
     return { rounds, reason: 'page navigated', direction: args.direction, heightBefore: first.height, heightAfter: height, startTop: first.top, startRowsDropped: false, textBefore, textAfter: '', collected: emptyCollected(), mark: c.mark, scroller };
   }
+}
+
+interface Finish {
+  args: LoadAllArgs;
+  first: ScrollState;
+  textBefore: string;
+  live: string;
+  collected: Collected;
+  rounds: number;
+  reason: StopReason;
+  scroller: string;
+  height: number;
+}
+
+/** Scrolls to the end it was heading for and reads the text a last time, both briefly bounded. */
+async function finish(c: Ctx, f: Finish): Promise<LoadAllRun> {
+  // A limit can stop it short of the end: the result promises the page is at the end it was heading for.
+  const end = await step(c, c.way.end, STEP_GRACE_MS).catch((e: unknown) => {
+    if (e instanceof TimeUp) return undefined;
+    throw e;
+  });
+  const textAfter = await readText(c, END_READ_MS, f.live);
+  return {
+    rounds: f.rounds,
+    reason: f.reason,
+    direction: f.args.direction,
+    heightBefore: f.first.height,
+    heightAfter: end?.height ?? f.height,
+    startTop: f.first.top,
+    startRowsDropped: startRowsDropped(f.textBefore, textAfter),
+    textBefore: f.textBefore,
+    textAfter,
+    collected: f.collected,
+    mark: c.mark,
+    scroller: f.scroller,
+  };
 }

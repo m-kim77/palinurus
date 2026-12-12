@@ -261,7 +261,8 @@ export class BrowserController {
 
   /**
    * screenshot's overview or screen-height parts (see page-shots.ts), with secret values hidden for
-   * every piece as in screenshot().
+   * every piece as in screenshot(). Hidden again right before each capture: rows a page renders
+   * while it is scrolled or laid out for the capture did not exist when an earlier piece was taken.
    */
   async pageScreenshots(req: Extract<ShotRequest, { kind: 'overview' | 'parts' }>, secrets?: Iterable<string>): Promise<PageShots> {
     const port: ShotPort = {
@@ -269,14 +270,14 @@ export class BrowserController {
         const state = await this.scrollStep('none');
         return { state, metrics: await exec(this.tabId, shotMetrics, []) };
       },
-      capture: async (clip, beyond) =>
-        (await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', { format: 'jpeg', quality: 60, clip, captureBeyondViewport: beyond })).data,
+      capture: (clip, beyond) =>
+        this.withSecretsHidden(secrets, async () => (await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', { format: 'jpeg', quality: 60, clip, captureBeyondViewport: beyond })).data),
       scrollTo: (y) => this.scrollStep('to', y),
       hideTopFixed: async (hide) => void (await exec(this.tabId, hideTopFixed, [hide])),
       pause: (ms) => sleep(ms, this.signal),
       renderOverview: (pieces, size, plan, scale) => renderOverview(pieces, size, bandLabels(plan, scale)),
     };
-    return this.withSecretsHidden(secrets, () => pageShots(port, req));
+    return pageShots(port, req);
   }
 
   /** The page's structure as CAPTCHA detection reads it (frames, site-key widgets, Cloudflare marks, image-and-text fields). */

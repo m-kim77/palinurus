@@ -28,7 +28,9 @@ export interface TabReadState {
 export type ReadClient = string | undefined;
 
 /** Entries (client and tab) remembered at most; the oldest is forgotten first. */
-const MAX_ENTRIES = 40;
+const MAX_ENTRIES = 60;
+/** Tabs remembered per client at most: one busy client forgets its own oldest, not another client's. */
+const MAX_PER_CLIENT = 12;
 
 interface Entry {
   tabId: number;
@@ -37,14 +39,20 @@ interface Entry {
 }
 
 let states = new Map<string, Entry>();
+/** Clients that disconnected: a call of theirs still finishing must not store state again. Ids are not reused. */
+let ended = new Set<string>();
+const MAX_ENDED = 500;
 
 const keyOf = (tabId: number, client: ReadClient) => `${client ?? ''}\u0000${tabId}`;
 
 function put(tabId: number, client: ReadClient, state: TabReadState): void {
+  if (client !== undefined && ended.has(client)) return;
   const key = keyOf(tabId, client);
   const next = new Map(states);
   next.delete(key);
   next.set(key, { tabId, client, state });
+  const own = [...next].filter(([, e]) => e.client === client).map(([k]) => k);
+  for (const k of own.slice(0, Math.max(0, own.length - MAX_PER_CLIENT))) next.delete(k);
   while (next.size > MAX_ENTRIES) next.delete(next.keys().next().value!);
   states = next;
 }
@@ -78,8 +86,15 @@ export function forgetClient(client: string): void {
   dropWhere((e) => e.client === client);
 }
 
-function forgetEntry(tabId: number, client: ReadClient): void {
-  dropWhere((e) => e.tabId === tabId && e.client === client);
+/** Forgets what this client kept and stops keeping anything for it: it disconnected for good. */
+export function endClient(client: string): void {
+  forgetClient(client);
+  ended = new Set([...ended, client].slice(-MAX_ENDED));
+}
+
+/** Forgets the entry only if it still holds the document compared: a load_all that finished meanwhile keeps its text. */
+function forgetEntry(tabId: number, client: ReadClient, token: string): void {
+  dropWhere((e) => e.tabId === tabId && e.client === client && e.state.mark.token === token);
 }
 
 // A closed tab's text is not kept until it would be evicted.
@@ -107,6 +122,6 @@ export async function currentReadState(page: CurrentPage, client?: ReadClient): 
   } catch {
     // The page can no longer be read: whatever was kept is of no use.
   }
-  forgetEntry(page.tabId, client);
+  forgetEntry(page.tabId, client, s.mark.token);
   return undefined;
 }

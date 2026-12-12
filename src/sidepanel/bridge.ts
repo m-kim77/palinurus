@@ -8,7 +8,7 @@ import { MASK } from '../lib/agent/steps';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
 import { bridgeToolDefs, IMAGE_TOOLS } from '../lib/bridge/tools';
 import type { SnapshotMemo } from '../lib/browser/delta';
-import { forgetClient } from '../lib/read/store';
+import { endClient, forgetClient } from '../lib/read/store';
 import { TabScope } from '../lib/browser/tabscope';
 import { isFolderPermissionError, type FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
@@ -233,6 +233,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       setStatus({ state: 'off' });
       return;
     }
+    // A new link (turned on again, other port or token): the sessions of the old one are gone.
+    for (const session of sessions.current.keys()) endClient(readClient(session));
     sessions.current = new Map();
     const l = new BridgeLink({
       port,
@@ -241,7 +243,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       run: (c, s) => runRef.current(c, s),
       // A client that left takes its read state (collected text, image ids) and its session with it.
       onSessionEnd: (session) => {
-        forgetClient(readClient(session));
+        endClient(readClient(session));
         sessions.current.delete(session);
       },
       // The bridge itself went away, and with it every client behind it.
