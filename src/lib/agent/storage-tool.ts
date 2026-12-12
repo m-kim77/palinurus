@@ -53,7 +53,10 @@ function framesOf(tree: CdpFrame): PageFrame[] {
 /** Name of the isolated world storage is read in: page scripts never run there. */
 const WORLD_NAME = 'palinurus-storage';
 
-/** Both storage areas as [key, value] pairs, or the error text when an area cannot be opened. */
+/**
+ * Both storage areas as [key, value] pairs (or the error text when an area cannot be opened), and
+ * the origin they belong to, read in the same moment: a frame may have navigated since the tree was read.
+ */
 const READ_STORAGE = `(() => {
   const read = (get) => {
     try {
@@ -63,10 +66,15 @@ const READ_STORAGE = `(() => {
       return out;
     } catch (e) { return String(e && e.message ? e.name + ': ' + e.message : e); }
   };
-  return { local: read(() => localStorage), session: read(() => sessionStorage) };
+  return { origin: location.origin, local: read(() => localStorage), session: read(() => sessionStorage) };
 })()`;
 
 type AreaRead = [string, string][] | string;
+interface FrameRead {
+  origin?: string;
+  local: AreaRead;
+  session: AreaRead;
+}
 
 const AREA_NAME = { local: 'localStorage', session: 'sessionStorage' } as const;
 
@@ -85,9 +93,9 @@ function toCookie(c: CdpCookie): CookieInfo {
   };
 }
 
-async function readFrameStorage(tabId: number, frameId: string): Promise<{ local: AreaRead; session: AreaRead }> {
+async function readFrameStorage(tabId: number, frameId: string): Promise<FrameRead> {
   const world = await debuggerManager.send<{ executionContextId: number }>(tabId, 'Page.createIsolatedWorld', { frameId, worldName: WORLD_NAME });
-  const r = await debuggerManager.send<{ result?: { value?: { local: AreaRead; session: AreaRead } }; exceptionDetails?: { text?: string } }>(tabId, 'Runtime.evaluate', {
+  const r = await debuggerManager.send<{ result?: { value?: FrameRead }; exceptionDetails?: { text?: string } }>(tabId, 'Runtime.evaluate', {
     expression: READ_STORAGE,
     contextId: world.executionContextId,
     returnByValue: true,
@@ -127,17 +135,28 @@ function areaItems(origin: string, area: StorageItem['area'], read: AreaRead): {
   return { items: read.map(([key, value]) => ({ origin, area, key: String(key), value: String(value) })), notes: [] };
 }
 
-async function readItems(tabId: number, origins: Origins['allowed']): Promise<{ items: StorageItem[]; notes: string[] }> {
+/** The origin the values were read from, or why they are left out (it went elsewhere while being read). */
+function readOrigin(expected: string, read: FrameRead, ctx: ToolContext): { origin: string } | { note: string } {
+  const origin = typeof read.origin === 'string' ? originOf(read.origin) : undefined;
+  if (!origin) return { note: `Storage of the frame that showed ${expected} was left out: it was no longer an http or https page when it was read.` };
+  if (origin === expected) return { origin };
+  const refused = ctx.sites ? siteRefusal(origin, ctx.sites) : undefined;
+  return refused ? { note: `Storage of ${origin} (a frame that showed ${expected} until it navigated) was left out: the site limit does not allow it.` } : { origin };
+}
+
+async function readItems(tabId: number, origins: Origins['allowed'], ctx: ToolContext): Promise<{ items: StorageItem[]; notes: string[] }> {
   const parts = await Promise.all(
-    origins.map(async ({ origin, frameId }) => {
-      if (!frameId) return { items: [], notes: [`Storage of ${origin} could not be read: the page's frames were not available. Reload the page and try again.`] };
+    origins.map(async ({ origin: expected, frameId }) => {
+      if (!frameId) return { items: [], notes: [`Storage of ${expected} could not be read: the page's frames were not available. Reload the page and try again.`] };
       try {
         const read = await readFrameStorage(tabId, frameId);
-        const local = areaItems(origin, 'local', read.local);
-        const session = areaItems(origin, 'session', read.session);
+        const where = readOrigin(expected, read, ctx);
+        if ('note' in where) return { items: [], notes: [where.note] };
+        const local = areaItems(where.origin, 'local', read.local);
+        const session = areaItems(where.origin, 'session', read.session);
         return { items: [...local.items, ...session.items], notes: [...local.notes, ...session.notes] };
       } catch (e) {
-        return { items: [], notes: [`Storage of ${origin} could not be read: ${e instanceof Error ? e.message : String(e)}`] };
+        return { items: [], notes: [`Storage of ${expected} could not be read: ${e instanceof Error ? e.message : String(e)}`] };
       }
     }),
   );
@@ -156,7 +175,7 @@ export async function getStorageTool(args: Record<string, unknown>, ctx: ToolCon
     const origins = await pageOrigins(tabId, tabUrl, ctx);
     const wantCookies = parsed.kind === 'all' || parsed.kind === 'cookies';
     const cookies = wantCookies ? ((await debuggerManager.send<{ cookies: CdpCookie[] }>(tabId, 'Network.getCookies', { urls: origins.allowed.map((o) => o.url) })).cookies ?? []).map(toCookie) : [];
-    const read = parsed.kind === 'cookies' ? { items: [], notes: [] } : await readItems(tabId, origins.allowed);
+    const read = parsed.kind === 'cookies' ? { items: [], notes: [] } : await readItems(tabId, origins.allowed, ctx);
     const raw = ctx.rawRequestSites ?? [];
     const text = storageText({ cookies, items: read.items, notes: [...origins.notes, ...read.notes] }, parsed, { rawFor: (url) => isRawSite(url, raw), now: Date.now(), https: tabUrl.startsWith('https:') });
     return { text };

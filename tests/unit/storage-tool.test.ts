@@ -30,8 +30,8 @@ vi.mock('../../src/lib/browser/debugger', () => ({
       if (method === 'Runtime.evaluate') {
         const value =
           params?.contextId === 11
-            ? { local: [['access_token', 'abc.def'], ['theme', 'dark']], session: [['step', '2']] }
-            : { local: 'SecurityError: access denied', session: [] };
+            ? { origin: 'https://shop.test', local: [['access_token', 'abc.def'], ['theme', 'dark']], session: [['step', '2']] }
+            : { origin: 'https://pay.test', local: 'SecurityError: access denied', session: [] };
         return { result: { type: 'object', value } };
       }
       return {};
