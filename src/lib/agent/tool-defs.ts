@@ -333,7 +333,7 @@ export function requestToolsEnabled(ctx: Pick<ToolContext, 'toolGroups' | 'linkC
 const DEV_TOOLS: ToolDef[] = [
   {
     name: 'evaluate_js',
-    description: 'Evaluate a JavaScript expression in the current page context and return its JSON-serialized result. Always asks the user for confirmation before running.',
+    description: 'Evaluate a JavaScript expression in the current page context and return its JSON-serialized result (at most 4000 characters; passwords, tokens and other credentials in it are shown as (redacted) unless the user opened the site up in Palinurus). Always asks the user for confirmation before running.',
     parameters: {
       type: 'object',
       properties: {

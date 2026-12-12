@@ -27,6 +27,7 @@ import { ACTIONS, answerOf, extrasText, performAction } from './action';
 import { stoppedWhileAsking } from './stopped';
 import { offSite, siteLimitRefusal, siteLimitStop } from './site-guard';
 import { maskContextOf, typedSecretMask } from '../mask/context';
+import { policyFor, shown } from '../mask';
 import { inspectRequestText } from './inspect-request';
 import { fillFormTool, runStepsTool } from './run-steps-tool';
 import { checkCaptcha, type CaptchaNotice, type CaptchaNoticeHandle } from './captcha-check';
@@ -201,6 +202,8 @@ export interface ToolOutput {
   secretValues?: string[];
 }
 
+/** The most characters of an evaluate_js result shown. */
+const EVAL_RESULT_CHARS = 4000;
 const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console']);
 
 function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'turnSecrets' | 'vault'>): ToolOutput {
@@ -457,7 +460,9 @@ async function evaluateJs(args: Record<string, unknown>, ctx: ToolContext): Prom
   let out: ToolOutput;
   try {
     await debuggerManager.attach(b.tabId);
-    out = { text: `Result:\n${await b.evaluateJs(expression, 4000, typedSecretMask(ctx))}` };
+    // What the script gives back is the page's text: masked under the policy of the page it ran in, before it is cut.
+    const policy = policyFor((await b.tab().catch(() => undefined))?.url, maskContextOf(ctx));
+    out = { text: `Result:\n${await b.evaluateJs(expression, EVAL_RESULT_CHARS, (s) => shown('text', s, policy))}` };
   } catch (e) {
     out = { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
   }
