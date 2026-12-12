@@ -7,6 +7,7 @@ import type { ElementMeta } from '../browser/injected';
 import { t } from '../i18n';
 import { vaultKeyToEnvVar } from '../vault/store';
 import { CASE_CHECK_TIMEOUT, type CaseCheck } from './case-checks';
+import { loadAllArgs } from '../read/limits';
 
 export interface Step {
   /**
@@ -260,7 +261,7 @@ export function stepToCode(s: Step): string {
     case 'load_all':
       // Scroll to the end until the height stops growing, like load_all (which also stops after two quiet rounds).
       lines.push(
-        `for (let round = 0, last = -1, quiet = 0; round < ${s.amount ?? 20} && quiet < 2; round++) {`,
+        `for (let round = 0, last = -1, quiet = 0; round < ${loadAllArgs({ max_rounds: s.amount }).maxRounds} && quiet < 2; round++) {`,
         `  const height = await page.evaluate(() => { const el = document.scrollingElement ?? document.documentElement; el.scrollTo(0, el.scrollHeight); return el.scrollHeight; });`,
         `  await page.waitForLoadState('networkidle').catch(() => {});`,
         `  quiet = height === last ? quiet + 1 : 0;`,

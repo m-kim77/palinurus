@@ -99,13 +99,12 @@ export function searchText(fullText: string, args: SearchArgs, opts: SearchOptio
   let timedOut = false;
   for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
     // An empty match would find itself again forever.
-    if (m[0] === '') {
-      pattern.lastIndex = m.index + 1;
-      continue;
+    if (m[0] === '') pattern.lastIndex = m.index + 1;
+    else {
+      total++;
+      if (matches.length < args.maxMatches) matches.push(matchAt(text, starts, m.index, m[0], args.context));
+      if (total >= MAX_COUNTED) break;
     }
-    total++;
-    if (matches.length < args.maxMatches) matches.push(matchAt(text, starts, m.index, m[0], args.context));
-    if (total >= MAX_COUNTED) break;
     if (now() >= deadline) {
       timedOut = true;
       break;

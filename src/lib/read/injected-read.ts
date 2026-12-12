@@ -62,7 +62,9 @@ export function scrollStep(mode: ScrollMode): ScrollState {
   else if (mode === 'bottom') setTop(target.scrollHeight);
   else if (mode === 'step') setTop((target === root ? window.scrollY : target.scrollTop) + Math.round(client * 0.85));
   const top = target === root ? window.scrollY : target.scrollTop;
-  const name = target === root ? 'window' : `${target.tagName.toLowerCase()}${target.id ? `#${target.id}` : target.classList[0] ? `.${target.classList[0]}` : ''}`;
+  // The id and class are the page's words: only a short, plain name goes into the result.
+  const raw = target === root ? 'window' : `${target.tagName.toLowerCase()}${target.id ? `#${target.id}` : target.classList[0] ? `.${target.classList[0]}` : ''}`;
+  const name = raw.replace(/[^\w#.-]/g, '').slice(0, 40);
   return { token: W.__bpReadToken, url: location.href, height: target.scrollHeight, top: Math.round(top), client, atBottom: top + client >= target.scrollHeight - 2, scroller: name };
 }
 
@@ -83,6 +85,7 @@ export function collectImages(minSize: number): { token: string; url: string; im
   /** Elements whose computed style is read for a background image, at most (the costly part). */
   const MAX_STYLED = 20000;
   const images: RawImage[] = [];
+  let styled = 0;
   const label = (el: Element) => (el.getAttribute('alt') || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
   const linkOf = (el: Element) => (el.closest('a[href]') as HTMLAnchorElement | null)?.href || undefined;
   const visit = (doc: Document, dx: number, dy: number, depth: number) => {
@@ -100,7 +103,6 @@ export function collectImages(minSize: number): { token: string; url: string; im
     };
     // One pass in document order, so the ids follow the page from top to bottom.
     const all = doc.body ? doc.body.querySelectorAll('*') : [];
-    let styled = 0;
     for (let i = 0; i < all.length; i++) {
       const el = all[i];
       if (el.tagName === 'IMG') {

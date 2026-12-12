@@ -19,7 +19,7 @@ import { siteRefusal, type SitePolicy } from './sites';
 import type { Step } from './steps';
 import type { SuiteRun } from './suites';
 import { loadAll } from '../read/load-all';
-import { LOAD_ALL } from '../read/limits';
+import { loadAllArgs } from '../read/limits';
 
 const GENERATED_ID = /^:|^(mui|ember|radix|headlessui|react-select|react-aria|chakra|downshift|ui-id)[-_:]?\d|\d{3,}/i;
 
@@ -308,7 +308,8 @@ export async function replaySteps(opts: {
           break;
         }
         case 'load_all': {
-          const run = await loadAll(browser, { maxRounds: s.amount ?? LOAD_ALL.roundsDefault, maxSeconds: s.seconds ?? LOAD_ALL.secondsDefault }, signal);
+          // Saved or imported steps are clamped like a model's arguments.
+          const run = await loadAll(browser, loadAllArgs({ max_rounds: s.amount, max_seconds: s.seconds }), signal);
           if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
           if (run.reason === 'page navigated') return { ok: false, fallbackReason: 'The page navigated away while loading it to its end.', completedSteps: i, tools, secrets };
           break;
