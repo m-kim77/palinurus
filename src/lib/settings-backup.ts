@@ -2,6 +2,7 @@ import { DEFAULT_PORT } from '../../mcp-bridge/src/protocol';
 import { t } from './i18n';
 import { trimSlash } from './providers/util';
 import { validSettingsFields, type Settings } from './settings-store';
+import { clampCap, clampPerSecond } from './recon/limiter';
 
 const nonEmpty = (v: string | undefined): string | undefined => (v?.trim() ? v : undefined);
 
@@ -18,7 +19,7 @@ function normalizeProviderTargetUrl(raw: string): string {
 }
 
 export interface BackupSecurityChange {
-  kind: 'autonomy' | 'allowRules' | 'confirmRisky' | 'alwaysAskPay' | 'allowedRiskySites' | 'siteLimit' | 'devTools' | 'reconTools' | 'bridge' | 'provider' | 'activeProviderId' | 'readerModel';
+  kind: 'autonomy' | 'allowRules' | 'confirmRisky' | 'alwaysAskPay' | 'allowedRiskySites' | 'siteLimit' | 'devTools' | 'reconTools' | 'bridge' | 'provider' | 'activeProviderId' | 'readerModel' | 'rawRequestSites' | 'resendLimits';
   summary: string;
 }
 
@@ -265,6 +266,8 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     });
   }
 
+  securityChanges.push(...rawSitesChange(current, merged), ...resendLimitsChange(current, merged));
+
   const safeToolGroups =
     merged.toolGroups || current.toolGroups
       ? {
@@ -284,6 +287,9 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     allowedRiskySites: current.allowedRiskySites,
     siteLimit: current.siteLimit,
     bridge: current.bridge,
+    rawRequestSites: current.rawRequestSites,
+    resendCap: current.resendCap,
+    resendPerSecond: current.resendPerSecond,
     ...(safeToolGroups ? { toolGroups: safeToolGroups } : {}),
   };
 
@@ -294,6 +300,33 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     importedProviders: incoming.providers.length,
     safeImportedProviders,
   };
+}
+
+const siteLines = (v?: string): string[] => [...new Set((v ?? '').split(/[\n,]+/).map((l) => l.trim().toLowerCase()).filter(Boolean))];
+
+/** The sites shown unmasked to the AI: only the user changes them, so a file that would is reviewed. */
+function rawSitesChange(current: Settings, merged: Settings): BackupSecurityChange[] {
+  const before = siteLines(current.rawRequestSites);
+  const after = siteLines(merged.rawRequestSites);
+  const added = after.filter((x) => !before.includes(x));
+  const removed = before.filter((x) => !after.includes(x));
+  if (!added.length && !removed.length) return [];
+  const words = (ko: string, en: string, list: string[]) => (list.length ? t(`${ko} ${list.join(', ')}`, `${en} ${list.join(', ')}`) : '');
+  const detail = [words('추가:', 'added:', added), words('제거:', 'removed:', removed)].filter(Boolean).join('; ');
+  return [{ kind: 'rawRequestSites', summary: t(`가리지 않고 보여 줄 사이트 변경 (${detail})`, `Sites shown unmasked to the AI changed (${detail})`) }];
+}
+
+/** How fast and how often resend_request may send with the user's login. */
+function resendLimitsChange(current: Settings, merged: Settings): BackupSecurityChange[] {
+  const cap = [clampCap(current.resendCap), clampCap(merged.resendCap)];
+  const rate = [clampPerSecond(current.resendPerSecond), clampPerSecond(merged.resendPerSecond)];
+  if (cap[0] === cap[1] && rate[0] === rate[1]) return [];
+  return [
+    {
+      kind: 'resendLimits',
+      summary: t(`다시 보내기 한도 변경 (대화당 ${cap[0]} → ${cap[1]}회, 초당 ${rate[0]} → ${rate[1]}회)`, `Resend limits changed (${cap[0]} → ${cap[1]} per conversation, ${rate[0]} → ${rate[1]} per second)`),
+    },
+  ];
 }
 
 /**

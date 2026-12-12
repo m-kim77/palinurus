@@ -209,4 +209,20 @@ describe('settings backup sanitization and import merge', () => {
     expect(review.merged.alwaysAskPay).toBe(true);
     expect(review.safeMerged.alwaysAskPay).toBe(false);
   });
+
+  it('lists a backup that changes the unmasked sites, and keeps the current list when that is declined', () => {
+    const current: Settings = { ...sampleSettings(), rawRequestSites: 'shop.test' };
+    const review = mergeImportedSettingsWithReview(current, { ...prepareBackupSettings(current, false), rawRequestSites: 'shop.test\nbank.test' });
+    expect(review.securityChanges.map((c) => c.kind)).toEqual(['rawRequestSites']);
+    expect(review.securityChanges[0].summary).toContain('bank.test');
+    expect(review.safeMerged.rawRequestSites).toBe('shop.test');
+  });
+
+  it('lists a backup that changes the resend limits, and keeps the current ones when that is declined', () => {
+    const current: Settings = { ...sampleSettings(), resendCap: 20, resendPerSecond: 1 };
+    const review = mergeImportedSettingsWithReview(current, { ...prepareBackupSettings(current, false), resendCap: 500, resendPerSecond: 5 });
+    expect(review.securityChanges.map((c) => c.kind)).toEqual(['resendLimits']);
+    expect(review.safeMerged.resendCap).toBe(20);
+    expect(review.safeMerged.resendPerSecond).toBe(1);
+  });
 });
