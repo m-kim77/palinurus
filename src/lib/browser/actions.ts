@@ -49,8 +49,7 @@ import { a11yAudit, collectLinks, type A11yReport, type PageLink } from './audit
 import { parseKeyCombo } from './keys';
 import { networkLog } from './network';
 import { DEFAULT_PAGE_DETAIL, snapshotOptions, type PageDetail, type SnapshotOptions } from '../read/detail';
-import { maskSnapshotCredentials } from '../read/credentials';
-import { policyFor } from '../mask';
+import { shownSnapshot } from '../mask/snapshot';
 
 /** What a snapshot is taken with: the page-side limits, plus how its credential-like values are masked. */
 export interface SnapshotRequest extends SnapshotOptions {
@@ -180,7 +179,8 @@ export class BrowserController {
     }
     const { rawSites, mask, ...opts } = request;
     const snap = await exec(this.tabId, domSnapshot, [opts]);
-    return opts.extras ? maskSnapshotCredentials(snap, { reveal: policyFor(snap.url, { rawSites: rawSites ?? [] }).raw, mask }) : snap;
+    // Every address in it (the page's, links', forms') is masked under its own site's policy.
+    return shownSnapshot(snap, { rawSites: rawSites ?? [], mask });
   }
 
   /** The snapshot as text, at a detail level (standard by default); `mask` masks vault secrets before a revealed value is cut. */

@@ -136,7 +136,8 @@ export function formatSearch(r: SearchResult, args: SearchArgs, src: SearchSourc
   const kind = args.regex ? 'pattern' : 'text';
   if (!r.total) {
     const notes = [r.timedOut ? ' (stopped at the time budget before the end)' : '', r.truncatedAt ? ` (only the first ${r.truncatedAt} chars were searched)` : ''].join('');
-    return `No matches for the ${kind} "${args.query}" in ${what}${notes}.`;
+    // The query is not echoed: a part of a hidden value typed as a query would come back verbatim.
+    return `No matches for the ${kind} in ${what}${notes}.`;
   }
   const count = `${r.total}${r.countCapped ? '+' : ''}`;
   const head =

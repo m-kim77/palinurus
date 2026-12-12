@@ -158,7 +158,7 @@ export function storageText(input: StorageInput, args: StorageArgs, opts: Storag
   const items = input.items.filter((i) => wants(args, i.area) && named(args, i.key));
   const rows = [...cookies.map((c) => cookieRow(c, args, opts)), ...items.map((i) => itemRow(i, args, opts))];
   const notes = input.notes.length ? ['', ...input.notes] : [];
-  if (!rows.length) return [`No cookies or storage entries match (kind ${args.kind}${args.filter ? `, name containing "${args.filter}"` : ''}).`, ...notes].join('\n');
+  if (!rows.length) return [`No cookies or storage entries match (kind ${args.kind}${args.filter ? ', names containing the filter' : ''}).`, ...notes].join('\n');
   if (args.offset >= rows.length) return `There are only ${rows.length} matching entries; offset ${args.offset} is past the end.`;
   const page = rows.slice(args.offset, args.offset + args.limit);
   const end = args.offset + page.length;

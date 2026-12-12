@@ -6,7 +6,7 @@
  */
 import { labelMask, maskContextOf } from '../mask/context';
 import { isLoginId } from '../vault/logins';
-import { policyFor } from '../mask';
+import { policyFor, shown } from '../mask';
 import { FatalPageError, type BrowserController } from '../browser/actions';
 import { consoleLog } from '../browser/console';
 import { debuggerManager } from '../browser/debugger';
@@ -221,8 +221,10 @@ async function runAction(name: string, args: Record<string, unknown>, ctx: ToolC
     case 'load_all':
       return loadAllAction(b, args, { actionId, mask: typedSecretMask(ctx), signal: ctx.signal, sites: ctx.sites, client: ctx.clientId });
     case 'navigate': {
-      const msg = await b.navigate(String(args.url ?? ''));
-      return { msg, step: { action: 'goto', value: msg.replace(/^Navigated to /, '') } };
+      const target = (await b.navigate(String(args.url ?? ''))).replace(/^Navigated to /, '');
+      // The address the model asked for is echoed masked; the step keeps it whole so a saved script can go there again.
+      const msg = `Navigated to ${shown('url', target, policyFor(target, maskContextOf(ctx)))}`;
+      return { msg, step: { action: 'goto', value: target } };
     }
     case 'go_back':
       return { msg: await b.back(), step: { action: 'back' } };

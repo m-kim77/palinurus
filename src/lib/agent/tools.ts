@@ -299,9 +299,10 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       if (!query) return { text: 'find needs a non-empty query.', error: true };
       const max = Math.min(50, Math.max(1, Number(args.max) || 20));
       const found = await b.find(query, max);
-      if (!found.length) return { text: `No visible elements matched "${query}".` };
+      // The query is not echoed: a part of a hidden value typed as a query would come back verbatim.
+      if (!found.length) return { text: 'No visible elements matched the query.' };
       const lines = found.map((e) => `[${e.ref}] ${e.role}${e.name ? ` "${e.name}"` : ''}${e.hint ? ` {${e.hint}}` : ''}${e.inView ? '' : ' (off-screen)'}`);
-      return { text: `Found ${found.length} element${found.length === 1 ? '' : 's'} matching "${query}":\n${lines.join('\n')}` };
+      return { text: `Found ${found.length} element${found.length === 1 ? '' : 's'} matching the query:\n${lines.join('\n')}` };
     }
     if (name === 'get_console') {
       const rawLevel = String(args.level ?? 'all').toLowerCase();

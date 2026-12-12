@@ -51,6 +51,8 @@ const KEY_SHAPES: { kind: string; re: RegExp }[] = [
 const NAMED_VALUE = /(["']?)(?<![\w$-])([A-Za-z_$][\w$-]{0,63})\1\s*[:=]\s*(["'\x60])([^"'\x60\n]{4,})\3/g;
 /** The same written as JSON inside a string: `\"name\":\"value\"`. */
 const ESCAPED_NAMED_VALUE = /\\+(["'])([A-Za-z_$][\w$-]{0,63})\\+\1\s*:\s*\\+(["'])((?:[^"'\\\n]|\\(?!["']))+)\\+\3/g;
+/** A value stored or sent under a name: `setItem('access_token', 'value')`, `setRequestHeader('X-Api-Key', 'value')`. */
+const NAMED_CALL = /\.(?:setItem|setRequestHeader|set|append)\(\s*(["'\x60])([A-Za-z_$][\w$.-]{0,63})\1\s*,\s*(["'\x60])([^"'\x60\n]{4,})\3/g;
 /** `name=value` in an address's query or fragment. */
 const URL_PARAM = /[?&#;]([A-Za-z_$][\w$.-]{0,63})=([^&#"'\x60\s<>]+)/g;
 /** Only a value at least this long shows its first 4 and last 2 characters; a shorter one is hidden whole. */
@@ -65,8 +67,8 @@ export interface Span {
 /** Where secrets are in a script: key-shaped strings first, then values of credential-named assignments. */
 export function secretSpans(text: string): Span[] {
   const shaped = KEY_SHAPES.flatMap(({ kind, re }) => [...text.matchAll(re)].map((m) => ({ start: m.index, end: m.index + m[0].length, kind })));
-  const named = [...text.matchAll(NAMED_VALUE), ...text.matchAll(ESCAPED_NAMED_VALUE)].flatMap((m) => {
-    if (!looksLikeCredential(m[2])) return [];
+  const named = [...text.matchAll(NAMED_VALUE), ...text.matchAll(ESCAPED_NAMED_VALUE), ...text.matchAll(NAMED_CALL)].flatMap((m) => {
+    if (!looksLikeCredential(m[2]) && !isSecretName(m[2])) return [];
     const close = m[0].length - m[0].replace(/\\*["'\x60]$/, '').length;
     const start = m.index + m[0].length - close - m[4].length;
     return [{ start, end: start + m[4].length, kind: 'credential-named value' }];

@@ -7,7 +7,7 @@ import { debuggerManager } from '../browser/debugger';
 import { sourceExcerpt } from '../recon/source-format';
 import { runSourceSearch } from '../recon/source-search-run';
 import { inlineScripts, readSourceSearchArgs, SOURCE_LIMITS, sourceSearchText, type Source } from '../recon/sources';
-import { policyFor, type MaskContext } from '../mask';
+import { policyFor, shown, type MaskContext } from '../mask';
 import { maskContextOf } from '../mask/context';
 import { siteRefusal } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
@@ -27,6 +27,8 @@ interface CdpFrameTree {
 interface ScriptRef {
   id: string;
   url: string;
+  /** The address as the model may see it: masked under its own site's policy. Search filters and results use it. */
+  shownUrl: string;
   frameId: string;
   /** For an inline script: its document's address and its index among the document's inline scripts. */
   inline?: { docUrl: string; index: number };
@@ -53,6 +55,11 @@ function frames(tree: CdpFrameTree): CdpFrameTree[] {
   return [tree, ...(tree.childFrames ?? []).flatMap(frames)];
 }
 
+/** An address as the model may see it. */
+function shownAddress(url: string, mctx: MaskContext): string {
+  return shown('url', url, policyFor(url, mctx));
+}
+
 function decode(r: { content: string; base64Encoded: boolean }): string {
   if (!r.base64Encoded) return r.content;
   return new TextDecoder().decode(Uint8Array.from(atob(r.content), (c) => c.charCodeAt(0)));
@@ -65,27 +72,33 @@ async function resourceText(tabId: number, frameId: string, url: string): Promis
 /** Every script reference of the allowed frames, external first, then inline, in page order. */
 async function scriptRefs(tabId: number, ctx: ToolContext): Promise<{ refs: ScriptRef[]; notes: string[]; docs: InlineDocs }> {
   const tree = (await debuggerManager.send<{ frameTree: CdpFrameTree }>(tabId, 'Page.getResourceTree')).frameTree;
+  const mctx = maskContextOf(ctx);
+  const named = (url: string) => shownAddress(url, mctx);
   const all = frames(tree);
   const allowed = ctx.sites ? all.filter((f) => !siteRefusal(f.frame.url, ctx.sites!)) : all;
-  const notes = all.filter((f) => !allowed.includes(f)).map((f) => `scripts of the frame ${f.frame.url} (left out: the site limit does not allow it)`);
+  const notes = all.filter((f) => !allowed.includes(f)).map((f) => `scripts of the frame ${named(f.frame.url)} (left out: the site limit does not allow it)`);
   const seen = new Set<string>();
   const refs: ScriptRef[] = [];
   const docs: InlineDocs = new Map();
   for (const f of allowed) {
     for (const r of f.resources.filter((x) => x.type === 'Script' && !seen.has(x.url))) {
       seen.add(r.url);
-      refs.push({ id: '', url: r.url, frameId: f.frame.id });
+      refs.push({ id: '', url: r.url, shownUrl: named(r.url), frameId: f.frame.id });
     }
   }
   for (const f of allowed) {
     const html = await resourceText(tabId, f.frame.id, f.frame.url).catch(() => undefined);
     if (html == null) {
-      notes.push(`inline scripts of ${f.frame.url} (its HTML was not available)`);
+      notes.push(`inline scripts of ${named(f.frame.url)} (its HTML was not available)`);
       continue;
     }
     const inline = inlineScripts(html);
     docs.set(f.frame.id, inline);
-    inline.forEach((s, index) => refs.push({ id: '', url: `${f.frame.url.replace(/#.*$/, '')}#inline-${index + 1} (line ${s.line})`, frameId: f.frame.id, inline: { docUrl: f.frame.url, index } }));
+    const doc = f.frame.url.replace(/#.*$/, '');
+    inline.forEach((s, index) => {
+      const suffix = `#inline-${index + 1} (line ${s.line})`;
+      refs.push({ id: '', url: `${doc}${suffix}`, shownUrl: `${named(doc)}${suffix}`, frameId: f.frame.id, inline: { docUrl: f.frame.url, index } });
+    });
   }
   return { refs: refs.map((r, i) => ({ ...r, id: `s${i + 1}` })), notes, docs };
 }
@@ -118,9 +131,9 @@ async function gather(tabId: number, refs: ScriptRef[], docs: InlineDocs, filter
     try {
       const text = await textOf(tabId, ref, docs);
       size += text.length;
-      sources.push({ id: ref.id, url: ref.url, text, ...(ref.inline ? { inline: true } : {}), ...(policyFor(ref.url, mctx).raw ? { raw: true } : {}) });
+      sources.push({ id: ref.id, url: ref.shownUrl, text, ...(ref.inline ? { inline: true } : {}), ...(policyFor(ref.url, mctx).raw ? { raw: true } : {}) });
     } catch {
-      unavailable.push(`[${ref.id}] ${ref.url} (its text was not available from the browser)`);
+      unavailable.push(`[${ref.id}] ${ref.shownUrl} (its text was not available from the browser)`);
     }
   }
   return { sources, unavailable, skipped, ...(skipped ? { cappedAt: SOURCE_LIMITS.totalChars } : {}) };
@@ -128,7 +141,7 @@ async function gather(tabId: number, refs: ScriptRef[], docs: InlineDocs, filter
 
 async function tabUrlAllowed(ctx: ToolContext): Promise<{ url: string } | ToolOutput> {
   const url = (await ctx.browser.tab().catch(() => undefined))?.url ?? '';
-  if (!/^https?:/.test(url)) return { text: `Scripts can be read on http and https pages only; this tab shows ${url || 'no page'}.`, error: true };
+  if (!/^https?:/.test(url)) return { text: `Scripts can be read on http and https pages only; this tab shows ${url ? shownAddress(url, maskContextOf(ctx)) : 'no page'}.`, error: true };
   const refused = ctx.sites ? siteRefusal(url, ctx.sites) : undefined;
   return refused ? { text: `Not read: ${refused}`, error: true } : { url };
 }
@@ -142,7 +155,7 @@ export async function searchSourcesTool(args: Record<string, unknown>, ctx: Tool
   try {
     const { refs, notes, docs } = await scriptRefs(tabId, ctx);
     remember(callerKey(ctx), refs);
-    const wanted = (r: ScriptRef) => (!parsed.urlFilter || r.url.toLowerCase().includes(parsed.urlFilter)) && (parsed.includeInline || !r.inline);
+    const wanted = (r: ScriptRef) => (!parsed.urlFilter || r.shownUrl.toLowerCase().includes(parsed.urlFilter)) && (parsed.includeInline || !r.inline);
     // Each script's secrets are shown as they are only when that script's own site is opened up.
     const got = await gather(tabId, refs, docs, wanted, maskContextOf(ctx));
     const result = await runSourceSearch(got.sources, parsed, false);
@@ -162,10 +175,10 @@ async function findRef(args: Record<string, unknown>, ctx: ToolContext): Promise
   if (!id && !url) return 'get_source needs script (an id like s3 from search_sources) or url.';
   const remembered = lastScripts.get(callerKey(ctx));
   if (id) return remembered?.find((r) => r.id === id) ?? `No script "${id}" from the latest search_sources in this tab. Call search_sources again, then use an id from its result.`;
-  const fromSearch = remembered?.find((r) => r.url === url);
+  const fromSearch = remembered?.find((r) => r.shownUrl === url || r.url === url);
   if (fromSearch) return fromSearch;
   const { refs } = await scriptRefs(ctx.browser.tabId, ctx);
-  return refs.find((r) => r.url === url) ?? `The page has no loaded script at ${url}. Use an address or id from search_sources.`;
+  return refs.find((r) => r.shownUrl === url || r.url === url) ?? `The page has no loaded script at that address. Use an address or id from search_sources.`;
 }
 
 export async function getSourceTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
@@ -177,7 +190,7 @@ export async function getSourceTool(args: Record<string, unknown>, ctx: ToolCont
     const text = await textOf(ctx.browser.tabId, ref);
     const raw = policyFor(ref.url, maskContextOf(ctx)).raw;
     const stretch = sourceExcerpt(text, { line: lineArg(args.line, 1), column: lineArg(args.column, 1), before: spanArg(args.before), after: spanArg(args.after) }, raw);
-    return { text: `[${ref.id}] ${ref.url}\n${stretch}` };
+    return { text: `[${ref.id}] ${ref.shownUrl}\n${stretch}` };
   } catch (e) {
     return { text: `The script could not be read: ${e instanceof Error ? e.message : String(e)}. Call search_sources again; the page may have navigated.`, error: true };
   }
