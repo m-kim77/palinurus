@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getFile, listFiles, readTextFile, uniqueNames, type FolderSource } from '../../src/lib/files/store';
+import { foldersToAllow, getFile, isFolderPermissionError, listFiles, readTextFile, uniqueNames, type FolderSource } from '../../src/lib/files/store';
 
 const folder = (id: string, name: string, addedAt: number): FolderSource => ({ id, name, kind: 'memory', files: new Map(), permission: 'granted', addedAt });
 
@@ -55,5 +55,26 @@ describe('reading a text file', () => {
     const end = await readTextFile(file, text.length - 50, 100);
     expect(end).toEqual({ text: text.slice(-50), total: text.length, more: false, nextOffset: undefined });
     expect(await readTextFile(new File(['short'], 'a.txt'), 0, 100)).toEqual({ text: 'short', total: 5, more: false, nextOffset: undefined });
+  });
+});
+
+describe('a folder Chrome took access back from', () => {
+  const locked: FolderSource = { id: 'h', name: 'Blog', kind: 'memory', files: new Map(), permission: 'prompt', addedAt: 1 };
+
+  it('says where the Allow button is: the Folders button under the chat box, not a tab that does not exist', async () => {
+    const err = await listFiles([locked], 'Blog').catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    const text = (err as Error).message;
+    expect(text).toContain('Folder "Blog"');
+    expect(text).toMatch(/Palinurus side panel/);
+    expect(text).toMatch(/Folders/);
+    expect(text).toMatch(/call the tool again/);
+    expect(text).not.toMatch(/Files tab/);
+    expect(isFolderPermissionError(text)).toBe(true);
+    expect(isFolderPermissionError('Folder "Blog" is not connected.')).toBe(false);
+  });
+
+  it('is listed as one the user has to allow', () => {
+    expect(foldersToAllow([locked, folder('a', 'docs', 2)]).map((f) => f.name)).toEqual(['Blog']);
   });
 });

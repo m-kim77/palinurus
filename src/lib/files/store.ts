@@ -120,6 +120,26 @@ export async function removeFolder(f: FolderSource) {
   else await idb('readwrite', (s) => s.delete(f.id));
 }
 
+const NEEDS_ALLOW = 'can be read again only once the user allows it';
+
+/** For the AI and MCP clients: Chrome took the folder's access back (after a restart, say), and where the user gives it again. */
+export function folderPermissionText(name: string): string {
+  return (
+    `Folder "${name}" ${NEEDS_ALLOW}: Chrome takes folder access back, for example after it restarts. Nothing was read. ` +
+    `Tell the user to open the Palinurus side panel in Chrome, press the "${t('폴더', 'Folders')}" button under the chat box and press ` +
+    `"${t('허용', 'Allow')}" next to "${name}", then call the tool again.`
+  );
+}
+
+export function isFolderPermissionError(text: string): boolean {
+  return text.includes(NEEDS_ALLOW);
+}
+
+/** Connected folders that cannot be read until the user presses Allow. */
+export function foldersToAllow(folders: FolderSource[]): FolderSource[] {
+  return folders.filter((f) => f.permission !== 'granted');
+}
+
 export async function requestFolderPermission(f: FolderSource): Promise<boolean> {
   if (f.kind !== 'handle' || !f.handle) return true;
   const res = await (f.handle as PermHandle).requestPermission?.({ mode: 'read' });
@@ -148,7 +168,7 @@ function findFolder(folders: FolderSource[], name: string) {
     folders.find((x) => sameName(x.name, name)) ??
     folders.find((x) => x.name.normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase());
   if (!f) throw new Error(`Folder "${name}" is not connected. Connected folders: ${folders.map((x) => x.name).join(', ') || '(none)'}`);
-  if (f.permission !== 'granted') throw new Error(`Folder "${f.name}" needs permission again — ask the user to click "${t('허용', 'Allow')}" in the Files tab.`);
+  if (f.permission !== 'granted') throw new Error(folderPermissionText(f.name));
   return f;
 }
 

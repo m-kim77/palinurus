@@ -69,10 +69,14 @@ test('Claude Code and Codex share one bridge port and drive the panel under its 
     // A pay button waits for the user in the panel, whichever tab of the panel is open; deny wins.
     const denied = claude.callTool({ name: 'click', arguments: { ref: pay } });
     await expect(page.getByTestId('bridge-confirm-bar')).toContainText('Claude Code가 누르려고 합니다: Pay now');
+    // The toolbar icon is marked while the user is waited for, and cleared after.
+    const badge = () => page.evaluate(() => chrome.action.getBadgeText({}));
+    await expect.poll(badge).toBe('!');
     await page.getByTestId('bridge-confirm-deny').click();
     const no = await denied;
     expect(no.isError).toBe(true);
     expect(textOf(no)).toContain('Do not retry it');
+    await expect.poll(badge).toBe('');
     await expect(target.locator('#result')).toHaveText('');
 
     await codex.callTool({ name: 'get_page', arguments: {} });

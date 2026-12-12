@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { clientLabel, DEFAULT_PORT, type CallResult } from '../../mcp-bridge/src/protocol';
 import { autoAllow } from '../lib/autoallow/store';
-import { allowingConfirm, allowingUpload, newSessionAllowance, type AskKind, type ConfirmChoice, type SessionAllowance } from '../lib/agent/allow';
+import { allowingConfirm, allowingUpload, newSessionAllowance, type AskKind, type SessionAllowance } from '../lib/agent/allow';
 import { runLock } from '../lib/agent/runlock';
 import { describeCall, executeTool, type ToolContext } from '../lib/agent/tools';
 import { MASK } from '../lib/agent/steps';
@@ -9,7 +9,7 @@ import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link
 import { bridgeToolDefs, IMAGE_TOOLS } from '../lib/bridge/tools';
 import type { SnapshotMemo } from '../lib/browser/delta';
 import { TabScope } from '../lib/browser/tabscope';
-import type { FolderSource } from '../lib/files/store';
+import { isFolderPermissionError, type FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
 import { rawRequestSites, sitePolicy, type Settings } from '../lib/settings';
 import { loadVaultEntries, VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
@@ -17,6 +17,7 @@ import type { IdentityHint } from '../lib/identity/profile';
 import { loadIdentityHints } from '../lib/identity/store';
 import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from './identity-ask';
 import type { TargetTab } from './hooks';
+import { attention, bridgeAsk, type BridgePending } from './bridge-ask';
 
 export interface BridgeRecord {
   id: number;
@@ -33,14 +34,7 @@ export interface BridgeRecord {
   images?: number;
 }
 
-export interface BridgePending {
-  what: string;
-  kind: AskKind;
-  client: string;
-  /** The page's host, offered for "always allow on this site". */
-  host?: string;
-  answer: (c: ConfirmChoice) => void;
-}
+export type { BridgePending } from './bridge-ask';
 
 const MAX_RECORDS = 300;
 let uid = 1;
@@ -106,50 +100,37 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const patch = (id: number, p: Partial<BridgeRecord>) => setRecords((xs) => xs.map((x) => (x.id === id ? { ...x, ...p } : x)));
 
   const ask = (what: string, kind: AskKind, client: string, signal: AbortSignal, host?: string) =>
-    new Promise<ConfirmChoice>((resolve) => {
-      // Stopped while the allowed sites were read: an abort listener added now would never fire.
-      if (signal.aborted) return resolve('deny');
-      const note = `bridge-confirm-${uid++}`;
-      const done = (c: ConfirmChoice) => {
-        setPending(null);
-        signal.removeEventListener('abort', onAbort);
-        chrome.notifications?.clear(note).catch(() => {});
-        resolve(c);
-      };
-      const onAbort = () => done('deny');
-      signal.addEventListener('abort', onAbort);
-      setPending({ what, kind, client, host, answer: done });
+    bridgeAsk({
+      what,
+      kind,
+      client,
+      host,
+      signal,
+      show: setPending,
       // The user is likely in the terminal, not looking at the panel.
-      chrome.notifications
-        ?.create(note, {
-          type: 'basic',
-          iconUrl: chrome.runtime.getURL('icons/icon128.png'),
-          title: 'Palinurus',
-          message:
-            kind === 'upload'
-              ? t(`${client}가 파일을 올리려고 합니다: ${what}. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to upload a file: ${what}. Allow or deny it in the side panel.`)
-              : kind === 'eval'
-                ? t(`${client}가 JavaScript를 실행하려고 합니다. 사이드 패널에서 코드를 확인하고 허용하거나 거부하세요.`, `${client} wants to evaluate JavaScript. Review the code and allow or deny it in the side panel.`)
-                : t(`${client}가 "${what}"을(를) 누르려고 합니다. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to click "${what}". Allow or deny it in the side panel.`),
-          requireInteraction: true,
-        })
-        .catch(() => {});
+      notify: () =>
+        attention(
+          `bridge-confirm-${uid++}`,
+          kind === 'upload'
+            ? t(`${client}가 파일을 올리려고 합니다: ${what}. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to upload a file: ${what}. Allow or deny it in the side panel.`)
+            : kind === 'eval'
+              ? t(`${client}가 JavaScript를 실행하려고 합니다. 사이드 패널에서 코드를 확인하고 허용하거나 거부하세요.`, `${client} wants to evaluate JavaScript. Review the code and allow or deny it in the side panel.`)
+              : t(`${client}가 "${what}"을(를) 누르려고 합니다. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to click "${what}". Allow or deny it in the side panel.`),
+        ),
     });
 
   /** The user is likely in the terminal: a notification points them to the approval card. Returns how to clear it. */
-  const notifyIdentity = (client: string) => {
-    const note = `bridge-identity-${uid++}`;
+  const notifyFolder = (client: string) =>
     chrome.notifications
-      ?.create(note, {
+      ?.create(`bridge-folder-${uid++}`, {
         type: 'basic',
         iconUrl: chrome.runtime.getURL('icons/icon128.png'),
         title: 'Palinurus',
-        message: t(`${client}가 본인정보를 입력하려고 합니다. 사이드 패널에서 확인하세요.`, `${client} wants to fill your identity details. Answer it in the side panel.`),
-        requireInteraction: true,
+        message: t(`${client}가 연결된 폴더를 읽지 못했습니다. 사이드 패널 채팅창 아래 "폴더"에서 허용을 눌러 주세요.`, `${client} could not read a connected folder. Press Allow under "Folders" below the chat box in the side panel.`),
       })
       .catch(() => {});
-    return () => void chrome.notifications?.clear(note).catch(() => {});
-  };
+  const notifyIdentity = (client: string) =>
+    attention(`bridge-identity-${uid++}`, t(`${client}가 본인정보를 입력하려고 합니다. 사이드 패널에서 확인하세요.`, `${client} wants to fill your identity details. Answer it in the side panel.`));
 
   const run = async (call: BridgeCall, signal: AbortSignal): Promise<CallResult> => {
     const { settings, target, folders } = latest.current;
@@ -159,7 +140,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     const identityNow = await loadIdentityHints();
     // Enforced here, not only by the list: a client may call a tool it was not offered.
     if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, vault, identity: identityNow }).some((d) => d.name === call.name)) {
-      return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected in its Files tab)' : ''}.`, error: true };
+      return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected: the user connects one with the Folders button under the chat box in the Palinurus side panel)' : ''}.`, error: true };
     }
     if (runLock.busy) return { text: BUSY, error: true };
     // The chat's tabs; with none picked, the tab being viewed now, kept for the next calls.
@@ -209,6 +190,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         confirmUpload: allowingUpload((what, host) => ask(what, 'upload', client, signal, host).then((c) => c !== 'deny'), { by: client, check: (action) => autoAllow.check(action) }),
       };
       const out = await executeTool(call.name, call.args, ctx);
+      // The user is likely in the terminal: Chrome took a folder's access back, and only they can give it again.
+      if (out.error && isFolderPermissionError(out.text)) notifyFolder(client);
       patch(id, {
         status: out.declined ? 'declined' : out.error ? 'error' : 'ok',
         ms: out.ms,

@@ -99,6 +99,8 @@ function FolderCard({ folder, folders, reload }: { folder: FolderSource; folders
         <span className="tag">{folder.kind === 'handle' ? t('유지됨', 'kept') : t('이번 세션', 'this session')}</span>
         {folder.permission !== 'granted' && (
           <button
+            data-testid="folder-allow"
+            title={t('크롬이 폴더 접근을 다시 묻습니다. 크롬이 계속 허용하는 선택지를 보여 주면 그것을 고르세요.', 'Chrome asks for folder access again. If Chrome offers to keep allowing it, pick that.')}
             onClick={async () => {
               await requestFolderPermission(folder);
               await reload();

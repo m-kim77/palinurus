@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Attachment } from '../../lib/agent/prompt';
 import { isControllableUrl } from '../../lib/browser/actions';
-import { fileToDataUrl, formatSize, isImageFile, isProbablyText, readTextFile, type FolderSource } from '../../lib/files/store';
+import { fileToDataUrl, formatSize, isImageFile, isProbablyText, foldersToAllow, readTextFile, type FolderSource } from '../../lib/files/store';
 import { getLang, t, t as i18n } from '../../lib/i18n';
 import { sendTranslate, translateStatus } from '../../lib/translate/control';
 import { STATUS, type StatusMessage, type TranslateStatus } from '../../lib/translate/protocol';
@@ -608,9 +608,16 @@ export function Chat({
               className={`ghost tool-btn${filesOpen ? ' active-btn' : ''}`}
               data-testid="chat-files-btn"
               onClick={() => setFilesOpen((v) => !v)}
-              title={t('로컬 폴더 연결', 'Connect local folders')}
+              title={foldersToAllow(folders).length ? t('다시 허용해야 하는 폴더가 있습니다', 'A folder needs to be allowed again') : t('로컬 폴더 연결', 'Connect local folders')}
             >
-              {t('폴더', 'Folders')}{folders.length > 0 ? <span className="badge">{folders.length}</span> : null}
+              {t('폴더', 'Folders')}
+              {foldersToAllow(folders).length > 0 ? (
+                <span className="badge warn" data-testid="chat-files-needs-allow">
+                  {t('허용 필요', 'Allow')}
+                </span>
+              ) : folders.length > 0 ? (
+                <span className="badge">{folders.length}</span>
+              ) : null}
             </button>
           )}
           <button
