@@ -119,6 +119,9 @@ describe('tool groups and linkCheck migration', () => {
     expect(READ_ONLY.has('drag')).toBe(false);
     expect(READ_ONLY.has('evaluate_js')).toBe(false);
     expect(READ_ONLY.has('close_tab')).toBe(false);
+    // view_images sends requests for images the tab has not loaded: a look-only run does not get it.
+    expect(READ_ONLY.has('view_images')).toBe(false);
+    expect(getToolDefs({ folders: [], vision: true, readOnly: true }).map((d) => d.name)).not.toContain('view_images');
   });
 });
 

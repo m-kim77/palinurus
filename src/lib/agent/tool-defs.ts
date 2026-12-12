@@ -480,7 +480,7 @@ export const READ_ONLY = new Set([
   'ask_page',
   'search_text',
   'list_images',
-  'view_images',
+  // Not view_images: it fetches the images the tab has not loaded itself.
   'scroll',
   'load_all',
   'navigate',
