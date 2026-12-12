@@ -36,13 +36,14 @@ function comparePaths(a: number[], b: number[]): number {
   return a.length - b.length;
 }
 
-/** The origin a frame is named by: scheme and host for web pages, the address itself otherwise (about:srcdoc). */
+/** The origin a frame is named by: scheme and host for web pages, about:blank / about:srcdoc as such, the bare scheme otherwise (a data: address can be long and carry anything). */
 function originLabel(url: string): string {
   try {
     const u = new URL(url);
-    return /^https?:$/.test(u.protocol) ? u.origin : url.split(/[?#]/)[0];
+    if (/^https?:$/.test(u.protocol)) return u.origin;
+    return u.protocol === 'about:' ? `about:${u.pathname.slice(0, 20)}` : u.protocol;
   } catch {
-    return url || 'unknown';
+    return 'unknown';
   }
 }
 

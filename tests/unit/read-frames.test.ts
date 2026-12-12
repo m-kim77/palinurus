@@ -58,6 +58,11 @@ describe('stitching the text of every frame', () => {
     expect(text).not.toContain('b.test');
   });
 
+  it('names a data: or blob: frame by its scheme only, never by its address', () => {
+    const text = stitchFrameTexts([top('Top'), frame([0], 'data:text/html,<p>secret-ish payload</p>', 'Inline data'), frame([1], 'blob:https://shop.test/1234', 'Blob')]);
+    expect(text).toBe('Top\n[frame: data:]\nInline data\n[frame: blob:]\nBlob');
+  });
+
   it('returns the top text alone when the page has no frames', () => {
     expect(stitchFrameTexts([top('Only')])).toBe('Only');
     expect(stitchFrameTexts([])).toBe('');
