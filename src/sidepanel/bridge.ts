@@ -121,7 +121,9 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
             ? t(`${client}가 파일을 올리려고 합니다: ${what}. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to upload a file: ${what}. Allow or deny it in the side panel.`)
             : kind === 'eval'
               ? t(`${client}가 JavaScript를 실행하려고 합니다. 사이드 패널에서 코드를 확인하고 허용하거나 거부하세요.`, `${client} wants to evaluate JavaScript. Review the code and allow or deny it in the side panel.`)
-              : t(`${client}가 "${what}"을(를) 누르려고 합니다. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to click "${what}". Allow or deny it in the side panel.`),
+              : what.startsWith('Resend ')
+                ? t(`${client}가 요청을 다시 보내려고 합니다: ${what}. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to send a request again: ${what}. Allow or deny it in the side panel.`)
+                : t(`${client}가 "${what}"을(를) 누르려고 합니다. 사이드 패널에서 허용하거나 거부하세요.`, `${client} wants to click "${what}". Allow or deny it in the side panel.`),
         ),
     });
 
