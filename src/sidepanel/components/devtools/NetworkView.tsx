@@ -5,6 +5,7 @@ import { debuggerManager } from '../../../lib/browser/debugger';
 import { formatBytes, formatDuration, formatEntries, groupByAction, maskEntry, pathOf, requestText, responseText, type CopyFormat } from '../../../lib/browser/net-copy';
 import { networkLog, type NetEntry } from '../../../lib/browser/network';
 import { t } from '../../../lib/i18n';
+import { framesText, readFrameArgs } from '../../../lib/recon/frames';
 import { useDebuggerAttached } from '../../hooks';
 import { FixedHeadersBar, FixedHeadersPanel, useFixedHeaders } from './FixedHeaders';
 import { MaskToggle, saveFile, useCopy } from './shared';
@@ -68,7 +69,7 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
   const [type, setType] = useState<TypeFilter>(saved ? 'all' : 'api');
   const [onlyAgent, setOnlyAgent] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
-  const [detailTab, setDetailTab] = useState<'req' | 'res'>('req');
+  const [detailTab, setDetailTab] = useState<'req' | 'res' | 'frames'>('req');
   const [err, setErr] = useState('');
   const [recording, setRecording] = useState(log.recording);
   const [panel, setPanel] = useState<'copy' | 'more' | 'headers' | null>(null);
@@ -80,6 +81,8 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
   const all = saved ?? log.entries;
   const rows = all.filter((e) => matchesType(e, type) && (!onlyAgent || e.actionId != null) && matchesText(e, f));
   const sel = selected ? all.find((e) => e.key === selected) : undefined;
+  // WebSocket and server-sent event frames of the selected request (live log only).
+  const socket = sel && !saved ? networkLog.frames.byRequest(sel.requestId) : undefined;
   const pageHost = hostOf(saved ? saved.find((e) => e.resourceType === 'Document')?.url ?? saved[0]?.url : target?.url);
   const copyTargets = sel && scope === 'selected' ? [sel] : rows;
 
@@ -288,6 +291,11 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
             <button className={`dt${detailTab === 'res' ? ' on' : ''}`} aria-pressed={detailTab === 'res'} onClick={() => setDetailTab('res')}>
               {t('응답', 'Response')}
             </button>
+            {socket && (
+              <button className={`dt${detailTab === 'frames' ? ' on' : ''}`} aria-pressed={detailTab === 'frames'} onClick={() => setDetailTab('frames')} data-testid="net-frames-tab">
+                {t(`프레임 ${socket.sent + socket.received}`, `Frames ${socket.sent + socket.received}`)}
+              </button>
+            )}
             {sel.actionLabel && <span className="small muted ell grow d-act">{sel.actionLabel}</span>}
             <span className="spacer" />
             <button className="dt" onClick={() => onResend(sel)} data-testid="net-resend" title={t('이 요청을 고쳐서 다시 보내기', 'Edit this request and send it again')}>
@@ -297,7 +305,11 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
               ✕
             </button>
           </div>
-          {detailTab === 'req' ? (
+          {detailTab === 'frames' && socket ? (
+            <pre className="raw mono" data-testid="net-frames">
+              {framesText(socket, readFrameArgs({ limit: 200, max_chars: 4000, offset: Math.max(0, socket.frames.length - 200) }), { raw: !mask })}
+            </pre>
+          ) : detailTab === 'req' ? (
             <pre className="raw mono" data-testid="net-request">
               {requestText(sel)}
             </pre>

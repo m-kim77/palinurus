@@ -1,6 +1,7 @@
 import { debuggerManager } from './debugger';
 import { t } from '../i18n';
 import { redactBody, redactHeader, redactUrl } from './redact';
+import { FrameStore } from '../recon/frames';
 
 export interface NetEntry {
   key: string;
@@ -59,6 +60,8 @@ export class NetworkLog {
   entries: NetEntry[] = [];
   actions: ActionMark[] = [];
   recording = true;
+  /** WebSocket and server-sent event frames, per connection (list_sockets, get_frames, the Network view). */
+  readonly frames = new FrameStore();
   private byKey = new Map<string, NetEntry>();
   private redirects = new Map<string, number>();
   private current: { mark: ActionMark; until: number } | null = null;
@@ -132,6 +135,7 @@ export class NetworkLog {
     this.redirects.clear();
     this.extraReq.clear();
     this.extraRes.clear();
+    this.frames.clear();
     this.notify();
   }
 
@@ -156,7 +160,57 @@ export class NetworkLog {
     return n ? `${requestId}#${n}` : requestId;
   }
 
+  /** WebSocket and EventSource events; true when the event was one of them. */
+  private handleSocket(tabId: number, method: string, p: any): boolean {
+    switch (method) {
+      case 'Network.webSocketCreated': {
+        if (!this.recording) return true;
+        this.frames.open(tabId, p.requestId, p.url, 'websocket');
+        this.record({ key: p.requestId, requestId: p.requestId, tabId, method: 'GET', url: p.url, resourceType: 'WebSocket', startedAt: Date.now(), requestHeaders: {} });
+        return true;
+      }
+      case 'Network.webSocketWillSendHandshakeRequest': {
+        const e = this.byKey.get(p.requestId);
+        if (e && p.request?.headers) e.requestHeaders = { ...p.request.headers };
+        return true;
+      }
+      case 'Network.webSocketHandshakeResponseReceived': {
+        this.frames.handshake(p.requestId, p.response?.status);
+        const e = this.byKey.get(p.requestId);
+        if (e) {
+          e.status = p.response?.status;
+          e.statusText = p.response?.statusText;
+          e.responseHeaders = p.response?.headers;
+          this.notify();
+        }
+        return true;
+      }
+      case 'Network.webSocketFrameSent':
+      case 'Network.webSocketFrameReceived':
+        this.frames.frame(p.requestId, method === 'Network.webSocketFrameSent' ? 'sent' : 'received', p.response?.opcode ?? 1, p.response?.payloadData ?? '');
+        this.notify();
+        return true;
+      case 'Network.webSocketFrameError':
+        this.frames.error(p.requestId, p.errorMessage ?? 'frame error');
+        return true;
+      case 'Network.webSocketClosed': {
+        this.frames.close(p.requestId);
+        const e = this.byKey.get(p.requestId);
+        if (e) e.endedAt = Date.now();
+        this.notify();
+        return true;
+      }
+      case 'Network.eventSourceMessageReceived':
+        this.frames.frame(p.requestId, 'received', 1, p.data ?? '', p.eventName || undefined);
+        this.notify();
+        return true;
+      default:
+        return false;
+    }
+  }
+
   private handle(tabId: number, method: string, p: any) {
+    if (this.handleSocket(tabId, method, p)) return;
     switch (method) {
       case 'Network.requestWillBeSent': {
         if (p.redirectResponse) {
@@ -190,6 +244,7 @@ export class NetworkLog {
           postData: p.request.postData,
         };
         this.extraReq.delete(p.requestId);
+        if (entry.resourceType === 'EventSource') this.frames.open(tabId, p.requestId, entry.url, 'sse');
         if (p.request.hasPostData && !p.request.postData) {
           debuggerManager
             .send(tabId, 'Network.getRequestPostData', { requestId: p.requestId })
@@ -235,6 +290,7 @@ export class NetworkLog {
       }
       case 'Network.loadingFinished': {
         this.track(tabId, p.requestId, false);
+        this.frames.close(p.requestId);
         const e = this.byKey.get(this.keyFor(p.requestId));
         if (!e) return;
         e.endedAt = Date.now();
@@ -263,6 +319,7 @@ export class NetworkLog {
       }
       case 'Network.loadingFailed': {
         this.track(tabId, p.requestId, false);
+        if (this.frames.has(p.requestId)) this.frames.error(p.requestId, p.errorText ?? 'failed');
         const e = this.byKey.get(this.keyFor(p.requestId));
         if (!e) return;
         e.failed = true;
