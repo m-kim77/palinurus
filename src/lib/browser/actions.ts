@@ -92,6 +92,18 @@ async function execAllFrames<A extends unknown[], R>(tabId: number, func: (...ar
   }
 }
 
+/** No picture was taken: secret and password fields could not be hidden first. */
+export class ShotRefused extends Error {
+  constructor(reason: string) {
+    super(
+      t(
+        `스크린샷을 찍지 않았습니다: 비밀 값과 비밀번호 칸을 먼저 가리는 스크립트를 페이지에서 실행할 수 없었습니다 (${reason}). 페이지 텍스트를 대신 읽으세요.`,
+        `Screenshot not taken: the script that hides secret values and password fields first could not run in the page (${reason}). Read the page text instead.`,
+      ),
+    );
+  }
+}
+
 /** The target tab is gone or can never be controlled; the run should stop instead of retrying. */
 export class FatalPageError extends Error {}
 
@@ -233,14 +245,22 @@ export class BrowserController {
     return (await exec(this.tabId, collectHtml, [refs, up, depth])) ?? [];
   }
 
-  /** Runs `fn` with the given secret values hidden in every frame's DOM, and shows them again after. */
+  /**
+   * Runs `fn` with the given secret values, and password fields shown as text, hidden in every frame's
+   * DOM, and shows them again after. Fails closed: when the hiding script cannot run in every frame,
+   * `fn` is not run and ShotRefused says why.
+   */
   private async withSecretsHidden<T>(secrets: Iterable<string> | undefined, fn: () => Promise<T>): Promise<T> {
     const secretList = secrets ? [...secrets].filter((s) => s.length >= 3) : [];
-    let masked = 0;
-    if (secretList.length) {
+    let results: chrome.scripting.InjectionResult<number>[];
+    try {
       // Every frame: a form filled inside another site's frame is out of the top frame's reach.
-      masked = (await execAllFrames(this.tabId, maskDomSecrets, [secretList]).catch(() => [])).reduce((sum, r) => sum + r.result, 0);
+      results = await chrome.scripting.executeScript({ target: { tabId: this.tabId, allFrames: true }, func: maskDomSecrets, args: [secretList], world: 'ISOLATED' });
+    } catch (e) {
+      throw new ShotRefused(e instanceof Error ? e.message : String(e));
     }
+    if (!results.length || results.some((r) => typeof r?.result !== 'number')) throw new ShotRefused('a frame did not run it');
+    const masked = results.reduce((sum, r) => sum + (r.result ?? 0), 0);
     try {
       return await fn();
     } finally {

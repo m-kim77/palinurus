@@ -556,7 +556,11 @@ export function maskDomSecrets(secrets: string[]): number {
   // Fields filled from the vault (fill_saved, fill_identity) are hidden whole: a value too short
   // to look for as text (a 2-character name) must not show up in a screenshot either.
   const secretEls: WeakSet<Element> | undefined = W.__bpSecretEls;
-  if (!list.length && !secretEls) return 0;
+  // A password field a page switched to text shows its value in the picture: hidden whole, like a vault field.
+  const wasPassword: WeakSet<Element> | undefined = W.__bpWasPassword;
+  const PASSWORD_NAME = /pass(?:word|wd|code)?(?![a-z])|(?:^|[-_.\s])(?:pwd|pin|otp)(?:[-_.\s]|$)|secret/i;
+  const shownPassword = (inp: HTMLInputElement | HTMLTextAreaElement): boolean =>
+    inp.tagName === 'INPUT' && (!!wasPassword?.has(inp) || /password|one-time-code/i.test(inp.getAttribute('autocomplete') ?? '') || PASSWORD_NAME.test(inp.name || '') || PASSWORD_NAME.test(inp.id || ''));
   const saved: { kind: 'text' | 'input'; node: any; prev: string }[] = [];
   const maskText = (s: string) => {
     let out = s;
@@ -581,7 +585,7 @@ export function maskDomSecrets(secrets: string[]): number {
         const inp = el as HTMLInputElement | HTMLTextAreaElement;
         if (!(tag === 'INPUT' && (inp as HTMLInputElement).type === 'password')) {
           const cur = inp.value;
-          const masked = cur && secretEls?.has(inp) ? '••••' : maskText(cur);
+          const masked = cur && (secretEls?.has(inp) || shownPassword(inp)) ? '••••' : maskText(cur);
           if (masked !== cur) {
             saved.push({ kind: 'input', node: inp, prev: cur });
             inp.value = masked;
