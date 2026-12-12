@@ -21,7 +21,7 @@ type FoundItem = Extract<HtmlItem, { status: 'ok' }>;
 
 const MISSING_NOTE = 'Not on the page any more (call get_page or find for fresh refs):';
 const MASKED_NOTE =
-  'Values that look like credentials (hidden and password inputs, token/csrf/session/key names) are hidden as ••••; the user can show them for this site in Settings → Developer → "Sites whose requests the AI sees unmasked".';
+  'Values that look like credentials (hidden and password inputs, token/csrf/session/key names, the same names inside scripts and addresses, and token-shaped strings) are hidden as ••••; the user can show them for this site in Settings → Developer → "Sites whose requests the AI sees unmasked".';
 
 /** The line above an element's HTML: which ref, how far up, its tag and its length on the page. */
 function blockHeader(item: FoundItem, upAsked: number, shortened: boolean, depthShown: number): string {
