@@ -59,7 +59,17 @@ export function hiddenValues(headers: Record<string, string>): string[] {
     const token = /^(?:bearer|basic|digest|token)\s+(.+)$/i.exec(value)?.[1];
     if (token) out.add(token);
   }
-  return [...out].filter((v) => v.length >= MIN_SCRUB_LENGTH).sort((a, b) => b.length - a.length);
+  // A server may echo a value encoded: its URL-encoded and base64 forms are hidden too.
+  const forms = [...out].flatMap((v) => [v, encodeURIComponent(v), toBase64(v)]);
+  return [...new Set(forms)].filter((v) => v.length >= MIN_SCRUB_LENGTH).sort((a, b) => b.length - a.length);
+}
+
+function toBase64(v: string): string {
+  try {
+    return btoa(String.fromCharCode(...new TextEncoder().encode(v)));
+  } catch {
+    return v;
+  }
 }
 
 function scrubber(values: readonly string[]): (s: string) => string {

@@ -153,6 +153,13 @@ describe('resend_request', () => {
     expect(out.text).not.toContain('COOKIESECRET');
   });
 
+  it('hides URL-encoded and base64 echoes of a hidden value too', async () => {
+    answer = () => ({ status: 200, statusText: 'OK', headers: [['content-type', 'text/plain']], body: `a=${encodeURIComponent('session=COOKIESECRET')} b=${btoa('COOKIESECRET')}`, bytes: 30, ms: 3 });
+    const out = await tools.executeTool('resend_request', { id: '7:a' }, ctx());
+    expect(out.text).not.toContain(btoa('COOKIESECRET'));
+    expect(out.text).not.toContain('COOKIESECRET');
+  });
+
   it('shows where a redirect points without following it', async () => {
     answer = () => ({ status: 302, statusText: 'Found', redirectTo: 'https://shop.test/login', headers: [['location', '/login']], body: '', bytes: 0, ms: 2 });
     const out = await tools.executeTool('resend_request', { id: '7:a' }, ctx());
