@@ -211,6 +211,8 @@ test('a request left waiting goes out unchanged by itself', async ({ openPanel }
   await page.getByTestId('intercept-use-page').click();
   await page.getByTestId('intercept-auto-pass').selectOption('10');
   await page.getByTestId('intercept-start').click();
+  // Holding starts once the debugger answers: a request sent before that goes straight out.
+  await expect(page.getByTestId('intercept-bar')).toBeVisible();
   await pageFetch(target, 'slow', '/api/echo?auto=1');
   await expect(page.getByTestId('intercept-row')).toHaveCount(1);
   await expect(page.getByTestId('intercept-row')).toHaveCount(0, { timeout: 15_000 });
@@ -224,6 +226,8 @@ test('closing the panel ends interception: what was held goes out and the page w
   await page.getByTestId('intercept-use-page').click();
   await page.getByTestId('intercept-auto-pass').selectOption('0');
   await page.getByTestId('intercept-start').click();
+  // Holding starts once the debugger answers: a request sent before that goes straight out.
+  await expect(page.getByTestId('intercept-bar')).toBeVisible();
   await pageFetch(target, 'held', '/api/echo?held=1');
   await expect(page.getByTestId('intercept-row')).toHaveCount(1);
   expect(await settled(target, 'held')).toBe(false);
