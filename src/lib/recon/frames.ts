@@ -244,8 +244,8 @@ export function framesText(conn: SocketConn, args: FrameArgs, opts: FrameTextOpt
     // Searched after masking: a filter must not tell whether a hidden value is there.
     .filter(({ payload }) => find(payload, args.filter));
   const head = `[${conn.id}] ${kindName(conn.kind)} ${shown('url', conn.url, policy)}${conn.dropped ? ` · ${conn.dropped} oldest frames dropped` : ''}`;
-  const filterWords = args.filter ? ` "${shown('text', args.filter, maskedPolicy(opts))}"` : '';
-  if (!shownFrames.length) return `${head}\nNo frames match${filterWords}${args.direction !== 'all' ? ` (${args.direction})` : ''}.`;
+  // The filter is not echoed: a part of a hidden value typed as a filter would come back verbatim.
+  if (!shownFrames.length) return `${head}\nNo frames match${args.filter ? ' the filter' : ''}${args.direction !== 'all' ? ` (${args.direction})` : ''}.`;
   if (args.offset >= shownFrames.length) return `${head}\nThere are only ${shownFrames.length} matching frames; offset ${args.offset} is past the end.`;
   const page = shownFrames.slice(args.offset, args.offset + args.limit);
   const end = args.offset + page.length;

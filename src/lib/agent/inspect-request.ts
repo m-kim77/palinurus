@@ -1,6 +1,6 @@
 /** Text for inspect_request: the newest matching requests of a tab, masked before they are searched or cut. */
 import type { NetEntry } from '../browser/network';
-import { cut, entryPolicy, entryText, find, maskedPolicy, plain, shown, shownEntry, type MaskContext, type Masked, type ShownEntry } from '../mask';
+import { cut, entryPolicy, entryText, find, plain, shownEntry, type MaskContext, type Masked, type ShownEntry } from '../mask';
 
 const STATIC_TYPES = ['Image', 'Font', 'Stylesheet', 'Media', 'Script'];
 const MATCH_LIMIT = 3;
@@ -53,6 +53,6 @@ export function inspectRequestText(entries: readonly NetEntry[], tabId: number, 
     if (matches(s, q)) found.push(entryText(s, describe));
   }
   if (found.length) return found.join('\n\n---\n\n') as Masked;
-  const asked = q ? ` for "${shown('text', query.trim(), maskedPolicy(ctx))}"` : '';
-  return plain(`No matching requests${asked} recorded for this tab (the network log only covers actions made while this panel was open).`);
+  // The query is not echoed: a part of a hidden value typed as a query would come back verbatim.
+  return plain(`No matching requests recorded for this tab (the network log only covers actions made while this panel was open).`);
 }
