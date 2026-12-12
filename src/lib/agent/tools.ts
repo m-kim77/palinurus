@@ -161,6 +161,12 @@ export interface ToolContext {
   confirmResend?: (what: string, kind: ConfirmKind, host?: string, detail?: ConfirmDetail) => Promise<ConfirmAnswer>;
   /** resend_request: the user's rate (per second, shared by every caller) and cap (per conversation or MCP session); absent: the defaults. */
   resendLimits?: { perSecond?: number; cap?: number };
+  /**
+   * The chat or MCP session this call belongs to, the same object for as long as it lasts (a new
+   * chat or session brings a new one): counts kept per conversation, like resend_request's cap,
+   * live under it. Absent: the snapshot memo stands in (automation runs, one per case).
+   */
+  conversation?: object;
 }
 
 export interface ToolOutput {

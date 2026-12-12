@@ -2,14 +2,16 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NetEntry } from '../../src/lib/browser/network';
 import type { Identity } from '../../src/lib/recon/identity';
 import type { ResendPlan } from '../../src/lib/resend/request';
-import type { ResendResult } from '../../src/lib/resend/send';
+import type { ResendResult, SendOptions } from '../../src/lib/resend/send';
 
 const sent: ResendPlan[] = [];
 const json = (body: string, status = 200): ResendResult => ({ status, statusText: 'OK', headers: [['content-type', 'application/json']], body, bytes: body.length, ms: 5 });
 let answer: (plan: ResendPlan) => ResendResult = () => json('{"id":2,"email":"bob@shop.test"}');
 
 vi.mock('../../src/lib/resend/send', () => ({
-  sendResend: async (plan: ResendPlan) => {
+  // The real queue takes the rate limit's turn right before sending: so does this one.
+  sendResend: async (plan: ResendPlan, _signal: AbortSignal, opts?: SendOptions) => {
+    await opts?.beforeSend?.();
     sent.push(plan);
     return answer(plan);
   },

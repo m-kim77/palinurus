@@ -365,6 +365,12 @@ async function identityChangedSince(p: Prepared): Promise<ToolOutput | undefined
   return { text: `Not sent: identity "${ref.name}" was ${now ? 'captured again' : 'deleted'} while the user was being asked, so the approved request would carry another login. Nothing was sent; ask again with as: "${ref.name}" if it should go as the identity now saved.`, error: true };
 }
 
+/** The rate limit refused the turn (cap reached, or the call stopped while it waited): nothing was sent. */
+class NoTurn extends Error {}
+
+/** Whose count the cap is kept under: the chat or MCP session, else the snapshot memo of a run, else one shared count. */
+const capKey = (ctx: ToolContext): object => ctx.conversation ?? ctx.memo ?? SHARED_KEY;
+
 /**
  * One resend through the whole path: target check, identity, approval, rate limit, send, record.
  * A refusal, a decline or a failed send comes back as the ToolOutput to return.
@@ -373,27 +379,34 @@ export async function resendOnce(args: Record<string, unknown>, ctx: ToolContext
   const prepared = await prepare(args, ctx);
   if ('text' in prepared) return prepared;
   const limits = { perSecond: clampPerSecond(ctx.resendLimits?.perSecond), cap: clampCap(ctx.resendLimits?.cap) };
-  const key = ctx.memo ?? SHARED_KEY;
+  const key = capKey(ctx);
   // Refused before the user is asked: a yes would only lead to a refusal.
   if (resendLimiter.remaining(key, limits.cap) <= 0) return { text: capReason(limits.cap), error: true };
   const approval = await approve(prepared, ctx);
   if ('text' in approval) return approval;
   const changed = await identityChangedSince(prepared);
   if (changed) return changed;
-  const turn = await resendLimiter.acquire(key, limits, ctx.signal);
-  if (!turn.ok) return { text: turn.reason, error: true };
 
   // Never unmasked when an identity is worn: the model must not see that account's values.
   const policy = resendPolicy(prepared, ctx);
   const secrets = resendSecrets(prepared);
   const note = typeof args.note === 'string' ? args.note.slice(0, NOTE_MAX) : undefined;
-  const startedAt = Date.now();
   const signal = ctx.signal ?? new AbortController().signal;
+  let waitedMs = 0;
+  let startedAt = Date.now();
+  // The turn is taken at the head of the send queue: a wait behind earlier sends is not spacing.
+  const beforeSend = async () => {
+    const turn = await resendLimiter.acquire(key, limits, ctx.signal);
+    if (!turn.ok) throw new NoTurn(turn.reason);
+    waitedMs = turn.waitedMs;
+    startedAt = Date.now();
+  };
   try {
-    const result = await sendResend(prepared.plan, signal);
+    const result = await sendResend(prepared.plan, signal, { beforeSend });
     const rec = recordResend(prepared.entry, prepared.plan, startedAt, { result }, note, prepared);
-    return { prepared, rec, result, policy, secrets, approval: approval.note, waitedMs: turn.waitedMs };
+    return { prepared, rec, result, policy, secrets, approval: approval.note, waitedMs };
   } catch (e) {
+    if (e instanceof NoTurn) return { text: e.message, error: true };
     const message = e instanceof Error ? e.message : String(e);
     const rec = recordResend(prepared.entry, prepared.plan, startedAt, { error: message }, note, prepared);
     return { text: shown('text', `The resend [${rec.key}] failed: ${message} It may or may not have reached the server.`, maskedPolicy(maskContextOf(ctx)), { secrets }), error: true };

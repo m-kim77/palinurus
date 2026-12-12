@@ -189,6 +189,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         vision: IMAGE_TOOLS.has(call.name),
         signal,
         memo: own.memo,
+        // The session's own record: it lasts as long as the client's session does.
+        conversation: own,
         clientId: readClient(call.session),
         sites,
         toolGroups: settings.toolGroups,

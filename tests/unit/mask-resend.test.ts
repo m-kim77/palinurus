@@ -1,12 +1,18 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NetEntry } from '../../src/lib/browser/network';
 import type { ResendPlan } from '../../src/lib/resend/request';
-import type { ResendResult } from '../../src/lib/resend/send';
+import type { ResendResult, SendOptions } from '../../src/lib/resend/send';
 
 const CANARY = 'cnryW5eR3tY1uI9o';
 let answer: (plan: ResendPlan) => ResendResult;
 
-vi.mock('../../src/lib/resend/send', () => ({ sendResend: async (plan: ResendPlan) => answer(plan) }));
+vi.mock('../../src/lib/resend/send', () => ({
+  // The real queue takes the rate limit's turn right before sending: so does this one.
+  sendResend: async (plan: ResendPlan, _signal: AbortSignal, opts?: SendOptions) => {
+    await opts?.beforeSend?.();
+    return answer(plan);
+  },
+}));
 
 type Tools = typeof import('../../src/lib/agent/tools');
 type Net = typeof import('../../src/lib/browser/network');

@@ -79,6 +79,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   /** "Allow this session" belongs to the chat on screen: a new or reopened chat asks again. */
   const allowance = useRef(newSessionAllowance());
   const memo = useRef<SnapshotMemo>({});
+  /** This chat, for counts kept per conversation (resend_request's cap): a new or reopened chat gets a new one, an edited message does not. */
+  const conversation = useRef<object>({});
   const abort = useRef<AbortController | null>(null);
   /** The tab the agent last worked in, so the next request continues there. */
   const lastTabId = useRef<number | null>(null);
@@ -152,6 +154,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     sessionCreatedAt.current = 0;
     history.current = [];
     memo.current = {};
+    conversation.current = {};
     lastTabId.current = null;
     setCurrentTab(null);
     aliases.current = new Map();
@@ -177,6 +180,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     history.current = loaded.history;
     // Start fresh with page snapshot & tab selection on continue.
     memo.current = {};
+    conversation.current = {};
     lastTabId.current = null;
     setCurrentTab(null);
     aliases.current = new Map();
@@ -381,6 +385,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       vision,
       signal: ctrl.signal,
       memo: memo.current,
+      conversation: conversation.current,
       web: webToolOptions(settings),
       sites: sitePolicy(settings),
       toolGroups: settings.toolGroups,

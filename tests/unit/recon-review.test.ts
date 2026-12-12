@@ -2,7 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NetEntry } from '../../src/lib/browser/network';
 import type { Identity } from '../../src/lib/recon/identity';
 import type { ResendPlan } from '../../src/lib/resend/request';
-import type { ResendResult } from '../../src/lib/resend/send';
+import type { ResendResult, SendOptions } from '../../src/lib/resend/send';
 
 // Reproducers for the external review of the recon tools (D1, D3–D6): each one failed before its fix.
 
@@ -11,7 +11,9 @@ const json = (body: string, status = 200, bytes = body.length): ResendResult => 
 let answer: (plan: ResendPlan) => ResendResult = () => json('{"id":2}');
 
 vi.mock('../../src/lib/resend/send', () => ({
-  sendResend: async (plan: ResendPlan) => {
+  // The real queue takes the rate limit's turn right before sending: so does this one.
+  sendResend: async (plan: ResendPlan, _signal: AbortSignal, opts?: SendOptions) => {
+    await opts?.beforeSend?.();
     sent.push(plan);
     return answer(plan);
   },

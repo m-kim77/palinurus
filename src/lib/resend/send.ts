@@ -56,13 +56,24 @@ async function readCapped(res: Response): Promise<{ bytes: Uint8Array; total: nu
 
 let queue: Promise<unknown> = Promise.resolve();
 
+export interface SendOptions {
+  /**
+   * Runs at the head of the queue, right before the request goes: the place for a rate limit's
+   * turn, so time spent behind earlier sends is not counted as spacing. Throwing sends nothing.
+   */
+  beforeSend?: () => Promise<void>;
+}
+
 /**
  * Sends the plan. One at a time: the header rule is keyed to an address, so two resends at once
  * could dress each other's request. No cookies of the browser are sent and none are stored:
  * the request carries exactly what the editor shows.
  */
-export function sendResend(plan: ResendPlan, signal: AbortSignal): Promise<ResendResult> {
-  const next = queue.then(() => sendOne(plan, signal));
+export function sendResend(plan: ResendPlan, signal: AbortSignal, opts: SendOptions = {}): Promise<ResendResult> {
+  const next = queue.then(async () => {
+    await opts.beforeSend?.();
+    return sendOne(plan, signal);
+  });
   queue = next.catch(() => undefined);
   return next;
 }
