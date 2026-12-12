@@ -11,17 +11,22 @@ import { describeCall } from './tool-labels';
 import { captchaShown, checkCaptcha } from './captcha-check';
 import type { ToolContext, ToolOutput } from './tools';
 
-/** The page after a batch: changed lines against the snapshot before it, or the whole page (after a navigation). */
-export type PageAfter = (ctx: ToolContext, prefix: string, allowDelta: boolean) => Promise<ToolOutput>;
+/**
+ * The page after a batch: changed lines against the snapshot before it, or the whole page (after a
+ * navigation). `acted`: a step got past its checks, so the page is held to the site limit once more.
+ */
+export type PageAfter = (ctx: ToolContext, prefix: string, allowDelta: boolean, acted: boolean) => Promise<ToolOutput>;
 
 /** What the steps that ran leave for the result besides their lines. */
 interface Collected {
   steps: Step[];
   secrets: string[];
   extras: string[];
+  /** A step got past the checks before it (it was not refused or declined). */
+  acted: boolean;
 }
 
-const emptyCollected = (): Collected => ({ steps: [], secrets: [], extras: [] });
+const emptyCollected = (): Collected => ({ steps: [], secrets: [], extras: [], acted: false });
 
 function extrasParts(x: ActionExtras): string[] {
   return [x.confirmNote, ...x.dialogNotes, x.shownBriefly, x.tabs, x.net, x.js].filter(Boolean);
@@ -32,7 +37,8 @@ function collect(into: Collected, n: number, r: ActionResult): Collected {
   const step = 'step' in r && r.step ? [r.step] : [];
   const secret = r.status === 'done' && r.secretValue ? [r.secretValue] : [];
   const extras = r.status === 'done' ? extrasParts(r.extras).map((p) => tagPart(n, p)) : [];
-  return { steps: [...into.steps, ...step], secrets: [...into.secrets, ...secret], extras: [...into.extras, ...extras] };
+  const acted = into.acted || (r.status !== 'refused' && r.status !== 'declined');
+  return { steps: [...into.steps, ...step], secrets: [...into.secrets, ...secret], extras: [...into.extras, ...extras], acted };
 }
 
 /** The label of an action in a result line; a typed secret never shows. */
@@ -55,7 +61,7 @@ async function finish(ctx: ToolContext, pageAfter: PageAfter, body: string, got:
   // After Stop or a decline the run is over: nobody is waited for.
   const captcha = ctx.signal?.aborted || flags.declined ? '' : await checkCaptcha(ctx);
   const prefix = [body, ...got.extras, captcha].filter(Boolean).join('\n');
-  const page = await pageAfter(ctx, prefix, !flags.navigated);
+  const page = await pageAfter(ctx, prefix, !flags.navigated, got.acted);
   return {
     ...page,
     ...(flags.failed || flags.declined ? { error: true } : {}),

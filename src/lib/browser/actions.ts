@@ -36,6 +36,7 @@ import { collectHtml } from '../read/injected-html';
 import { captchaAnswer, captchaImageRect, captchaProbe } from '../read/injected-captcha';
 import type { CaptchaProbe } from '../read/captcha';
 import { frameTextReport } from '../read/injected-frames';
+import { focusedPressTarget, frameAddress, pressTargets, type FocusReport, type PressRequest, type PressWhere } from './injected-press';
 import { startBriefWatch, stopBriefWatch } from '../read/injected-brief';
 import { BRIEF_SAFETY_MS, type BriefRaw } from '../read/brief';
 import { stitchFrameTexts } from '../read/frames';
@@ -101,6 +102,14 @@ export class ShotRefused extends Error {
       ),
     );
   }
+}
+
+/** What a press on a ref lands on (see BrowserController.pressInfo). */
+export interface PressInfo {
+  kind?: 'field' | 'control' | 'other';
+  coveredLabel?: string;
+  coveredTo?: string;
+  coveredFrame?: string;
 }
 
 /** The target tab is gone or can never be controlled; the run should stop instead of retrying. */
@@ -421,10 +430,28 @@ export class BrowserController {
     return p?.ok ? p.target : undefined;
   }
 
-  /** What a press on [ref] lands on: the kind of element, and the name of what covers it (if anything). Unknown when the page cannot be read. */
-  async pressInfo(ref: number): Promise<{ kind?: 'field' | 'control' | 'other'; coveredLabel?: string }> {
+  /**
+   * What a press on [ref] lands on: the kind of element, the name of what covers it (if anything), and
+   * where a press on that cover goes (its address, or the frame of another site it is). Unknown when the page cannot be read.
+   */
+  async pressInfo(ref: number): Promise<PressInfo> {
     const p = await exec(this.tabId, locateRef, [ref, false]).catch(() => null);
-    return p?.ok ? { kind: p.kind, coveredLabel: p.coveredLabel } : {};
+    return p?.ok ? { kind: p.kind, coveredLabel: p.coveredLabel, coveredTo: p.coveredTo, coveredFrame: p.coveredFrame } : {};
+  }
+
+  /** Where Enter in [ref] would send its form, or where choosing an option of the select [ref] would go (see injected-press.ts). */
+  async pressTargets(req: PressRequest): Promise<PressWhere> {
+    return (await exec(this.tabId, pressTargets, [req])) ?? { found: false, frameUrl: '', to: [] };
+  }
+
+  /** What each frame says about the keyboard focus, and where Enter or Space on the focused element would go. */
+  async focusedPress(key: 'enter' | 'space'): Promise<FocusReport[]> {
+    return (await execAllFrames(this.tabId, focusedPressTarget, [key])).map((r) => r.result);
+  }
+
+  /** The address of every frame of the tab that can be scripted, by frame id (0: the tab's own document). */
+  async frameUrls(): Promise<{ frameId: number; url: string }[]> {
+    return (await execAllFrames(this.tabId, frameAddress, [])).map((r) => ({ frameId: r.frameId, url: r.result }));
   }
 
   /** The address a click on [ref] would open (link or submit button), for the site limit; '' when unknown. */

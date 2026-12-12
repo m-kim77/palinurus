@@ -391,8 +391,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
         return { text: `${prefix}\n\n(Could not read page snapshot: ${(e as Error).message})` };
       }
     }
-    if (name === 'run_steps') return await runStepsTool(args, ctx, withPage);
-    if (name === 'fill_form') return await fillFormTool(args, ctx, withPage);
+    if (name === 'run_steps') return await runStepsTool(args, ctx, pageAfterAction);
+    if (name === 'fill_form') return await fillFormTool(args, ctx, pageAfterAction);
     if (!ACTIONS.has(name)) return { text: `Unknown tool "${name}".`, error: true };
     return await singleAction(name, args, ctx);
   } catch (e) {
@@ -409,7 +409,8 @@ async function singleAction(name: string, args: Record<string, unknown>, ctx: To
   if (r.status === 'stopped') return { text: r.msg, error: true, fatal: true, step: r.step };
   const extras = extrasText(r.extras);
   const captcha = await checkCaptcha(ctx);
-  const out = await withPage(ctx, [r.msg, extras, captcha].filter(Boolean).join('\n'), true);
+  const out = await pageAfterAction(ctx, [r.msg, extras, captcha].filter(Boolean).join('\n'), true);
+  if (out.fatal) return { ...out, step: r.step };
   return {
     ...out,
     step: r.step,
@@ -426,7 +427,7 @@ async function evaluateJs(args: Record<string, unknown>, ctx: ToolContext): Prom
   const expression = String(args.expression ?? '').trim();
   if (!expression) return { text: 'evaluate_js needs a JavaScript expression.', error: true };
   if (ctx.sites) {
-    const refused = await siteLimitRefusal('evaluate_js', args, b, ctx.sites);
+    const refused = await siteLimitRefusal('evaluate_js', args, b, ctx.sites, maskContextOf(ctx));
     if (refused) return { text: refused, error: true };
   }
   const ask = ctx.confirmEval ?? (ctx.confirm ? async (expr: string) => answerOf(await ctx.confirm!(expr, 'eval')).ok : undefined);
@@ -517,7 +518,18 @@ async function closeOffSiteTab(ctx: ToolContext, scope: TabScope, id: number, be
   };
 }
 
-/** The page after a tool call: a full snapshot, or (after an action, when allowed) only the lines that changed since the last full one. */
+/**
+ * The page after an action. A script can still take the page off the allowed sites after the
+ * action's own check (a delayed redirect, or while a CAPTCHA was waited for): the page is looked at
+ * once more after it was read, and when it left the sites nothing of what was read is returned.
+ */
+async function pageAfterAction(ctx: ToolContext, prefix: string, allowDelta: boolean, acted = true): Promise<ToolOutput> {
+  const out = await withPage(ctx, prefix, allowDelta);
+  // Nothing ran (every step refused on a page outside the limit): that page may still be looked at.
+  if (!acted) return out;
+  return (await siteLimitStop(ctx.browser, ctx)) ?? out;
+}
+
 /** get_page: the snapshot at its `detail` (else the setting); an unknown level is named, and the setting used. */
 function getPage(ctx: ToolContext, detailArg: unknown): Promise<ToolOutput> {
   const detail = resolveDetail(detailArg, ctx.pageDetail);

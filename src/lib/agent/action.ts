@@ -25,7 +25,7 @@ import { parseBool, parseRef } from './history';
 import { loadAllAction } from './read-tools';
 import { within } from '../read/deadline';
 import { riskyAction } from './risky-action';
-import { siteLimitRefusal, siteLimitStop } from './site-guard';
+import { frameAddresses, frameLeftSites, siteLimitRefusal, siteLimitStop } from './site-guard';
 import { isSecretField, MASK, type Step } from './steps';
 import { describeCall } from './tool-labels';
 import { typedSecretMask } from '../mask/context';
@@ -98,9 +98,12 @@ async function preflight(name: string, args: Record<string, unknown>, ctx: ToolC
     const here = safeOrigin((await b.tab()).url);
     if (!here || safeOrigin(String(args.url ?? '')) !== here) return 'This run may only open pages of the current site.';
   }
-  if (ctx.sites) return siteLimitRefusal(name, args, b, ctx.sites);
+  if (ctx.sites) return siteLimitRefusal(name, args, b, ctx.sites, maskContextOf(ctx));
   return undefined;
 }
+
+/** Presses whose effect may move a frame of the page: its frames' addresses are compared before and after. */
+const PRESSES = new Set(['click', 'type', 'fill_saved', 'press_key', 'select_option', 'drag']);
 
 /** The user's answer (or the auto-allow rule's) when the action is risky; ok with no note when it is not. */
 async function askIfRisky(name: string, args: Record<string, unknown>, ctx: ToolContext, stepNote?: string): Promise<{ ok: true; note: string } | { ok: false; what: string; note: string }> {
@@ -121,6 +124,7 @@ async function performChecked(name: string, args: Record<string, unknown>, ctx: 
   if (!asked.ok) return { status: 'declined', what: asked.what, msg: `The user declined "${asked.what}". The run was stopped; nothing was done.${asked.note ? ` ${asked.note}` : ''}` };
   const b = ctx.browser;
   const docBefore = opts.trackDocument ? await documentMark(b) : '';
+  const framesBefore = ctx.sites && PRESSES.has(name) ? await frameAddresses(b) : undefined;
   // Typed secrets and saved login IDs are hidden before the label cuts the text.
   const label = describeCall(name, args, labelMask(ctx));
   const actionId = networkLog.beginAction(opts.logLabel ?? label, b.tabId);
@@ -146,6 +150,8 @@ async function performChecked(name: string, args: Record<string, unknown>, ctx: 
   }
   const stop = await siteLimitStop(b, ctx, name === 'go_back');
   if (stop) return { status: 'stopped', msg: stop.text, step: ran.step };
+  const frameStop = await frameLeftSites(b, ctx, framesBefore);
+  if (frameStop) return { status: 'stopped', msg: frameStop, step: ran.step };
   const navigated = opts.trackDocument ? (await documentMark(b, false)) !== docBefore : undefined;
   const extras = await gatherExtras(ctx, actionId, startedAt, brief, asked.note);
   return { status: 'done', msg: ran.msg, extras, step: ran.step, ...(ran.secretValue ? { secretValue: ran.secretValue } : {}), ...(navigated ? { navigated } : {}) };

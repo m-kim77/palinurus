@@ -37,6 +37,10 @@ export interface ElementPoint {
   covered?: string;
   /** The visible name of what covers the point (its nearest button or link), for the risky-action check. */
   coveredLabel?: string;
+  /** Where a press on what covers the point goes (its link, or its submit button's form), for the site limit. */
+  coveredTo?: string;
+  /** The point is covered by a frame this page cannot look into: that frame's address, for the site limit. */
+  coveredFrame?: string;
   /** What a press on the element is: a text field takes typing, a control acts when pressed. */
   kind?: 'field' | 'control' | 'other';
   draggable?: boolean;
@@ -62,8 +66,10 @@ export function navTargetOf(ref: number): string {
     // Attributes, not properties: an <input name="action"> inside the form takes over `form.action`.
     // And not `btn.formAction`: without a formaction attribute it is the page's own address, never empty.
     const action = btn.getAttribute('formaction') || btn.form.getAttribute('action') || '';
+    // Relative to the element's own document: it may sit in a same-origin frame.
+    const doc = btn.ownerDocument;
     try {
-      return new URL(action, document.baseURI).href;
+      return action ? new URL(action, doc.baseURI).href : doc.URL;
     } catch {
       return '';
     }
@@ -122,6 +128,8 @@ export function locateRef(ref: number, highlight: boolean, scroll = true): Eleme
   const y = Math.round(r.top + dy + Math.min(r.height / 2, 20));
   let covered: string | undefined;
   let coveredLabel: string | undefined;
+  let coveredTo: string | undefined;
+  let coveredFrame: string | undefined;
   // Walk from the top document down through shadow roots and frames to the element at the point.
   let top: Element | null = document.elementFromPoint(x, y);
   let px = x;
@@ -160,6 +168,21 @@ export function locateRef(ref: number, highlight: boolean, scroll = true): Eleme
       .filter(Boolean)
       .join(' · ')
       .slice(0, 200);
+    // Where the press on the cover goes: a frame of another site, its link, or its form's action.
+    if (top.tagName === 'IFRAME' || top.tagName === 'FRAME') coveredFrame = (top as HTMLIFrameElement).src || top.getAttribute('src') || '';
+    else {
+      const link = top.closest('a[href], area[href]') as HTMLAnchorElement | null;
+      const sub = top.closest('button, input') as HTMLButtonElement | HTMLInputElement | null;
+      if (link) coveredTo = link.href;
+      else if (sub?.form && (sub.type === 'submit' || sub.type === 'image')) {
+        const action = sub.getAttribute('formaction') || sub.form.getAttribute('action') || '';
+        try {
+          coveredTo = action ? new URL(action, sub.ownerDocument.baseURI).href : sub.ownerDocument.URL;
+        } catch {
+          coveredTo = undefined;
+        }
+      }
+    }
   }
   const TEXT_INPUT = /^(text|search|email|tel|url|password|number|date|time|datetime-local|month|week|color|range|)$/;
   const isFieldEl = (n: Element): boolean =>
@@ -184,7 +207,7 @@ export function locateRef(ref: number, highlight: boolean, scroll = true): Eleme
   }
   const draggable = (el as HTMLElement).draggable === true || el.getAttribute('draggable') === 'true';
   const inView = x >= 0 && y >= 0 && x <= window.innerWidth && y <= window.innerHeight;
-  return { ok: true, x, y, tag: el.tagName.toLowerCase(), covered, coveredLabel, kind, draggable, inView, viewport: { w: window.innerWidth, h: window.innerHeight }, target: W.__bp?.meta?.[ref - 1] };
+  return { ok: true, x, y, tag: el.tagName.toLowerCase(), covered, coveredLabel, coveredTo, coveredFrame, kind, draggable, inView, viewport: { w: window.innerWidth, h: window.innerHeight }, target: W.__bp?.meta?.[ref - 1] };
 }
 
 /**
