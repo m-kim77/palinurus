@@ -3,13 +3,14 @@
  * resend_request's own path (target check, approval, rate limit, recording), and a table of how
  * each answer compares with the original. Anything else is listed as skipped.
  */
-import { networkLog, redactUrl, type NetEntry } from '../browser/network';
+import { networkLog, type NetEntry } from '../browser/network';
+import { maskedPolicy, shown } from '../mask';
+import { maskContextOf } from '../mask/context';
 import type { ResendResult } from '../resend/send';
 import { compareResponses } from '../recon/compare';
 import { accessText, ANONYMOUS, classifyAccess, resolveAs, type AccessRow } from '../recon/identity';
 import { listIdentities } from '../recon/identity-store';
-import { leftWords, resendOnce } from './resend-tool';
-import { makeMaskFn } from './tool-mask';
+import { doneShow, leftWords, resendOnce } from './resend-tool';
 import type { ToolContext, ToolOutput } from './tools';
 
 export const COMPARE_ACCESS = { maxIds: 20, keyDiffRows: 3, bodyDefault: 40_000, bodyMin: 200, bodyMax: 40_000 } as const;
@@ -48,19 +49,21 @@ async function compareOne(id: string, as: string, ctx: ToolContext, diffsLeft: n
   const entry = networkLog.entries.find((e) => e.key === id && e.tabId === ctx.browser.tabId);
   if (!entry) return { id, method: '?', url: '(not found)', skipped: 'no request with this id in this tab; use an id from list_requests' };
   const method = entry.method.toUpperCase();
-  if (!SENDABLE.has(method)) return { id, method, url: redactUrl(entry.url), skipped: `${method} is not GET or HEAD` };
+  const masked = (url: string) => shown('url', url, maskedPolicy(maskContextOf(ctx)));
+  if (!SENDABLE.has(method)) return { id, method, url: masked(entry.url), skipped: `${method} is not GET or HEAD` };
   const beforeLength = { status: entry.status, length: entry.responseBody != null && !entry.responseBodyBase64 ? byteLength(entry.responseBody) : entry.encodedSize };
   const done = await resendOnce({ id, as, note: `compare_access as ${as}` }, ctx);
-  if ('text' in done) return done.declined ? { declined: done } : { id, method, url: redactUrl(entry.url), before: beforeLength, verdict: 'error', error: done.text.split('\n')[0] };
-  const { result, scrub } = done;
+  if ('text' in done) return done.declined ? { declined: done } : { id, method, url: masked(entry.url), before: beforeLength, verdict: 'error', error: done.text.split('\n')[0] };
+  const { result } = done;
+  const show = doneShow(done);
   const bodies = comparable(entry, result);
   const verdict = classifyAccess({ status: entry.status, body: bodies.before }, { status: result.status, body: bodies.after, location: result.redirectTo });
-  const keyDiff = verdict === 'different' && diffsLeft > 0 ? keyDiffWords(scrub(bodies.before), scrub(bodies.after)) : undefined;
+  const keyDiff = verdict === 'different' && diffsLeft > 0 ? keyDiffWords(show('body', bodies.before), show('body', bodies.after)) : undefined;
   const note = [bodies.note, ...leftWords(done.prepared.left), done.prepared.withheld].filter(Boolean).join('; ');
   return {
     id,
     method,
-    url: done.raw ? entry.url : scrub(redactUrl(entry.url)),
+    url: show('url', entry.url),
     before: beforeLength,
     after: { status: result.status, length: result.bytes },
     verdict,
@@ -72,9 +75,8 @@ async function compareOne(id: string, as: string, ctx: ToolContext, diffsLeft: n
 /** The usual declined result, with the rows compared before the decline. */
 function declinedRun(declined: ToolOutput, rows: readonly AccessRow[], as: string, ctx: ToolContext): ToolOutput {
   const before = rows.length ? `\n\nCompared before the decline:\n${accessText(rows, as)}` : '';
-  const mask = makeMaskFn(ctx);
   const text = `${declined.text} compare_access stopped here; the remaining ids were not sent.${before}`;
-  return { ...declined, text: mask ? mask(text) : text };
+  return { ...declined, text: maskedPolicy(maskContextOf(ctx)).mask(text) };
 }
 
 export async function compareAccessTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
@@ -95,7 +97,6 @@ export async function compareAccessTool(args: Record<string, unknown>, ctx: Tool
     if ('declined' in row) return declinedRun(row.declined, rows, name, ctx);
     rows.push(row);
   }
-  const text = accessText(rows, name);
-  const mask = makeMaskFn(ctx);
-  return { text: mask ? mask(text) : text };
+  // Each row's address went through shown; keyDiff holds key names from masked bodies.
+  return { text: maskedPolicy(maskContextOf(ctx)).mask(accessText(rows, name)) };
 }

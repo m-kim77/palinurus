@@ -5,8 +5,9 @@
  * rule), redirects not followed. Same site and site limit only, approval like a risky click for
  * anything that can change data, and the shared rate limit.
  */
-import { maskHeader } from '../browser/net-copy';
-import { networkLog, redactBody, redactUrl, type NetEntry } from '../browser/network';
+import { networkLog, type NetEntry } from '../browser/network';
+import { cut, headerEchoes, joinMasked, maskedPolicy, plain, policyFor, shown, type MaskPolicy, type Masked, type ShownExtra, type ShownKind } from '../mask';
+import { maskContextOf } from '../mask/context';
 import { applyChanges, describeChanges, readResendChanges, type RequestShape } from '../recon/changes';
 import { compareResponses, comparisonText } from '../recon/compare';
 import { bodyFieldNames } from '../recon/endpoints';
@@ -18,10 +19,8 @@ import { CREDENTIAL_HEADER, headerLines, planResend, type ResendPlan } from '../
 import { sendResend, type ResendResult } from '../resend/send';
 import { answerOf } from './action';
 import { originOfUrl } from './allow';
-import { isRawSite } from './request-tools';
 import { isRiskyLabel, isRiskyUrl } from './risky';
 import { isSecretName } from '../browser/network';
-import { makeMaskFn } from './tool-mask';
 import type { ToolContext, ToolOutput } from './tools';
 
 export const RESEND_BODY_DEFAULT = 4_000;
@@ -54,23 +53,7 @@ function shapeOf(e: NetEntry): RequestShape {
 }
 
 /** The values a masked view hides: whole header values and, for cookies and schemes, their parts. */
-export function hiddenValues(headers: Record<string, string>): string[] {
-  const out = new Set<string>();
-  for (const [name, raw] of Object.entries(headers)) {
-    const value = String(raw);
-    if (maskHeader(name, value) === value) continue;
-    out.add(value);
-    for (const part of value.split(/[;,]/)) {
-      const v = part.includes('=') ? part.slice(part.indexOf('=') + 1).trim() : part.trim();
-      if (v) out.add(v);
-    }
-    const token = /^(?:bearer|basic|digest|token)\s+(.+)$/i.exec(value)?.[1];
-    if (token) out.add(token);
-  }
-  // A server may echo a value encoded: its URL-encoded and base64 forms are hidden too.
-  const forms = [...out].flatMap((v) => [v, encodeURIComponent(v), toBase64(v)]);
-  return [...new Set(forms)].filter((v) => v.length >= MIN_SCRUB_LENGTH).sort((a, b) => b.length - a.length);
-}
+export const hiddenValues = headerEchoes;
 
 function toBase64(v: string): string {
   try {
@@ -115,12 +98,10 @@ function needsApproval(req: RequestShape): boolean {
   return isRiskyUrl(req.url) || (!!req.body && isRiskyLabel(req.body));
 }
 
-/** The address and body as the question shows them: secrets masked, cut to a readable length. */
-function questionDetail(p: Prepared): string {
-  const url = redactUrl(p.plan.url);
-  const shownUrl = url.length > QUESTION_URL_CHARS ? `${url.slice(0, QUESTION_URL_CHARS)}…` : url;
-  const body = p.plan.body ? redactBody(p.plan.body) : '';
-  const shownBody = body.length > QUESTION_BODY_CHARS ? `${body.slice(0, QUESTION_BODY_CHARS)}…` : body;
+/** The address and body as the question shows them: secrets masked, then cut to a readable length. */
+function questionDetail(p: Prepared, policy: MaskPolicy, extra: ShownExtra): string {
+  const shownUrl = cut(shown('url', p.plan.url, policy, extra), QUESTION_URL_CHARS, () => '…');
+  const shownBody = p.plan.body ? cut(shown('body', p.plan.body, policy, extra), QUESTION_BODY_CHARS, () => '…') : '';
   return `${shownUrl}${shownBody ? ` · body: ${shownBody}` : ''}`;
 }
 
@@ -128,9 +109,7 @@ function headerRecord(pairs: readonly [string, string][]): Record<string, string
   return pairs.reduce<Record<string, string>>((acc, [k, v]) => ({ ...acc, [k]: acc[k] != null ? `${acc[k]}\n${v}` : v }), {});
 }
 
-function cut(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max)}… (${text.length} chars, cut at ${max}; ask again with a larger max_body_chars)` : text;
-}
+const bodyCutNote = (n: number, max: number) => `… (${n} chars, cut at ${max}; ask again with a larger max_body_chars)`;
 
 function sentHeaders(plan: ResendPlan): Record<string, string> {
   return Object.fromEntries([...plan.fetchHeaders, ...plan.ruleHeaders.map((h): [string, string] => [h.name, h.value])]);
@@ -290,8 +269,9 @@ async function approve(p: Prepared, ctx: ToolContext): Promise<{ note: string } 
   // Nobody to ask: a request that can change data is not sent unasked.
   if (!confirm) return { text: `Not sent: resending ${p.plan.method} ${addressLabel(p.plan.url)} needs the user's approval, and nobody can be asked in this run. GET, HEAD and OPTIONS resends still work.`, error: true };
   const tab = await ctx.browser.tab().catch(() => undefined);
-  const scrub = scrubber([...hiddenValues({ ...p.entry.requestHeaders, ...sentHeaders(p.plan) }), ...p.identitySecrets]);
-  const what = scrub(`Resend ${p.plan.method} ${addressLabel(p.plan.url)}${asWords(p.as)} — ${p.changes.join('; ')} — ${questionDetail(p)}`);
+  const policy = maskedPolicy(maskContextOf(ctx));
+  const extra = { secrets: resendSecrets(p) };
+  const what = `${shown('text', `Resend ${p.plan.method} ${addressLabel(p.plan.url)}${asWords(p.as)} — ${p.changes.join('; ')}`, policy, extra)} — ${questionDetail(p, policy, extra)}`;
   const context = `${METHOD_WORDS[p.plan.method] ?? ''} ${addressLabel(p.plan.url)}`.trim();
   const sensitive = bodyFieldNames(p.request.body).some((k) => isSecretName(k));
   const answer = answerOf(await confirm(what, 'request', originOfUrl(tab?.url), { url: tab?.url, tabId: ctx.browser.tabId, tabTitle: tab?.title, context, sensitive }));
@@ -303,44 +283,61 @@ async function approve(p: Prepared, ctx: ToolContext): Promise<{ note: string } 
   };
 }
 
-interface Shown {
-  headers: Record<string, string>;
-  body: string;
+/** Values the request carried (credential headers sent, the identity worn): hidden wherever they come back. */
+function resendSecrets(p: Prepared): string[] {
+  return [...headerEchoes({ ...p.entry.requestHeaders, ...sentHeaders(p.plan) }), ...p.identitySecrets];
 }
 
-function shownResponse(e: Pick<NetEntry, 'responseHeaders' | 'responseBody' | 'responseBodyBase64'>, raw: boolean, scrub: (s: string) => string): Shown {
-  const headers = Object.fromEntries(Object.entries(e.responseHeaders ?? {}).map(([k, v]) => [k, raw ? v : scrub(maskHeader(k, String(v)))]));
-  const body = e.responseBody == null || e.responseBodyBase64 ? '' : raw ? e.responseBody : scrub(redactBody(e.responseBody));
+/**
+ * Raw only when the address sent to, the recorded request's own address and the one that was resent
+ * from are all raw; never for anything worn as an identity, now or by the recorded request.
+ */
+function resendPolicy(p: Prepared, ctx: ToolContext): MaskPolicy {
+  const asIdentity = !!p.as || !!p.entry.asIdentity || !!p.entry.identityRef;
+  return policyFor(p.plan.url, maskContextOf(ctx), { asIdentity, alsoFrom: [p.entry.url, p.entry.resentFromUrl] });
+}
+
+interface Shown {
+  headers: Record<string, Masked>;
+  body: Masked;
+}
+
+function shownResponse(e: Pick<NetEntry, 'responseHeaders' | 'responseBody' | 'responseBodyBase64' | 'bodyTruncated'>, show: Show): Shown {
+  const headers = Object.fromEntries(Object.entries(e.responseHeaders ?? {}).map(([k, v]) => [k, show('header', String(v), k)]));
+  const body = e.responseBody == null || e.responseBodyBase64 ? plain('') : show('body', e.responseBody, undefined, e.bodyTruncated);
   return { headers, body };
 }
 
-function resultText(p: Prepared, rec: NetEntry, result: ResendResult, opts: { raw: boolean; scrub: (s: string) => string; max: number; approval: string; waitedMs: number }): string {
-  const now = shownResponse(rec, opts.raw, opts.scrub);
-  const before = shownResponse(p.entry, opts.raw, opts.scrub);
-  const url = opts.raw ? rec.url : redactUrl(rec.url);
+type Show = (kind: ShownKind, text: string, name?: string, truncated?: boolean) => Masked;
+
+function resultText(p: Prepared, rec: NetEntry, result: ResendResult, opts: { show: Show; raw: boolean; max: number; approval: string; waitedMs: number }): Masked {
+  const { show } = opts;
+  const now = shownResponse(rec, show);
+  const before = shownResponse(p.entry, show);
   const comparison = compareResponses({ status: p.entry.status, headers: before.headers, body: p.entry.responseBody == null ? undefined : before.body }, { status: result.status, headers: now.headers, body: now.body });
+  const body = cut(now.body, opts.max, bodyCutNote);
   const lines = [
-    `Resent as [${rec.key}] (from [${p.entry.key}])${asWords(p.as)}: ${rec.method} ${url} → ${result.status} ${result.statusText} in ${result.ms} ms.`,
-    `Sent by Palinurus (not the page) with the recorded headers and cookies; sent header names: ${Object.keys(sentHeaders(p.plan)).join(', ') || '(none)'}. Redirects are not followed.${opts.raw ? '' : ' Cookies, tokens and passwords are hidden.'}`,
-    `Changes: ${p.changes.join('; ')}`,
-    ...(p.plan.notes.length ? [`Notes: ${p.plan.notes.join(' ')}`] : []),
-    ...(opts.approval ? [opts.approval] : []),
-    ...(opts.waitedMs > 0 ? [`Waited ${opts.waitedMs} ms for the rate limit.`] : []),
-    ...(result.redirectTo ? [`Redirect (not followed) to ${opts.raw ? result.redirectTo : redactUrl(result.redirectTo)}`] : []),
-    ...(result.warning ? [`Warning: ${result.warning}`] : []),
+    plain(`Resent as [${rec.key}] (from [${p.entry.key}])${asWords(p.as)}: ${rec.method} `) + show('url', rec.url) + plain(` → ${result.status} `) + show('text', result.statusText) + plain(` in ${result.ms} ms.`),
+    plain(`Sent by Palinurus (not the page) with the recorded headers and cookies; sent header names: ${Object.keys(sentHeaders(p.plan)).join(', ') || '(none)'}. Redirects are not followed.${opts.raw ? '' : ' Cookies, tokens and passwords are hidden.'}`),
+    plain('Changes: ') + show('text', p.changes.join('; ')),
+    ...(p.plan.notes.length ? [plain('Notes: ') + show('text', p.plan.notes.join(' '))] : []),
+    ...(opts.approval ? [show('text', opts.approval)] : []),
+    ...(opts.waitedMs > 0 ? [plain(`Waited ${opts.waitedMs} ms for the rate limit.`)] : []),
+    ...(result.redirectTo ? [plain('Redirect (not followed) to ') + show('url', result.redirectTo)] : []),
+    ...(result.warning ? [plain('Warning: ') + show('text', result.warning)] : []),
     '',
-    '--- Response headers ---',
+    plain('--- Response headers ---'),
     Object.entries(now.headers)
       .map(([k, v]) => `${k}: ${v}`)
       .join('\n'),
     '',
-    `--- Body ---`,
-    result.bodyNote ? `${result.bodyNote}\n${cut(now.body, opts.max)}` : cut(now.body, opts.max) || '(empty)',
+    plain(`--- Body ---`),
+    result.bodyNote ? `${show('text', result.bodyNote)}\n${body}` : body || '(empty)',
     '',
-    `--- Compared with the original [${p.entry.key}] ---`,
+    plain(`--- Compared with the original [${p.entry.key}] ---`),
     comparisonText(comparison),
   ];
-  return lines.join('\n');
+  return joinMasked(lines as Masked[], '\n');
 }
 
 function maxBody(v: unknown): number {
@@ -352,8 +349,9 @@ export interface ResendDone {
   prepared: Prepared;
   rec: NetEntry;
   result: ResendResult;
-  raw: boolean;
-  scrub: (s: string) => string;
+  policy: MaskPolicy;
+  /** Values the request carried, hidden wherever they come back. */
+  secrets: string[];
   approval: string;
   waitedMs: number;
 }
@@ -386,28 +384,31 @@ export async function resendOnce(args: Record<string, unknown>, ctx: ToolContext
   if (!turn.ok) return { text: turn.reason, error: true };
 
   // Never unmasked when an identity is worn: the model must not see that account's values.
-  const raw = !prepared.as && isRawSite(prepared.plan.url, ctx.rawRequestSites ?? []) && isRawSite(prepared.entry.url, ctx.rawRequestSites ?? []);
-  const scrub = raw ? (s: string) => s : scrubber([...hiddenValues({ ...prepared.entry.requestHeaders, ...sentHeaders(prepared.plan) }), ...prepared.identitySecrets]);
+  const policy = resendPolicy(prepared, ctx);
+  const secrets = resendSecrets(prepared);
   const note = typeof args.note === 'string' ? args.note.slice(0, NOTE_MAX) : undefined;
   const startedAt = Date.now();
   const signal = ctx.signal ?? new AbortController().signal;
   try {
     const result = await sendResend(prepared.plan, signal);
     const rec = recordResend(prepared.entry, prepared.plan, startedAt, { result }, note, prepared);
-    return { prepared, rec, result, raw, scrub, approval: approval.note, waitedMs: turn.waitedMs };
+    return { prepared, rec, result, policy, secrets, approval: approval.note, waitedMs: turn.waitedMs };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     const rec = recordResend(prepared.entry, prepared.plan, startedAt, { error: message }, note, prepared);
-    return { text: scrub(`The resend [${rec.key}] failed: ${message} It may or may not have reached the server.`), error: true };
+    return { text: shown('text', `The resend [${rec.key}] failed: ${message} It may or may not have reached the server.`, maskedPolicy(maskContextOf(ctx)), { secrets }), error: true };
   }
 }
 
 export async function resendRequestTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
   const done = await resendOnce(args, ctx);
   if ('text' in done) return done;
-  const { prepared, rec, result, raw, scrub } = done;
-  // Every line is scrubbed, not just the body: a redirect, a status text or a note can echo a value too.
-  const text = scrub(resultText(prepared, rec, result, { raw, scrub, max: maxBody(args.max_body_chars), approval: done.approval, waitedMs: done.waitedMs }));
-  const mask = makeMaskFn(ctx);
-  return { text: mask ? mask(text) : text };
+  const { prepared, rec, result } = done;
+  // Every piece goes through shown, not just the body: a redirect, a status text or a note can echo a value too.
+  return { text: resultText(prepared, rec, result, { show: doneShow(done), raw: done.policy.raw, max: maxBody(args.max_body_chars), approval: done.approval, waitedMs: done.waitedMs }) };
+}
+
+/** shown() under a finished resend's policy, with the values it carried hidden. */
+export function doneShow(done: Pick<ResendDone, 'policy' | 'secrets'>): Show {
+  return (kind, text, name, truncated) => shown(kind, text, done.policy, { secrets: done.secrets, name, truncated });
 }
