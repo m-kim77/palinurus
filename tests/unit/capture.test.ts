@@ -31,7 +31,7 @@ describe('downloaded images', () => {
       cached = dims;
       return { ok: true, blob: async () => Object.assign(new Blob(), { dims }) };
     });
-    const url = 'https://cdn.test/comic.png';
+    const url = 'https://cdn.example.com/comic.png';
     expect((await fetchBitmap(url, undefined, [450, 320], 'first-load')).width).toBe(450);
     expect((await fetchBitmap(url, undefined, [450, 320], 'first-load')).width).toBe(450);
     expect(calls).toEqual(['no-cache']);
@@ -39,5 +39,28 @@ describe('downloaded images', () => {
     expect((await fetchBitmap(url, undefined, [500, 320], 'second-load')).width).toBe(500);
     // Kept download of the wrong size, then a cached copy of the wrong size: asked for again from the server.
     expect(calls).toEqual(['no-cache', 'no-cache', 'reload']);
+  });
+});
+
+describe('image addresses the page chose, fetched for translation', () => {
+  it('refuses a private-network host from a page on another host, without sending anything', async () => {
+    const { fetchBitmap } = await import('../../src/lib/translate/pixels');
+    const fetchFn = vi.fn(async () => ({ ok: true, type: 'basic', blob: async () => new Blob() }));
+    vi.stubGlobal('fetch', fetchFn);
+    for (const url of ['http://192.168.0.1/cam.jpg', 'http://localhost./admin.png', 'http://2130706433/x.png', 'http://router/x.png']) {
+      await expect(fetchBitmap(url, 'https://comics.example.com/ep1', undefined, url), url).rejects.toThrow(/private-network/);
+    }
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('follows no redirect it cannot check first', async () => {
+    const { fetchBitmap } = await import('../../src/lib/translate/pixels');
+    const inits: RequestInit[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      inits.push(init);
+      return { ok: false, status: 0, type: 'opaqueredirect', blob: async () => new Blob() };
+    });
+    await expect(fetchBitmap('https://cdn.example.com/moved.png', 'https://comics.example.com/ep1', undefined, 'moved')).rejects.toThrow(/redirect/);
+    expect(inits[0]).toMatchObject({ redirect: 'manual', credentials: 'include' });
   });
 });

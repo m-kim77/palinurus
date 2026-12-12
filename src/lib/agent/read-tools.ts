@@ -14,6 +14,7 @@ import { loadAll } from '../read/load-all';
 import { formatSearch } from '../read/search';
 import { runSearch } from '../read/search-run';
 import { loadImageBytes, type ImageSourceDeps } from '../read/image-source';
+import { chromeNetWatch } from '../read/image-fetch';
 import { renderSheet } from '../read/sheet-render';
 import { currentReadState, hasReadState, rememberCollected, rememberImages, type ReadClient } from '../read/store';
 import type { Step } from './steps';
@@ -128,7 +129,7 @@ export interface ViewImagesContext {
 }
 
 function defaultImageDeps(): ImageSourceDeps {
-  return { entries: networkLog.entries, send: (tabId, method, params) => debuggerManager.send(tabId, method, params), fetch: (...a) => fetch(...a) };
+  return { entries: networkLog.entries, send: (tabId, method, params) => debuggerManager.send(tabId, method, params), fetch: (...a) => fetch(...a), watch: chromeNetWatch() };
 }
 
 export async function viewImagesTool(b: BrowserController, args: Record<string, unknown>, ctx: ViewImagesContext): Promise<ToolOutput> {

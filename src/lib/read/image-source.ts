@@ -1,13 +1,15 @@
 /**
  * Where view_images gets an image's bytes. A page chooses its image URLs, so the extension must not
- * become its way to send requests it could not send itself:
+ * become its way to send requests it could not send itself, or to show what the site limit keeps out.
+ * Every address is first held to image-fetch.ts's rules (site limit, private-network hosts), then:
  * 1. the bytes the tab already received (the recorded response, or the frame's resource copy), no request at all;
- * 2. otherwise a fetch without cookies that follows no redirect, only to an address the site limit allows,
- *    and to a private-network host only from a page on that same host;
+ * 2. otherwise a fetch without cookies, redirects followed by hand under the same rules;
  * 3. data: URLs are decoded here.
  */
 import type { NetEntry } from '../browser/network';
-import { siteRefusal, type SitePolicy } from '../agent/sites';
+import type { SitePolicy } from '../agent/sites';
+import { isPrivateHost as isLocalOrPrivateHost } from '../web/fetch';
+import { guardedImageFetch, imageAddressRefusal, ImageRefused, type ImageNetWatch } from './image-fetch';
 
 /** Bytes per image at most; up to 16 are held at once while the sheet is drawn. */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -27,41 +29,16 @@ export interface ImageSourceDeps {
   /** A DevTools-protocol command for the tab (debuggerManager.send). */
   send: (tabId: number, method: string, params?: object) => Promise<unknown>;
   fetch: typeof fetch;
+  /** What Chrome reports about the extension's own requests; without it, connected addresses and redirect targets are unknown. */
+  watch?: ImageNetWatch;
 }
 
-const IPV4_PRIVATE = [/^127\./, /^10\./, /^192\.168\./, /^169\.254\./, /^172\.(1[6-9]|2\d|3[01])\./, /^0\./];
+/** Loopback, private, link-local and local-only names (in any spelling): hosts a web page should not reach through the extension. */
+export const isPrivateHost = isLocalOrPrivateHost;
 
-/** Loopback, private, link-local and local-only names: hosts a web page should not reach through the extension. */
-export function isPrivateHost(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  if (h.startsWith('[')) return true;
-  if (h === 'localhost' || /\.(localhost|local|internal)$/.test(h)) return true;
-  return /^\d+\.\d+\.\d+\.\d+$/.test(h) && IPV4_PRIVATE.some((re) => re.test(h));
-}
-
-/** Why a fetch of this image is not made, or undefined when it may be (cookies are never sent either way). */
+/** Why this image is not used, or undefined when it may be (cookies are never sent either way). */
 export function fallbackRefusal(url: string, ctx: Pick<ImageSourceContext, 'tabUrl' | 'sites'>): string | undefined {
-  if (/^blob:/i.test(url)) return 'a blob: URL can only be read inside the page';
-  let target: URL;
-  try {
-    target = new URL(url);
-  } catch {
-    return 'not a valid address';
-  }
-  if (!/^https?:$/.test(target.protocol)) return 'only http(s) and data: images are fetched';
-  const why = ctx.sites && siteRefusal(url, ctx.sites);
-  if (why) return `outside the allowed sites (${why.replace(/\.$/, '')})`;
-  const tabHost = safeHost(ctx.tabUrl);
-  if (isPrivateHost(target.hostname) && target.hostname !== tabHost) return 'on a private-network address, fetched only for a page on that same host';
-  return undefined;
-}
-
-function safeHost(url: string): string {
-  try {
-    return new URL(url).hostname;
-  } catch {
-    return '';
-  }
+  return imageAddressRefusal(url, { pageUrl: ctx.tabUrl, sites: ctx.sites });
 }
 
 function sameOrigin(a: string, b: string): boolean {
@@ -148,8 +125,6 @@ async function readCapped(res: Response): Promise<Blob> {
 }
 
 async function fetchWithoutCookies(url: string, ctx: ImageSourceContext, deps: ImageSourceDeps): Promise<Blob> {
-  const refused = fallbackRefusal(url, ctx);
-  if (refused) throw new Error(refused);
   // Details of a failure on another site would tell a page what lies behind the user's browser.
   const detail = sameOrigin(url, ctx.tabUrl);
   const ctrl = new AbortController();
@@ -157,13 +132,15 @@ async function fetchWithoutCookies(url: string, ctx: ImageSourceContext, deps: I
   const stop = () => ctrl.abort();
   ctx.signal?.addEventListener('abort', stop);
   try {
-    const res = await deps.fetch(url, { credentials: 'omit', redirect: 'manual', signal: ctrl.signal });
-    if (res.type === 'opaqueredirect') throw new Error('it redirects elsewhere, which is not followed');
+    // no-store: a real request, so Chrome reports the address that answered.
+    const init: RequestInit = { credentials: 'omit', cache: 'no-store', signal: ctrl.signal };
+    const res = await guardedImageFetch(url, init, { pageUrl: ctx.tabUrl, sites: ctx.sites, signal: ctx.signal }, deps);
     if (!res.ok) throw new Error(detail ? `HTTP ${res.status}` : 'the request failed');
     return await readCapped(res);
   } catch (e) {
     if (ctx.signal?.aborted) throw new Error('stopped');
-    if (e instanceof Error && /^(it redirects|HTTP \d|the request failed|larger than)/.test(e.message)) throw e;
+    if (e instanceof ImageRefused) throw e;
+    if (e instanceof Error && /^(HTTP \d|the request failed|larger than)/.test(e.message)) throw e;
     throw new Error(detail && ctrl.signal.aborted ? `no answer within ${FETCH_TIMEOUT_MS / 1000} s` : 'the request failed');
   } finally {
     clearTimeout(timer);
@@ -174,5 +151,8 @@ async function fetchWithoutCookies(url: string, ctx: ImageSourceContext, deps: I
 export async function loadImageBytes(url: string, ctx: ImageSourceContext, deps: ImageSourceDeps): Promise<Blob> {
   if (ctx.signal?.aborted) throw new Error('stopped');
   if (/^data:/i.test(url)) return decodeDataUrl(url);
+  // The image's own address, also for bytes the tab already has: the site limit keeps them out too.
+  const refused = fallbackRefusal(url, ctx);
+  if (refused) throw new ImageRefused(refused);
   return (await cachedBytes(url, ctx, deps)) ?? (await fetchWithoutCookies(url, ctx, deps));
 }
