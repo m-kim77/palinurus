@@ -4,13 +4,16 @@
  * caller's `mask` before it is cut, and once more by executeTool on the way out.
  */
 import type { BrowserController } from '../browser/actions';
+import { debuggerManager } from '../browser/debugger';
 import { networkLog } from '../browser/network';
+import type { SitePolicy } from './sites';
 import { addedPreview, collectedText, emptyCollected, loadAllSummary, mergeText } from '../read/collect';
 import { buildImageList, displayUrl, formatImageList } from '../read/images';
 import { listImagesArgs, loadAllArgs, searchArgs, VIEW_IMAGES, viewImageIds } from '../read/limits';
 import { loadAll } from '../read/load-all';
 import { formatSearch } from '../read/search';
 import { runSearch } from '../read/search-run';
+import { loadImageBytes, type ImageSourceDeps } from '../read/image-source';
 import { renderSheet } from '../read/sheet-render';
 import { currentReadState, hasReadState, rememberCollected, rememberImages } from '../read/store';
 import type { Step } from './steps';
@@ -37,7 +40,7 @@ export async function readableText(b: BrowserController, mask: Mask = same): Pro
   return collected.length > live.length ? { text: collected, collected: true } : { text: live, collected: false };
 }
 
-const COLLECTED_NOTE = 'Note: this is the text load_all collected while scrolling (it keeps rows the page removed since); duplicate lines were removed.';
+const COLLECTED_NOTE = 'Note: this is the text load_all collected while scrolling (it keeps rows the page removed since), joined where each scroll step overlapped the last; repeated lines on the page are kept.';
 
 export async function pageTextTool(b: BrowserController, args: Record<string, unknown>, mask?: Mask): Promise<ToolOutput> {
   const offset = Number(args.offset) || 0;
@@ -87,15 +90,29 @@ export async function loadAllAction(b: BrowserController, args: Record<string, u
   return { msg, step: { action: 'load_all', amount: a.maxRounds, seconds: a.maxSeconds } };
 }
 
-export async function listImagesTool(b: BrowserController, args: Record<string, unknown>): Promise<ToolOutput> {
+export async function listImagesTool(b: BrowserController, args: Record<string, unknown>, mask: Mask = same): Promise<ToolOutput> {
   const a = listImagesArgs(args);
   const found = await b.collectImages(a.minSize);
   const list = buildImageList(found.images, a);
   rememberImages(b.tabId, { url: found.url, token: found.token }, list.items);
-  return { text: formatImageList(list, a) };
+  return { text: formatImageList(list, a, mask) };
 }
 
-export async function viewImagesTool(b: BrowserController, args: Record<string, unknown>, vision: boolean, signal?: AbortSignal): Promise<ToolOutput> {
+export interface ViewImagesContext {
+  vision: boolean;
+  sites?: SitePolicy;
+  mask?: Mask;
+  signal?: AbortSignal;
+  /** Where the bytes come from; the tab's recorded responses, its frames' resources, and fetch by default. */
+  deps?: ImageSourceDeps;
+}
+
+function defaultImageDeps(): ImageSourceDeps {
+  return { entries: networkLog.entries, send: (tabId, method, params) => debuggerManager.send(tabId, method, params), fetch: (...a) => fetch(...a) };
+}
+
+export async function viewImagesTool(b: BrowserController, args: Record<string, unknown>, ctx: ViewImagesContext): Promise<ToolOutput> {
+  const { vision, sites, signal, mask = same } = ctx;
   if (!vision) return { text: 'view_images needs a model with vision turned on.', error: true };
   const asked = viewImageIds(args.ids);
   if (!asked.length) return { text: 'view_images needs ids from the latest list_images, e.g. ["i1", "i2"].', error: true };
@@ -106,11 +123,14 @@ export async function viewImagesTool(b: BrowserController, args: Record<string, 
   const known = ids.filter((id) => byId.has(id));
   const unknown = ids.filter((id) => !byId.has(id));
   if (!known.length) return { text: `None of ${ids.join(', ')} is in the latest list_images result (ids i1–i${table.length}). Call list_images again if the page changed.`, error: true };
+  const tabUrl = (await b.tab()).url ?? '';
+  const deps = ctx.deps ?? defaultImageDeps();
   const sheet = await renderSheet(
     known.map((id) => ({ id, url: byId.get(id)!.url })),
+    (url) => loadImageBytes(url, { tabId: b.tabId, tabUrl, sites, signal }, deps),
     signal,
   );
-  const lines = known.map((id) => `${id} → ${displayUrl(byId.get(id)!.url)}${sheet.failed.has(id) ? ` (not loaded: ${sheet.failed.get(id)})` : ''}`);
+  const lines = known.map((id) => `${id} → ${displayUrl(byId.get(id)!.url, mask)}${sheet.failed.has(id) ? ` (not loaded: ${mask(sheet.failed.get(id)!)})` : ''}`);
   const notes = [
     unknown.length ? `Not in the latest list_images result, left out: ${unknown.join(', ')}.` : '',
     asked.length > ids.length ? `Only the first ${VIEW_IMAGES.idsMax} ids are shown; ask for the rest in another call.` : '',

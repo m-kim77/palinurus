@@ -13,10 +13,10 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => site.close());
 
-async function connect(openPanel: (url: string, settings?: object) => Promise<Panel>, path: string): Promise<{ panel: Panel; client: Client }> {
+async function connect(openPanel: (url: string, settings?: object) => Promise<Panel>, path: string, settings: object = {}): Promise<{ panel: Panel; client: Client }> {
   const port = await freePort();
   const token = randomBytes(32).toString('hex');
-  const panel = await openPanel(site.url + path, { bridge: { enabled: true, port, token } });
+  const panel = await openPanel(site.url + path, { ...settings, bridge: { enabled: true, port, token } });
   const client = await mcpClient('claude-code', port, token);
   await expect(panel.page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
   return { panel, client };
@@ -73,6 +73,9 @@ test('load_all scrolls a virtualized list inside its container and keeps the row
     expect(last).toContain('1 match');
     const all = await call(client, 'search_text', { query: 'virtual row', max_matches: 1 });
     expect(all).toContain('of 500 matches');
+    // The status line repeats from row to row; joining at the overlap keeps every one.
+    expect(await call(client, 'search_text', { query: 'Active', max_matches: 1 })).toContain('of 334 matches');
+    expect(await call(client, 'search_text', { query: 'Idle', max_matches: 1 })).toContain('of 166 matches');
 
     // A navigation drops what was collected.
     await call(client, 'navigate', { url: `${site.url}/virtual.html` });
@@ -110,6 +113,37 @@ test('list_images lists the gallery as a table, and view_images shows chosen one
     expect(content[0].text).toContain('left out: i99');
     expect(content[1]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
     expect(content[1].data!.length).toBeGreaterThan(2000);
+  } finally {
+    await client.close();
+  }
+});
+
+test('view_images uses the bytes the tab already has, fetches the rest without cookies, and keeps to the site limit', async ({ openPanel }) => {
+  const port = new URL(site.url).port;
+  const { client } = await connect(openPanel, '/lazy.html', { siteLimit: { enabled: true, allow: `127.0.0.1:${port}` } });
+  try {
+    // Load the page again through the tool, so its requests are recorded.
+    await call(client, 'navigate', { url: `${site.url}/lazy.html` });
+    const hits = (path: string) => site.log.filter((r) => r.path === path);
+    const seen = hits('/img/90x90.png');
+    expect(seen.at(-1)?.headers.cookie).toContain('session=lazy-secret');
+
+    const list = await call(client, 'list_images', {});
+    const idOf = (alt: string) => new RegExp(`^(i\\d+) .*"${alt}"`, 'm').exec(list)?.[1];
+    const ids = [idOf('Loaded by the page'), idOf('Not loaded yet'), idOf('On another site')];
+    expect(ids.every(Boolean)).toBe(true);
+
+    const text = await call(client, 'view_images', { ids });
+    expect(text).toContain(`${ids[0]} → ${site.url}/img/90x90.png\n`);
+    expect(text).toMatch(new RegExp(`${ids[2]} → .*92x92\\.png \\(not loaded: outside the allowed sites`));
+    // The image the page already loaded was not requested again.
+    expect(hits('/img/90x90.png')).toHaveLength(seen.length);
+    // The image the page had not loaded was fetched once, with no cookie.
+    const lazy = hits('/img/91x91.png');
+    expect(lazy).toHaveLength(1);
+    expect(lazy[0].headers.cookie).toBeUndefined();
+    // Nothing was sent to the site outside the limit.
+    expect(hits('/img/92x92.png')).toHaveLength(0);
   } finally {
     await client.close();
   }

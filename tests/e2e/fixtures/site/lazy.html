@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Lazy images</title></head>
+<body style="font: 16px sans-serif">
+  <!-- A session cookie the page's own image requests carry; view_images must never send it. -->
+  <script>document.cookie = 'session=lazy-secret; path=/';</script>
+  <h1>Lazy images</h1>
+  <img id="seen" src="/img/90x90.png" width="90" height="90" alt="Loaded by the page">
+  <div style="height: 9000px"></div>
+  <!-- Far below the fold, so the page never loads them. -->
+  <img id="lazy" loading="lazy" src="/img/91x91.png" width="91" height="91" alt="Not loaded yet">
+  <script>
+    const off = document.createElement('img');
+    Object.assign(off, { loading: 'lazy', width: 92, height: 92, alt: 'On another site', src: `http://cdn.test:${location.port}/img/92x92.png` });
+    document.body.appendChild(off);
+  </script>
+</body>
+</html>

@@ -1,12 +1,10 @@
 /**
- * view_images: fetches the images list_images found and draws them as one numbered contact sheet.
- * Runs in the side panel. Only URLs from the page's own image table reach here.
+ * view_images: draws the images list_images found as one numbered contact sheet.
+ * Runs in the side panel. The bytes come from `load` (image-source.ts decides where from); images are
+ * decoded and drawn one at a time, so only one decoded bitmap is held at once.
  */
 import { cellOrigin, fitInCell, sheetLayout, type SheetLayout } from './sheet';
 
-/** Bytes read per image at most; a larger one gets a placeholder cell. */
-export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const FETCH_TIMEOUT_MS = 10_000;
 const JPEG_QUALITY = 0.8;
 const LABEL_FONT_PX = 18;
 /** Grey around the images, so a white image's edges and the cell borders stay visible. */
@@ -23,48 +21,6 @@ export interface SheetResult {
   layout: SheetLayout;
   /** Why each image that could not be drawn failed, by id. */
   failed: Map<string, string>;
-}
-
-/** The body of a response, read up to `max` bytes; larger bodies are refused without reading the rest. */
-async function readCapped(res: Response, max: number): Promise<Blob> {
-  const declared = Number(res.headers.get('content-length'));
-  if (declared > max) throw new Error(`larger than ${max / 1024 / 1024} MB`);
-  if (!res.body) return res.blob();
-  const reader = res.body.getReader();
-  const parts: BlobPart[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel().catch(() => {});
-      throw new Error(`larger than ${max / 1024 / 1024} MB`);
-    }
-    parts.push(value);
-  }
-  return new Blob(parts, { type: res.headers.get('content-type') ?? '' });
-}
-
-async function fetchImage(url: string, signal?: AbortSignal): Promise<Blob> {
-  if (/^blob:/i.test(url)) throw new Error('a blob: URL can only be read inside the page');
-  if (!/^(https?|data):/i.test(url)) throw new Error('not an http(s) or data: URL');
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
-  const stop = () => ctrl.abort();
-  signal?.addEventListener('abort', stop);
-  try {
-    // With the user's cookies, like the page's own request for the image: private photos need them.
-    const res = await fetch(url, { signal: ctrl.signal, credentials: 'include', redirect: 'follow' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await readCapped(res, MAX_IMAGE_BYTES);
-  } catch (e) {
-    if (ctrl.signal.aborted && !signal?.aborted) throw new Error(`no answer within ${FETCH_TIMEOUT_MS / 1000} s`);
-    throw e;
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', stop);
-  }
 }
 
 /** A drawable image; SVG, which createImageBitmap refuses, goes through an <img>. */
@@ -121,7 +77,15 @@ async function toDataUrl(canvas: OffscreenCanvas): Promise<string> {
   return `data:image/jpeg;base64,${btoa(bin)}`;
 }
 
-export async function renderSheet(images: readonly SheetImage[], signal?: AbortSignal): Promise<SheetResult> {
+/** Gets an image's bytes, or throws with the reason the cell shows in the text. */
+export type ImageLoader = (url: string) => Promise<Blob>;
+
+function stopped(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error('Stopped before the images were drawn.');
+}
+
+export async function renderSheet(images: readonly SheetImage[], load: ImageLoader, signal?: AbortSignal): Promise<SheetResult> {
+  stopped(signal);
   const layout = sheetLayout(images.length);
   const canvas = new OffscreenCanvas(layout.width, layout.height);
   const g = canvas.getContext('2d');
@@ -129,18 +93,15 @@ export async function renderSheet(images: readonly SheetImage[], signal?: AbortS
   g.fillStyle = SHEET_BACKGROUND;
   g.fillRect(0, 0, layout.width, layout.height);
   const failed = new Map<string, string>();
-  const decoded = await Promise.all(
-    images.map((img) =>
-      fetchImage(img.url, signal)
-        .then(decode)
-        .catch((e: unknown) => {
-          failed.set(img.id, e instanceof Error ? e.message : String(e));
-          return undefined;
-        }),
-    ),
-  );
-  decoded.forEach((bmp, i) => {
+  for (const [i, img] of images.entries()) {
+    stopped(signal);
     const { x, y } = cellOrigin(i, layout);
+    const bmp = await load(img.url)
+      .then(decode)
+      .catch((e: unknown) => {
+        failed.set(img.id, e instanceof Error ? e.message : String(e));
+        return undefined;
+      });
     if (bmp) {
       const fit = fitInCell(bmp.width, bmp.height, layout.cell);
       g.drawImage(bmp, x + fit.x, y + fit.y, fit.w, fit.h);
@@ -148,7 +109,8 @@ export async function renderSheet(images: readonly SheetImage[], signal?: AbortS
     } else drawPlaceholder(g, x, y, layout.cell);
     g.strokeStyle = CELL_BORDER;
     g.strokeRect(x + 0.5, y + 0.5, layout.cell - 1, layout.cell - 1);
-    drawLabel(g, images[i].id, x, y);
-  });
+    drawLabel(g, img.id, x, y);
+  }
+  stopped(signal);
   return { dataUrl: await toDataUrl(canvas), layout, failed };
 }

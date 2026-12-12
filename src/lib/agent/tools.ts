@@ -244,8 +244,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'get_page') return withPage(ctx, '', false);
     if (name === 'get_page_text') return await pageTextTool(b, args, makeMaskFn(ctx));
     if (name === 'search_text') return await searchTextTool(b, args, makeMaskFn(ctx));
-    if (name === 'list_images') return await listImagesTool(b, args);
-    if (name === 'view_images') return await viewImagesTool(b, args, ctx.vision, ctx.signal);
+    if (name === 'list_images') return await listImagesTool(b, args, makeMaskFn(ctx));
+    if (name === 'view_images') return await viewImagesTool(b, args, { vision: ctx.vision, sites: ctx.sites, mask: makeMaskFn(ctx), signal: ctx.signal });
     if (name === 'find') {
       const query = String(args.query ?? '').trim();
       if (!query) return { text: 'find needs a non-empty query.', error: true };
@@ -549,8 +549,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           step = { action: 'wait', value: until || undefined, seconds: s };
         }
       }
-      // load_all let the network settle at the end of each of its rounds.
-      if (name !== 'load_all') await b.settle();
+      await b.settle();
     } finally {
       networkLog.endAction(actionId);
       consoleLog.setAction(undefined);

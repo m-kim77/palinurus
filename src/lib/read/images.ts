@@ -73,27 +73,31 @@ function safeDecodedLength(s: string): number {
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-/** How a URL is shown: data: URLs shortened, credentials in the query hidden, long ones cut. */
-export function displayUrl(url: string): string {
+type Mask = (s: string) => string;
+const same: Mask = (s) => s;
+
+/** How a URL is shown: data: URLs shortened, saved secrets masked and credentials in the query hidden before a long one is cut. */
+export function displayUrl(url: string, mask: Mask = same): string {
   if (/^data:/i.test(url)) return shortDataUrl(url);
-  return clip(redactUrl(url), URL_CHARS);
+  return clip(mask(redactUrl(url)), URL_CHARS);
 }
 
-export function formatImageLine(i: ImageItem): string {
+/** One line of the table. Page text (alt, URLs) is masked before it is cut, so no part of a secret is left at the cut. */
+export function formatImageLine(i: ImageItem, mask: Mask = same): string {
   const parts = [
     i.id,
     `${Math.round(i.w)}×${Math.round(i.h)}`,
     i.nw && i.nh ? `(natural ${i.nw}×${i.nh})` : '',
     i.kind === 'img' ? '' : i.kind,
-    i.alt ? JSON.stringify(clip(i.alt.replace(/\s+/g, ' ').trim(), ALT_CHARS)) : '',
-    displayUrl(i.url),
-    i.link ? `link ${displayUrl(i.link)}` : '',
+    i.alt ? JSON.stringify(clip(mask(i.alt.replace(/\s+/g, ' ').trim()), ALT_CHARS)) : '',
+    displayUrl(i.url, mask),
+    i.link ? `link ${displayUrl(i.link, mask)}` : '',
     i.inView ? 'in view' : '',
   ];
   return parts.filter(Boolean).join('  ');
 }
 
-export function formatImageList(list: ImageList, args: ListImagesArgs): string {
+export function formatImageList(list: ImageList, args: ListImagesArgs, mask: Mask = same): string {
   const page = list.items.slice(args.offset, args.offset + args.limit);
   const remaining = Math.max(0, list.items.length - args.offset - page.length);
   const scope = args.inViewOnly ? ' in view' : '';
@@ -106,5 +110,5 @@ export function formatImageList(list: ImageList, args: ListImagesArgs): string {
     `${remaining} remaining${remaining ? ` (call again with offset=${args.offset + page.length})` : ''}`,
   ].join('; ');
   const footer = `${totals}. Ids stay valid until the next list_images call or navigation; pass them to view_images to look at the images.`;
-  return [...page.map(formatImageLine), footer].join('\n');
+  return [...page.map((i) => formatImageLine(i, mask)), footer].join('\n');
 }
