@@ -40,6 +40,7 @@ import { focusedPressTarget, frameAddress, pressTargets, type FocusReport, type 
 import { startBriefWatch, stopBriefWatch } from '../read/injected-brief';
 import { BRIEF_SAFETY_MS, type BriefRaw } from '../read/brief';
 import { stitchFrameTexts } from '../read/frames';
+import { sliceChars } from '../read/text-range';
 import { siteRefusal, type SitePolicy } from '../agent/sites';
 import type { FieldMeta } from '../agent/fill-form';
 import type { HtmlItem } from '../read/html-tree';
@@ -217,7 +218,9 @@ export class BrowserController {
       reports.map((r) => r.result),
       { mask, refusal },
     );
-    return { text: maxChars < 0 ? full.slice(offset) : full.slice(offset, offset + maxChars), total: full.length };
+    // Whole characters only: `start` is where the text really begins (one back when `offset` fell inside one).
+    const part = sliceChars(full, offset, maxChars < 0 ? full.length : offset + maxChars);
+    return { text: part.text, total: full.length, start: part.start };
   }
 
   /** Scrolls the page's scroller (see scrollStep) and measures it. */

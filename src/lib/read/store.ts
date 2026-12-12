@@ -5,9 +5,10 @@
 import type { ImageItem } from './images';
 
 /**
- * Which document the state belongs to: the random mark left in it (see scrollStep), which a new
- * document does not have. The address is kept for messages only: a feed that changes it with
- * pushState while you scroll is still the same page.
+ * Which document and route the state belongs to: the random mark left in the document (see
+ * scrollStep), which a new document does not have, and the address it was kept at. load_all keeps
+ * the address it ended on, so a feed that changes it with pushState while load_all scrolls is still
+ * the same page; a single-page app that moves to another route (same document) is not.
  */
 export interface PageMark {
   url: string;
@@ -108,17 +109,39 @@ export function hasReadState(tabId: number, client?: ReadClient): boolean {
 export interface CurrentPage {
   tabId: number;
   readToken(): Promise<string>;
+  /** The tab's address now (it follows pushState). */
+  tab?(): Promise<{ url?: string }>;
 }
 
 /**
- * The client's state for the tab if the tab still shows the document it was recorded on. A
- * navigation or a reload drops it.
+ * The route an address names: without a plain #fragment (a jump within the page), with a hash
+ * route (#/inbox, #!/inbox), which single-page apps use as their address.
+ */
+export function routeOf(url: string): string {
+  try {
+    const u = new URL(url);
+    const hash = /^#[/!]/.test(u.hash) ? u.hash : '';
+    return `${u.origin}${u.pathname}${u.search}${hash}`;
+  } catch {
+    return url;
+  }
+}
+
+/** Whether the tab still shows the route the state was kept at; an address that cannot be read does not count against it. */
+async function sameRoute(page: CurrentPage, mark: PageMark): Promise<boolean> {
+  const url = page.tab ? (await page.tab()).url : undefined;
+  return !url || !mark.url || routeOf(url) === routeOf(mark.url);
+}
+
+/**
+ * The client's state for the tab if the tab still shows the document and route it was recorded on.
+ * A navigation, a reload or a single-page app's move to another route drops it.
  */
 export async function currentReadState(page: CurrentPage, client?: ReadClient): Promise<TabReadState | undefined> {
   const s = states.get(keyOf(page.tabId, client))?.state;
   if (!s) return undefined;
   try {
-    if ((await page.readToken()) === s.mark.token) return s;
+    if ((await page.readToken()) === s.mark.token && (await sameRoute(page, s.mark))) return s;
   } catch {
     // The page can no longer be read: whatever was kept is of no use.
   }

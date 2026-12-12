@@ -18,6 +18,7 @@ import { readChunks, type ReaderUsage } from '../reader/run';
 import { appendUsageRecord } from '../usage/store';
 import { getHtmlTool } from './html-tool';
 import { readableText } from './read-tools';
+import { sliceChars } from '../read/text-range';
 import { typedSecretMask } from '../mask/context';
 import type { ToolContext, ToolOutput } from './tools';
 
@@ -61,7 +62,8 @@ async function sourceText(b: BrowserController, scope: AskScope, ctx: ToolContex
   const all = (await readableText(b, mask, ctx.sites, ctx.clientId)).text;
   if (scope.kind === 'page') return { text: all, base: 0 };
   if (scope.offset >= all.length) return { error: `ask_page: offset ${scope.offset} is past the end of the page text (${all.length} chars).` };
-  return { text: all.slice(scope.offset, scope.length ? scope.offset + scope.length : undefined), base: scope.offset };
+  const part = sliceChars(all, scope.offset, scope.length ? scope.offset + scope.length : all.length);
+  return { text: part.text, base: part.start };
 }
 
 function defaultRecord(u: ReaderUsageRecord): Promise<void> {

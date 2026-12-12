@@ -36,6 +36,12 @@ export interface StitchOptions {
 
 const key = (path: number[]) => path.join('.');
 
+/** A page line that reads like a frame marker gets a backslash, so only the markers made here start with "[frame". */
+const escapeMarkers = (text: string) => text.replace(/^(\s*)\[frame/gim, '$1\\[frame');
+
+/** A frame's (or the top page's) own text: masked, then any marker look-alike escaped. */
+const ownText = (text: string, mask?: (s: string) => string) => escapeMarkers(mask ? mask(text) : text);
+
 function comparePaths(a: number[], b: number[]): number {
   for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i];
   return a.length - b.length;
@@ -94,7 +100,7 @@ const NOT_READ: Record<Exclude<Verdict, 'ok'>, string> = {
 function frameBlock(e: FrameEntry, verdict: Verdict, mask?: (s: string) => string): string | undefined {
   const label = originLabel(e.url);
   if (verdict !== 'ok') return `[frame: ${label} — not read: ${NOT_READ[verdict]}]`;
-  const text = mask ? mask(e.text) : e.text;
+  const text = ownText(e.text, mask);
   if (!text.trim()) return undefined;
   const max = FRAME_TEXT.charsPerFrame;
   const total = Math.max(e.total ?? 0, text.length);
@@ -115,7 +121,7 @@ export function stitchFrameTexts(reports: FrameReport[], opts: StitchOptions = {
     .map((e) => frameBlock(e, verdict(e.path), opts.mask))
     .filter((b): b is string => !!b);
   const shown = blocks.slice(0, FRAME_TEXT.maxFrames);
-  const parts = [topEntry ? (opts.mask ? opts.mask(topEntry.text) : topEntry.text) : '', ...shown];
+  const parts = [topEntry ? ownText(topEntry.text, opts.mask) : '', ...shown];
   if (blocks.length > shown.length) parts.push(`(${blocks.length - shown.length} more frames not read)`);
   return parts.filter((p, i) => i > 0 || p).join('\n');
 }

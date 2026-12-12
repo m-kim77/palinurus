@@ -18,6 +18,7 @@ import { chromeNetWatch } from '../read/image-fetch';
 import { CaptchaWithheld } from '../read/captcha';
 import { renderSheet } from '../read/sheet-render';
 import { currentReadState, hasReadState, rememberCollected, rememberImages, type ReadClient } from '../read/store';
+import { sliceChars, textOffset } from '../read/text-range';
 import type { Step } from './steps';
 import { StoppedByUser } from './stopped';
 import type { ToolOutput } from './tools';
@@ -46,14 +47,15 @@ export async function readableText(b: BrowserController, mask: Mask = same, site
 const COLLECTED_NOTE = 'Note: this is the text load_all collected while scrolling (it keeps rows the page removed since), joined where each scroll step overlapped the last; repeated lines on the page are kept.';
 
 export async function pageTextTool(b: BrowserController, args: Record<string, unknown>, mask?: Mask, sites?: SitePolicy, client?: ReadClient): Promise<ToolOutput> {
-  const offset = Number(args.offset) || 0;
+  const offset = textOffset(args.offset);
   // Without a load_all by this client on this tab, the page text is read as it always was.
   if (!hasReadState(b.tabId, client)) {
     const r = await b.fullText(offset, PAGE_TEXT_CHARS, mask, sites);
-    return { text: pageTextResult(offset, r.text, r.total, false) };
+    return { text: pageTextResult(r.start ?? offset, r.text, r.total, false) };
   }
   const src = await readableText(b, mask, sites, client);
-  return { text: pageTextResult(offset, src.text.slice(offset, offset + PAGE_TEXT_CHARS), src.text.length, src.collected) };
+  const part = sliceChars(src.text, offset, offset + PAGE_TEXT_CHARS);
+  return { text: pageTextResult(part.start, part.text, src.text.length, src.collected) };
 }
 
 function pageTextResult(offset: number, text: string, total: number, collected: boolean): string {
@@ -91,7 +93,9 @@ export async function loadAllAction(b: BrowserController, args: Record<string, u
   const run = await loadAll(b, a, signal, sites);
   const navigated = run.reason === 'page navigated';
   const text = collectedText(run.collected);
-  if (!navigated) rememberCollected(b.tabId, run.mark, text, client);
+  // Kept at the address the run ended on: a feed may have moved it with pushState while scrolling.
+  const endUrl = (await b.tab().catch(() => undefined))?.url ?? run.mark.url;
+  if (!navigated) rememberCollected(b.tabId, { ...run.mark, url: endUrl }, text, client);
   if (run.reason === 'stopped') throw new StoppedByUser(`Stopped by the user while load_all was scrolling, after ${run.rounds} round${run.rounds === 1 ? '' : 's'}; the text collected so far is kept for get_page_text and search_text.`);
   const msg = loadAllSummary({
     rounds: run.rounds,
