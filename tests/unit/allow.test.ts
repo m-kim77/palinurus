@@ -12,6 +12,7 @@ import {
   withSite,
   withoutSite,
   type AllowDeps,
+  type AutoAllowHook,
   type ConfirmChoice,
 } from '../../src/lib/agent/allow';
 
@@ -237,11 +238,11 @@ describe('allowingConfirm with pay and buy buttons', () => {
   });
 
   it('says in the tool result that it waited, when auto-allow is on', async () => {
-    const check = vi.fn(async () => ({ allow: false as const, reason: 'pay' as const }));
+    const check = vi.fn(async () => ({ allow: false as const, reason: 'kind' as const }));
     const session = newSessionAllowance();
     session.clicksAllowed = true;
     const answer = await allowingConfirm(asker('once'), session, makeDeps(), { by: 'chat', check })('Pay', 'click', origin, { url: `${origin}/cart`, sensitive: false });
-    expect(answer).toEqual({ ok: true, note: expect.stringContaining('never auto-allowed') });
+    expect(answer).toEqual({ ok: true, note: expect.stringContaining('permission level asks') });
   });
 });
 
@@ -278,14 +279,14 @@ describe('allowingConfirm with auto-allow', () => {
   });
 
   it('asks as before when the rule does not cover it, and says that it waited and why', async () => {
-    const check = vi.fn(async () => ({ allow: false as const, reason: 'pay' as const }));
+    const check = vi.fn(async () => ({ allow: false as const, reason: 'kind' as const }));
     const allowed = await allowingConfirm(async () => 'once', newSessionAllowance(), makeDeps(), { by: 'chat', check })('결제하기', 'click', origin, detail);
     expect(allowed).toMatchObject({ ok: true });
     expect((allowed as { note: string }).note).toMatch(/waited for the user/i);
-    expect((allowed as { note: string }).note).toMatch(/never auto-allowed/i);
+    expect((allowed as { note: string }).note).toMatch(/permission level asks/i);
     const denied = await allowingConfirm(async () => 'deny', newSessionAllowance(), makeDeps(), { by: 'chat', check })('결제하기', 'click', origin, detail);
     expect(denied).toMatchObject({ ok: false });
-    expect((denied as { note: string }).note).toMatch(/never auto-allowed/i);
+    expect((denied as { note: string }).note).toMatch(/permission level asks/i);
   });
 
   it('gives a reason for each way the rule can fall short, and none when auto-allow is simply off', async () => {
@@ -294,7 +295,7 @@ describe('allowingConfirm with auto-allow', () => {
       return (answer as { note: string }).note;
     };
     const plain = await noteFor('off');
-    for (const reason of ['kind', 'pay', 'sensitive', 'burst']) expect((await noteFor(reason)).length, reason).toBeGreaterThan(plain.length);
+    for (const reason of ['kind', 'always', 'sensitive', 'burst', 'rule-ask']) expect((await noteFor(reason)).length, reason).toBeGreaterThan(plain.length);
   });
 
   it('treats a press as sensitive when it was not told otherwise', async () => {
@@ -321,13 +322,13 @@ describe('allowingConfirm with auto-allow', () => {
     expect(answer).toMatchObject({ ok: false });
   });
 
-  it('leaves an answer the user already gave for the session or the site as it is', async () => {
-    const check = vi.fn(async () => allowDecision);
+  it('leaves an answer the user already gave for the session or the site as it is, once the rules were judged', async () => {
+    const check = vi.fn(async () => ({ allow: false as const, reason: 'kind' as const }));
     const session = newSessionAllowance();
     session.clicksAllowed = true;
     expect(await allowingConfirm(async () => 'deny', session, makeDeps(), { by: 'chat', check })('발행', 'click', origin, detail)).toBe(true);
     expect(await allowingConfirm(async () => 'deny', newSessionAllowance(), makeDeps([origin]), { by: 'chat', check })('발행', 'click', origin, detail)).toBe(true);
-    expect(check).not.toHaveBeenCalled();
+    expect(check).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -362,7 +363,7 @@ describe('allowingUpload', () => {
 });
 
 describe('resend approvals (kind request)', () => {
-  it('ignore session and site grants, never remember an answer, and still let auto-allow judge them', async () => {
+  it('ignore session and site grants, never remember an answer, and are marked as resends for auto-allow, which asks about them at every level', async () => {
     const session = newSessionAllowance();
     session.clicksAllowed = true;
     const ask = vi.fn(async (): Promise<ConfirmChoice> => 'session');
@@ -374,8 +375,66 @@ describe('resend approvals (kind request)', () => {
     expect(canAllowBeyondOnce('request')).toBe(false);
     const auto = { by: 'chat', check: vi.fn(async () => ({ allow: true as const, level: 'high' as const, category: 'send' as const })) };
     const autoAsk = vi.fn(async (): Promise<ConfirmChoice> => 'deny');
-    const answer = await allowingConfirm(autoAsk, newSessionAllowance(), makeDeps(), auto)('Resend POST a.com/x', 'request', 'https://a.com', { context: 'send' });
+    await allowingConfirm(autoAsk, newSessionAllowance(), makeDeps(), auto)('Resend POST a.com/x', 'request', 'https://a.com', { context: 'send' });
+    // Marked as a resend, so the level and the rules ask about it at every level (see decide).
+    expect(auto.check).toHaveBeenCalledWith(expect.objectContaining({ request: true }));
+  });
+});
+
+describe("allowingConfirm with the user's own rules", () => {
+  type Check = AutoAllowHook['check'];
+  const hook = (result: Awaited<ReturnType<Check>>) => ({ by: 'chat', check: vi.fn<Check>(async () => result) });
+  const rule = { id: 'r1', site: 'https://shop.example.com', text: 'Subscribe', effect: 'refuse' as const };
+  const detail = { url: 'https://shop.example.com/plans', sensitive: false };
+
+  it('"always refuse" stops the press without asking, past session and site grants, and says the rule refused it', async () => {
+    const session = newSessionAllowance();
+    session.clicksAllowed = true;
+    const ask = vi.fn(async (): Promise<ConfirmChoice> => 'once');
+    const answer = await allowingConfirm(ask, session, makeDeps(['https://shop.example.com']), hook({ allow: false, reason: 'rule-refuse', rule }))('Subscribe', 'click', 'https://shop.example.com', detail);
+    expect(answer).toMatchObject({ ok: false });
+    expect((answer as { note: string }).note).toMatch(/the user's rule refuses this/);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('"ask first" asks even when the session or the site was allowed', async () => {
+    const session = newSessionAllowance();
+    session.clicksAllowed = true;
+    const ask = vi.fn(async (): Promise<ConfirmChoice> => 'deny');
+    const answer = await allowingConfirm(ask, session, makeDeps(['https://shop.example.com']), hook({ allow: false, reason: 'rule-ask', rule: { ...rule, effect: 'ask' } }))('Subscribe', 'click', 'https://shop.example.com', detail);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect((answer as { note: string }).note).toMatch(/user's rule asks/);
+  });
+
+  it('names the rule when one let the press through', async () => {
+    const answer = await allowingConfirm(vi.fn(), newSessionAllowance(), makeDeps(), hook({ allow: true, level: 'low', category: 'pay', rule: { ...rule, effect: 'allow' } }))('Subscribe', 'click', 'https://shop.example.com', detail);
     expect(answer).toMatchObject({ ok: true });
-    expect(autoAsk).not.toHaveBeenCalled();
+    expect((answer as { note: string }).note).toMatch(/Auto-allowed without asking the user \(the user's rule: "Subscribe" on https:\/\/shop\.example\.com\)/);
+  });
+
+  it('offers "don\'t ask again for this button on this site" and saves a run-right-away rule from it', async () => {
+    const saved: unknown[] = [];
+    const deps = { ...makeDeps(), saveRule: async (r: unknown) => void saved.push(r) };
+    const ask = vi.fn(async (): Promise<ConfirmChoice> => 'rule');
+    const answer = await allowingConfirm(ask, newSessionAllowance(), deps, hook({ allow: false, reason: 'kind' }))('Subscribe', 'click', 'https://shop.example.com', detail);
+    expect(ask).toHaveBeenCalledWith('Subscribe', 'pay', 'https://shop.example.com', { rule: true });
+    expect(answer).toMatchObject({ ok: true });
+    expect(saved).toEqual([expect.objectContaining({ site: 'https://shop.example.com', text: 'Subscribe', effect: 'allow' })]);
+  });
+
+  it('does not offer it for sensitive questions, resends, JavaScript, or without a site', async () => {
+    const offered = async (what: string, kind: 'click' | 'request' | 'eval', host: string | undefined, d: object) => {
+      const ask = vi.fn(async (..._args: unknown[]): Promise<ConfirmChoice> => 'rule');
+      const deps = { ...makeDeps(), saveRule: vi.fn(async () => undefined) };
+      await allowingConfirm(ask, newSessionAllowance(), deps, hook({ allow: false, reason: 'kind' }))(what, kind, host, d);
+      expect(deps.saveRule).not.toHaveBeenCalled();
+      return ask.mock.calls[0]?.[3];
+    };
+    expect(await offered('Pay', 'click', 'https://shop.example.com', { sensitive: true })).toBeUndefined();
+    expect(await offered('Pay', 'click', 'https://shop.example.com', {})).toBeUndefined();
+    expect(await offered('Resend POST x', 'request', 'https://shop.example.com', { sensitive: false })).toBeUndefined();
+    expect(await offered('1+1', 'eval', 'https://shop.example.com', { sensitive: false })).toBeUndefined();
+    expect(await offered('Subscribe', 'click', undefined, { sensitive: false })).toBeUndefined();
+    expect(await offered('x', 'click', 'https://shop.example.com', { sensitive: false })).toBeUndefined();
   });
 });
