@@ -8,6 +8,7 @@ import { t } from '../i18n';
 import { debuggerManager } from '../browser/debugger';
 import { canDiff, diffSnapshot, forgetSnapshot, rememberSnapshot, type SnapshotMemo } from '../browser/delta';
 import { parsePageDetail, resolveDetail, snapshotOptions, type PageDetail } from '../read/detail';
+import { MAX_IMAGE_BYTES } from '../read/image-source';
 import { consoleLog } from '../browser/console';
 import { networkLog, type NetEntry } from '../browser/network';
 import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFile, fileToDataUrl, type FolderSource } from '../files/store';
@@ -371,6 +372,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const file = await getFile(ctx.folders, path);
       if (isImageFile(file.name)) {
         if (!ctx.vision) return { text: `${path} is an image; this model has no vision enabled.`, error: true };
+        // By its size, before it is read: the whole file would be held as text.
+        if (file.size > MAX_IMAGE_BYTES) return { text: `${path} is too large to attach as an image (${formatSize(file.size)}; the limit is ${formatSize(MAX_IMAGE_BYTES)}).`, error: true };
         return { text: `Image ${path} attached.`, images: [await fileToDataUrl(file)] };
       }
       if (!(await isProbablyText(file))) return { text: `${path} is a binary file (${formatSize(file.size)}); cannot read it as text.`, error: true };

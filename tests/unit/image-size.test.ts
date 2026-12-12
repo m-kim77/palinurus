@@ -43,11 +43,41 @@ describe('image size from the header bytes', () => {
     expect(imageSize(jpeg(10, 10).subarray(0, 12))).toBeUndefined();
   });
 
-  it('refuses an image with more pixels than the cap, and lets the rest and the unknown through', () => {
+  it('refuses an image with more pixels than the cap, and lets the rest and SVG through', () => {
     expect(pixelRefusal(png(60000, 60000))).toBe('too many pixels to decode (60000×60000)');
     expect(pixelRefusal(jpeg(65000, 65000))).toMatch(/too many pixels/);
     const side = Math.floor(Math.sqrt(MAX_IMAGE_PIXELS));
     expect(pixelRefusal(png(side, side))).toBeUndefined();
     expect(pixelRefusal(bytes(ascii('<svg/>')))).toBeUndefined();
+  });
+
+  it('refuses a bitmap whose size it cannot read, instead of decoding it blind', () => {
+    // A JPEG whose metadata runs past the bytes looked at: its frame header, and so its size, is not seen.
+    const longMetadata = bytes([0xff, 0xd8], [0xff, 0xe1], u16be(0xfff0), new Array(64).fill(0));
+    expect(imageSize(longMetadata)).toBeUndefined();
+    expect(pixelRefusal(longMetadata)).toMatch(/size could not be read/);
+    expect(pixelRefusal(png(640, 480).subarray(0, 18))).toMatch(/size could not be read/);
+    expect(pixelRefusal(bytes(ascii('random bytes, no image header')))).toMatch(/size could not be read/);
+    expect(pixelRefusal(new Uint8Array())).toMatch(/size could not be read/);
+  });
+
+  it('lets SVG through in its usual spellings: it is drawn at the cell size, not decoded at its own', () => {
+    for (const text of ['<svg xmlns="http://www.w3.org/2000/svg"/>', '\ufeff<?xml version="1.0"?>\n<!-- logo -->\n<svg/>', '  <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x">\n<svg/>']) {
+      expect(pixelRefusal(new TextEncoder().encode(text)), text).toBeUndefined();
+    }
+    // Not SVG just because it is text or says svg somewhere.
+    expect(pixelRefusal(new TextEncoder().encode('<html><body><svg/></body></html>'))).toMatch(/size could not be read/);
+  });
+
+  it('reads an icon file, including a PNG inside it', () => {
+    const icoDir = (entries: { w: number; h: number; offset: number; size: number }[]) =>
+      bytes([0, 0], u16le(1), u16le(entries.length), ...entries.map((e) => [e.w & 255, e.h & 255, 0, 0, ...u16le(1), ...u16le(32), ...u32le(e.size), ...u32le(e.offset)]));
+    const plain = icoDir([{ w: 16, h: 16, offset: 22, size: 40 }]);
+    expect(imageSize(bytes([...plain], new Array(40).fill(0)))).toEqual({ w: 16, h: 16 });
+    // 0 means 256.
+    expect(imageSize(bytes([...icoDir([{ w: 0, h: 0, offset: 22, size: 40 }])], new Array(40).fill(0)))).toEqual({ w: 256, h: 256 });
+    const inner = png(60000, 60000);
+    const withPng = bytes([...icoDir([{ w: 0, h: 0, offset: 22, size: inner.length }])], [...inner]);
+    expect(pixelRefusal(withPng)).toMatch(/too many pixels/);
   });
 });

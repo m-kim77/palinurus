@@ -15,6 +15,8 @@ import { guardedImageFetch, imageAddressRefusal, ImageRefused, type ImageNetWatc
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_MB = MAX_IMAGE_BYTES / 1024 / 1024;
 const FETCH_TIMEOUT_MS = 10_000;
+/** Room for response headers in a recorded request's transfer size. */
+const HEADER_ALLOWANCE = 64 * 1024;
 
 export interface ImageSourceContext {
   tabId: number;
@@ -53,10 +55,40 @@ function tooLarge(): Error {
   return new Error(`larger than ${MAX_MB} MB`);
 }
 
+/** Throws when `bytes` is over the cap; every check runs before the bytes are copied or decoded. */
+function checkSize(bytes: number | undefined): void {
+  if ((bytes ?? 0) > MAX_IMAGE_BYTES) throw tooLarge();
+}
+
+/** The bytes a base64 text decodes to, from its length alone. */
+function base64Bytes(body: string): number {
+  const padding = body.endsWith('==') ? 2 : body.endsWith('=') ? 1 : 0;
+  return Math.floor((body.length * 3) / 4) - padding;
+}
+
+/** The bytes a percent-encoded text decodes to: one per %XX, the UTF-8 length of anything else. */
+function percentDecodedBytes(body: string): number {
+  let n = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body.charCodeAt(i);
+    if (c === 0x25) i += 2;
+    // A surrogate pair is four bytes: two for each half.
+    n += c < 0x80 ? 1 : c < 0x800 || (c >= 0xd800 && c <= 0xdfff) ? 2 : 3;
+  }
+  return n;
+}
+
 function bytesToBlob(body: string, base64: boolean, type: string): Blob {
-  if (!base64) return new Blob([body], { type });
+  if (!base64) {
+    // Every character is at least one byte; the blob's UTF-8 size settles the rest.
+    checkSize(body.length);
+    const blob = new Blob([body], { type });
+    checkSize(blob.size);
+    return blob;
+  }
+  checkSize(base64Bytes(body));
   const bin = atob(body);
-  if (bin.length > MAX_IMAGE_BYTES) throw tooLarge();
+  checkSize(bin.length);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new Blob([bytes], { type });
@@ -69,20 +101,19 @@ function decodeDataUrl(url: string): Blob {
   const body = url.slice(comma + 1);
   const type = head.split(';')[0] || 'application/octet-stream';
   if (/;base64$/i.test(head)) return bytesToBlob(body, true, type);
-  const text = decodeURIComponent(body);
-  if (text.length > MAX_IMAGE_BYTES) throw tooLarge();
-  return new Blob([text], { type });
+  checkSize(percentDecodedBytes(body));
+  return new Blob([decodeURIComponent(body)], { type });
 }
 
 interface FrameTree {
   frame: { id: string };
-  resources?: { url: string; mimeType?: string; failed?: boolean; canceled?: boolean }[];
+  resources?: { url: string; mimeType?: string; failed?: boolean; canceled?: boolean; contentSize?: number }[];
   childFrames?: FrameTree[];
 }
 
-function findResource(tree: FrameTree, url: string): { frameId: string; mimeType: string } | undefined {
+function findResource(tree: FrameTree, url: string): { frameId: string; mimeType: string; contentSize?: number } | undefined {
   const hit = tree.resources?.find((r) => r.url === url && !r.failed && !r.canceled);
-  if (hit) return { frameId: tree.frame.id, mimeType: hit.mimeType ?? '' };
+  if (hit) return { frameId: tree.frame.id, mimeType: hit.mimeType ?? '', contentSize: hit.contentSize };
   for (const child of tree.childFrames ?? []) {
     const found = findResource(child, url);
     if (found) return found;
@@ -94,20 +125,28 @@ function findResource(tree: FrameTree, url: string): { frameId: string; mimeType
 async function cachedBytes(url: string, ctx: ImageSourceContext, deps: ImageSourceDeps): Promise<Blob | undefined> {
   const recorded = [...deps.entries].reverse().find((e) => e.tabId === ctx.tabId && e.url === url && !e.redirectedTo && (e.status ?? 0) >= 200 && (e.status ?? 0) < 300);
   if (recorded) {
+    // What arrived over the network, headers included: well over the cap means the body is too.
+    checkSize((recorded.encodedSize ?? 0) - HEADER_ALLOWANCE);
     const r = (await deps.send(ctx.tabId, 'Network.getResponseBody', { requestId: recorded.requestId }).catch(() => undefined)) as { body: string; base64Encoded: boolean } | undefined;
     if (r) return bytesToBlob(r.body, r.base64Encoded, recorded.mimeType ?? '');
   }
   const tree = (await deps.send(ctx.tabId, 'Page.getResourceTree').catch(() => undefined)) as { frameTree: FrameTree } | undefined;
   const res = tree && findResource(tree.frameTree, url);
   if (!res) return undefined;
+  checkSize(res.contentSize);
   const c = (await deps.send(ctx.tabId, 'Page.getResourceContent', { frameId: res.frameId, url }).catch(() => undefined)) as { content: string; base64Encoded: boolean } | undefined;
   return c ? bytesToBlob(c.content, c.base64Encoded, res.mimeType) : undefined;
 }
 
 /** A response body read up to the cap; a larger one is refused without reading the rest. */
 async function readCapped(res: Response): Promise<Blob> {
-  if (Number(res.headers.get('content-length')) > MAX_IMAGE_BYTES) throw tooLarge();
-  if (!res.body) return res.blob();
+  checkSize(Number(res.headers.get('content-length')) || 0);
+  if (!res.body) {
+    // No stream: nothing was sent to read, so the size check after is not one after a large copy.
+    const blob = await res.blob();
+    checkSize(blob.size);
+    return blob;
+  }
   const reader = res.body.getReader();
   const parts: Uint8Array[] = [];
   let size = 0;

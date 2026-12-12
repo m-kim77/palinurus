@@ -76,12 +76,39 @@ function isoSize(b: Uint8Array): PixelSize | undefined {
   for (let i = 8; i + 16 <= b.length; i++) {
     if (!tag(b, i, 'ispe')) continue;
     const size = { w: u32be(b, i + 8), h: u32be(b, i + 12) };
-    if (!best || size.w * size.h > best.w * best.h) best = size;
+    if (!best || area(size) > area(best)) best = size;
   }
   return best;
 }
 
-const READERS = [pngSize, jpegSize, gifSize, webpSize, isoSize, bmpSize];
+const area = (s: PixelSize) => s.w * s.h;
+const ICO_ENTRY_BYTES = 16;
+
+/** The PNG at `offset`, as an icon entry may hold one, or undefined when it is cut short or not a PNG. */
+function embeddedPng(b: Uint8Array, offset: number): PixelSize | undefined | 'not-png' {
+  if (offset + 8 > b.length) return undefined;
+  if (b[offset] !== 0x89 || !tag(b, offset + 1, 'PNG')) return 'not-png';
+  return pngSize(b.subarray(offset));
+}
+
+/** ICO and CUR: a directory of images; an entry stored as PNG has its own size (0 in the directory means 256). */
+function icoSize(b: Uint8Array): PixelSize | undefined {
+  if (b.length < 6 || u16le(b, 0) !== 0 || (u16le(b, 2) !== 1 && u16le(b, 2) !== 2)) return undefined;
+  const count = u16le(b, 4);
+  if (!count || 6 + count * ICO_ENTRY_BYTES > b.length) return undefined;
+  let best: PixelSize | undefined;
+  for (let k = 0; k < count; k++) {
+    const e = 6 + k * ICO_ENTRY_BYTES;
+    const png = embeddedPng(b, u32le(b, e + 12));
+    const size = png === 'not-png' ? { w: b[e] || 256, h: b[e + 1] || 256 } : png;
+    // An entry whose size is not here makes the whole file's unknown.
+    if (!size) return undefined;
+    if (!best || area(size) > area(best)) best = size;
+  }
+  return best;
+}
+
+const READERS = [pngSize, jpegSize, gifSize, webpSize, isoSize, bmpSize, icoSize];
 
 /** The declared pixel size, or undefined for a format without one here (SVG) or a header cut short. */
 export function imageSize(bytes: Uint8Array): PixelSize | undefined {
@@ -92,8 +119,19 @@ export function imageSize(bytes: Uint8Array): PixelSize | undefined {
   return undefined;
 }
 
+/** Bytes looked at for an SVG's opening tag (after an XML declaration, comments and a doctype). */
+const SVG_SNIFF_BYTES = 64 * 1024;
+const SVG_START = /^(?:\s+|<\?xml[^>]*\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)*<svg[\s>/]/i;
+
+/** An SVG: drawn into its cell at the cell's size, so it has no bitmap of its own size to decode. */
+function isSvg(bytes: Uint8Array): boolean {
+  return SVG_START.test(new TextDecoder().decode(bytes.subarray(0, SVG_SNIFF_BYTES)));
+}
+
 /** Why this image is not decoded, or undefined when it may be. */
 export function pixelRefusal(bytes: Uint8Array): string | undefined {
   const size = imageSize(bytes);
-  return size && size.w * size.h > MAX_IMAGE_PIXELS ? `too many pixels to decode (${size.w}×${size.h})` : undefined;
+  // Decoding blind could take gigabytes: a bitmap is decoded only once its size is known.
+  if (!size) return isSvg(bytes) ? undefined : 'its pixel size could not be read from the file, so it was not decoded';
+  return area(size) > MAX_IMAGE_PIXELS ? `too many pixels to decode (${size.w}×${size.h})` : undefined;
 }
