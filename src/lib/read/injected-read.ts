@@ -20,8 +20,8 @@ export interface ScrollState {
 }
 
 /**
- * Scrolls the element that actually scrolls: the window, or the largest scrollable container
- * when the document itself does not scroll. 'step' moves down most of a screen, 'top' and
+ * Scrolls the element that actually scrolls: the largest scrollable list inside an open dialog,
+ * else the window, or the largest scrollable container when the document itself does not scroll. 'step' moves down most of a screen, 'top' and
  * 'bottom' jump, 'none' only measures. The choice of container is kept for the next calls.
  */
 export function scrollStep(mode: ScrollMode): ScrollState {
@@ -33,15 +33,15 @@ export function scrollStep(mode: ScrollMode): ScrollState {
     return el.scrollHeight - el.clientHeight > 2 && (oy === 'auto' || oy === 'scroll' || oy === 'overlay');
   };
   const pageScrolls = () => root.scrollHeight - root.clientHeight > 2 && getComputedStyle(document.body ?? root).overflowY !== 'hidden' && getComputedStyle(root).overflowY !== 'hidden';
-  const pick = (): Element => {
-    if (pageScrolls()) return root;
-    let best: Element = root;
+  /** The largest scrollable element among `scope` itself and what it holds, or undefined. */
+  const largestScrollable = (scope: Element): Element | undefined => {
+    let best: Element | undefined;
     let bestArea = 0;
-    const all = document.body ? document.body.querySelectorAll('*') : [];
-    const limit = Math.min(all.length, 20000);
-    for (let i = 0; i < limit; i++) {
-      const el = all[i];
-      if (el.clientHeight < 100 || !scrollsY(el)) continue;
+    const inside = scope.querySelectorAll('*');
+    const limit = Math.min(inside.length, 20000);
+    for (let i = -1; i < limit; i++) {
+      const el = i < 0 ? scope : inside[i];
+      if (el === document.body || el.clientHeight < 100 || !scrollsY(el)) continue;
       const area = el.clientWidth * el.clientHeight;
       if (area > bestArea) {
         best = el;
@@ -50,8 +50,26 @@ export function scrollStep(mode: ScrollMode): ScrollState {
     }
     return best;
   };
+  const DIALOGS = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+  /** The dialog shown over the page (the last one in the document when several are open), or undefined. */
+  const openDialog = (): Element | undefined => {
+    const found = document.querySelectorAll(DIALOGS);
+    for (let i = found.length - 1; i >= 0; i--) {
+      const r = found[i].getBoundingClientRect();
+      const st = getComputedStyle(found[i]);
+      if (r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none') return found[i];
+    }
+    return undefined;
+  };
+  // A list inside an open dialog is what the user is looking at: it comes before the page behind it.
+  const dialog = openDialog();
+  const inDialog = dialog && largestScrollable(dialog);
+  const pick = (): Element => inDialog ?? (pageScrolls() ? root : ((document.body && largestScrollable(document.body)) ?? root));
   let el = W.__bpScroller?.deref();
-  if (!el || !el.isConnected || (el !== root && !scrollsY(el)) || (el === root && !pageScrolls())) {
+  const stale = !el || !el.isConnected || (el !== root && !scrollsY(el)) || (el === root && !pageScrolls());
+  // A dialog that opened or closed since the last call changes what is to be scrolled.
+  const moved = !!el && (inDialog ? !dialog.contains(el) : !dialog && el !== root && !!el.closest(DIALOGS));
+  if (!el || stale || moved) {
     el = pick();
     W.__bpScroller = new WeakRef(el);
   }

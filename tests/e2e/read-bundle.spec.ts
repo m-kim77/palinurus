@@ -85,6 +85,22 @@ test('load_all scrolls a virtualized list inside its container and keeps the row
   }
 });
 
+test('load_all loads the list inside an open dialog, not the page behind it', async ({ openPanel }) => {
+  const { panel, client } = await connect(openPanel, '/modal.html');
+  try {
+    await expect(panel.target.locator('#modal-list .item')).toHaveCount(10);
+    const summary = await call(client, 'load_all', {});
+    expect(summary).toContain('stopped: end reached');
+    expect(summary).toContain('Scrolled: div#modal-list');
+    await expect(panel.target.locator('#modal-list .item')).toHaveCount(50);
+    // The page behind the dialog stays where it was.
+    expect(await panel.target.evaluate(() => scrollY)).toBe(0);
+    expect(await call(client, 'search_text', { query: 'Item 50' })).toContain('1 match');
+  } finally {
+    await client.close();
+  }
+});
+
 test('list_images lists the gallery as a table, and view_images shows chosen ones on one numbered sheet', async ({ openPanel }) => {
   const { client } = await connect(openPanel, '/gallery.html');
   try {
