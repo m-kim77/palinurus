@@ -2,7 +2,7 @@
 import { networkLog } from '../browser/network';
 import { framesText, readFrameArgs, socketsText } from '../recon/frames';
 import { compareAccessTool } from './compare-access-tool';
-import { isRawSite } from './request-tools';
+import { maskContextOf } from '../mask/context';
 import { getSourceTool, searchSourcesTool } from './sources-tool';
 import { siteRefusal } from './sites';
 import { getStorageTool } from './storage-tool';
@@ -19,11 +19,10 @@ function connectionRefusal(url: string, ctx: ToolContext): string | undefined {
 
 function socketsTool(ctx: ToolContext): ToolOutput {
   const tabId = ctx.browser.tabId;
-  const raw = ctx.rawRequestSites ?? [];
   const all = networkLog.frames.list(tabId);
   const allowed = all.filter((c) => !connectionRefusal(c.url, ctx));
   const out = all.length - allowed.length;
-  const text = socketsText(allowed, networkLog.frames.droppedConnections(tabId), { raw: false, rawFor: (url) => isRawSite(url, raw) });
+  const text = socketsText(allowed, networkLog.frames.droppedConnections(tabId), maskContextOf(ctx));
   return { text: out ? `${text}\n${out} connection${out === 1 ? ' was' : 's were'} left out: ${out === 1 ? 'its address is' : 'their addresses are'} outside the allowed sites.` : text };
 }
 
@@ -33,7 +32,7 @@ function framesTool(args: Record<string, unknown>, ctx: ToolContext): ToolOutput
   if (!conn) return { text: `No connection "${parsed.id}" in this tab. Use an id like ws1 from list_sockets.`, error: true };
   const refused = connectionRefusal(conn.url, ctx);
   if (refused) return { text: `Not read: ${refused} Frames of a connection are read only when its own address is allowed.`, error: true };
-  return { text: framesText(conn, parsed, { raw: isRawSite(conn.url, ctx.rawRequestSites ?? []) }) };
+  return { text: framesText(conn, parsed, maskContextOf(ctx)) };
 }
 
 async function run(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {

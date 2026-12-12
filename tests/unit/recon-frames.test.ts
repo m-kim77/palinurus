@@ -92,7 +92,8 @@ describe('frame arguments', () => {
 });
 
 describe('frame text', () => {
-  const opts = { raw: false };
+  const opts = { rawSites: [] as string[] };
+  const rawOpts = { rawSites: ['chat.test'] };
 
   function chat() {
     const { s, tick } = store();
@@ -107,7 +108,7 @@ describe('frame text', () => {
 
   it('lists connections with frame counts and last activity, the address masked', () => {
     const text = socketsText(chat().list(1), 0, opts);
-    expect(text).toMatch(/\[ws1\] WebSocket wss:\/\/chat\.test\/socket\?token=%28redacted%29 · 101 · open/);
+    expect(text).toMatch(/\[ws1\] WebSocket wss:\/\/chat\.test\/socket\?token=(?:%28redacted%29|••••) · 101 · open/);
     expect(text).toMatch(/1 sent, 2 received/);
     expect(text).not.toContain('abc123secret');
     expect(text).toMatch(/Sending frames is not possible/);
@@ -123,7 +124,8 @@ describe('frame text', () => {
     expect(text).toMatch(/#1 → sent .*text/);
     expect(text).toContain('"user":"alice"');
     expect(text).not.toContain('tok-very-secret');
-    expect(text).toMatch(/#3 ← received .*binary, 3 bytes: 010203/);
+    expect(text).toMatch(/#3 ← received .*binary, 3 bytes$/m);
+    expect(framesText(c, readFrameArgs({ id: 'ws1' }), rawOpts)).toMatch(/binary, 3 bytes: 010203/);
   });
 
   it('filters by direction and by text, searching the masked text only', () => {
@@ -162,11 +164,46 @@ describe('frame text', () => {
     const text = framesText(s.list(1)[0], readFrameArgs({ max_chars: 4000 }), opts);
     expect(text).not.toMatch(/qqqqqqqqqq/);
     expect(text).toMatch(/only the start was kept/);
-    expect(framesText(s.list(1)[0], readFrameArgs({ max_chars: 4000 }), { raw: true })).toMatch(/qqqqqqqqqq/);
+    expect(framesText(s.list(1)[0], readFrameArgs({ max_chars: 4000 }), rawOpts)).toMatch(/qqqqqqqqqq/);
   });
 
   it('shows everything for a site the user opened up', () => {
     const c = chat().list(1)[0];
-    expect(framesText(c, readFrameArgs({}), { raw: true })).toContain('tok-very-secret');
+    expect(framesText(c, readFrameArgs({}), rawOpts)).toContain('tok-very-secret');
+  });
+
+  const CANARY = 'cnryK8jH6gF4dS2a';
+
+  it('hides a value from a frame that was already dropped when it shows up again', () => {
+    const { s } = store();
+    s.open(1, 'r', 'wss://chat.test/socket', 'websocket');
+    s.frame('r', 'sent', 1, JSON.stringify({ token: CANARY }));
+    for (let i = 0; i < FRAME_LIMITS.perConnection; i++) s.frame('r', 'received', 1, 'tick');
+    s.frame('r', 'received', 1, `echo ${CANARY}`);
+    const text = framesText(s.list(1)[0], readFrameArgs({ limit: 200, offset: FRAME_LIMITS.perConnection - 150 }), opts);
+    expect(text).toContain('echo');
+    expect(text).not.toContain(CANARY);
+  });
+
+  it('shows no readable prefix of a binary frame unless the site is opened up', () => {
+    const { s } = store();
+    s.open(1, 'r', 'wss://chat.test/socket', 'websocket');
+    s.frame('r', 'received', 2, Buffer.from(`token=${CANARY}`).toString('base64'));
+    const text = framesText(s.list(1)[0], readFrameArgs({}), opts);
+    expect(text).not.toContain(Buffer.from(CANARY.slice(0, 4)).toString('hex'));
+  });
+
+  it('hides typed secrets before it filters or cuts, on a raw site too', () => {
+    const { s } = store();
+    s.open(1, 'r', 'wss://chat.test/socket', 'websocket');
+    s.frame('r', 'received', 1, `${'x'.repeat(95)}${CANARY}`);
+    const typed = { rawSites: ['chat.test'], mask: (t: string) => t.replaceAll(CANARY, '••••') };
+    expect(framesText(s.list(1)[0], readFrameArgs({ max_chars: 100 }), typed)).not.toContain(CANARY.slice(0, 5));
+    expect(framesText(s.list(1)[0], readFrameArgs({ filter: CANARY.slice(0, 8) }), typed)).toMatch(/No frames match/);
+  });
+
+  it('echoes a filter only masked', () => {
+    const c = chat().list(1)[0];
+    expect(framesText(c, readFrameArgs({ filter: `api_key=${CANARY}` }), opts)).not.toContain(CANARY.toLowerCase());
   });
 });

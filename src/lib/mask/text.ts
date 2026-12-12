@@ -2,7 +2,7 @@
 import { redactUrlsInText } from './url';
 
 const BEARER_IN_TEXT = /\b(bearer\s+[\w.~+/=-]+|basic\s+[A-Za-z0-9+/=]{8,})/gi;
-const PAIR_IN_TEXT = /\b([\w-]*(?:password|passwd|secret|token|api[-_]?key|authorization)[\w-]*)(["']?\s*[:=]\s*["']?)(?!\(redacted|bearer\b|basic\b)[^\s"',;&]+/gi;
+const PAIR_IN_TEXT = /\b([\w-]*(?:password|passwd|secret|token|api[-_]?key|authorization)[\w-]*)(["']?\s*[:=]\s*["']?)(?!\(redacted|%28redacted|••••|bearer\b|basic\b)[^\s"',;&]+/gi;
 
 export function maskFreeText(text: string): string {
   return redactUrlsInText(text)

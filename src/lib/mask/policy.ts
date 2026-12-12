@@ -70,3 +70,6 @@ export function policyFor(dataUrl: string | undefined, ctx: MaskContext, opts: P
 export function maskedPolicy(ctx: Pick<MaskContext, 'mask'>): MaskPolicy {
   return { raw: false, mask: ctx.mask ?? identity };
 }
+
+/** Values as recorded: only for the user's own Developer tools view with "Hide secrets" off, never for a model. */
+export const USER_UNMASKED: MaskPolicy = { raw: true, mask: identity };

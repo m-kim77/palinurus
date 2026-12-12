@@ -2,8 +2,8 @@
  * WebSocket and server-sent event frames, recorded per connection with fixed limits, and the text
  * list_sockets and get_frames give the model. Free of browser APIs: the network recorder feeds it.
  */
-import { redactBody, redactUrl, secretValuesInJson } from '../browser/redact';
-import { maskCredentialText } from '../read/credentials';
+import { USER_UNMASKED, cut, find, joinMasked, maskedPolicy, plain, policyFor, shown, type MaskContext, type Masked, type MaskPolicy } from '../mask';
+import { heldSecrets } from '../mask/body';
 
 export const FRAME_LIMITS = {
   /** Text frames up to this many characters are kept whole. */
@@ -13,6 +13,8 @@ export const FRAME_LIMITS = {
   binaryPrefixBytes: 32,
   perConnection: 2_000,
   connectionsPerTab: 20,
+  /** Held credential values kept per connection, so an echo after its frame was dropped is still hidden. */
+  secretsPerConnection: 500,
   limitDefault: 50,
   limitMax: 200,
   charsDefault: 500,
@@ -59,6 +61,8 @@ export interface SocketConn {
   frames: Frame[];
   /** Frames dropped because the connection kept more than perConnection. */
   dropped: number;
+  /** Credential values any text frame of this connection held, dropped frames included. */
+  secrets: string[];
   sent: number;
   received: number;
   lastAt: number;
@@ -88,12 +92,18 @@ function makeFrame(seq: number, direction: FrameDirection, opcode: number, paylo
     binary: false,
     length: payload.length,
     prefix: payload.slice(0, FRAME_LIMITS.textPrefix),
-    maskedPrefix: maskCredentialText(redactBody(payload)).slice(0, FRAME_LIMITS.textPrefix),
-    secrets: secretValuesInJson(payload),
+    maskedPrefix: shown('body', payload, maskedPolicy({})).slice(0, FRAME_LIMITS.textPrefix),
   };
 }
 
-const copy = (c: SocketConn): SocketConn => ({ ...c, frames: [...c.frames] });
+const copy = (c: SocketConn): SocketConn => ({ ...c, frames: [...c.frames], secrets: [...c.secrets] });
+
+/** The connection's held values with those of a new text payload, newest kept within the limit. */
+function withSecrets(known: readonly string[], opcode: number, payload: string): string[] {
+  if (opcode === 2) return [...known];
+  const added = heldSecrets(payload).filter((v) => !known.includes(v));
+  return [...known, ...added].slice(-FRAME_LIMITS.secretsPerConnection);
+}
 
 /** The frames of every connection, per tab, within FRAME_LIMITS. */
 export class FrameStore {
@@ -105,7 +115,7 @@ export class FrameStore {
 
   open(tabId: number, requestId: string, url: string, kind: SocketKind): void {
     const at = this.now();
-    this.conns.set(requestId, { id: `ws${++this.seq}`, tabId, requestId, kind, url, openedAt: at, frames: [], dropped: 0, sent: 0, received: 0, lastAt: at });
+    this.conns.set(requestId, { id: `ws${++this.seq}`, tabId, requestId, kind, url, openedAt: at, frames: [], dropped: 0, secrets: [], sent: 0, received: 0, lastAt: at });
     const ofTab = [...this.conns.values()].filter((c) => c.tabId === tabId);
     const excess = ofTab.length - FRAME_LIMITS.connectionsPerTab;
     for (const old of ofTab.slice(0, Math.max(0, excess))) this.conns.delete(old.requestId);
@@ -133,6 +143,7 @@ export class FrameStore {
     this.conns.set(requestId, {
       ...c,
       dropped: c.dropped + Math.max(0, over),
+      secrets: withSecrets(c.secrets, opcode, payload),
       sent: c.sent + (direction === 'sent' ? 1 : 0),
       received: c.received + (direction === 'received' ? 1 : 0),
       lastAt: at,
@@ -191,12 +202,13 @@ export function readFrameArgs(args: Record<string, unknown>): FrameArgs {
   };
 }
 
-export interface FrameTextOptions {
-  /** The site is one the user opened up: payloads and addresses as they were. */
-  raw: boolean;
-  /** Per connection, when the list mixes sites: whether its address may be shown as it is. */
-  rawFor?: (url: string) => boolean;
+/** Raw-ness is decided per connection from its own address. */
+export interface FrameTextOptions extends MaskContext {
+  /** Only the user's own Developer tools view with "Hide secrets" off sets this. */
+  readonly userUnmasked?: boolean;
 }
+
+const policyOf = (url: string, opts: FrameTextOptions): MaskPolicy => (opts.userUnmasked ? USER_UNMASKED : policyFor(url, opts));
 
 const time = (at: number) => new Date(at).toISOString().slice(11, 23);
 const kindName = (k: SocketKind) => (k === 'sse' ? 'Server-sent events' : 'WebSocket');
@@ -205,8 +217,9 @@ export function socketsText(conns: readonly SocketConn[], droppedConnections: nu
   const note = 'Read only: nothing was sent. Sending frames is not possible with these tools.';
   if (!conns.length) return `No WebSocket or server-sent event connections were recorded in this tab. They are recorded while the Palinurus panel is open; reload the page to record them from the start. ${note}`;
   const lines = conns.map((c) => {
-    const url = (opts.rawFor ? opts.rawFor(c.url) : opts.raw) ? c.url : redactUrl(c.url);
-    const state = c.error ? `error: ${c.error}` : c.closedAt != null ? `closed ${time(c.closedAt)}` : 'open';
+    const policy = policyOf(c.url, opts);
+    const url = shown('url', c.url, policy);
+    const state = c.error ? `error: ${shown('text', c.error, policy)}` : c.closedAt != null ? `closed ${time(c.closedAt)}` : 'open';
     const dropped = c.dropped ? ` (${c.dropped} oldest dropped)` : '';
     return `[${c.id}] ${kindName(c.kind)} ${url} · ${c.status ?? '—'} · ${state} · opened ${time(c.openedAt)} · ${c.sent} sent, ${c.received} received${dropped} · last activity ${time(c.lastAt)}`;
   });
@@ -214,41 +227,27 @@ export function socketsText(conns: readonly SocketConn[], droppedConnections: nu
   return [`${conns.length} connection${conns.length === 1 ? '' : 's'} (times in UTC). Use get_frames with an id.`, ...lines, ...more, note].join('\n');
 }
 
-type Mask = (text: string) => string;
-
-/**
- * How payloads of one connection are masked: credential fields of JSON payloads, the values those
- * fields carried wherever they show up again (an echo inside plain text), and credential-looking text.
- */
-function connectionMask(conn: SocketConn): Mask {
-  const secrets = [...new Set(conn.frames.flatMap((f) => (f.binary ? [] : f.text != null ? secretValuesInJson(f.text) : (f.secrets ?? []))))].sort((a, b) => b.length - a.length);
-  return (text) => maskCredentialText(secrets.reduce((acc, v) => acc.split(v).join('(redacted)'), redactBody(text)));
-}
-
-/** A frame's payload as the model may see it, before cutting. */
-function payloadOf(f: Frame, mask: Mask | undefined): string {
-  if (f.binary) return `binary, ${f.length} bytes: ${f.prefix ?? ''}${f.length > FRAME_LIMITS.binaryPrefixBytes ? '…' : ''}`;
-  const show = mask ?? ((t: string) => t);
-  if (f.text != null) return show(f.text);
-  const start = mask ? mask(f.maskedPrefix ?? f.prefix ?? '') : f.prefix ?? '';
-  return `${start}… (${f.length} chars; only the start was kept)`;
-}
-
-function cut(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max)}… (${text.length} chars)` : text;
+/** A frame's payload as the model may see it, masked whole before anything is searched or cut. */
+function payloadOf(f: Frame, conn: SocketConn, policy: MaskPolicy): Masked {
+  if (f.binary) return plain(`binary, ${f.length} bytes${policy.raw ? `: ${f.prefix ?? ''}${f.length > FRAME_LIMITS.binaryPrefixBytes ? '…' : ''}` : ''}`);
+  const extra = { secrets: conn.secrets };
+  if (f.text != null) return shown('body', f.text, policy, extra);
+  const start = policy.raw ? shown('body', f.prefix ?? '', policy) : shown('body', f.maskedPrefix ?? '', policy, { ...extra, truncated: true });
+  return joinMasked([start, plain(`… (${f.length} chars; only the start was kept)`)]);
 }
 
 export function framesText(conn: SocketConn, args: FrameArgs, opts: FrameTextOptions): string {
-  const mask = opts.raw ? undefined : connectionMask(conn);
-  const shown = conn.frames
+  const policy = policyOf(conn.url, opts);
+  const shownFrames = conn.frames
     .filter((f) => args.direction === 'all' || f.direction === args.direction)
-    .map((f) => ({ f, payload: payloadOf(f, mask) }))
+    .map((f) => ({ f, payload: payloadOf(f, conn, policy) }))
     // Searched after masking: a filter must not tell whether a hidden value is there.
-    .filter(({ payload }) => !args.filter || payload.toLowerCase().includes(args.filter));
-  const head = `[${conn.id}] ${kindName(conn.kind)} ${opts.raw ? conn.url : redactUrl(conn.url)}${conn.dropped ? ` · ${conn.dropped} oldest frames dropped` : ''}`;
-  if (!shown.length) return `${head}\nNo frames match${args.filter ? ` "${args.filter}"` : ''}${args.direction !== 'all' ? ` (${args.direction})` : ''}.`;
-  if (args.offset >= shown.length) return `${head}\nThere are only ${shown.length} matching frames; offset ${args.offset} is past the end.`;
-  const page = shown.slice(args.offset, args.offset + args.limit);
+    .filter(({ payload }) => find(payload, args.filter));
+  const head = `[${conn.id}] ${kindName(conn.kind)} ${shown('url', conn.url, policy)}${conn.dropped ? ` · ${conn.dropped} oldest frames dropped` : ''}`;
+  const filterWords = args.filter ? ` "${shown('text', args.filter, maskedPolicy(opts))}"` : '';
+  if (!shownFrames.length) return `${head}\nNo frames match${filterWords}${args.direction !== 'all' ? ` (${args.direction})` : ''}.`;
+  if (args.offset >= shownFrames.length) return `${head}\nThere are only ${shownFrames.length} matching frames; offset ${args.offset} is past the end.`;
+  const page = shownFrames.slice(args.offset, args.offset + args.limit);
   const end = args.offset + page.length;
   const lines = page.map(({ f, payload }) => {
     const arrow = f.direction === 'sent' ? '→ sent' : '← received';
@@ -257,7 +256,7 @@ export function framesText(conn: SocketConn, args: FrameArgs, opts: FrameTextOpt
   });
   return [
     head,
-    `Frames ${args.offset + 1}-${end}, ${page.length} of ${shown.length} matching.${end < shown.length ? ` Next page: offset=${end}.` : ''}${opts.raw ? '' : ' Credential fields of JSON payloads, and their values wherever they appear again, are hidden.'}`,
+    `Frames ${args.offset + 1}-${end}, ${page.length} of ${shownFrames.length} matching.${end < shownFrames.length ? ` Next page: offset=${end}.` : ''}${policy.raw ? '' : ' Credential fields of JSON payloads, and their values wherever they appear again, are hidden.'}`,
     ...lines,
   ].join('\n');
 }

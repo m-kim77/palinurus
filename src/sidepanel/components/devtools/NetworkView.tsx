@@ -307,7 +307,7 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
           </div>
           {detailTab === 'frames' && socket ? (
             <pre className="raw mono" data-testid="net-frames">
-              {framesText(socket, readFrameArgs({ limit: 200, max_chars: 4000, offset: Math.max(0, socket.frames.length - 200) }), { raw: !mask })}
+              {framesText(socket, readFrameArgs({ limit: 200, max_chars: 4000, offset: Math.max(0, socket.frames.length - 200) }), { rawSites: [], userUnmasked: !mask })}
             </pre>
           ) : detailTab === 'req' ? (
             <pre className="raw mono" data-testid="net-request">
