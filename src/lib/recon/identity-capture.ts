@@ -5,7 +5,7 @@
 import { debuggerManager } from '../browser/debugger';
 import { networkLog } from '../browser/network';
 import { t } from '../i18n';
-import { latestAuthorization, type Identity, type IdentityCookie } from './identity';
+import { latestAuthorizationFrom, type Identity, type IdentityCookie } from './identity';
 import { saveIdentity } from './identity-store';
 import { registrableSite } from './target';
 
@@ -40,9 +40,9 @@ export async function captureIdentity(tabId: number, tabUrl: string, name: strin
     const cookies: IdentityCookie[] = (await allCookies(tabId))
       .filter((c) => siteOfDomain(c.domain) === site)
       .map((c) => ({ name: c.name, value: c.value, domain: c.domain, path: c.path || '/', secure: !!c.secure }));
-    const authorization = latestAuthorization(networkLog.entries.filter((e) => e.tabId === tabId), site);
-    if (!cookies.length && !authorization) return t(`${site}의 쿠키도 Authorization 헤더도 없습니다. 그 계정으로 로그인한 뒤 페이지를 다시 불러오고 저장하세요.`, `No cookies and no Authorization header for ${site}. Log in as that account, reload the page, then save.`);
-    const identity: Identity = { name: name.trim(), site, cookies, ...(authorization ? { authorization } : {}), ...(tabUrl.startsWith('https:') ? { secureOnly: true } : {}), capturedAt: Date.now() };
+    const auth = latestAuthorizationFrom(networkLog.entries.filter((e) => e.tabId === tabId), site);
+    if (!cookies.length && !auth) return t(`${site}의 쿠키도 Authorization 헤더도 없습니다. 그 계정으로 로그인한 뒤 페이지를 다시 불러오고 저장하세요.`, `No cookies and no Authorization header for ${site}. Log in as that account, reload the page, then save.`);
+    const identity: Identity = { name: name.trim(), site, cookies, ...(auth ? { authorization: auth.value, authorizationOrigin: auth.origin } : {}), capturedAt: Date.now() };
     return await saveIdentity(identity);
   } catch (e) {
     return t(`저장하지 못했습니다: ${e instanceof Error ? e.message : String(e)}`, `Could not save: ${e instanceof Error ? e.message : String(e)}`);

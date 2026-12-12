@@ -12,9 +12,9 @@ import { compareResponses, comparisonText } from '../recon/compare';
 import { bodyFieldNames } from '../recon/endpoints';
 import { clampCap, clampPerSecond, capReason, resendLimiter } from '../recon/limiter';
 import { resendTargetRefusal } from '../recon/target';
-import { ANONYMOUS, resolveAs, substituteIdentity } from '../recon/identity';
+import { ANONYMOUS, identityRef, resolveAs, resolveRef, substituteIdentity, type AsTarget, type IdentityRef } from '../recon/identity';
 import { listIdentities } from '../recon/identity-store';
-import { headerLines, planResend, type ResendPlan } from '../resend/request';
+import { CREDENTIAL_HEADER, headerLines, planResend, type ResendPlan } from '../resend/request';
 import { sendResend, type ResendResult } from '../resend/send';
 import { answerOf } from './action';
 import { originOfUrl } from './allow';
@@ -130,8 +130,29 @@ function sentHeaders(plan: ResendPlan): Record<string, string> {
   return Object.fromEntries([...plan.fetchHeaders, ...plan.ruleHeaders.map((h): [string, string] => [h.name, h.value])]);
 }
 
-function recordResend(from: NetEntry, plan: ResendPlan, startedAt: number, outcome: { result?: ResendResult; error?: string }, note?: string, as?: string): NetEntry {
+/** What a record keeps of the headers sent: an identity's credentials never, only the reference to it. */
+function recordedHeaders(plan: ResendPlan, as?: string): Record<string, string> {
+  const sent = sentHeaders(plan);
+  return as ? Object.fromEntries(Object.entries(sent).filter(([k]) => !CREDENTIAL_HEADER.test(k))) : sent;
+}
+
+interface Worn {
+  as?: string;
+  ref?: IdentityRef;
+  identitySecrets: string[];
+}
+
+/** Echoes of a worn identity's values (a server reflecting the cookie, say) are blanked before the record is kept. */
+function identityScrub(plan: ResendPlan, worn: Worn): (s: string) => string {
+  if (!worn.as) return (s) => s;
+  const credentials = Object.fromEntries(Object.entries(sentHeaders(plan)).filter(([k]) => CREDENTIAL_HEADER.test(k)));
+  const values = [...hiddenValues(credentials), ...worn.identitySecrets];
+  return values.length ? scrubber([...new Set(values)].sort((a, b) => b.length - a.length)) : (s) => s;
+}
+
+function recordResend(from: NetEntry, plan: ResendPlan, startedAt: number, outcome: { result?: ResendResult; error?: string }, note: string | undefined, worn: Worn): NetEntry {
   const r = outcome.result;
+  const hide = identityScrub(plan, worn);
   const entry: NetEntry = {
     key: `r${++resendSeq}`,
     requestId: `resend-${resendSeq}`,
@@ -141,23 +162,24 @@ function recordResend(from: NetEntry, plan: ResendPlan, startedAt: number, outco
     resourceType: 'Fetch',
     startedAt,
     endedAt: startedAt + (r?.ms ?? 0),
-    requestHeaders: sentHeaders(plan),
+    requestHeaders: recordedHeaders(plan, worn.as),
     ...(plan.body != null ? { postData: plan.body } : {}),
     resentFrom: from.key,
     ...(note ? { resendNote: note } : {}),
-    ...(as ? { asIdentity: as } : {}),
+    ...(worn.as ? { asIdentity: worn.as } : {}),
+    ...(worn.ref ? { identityRef: worn.ref } : {}),
     ...(r
       ? {
           status: r.status,
-          statusText: r.statusText,
-          responseHeaders: headerRecord(r.headers),
+          statusText: hide(r.statusText),
+          responseHeaders: headerRecord(r.headers.map(([k, v]): [string, string] => [k, hide(v)])),
           mimeType: r.headers.find(([k]) => k.toLowerCase() === 'content-type')?.[1].split(';')[0],
-          responseBody: r.body,
+          responseBody: hide(r.body),
           encodedSize: r.bytes,
-          ...(r.redirectTo ? { redirectedTo: r.redirectTo } : {}),
+          ...(r.redirectTo ? { redirectedTo: hide(r.redirectTo) } : {}),
           ...(r.bodyNote ? { bodyNote: r.bodyNote } : {}),
         }
-      : { failed: true, errorText: outcome.error }),
+      : { failed: true, errorText: outcome.error == null ? undefined : hide(outcome.error) }),
   };
   networkLog.record(entry);
   return entry;
@@ -170,20 +192,57 @@ interface Prepared {
   changes: string[];
   /** Sent as this identity name or "anonymous" (asked for now, or carried from a resend made as one). */
   as?: string;
+  /** The capture of the identity worn, kept with the record instead of its values. */
+  ref?: IdentityRef;
   /** Values of the identity used, kept out of every result. */
   identitySecrets: string[];
 }
 
 const asWords = (as?: string) => (!as ? '' : as === ANONYMOUS ? ' as anonymous (no login)' : ` as identity "${as}"`);
 
-/** The request wearing the identity `as` names, or why not. */
-async function wearIdentity(request: RequestShape, as: string): Promise<{ request: RequestShape; name: string; secrets: string[]; removed: string[] } | ToolOutput> {
-  const target = resolveAs(as, await listIdentities());
-  if (typeof target === 'object' && 'error' in target) return { text: `Not sent: ${target.error}`, error: true };
+interface Wearing {
+  request: RequestShape;
+  name?: string;
+  ref?: IdentityRef;
+  secrets: string[];
+  removed: string[];
+  left: string[];
+  carried?: string;
+}
+
+function wear(request: RequestShape, target: AsTarget): Wearing | ToolOutput {
   const worn = substituteIdentity(request, target);
   if (!worn.ok) return { text: worn.error, error: true };
-  return { request: worn.request, name: target === ANONYMOUS ? ANONYMOUS : target.name, secrets: worn.secrets, removed: worn.removed };
+  const named = target === ANONYMOUS ? { name: ANONYMOUS } : { name: target.name, ref: identityRef(target) };
+  return { request: worn.request, ...named, secrets: worn.secrets, removed: worn.removed, left: worn.left };
 }
+
+/** The request wearing the identity `as` names, or why not. */
+async function wearIdentity(request: RequestShape, as: string): Promise<Wearing | ToolOutput> {
+  const target = resolveAs(as, await listIdentities());
+  if (typeof target === 'object' && 'error' in target) return { text: `Not sent: ${target.error}`, error: true };
+  return wear(request, target);
+}
+
+/**
+ * A record made as an identity, resent without `as`: the identity is looked up again, never taken
+ * from the record, and refused when it is gone or was captured again since.
+ */
+async function wearCarried(request: RequestShape, entry: NetEntry): Promise<Wearing | ToolOutput> {
+  if (!entry.asIdentity) return { request, secrets: [], removed: [], left: [] };
+  const carried = `carried from [${entry.key}]`;
+  if (entry.asIdentity === ANONYMOUS) {
+    const worn = wear(request, ANONYMOUS);
+    return 'text' in worn ? worn : { ...worn, carried };
+  }
+  if (!entry.identityRef) return { text: `Not sent: [${entry.key}] was sent as identity "${entry.asIdentity}" and does not say which capture of it. Pass as with an identity name, or "anonymous".`, error: true };
+  const found = resolveRef(entry.identityRef, await listIdentities(), entry.key);
+  if ('error' in found) return { text: found.error, error: true };
+  const worn = wear(request, found);
+  return 'text' in worn ? worn : { ...worn, carried };
+}
+
+const leftWords = (left: readonly string[]) => left.map((n) => `still carries the recorded account's ${n}`);
 
 async function prepare(args: Record<string, unknown>, ctx: ToolContext): Promise<Prepared | ToolOutput> {
   const id = String(args.id ?? '').replace(/^\[|\]$/g, '').trim();
@@ -196,14 +255,15 @@ async function prepare(args: Record<string, unknown>, ctx: ToolContext): Promise
   const refused = resendTargetRefusal(entry.url, applied.request.url, ctx.sites);
   if (refused) return { text: refused, error: true };
   const as = typeof args.as === 'string' && args.as.trim() ? args.as.trim() : undefined;
-  const worn = as ? await wearIdentity(applied.request, as) : { request: applied.request, name: entry.asIdentity, secrets: [], removed: [] };
+  const worn = as ? await wearIdentity(applied.request, as) : await wearCarried(applied.request, entry);
   if ('text' in worn) return worn;
   const request = worn.request;
   const planned = planResend({ method: request.method, url: request.url, headers: headerLines(Object.entries(request.headers).map(([name, value]) => ({ name, value }))), body: request.body ?? '' });
   if (!planned.ok) return { text: `Not sent: ${planned.error}`, error: true };
   const dropped = worn.removed.length ? [`removed the recorded account's ${worn.removed.join(', ')}`] : [];
-  const changes = [...describeChanges(read.changes), ...(as ? [`sent${asWords(worn.name)}`] : []), ...dropped];
-  return { entry, request, plan: planned.plan, changes, ...(worn.name ? { as: worn.name } : {}), identitySecrets: worn.secrets };
+  const wearing = worn.name ? [`sent${asWords(worn.name)}${worn.carried ? ` (${worn.carried}, looked up again)` : ''}`] : [];
+  const changes = [...describeChanges(read.changes), ...wearing, ...dropped, ...leftWords(worn.left)];
+  return { entry, request, plan: planned.plan, changes, ...(worn.name ? { as: worn.name } : {}), ...(worn.ref ? { ref: worn.ref } : {}), identitySecrets: worn.secrets };
 }
 
 /** Asks like a risky click; returns the line for the result, or the declined result. */
@@ -244,7 +304,7 @@ function resultText(p: Prepared, rec: NetEntry, result: ResendResult, opts: { ra
   const comparison = compareResponses({ status: p.entry.status, headers: before.headers, body: p.entry.responseBody == null ? undefined : before.body }, { status: result.status, headers: now.headers, body: now.body });
   const lines = [
     `Resent as [${rec.key}] (from [${p.entry.key}])${asWords(p.as)}: ${rec.method} ${url} → ${result.status} ${result.statusText} in ${result.ms} ms.`,
-    `Sent by Palinurus (not the page) with the recorded headers and cookies; sent header names: ${Object.keys(rec.requestHeaders).join(', ') || '(none)'}. Redirects are not followed.${opts.raw ? '' : ' Cookies, tokens and passwords are hidden.'}`,
+    `Sent by Palinurus (not the page) with the recorded headers and cookies; sent header names: ${Object.keys(sentHeaders(p.plan)).join(', ') || '(none)'}. Redirects are not followed.${opts.raw ? '' : ' Cookies, tokens and passwords are hidden.'}`,
     `Changes: ${p.changes.join('; ')}`,
     ...(p.plan.notes.length ? [`Notes: ${p.plan.notes.join(' ')}`] : []),
     ...(opts.approval ? [opts.approval] : []),
@@ -305,11 +365,11 @@ export async function resendOnce(args: Record<string, unknown>, ctx: ToolContext
   const signal = ctx.signal ?? new AbortController().signal;
   try {
     const result = await sendResend(prepared.plan, signal);
-    const rec = recordResend(prepared.entry, prepared.plan, startedAt, { result }, note, prepared.as);
+    const rec = recordResend(prepared.entry, prepared.plan, startedAt, { result }, note, prepared);
     return { prepared, rec, result, raw, scrub, approval: approval.note, waitedMs: turn.waitedMs };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    const rec = recordResend(prepared.entry, prepared.plan, startedAt, { error: message }, note, prepared.as);
+    const rec = recordResend(prepared.entry, prepared.plan, startedAt, { error: message }, note, prepared);
     return { text: scrub(`The resend [${rec.key}] failed: ${message} It may or may not have reached the server.`), error: true };
   }
 }

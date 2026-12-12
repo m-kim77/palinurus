@@ -33,6 +33,8 @@ export interface NetEntry {
   resendNote?: string;
   /** resend_request: sent as this saved identity, or "anonymous"; its values are never shown to the model. */
   asIdentity?: string;
+  /** resend_request: which capture of the identity was worn (name, site, time), never its values; a later resend resolves it afresh. */
+  identityRef?: { name: string; site: string; capturedAt: number };
   failed?: boolean;
   errorText?: string;
   redirectedTo?: string;

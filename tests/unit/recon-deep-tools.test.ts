@@ -21,6 +21,7 @@ const B: Identity = {
   capturedAt: 1,
   cookies: [{ name: 'session', value: 'BOBSECRET', domain: 'shop.test', path: '/', secure: true }],
   authorization: 'Bearer BOBTOKEN',
+  authorizationOrigin: 'https://shop.test',
 };
 const session: Record<string, unknown> = {};
 

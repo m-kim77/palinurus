@@ -157,7 +157,7 @@ describe('D3: anonymous and as remove every credential header and report credent
 
   it('says the same in the tool description', async () => {
     const def = tools.getToolDefs({ folders: [], vision: false, toolGroups: { recon: true } }).find((d) => d.name === 'resend_request')!;
-    const asDesc = (def.input_schema.properties as Record<string, { description: string }>).as.description;
+    const asDesc = ((def.parameters as { properties: unknown }).properties as Record<string, { description: string }>).as.description;
     expect(asDesc).toMatch(/every credential header/);
     expect(asDesc).toMatch(/still carries/);
     expect(asDesc).not.toMatch(/Only the recorded cookie and authorization/);

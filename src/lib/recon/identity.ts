@@ -6,7 +6,9 @@
  */
 import type { RequestShape } from './changes';
 import { CREDENTIAL_HEADER } from '../resend/request';
+import { isSecretName } from '../browser/redact';
 import { compareResponses } from './compare';
+import { bodyFieldNames } from './endpoints';
 import { registrableSite } from './target';
 
 export interface IdentityCookie {
@@ -26,8 +28,19 @@ export interface Identity {
   site: string;
   cookies: IdentityCookie[];
   authorization?: string;
-  /** Captured on an https page: its Authorization never goes to a plain http address. */
-  secureOnly?: boolean;
+  /**
+   * Origin (scheme, host, port) of the request the Authorization was captured from. It goes only to
+   * https on the identity's site, or over http to a localhost-style host when captured over http.
+   * Absent (stored before origins were kept): the Authorization is sent nowhere.
+   */
+  authorizationOrigin?: string;
+  capturedAt: number;
+}
+
+/** What a resend record keeps of the identity it wore: never its values. */
+export interface IdentityRef {
+  name: string;
+  site: string;
   capturedAt: number;
 }
 
@@ -56,6 +69,22 @@ export function resolveAs(as: string, identities: readonly Identity[]): AsTarget
   if (found) return found;
   const names = identities.map((i) => `"${i.name}"`).join(', ');
   return { error: `No identity "${n}" for this site${names ? ` (there are ${names})` : ''}. ${HOW_TO_ADD} as: "anonymous" sends without any login.` };
+}
+
+export function identityRef(who: Identity): IdentityRef {
+  return { name: who.name, site: who.site, capturedAt: who.capturedAt };
+}
+
+/**
+ * The identity a resend record wore, as it is stored now; an error when it was deleted or captured
+ * again since (its values then are not the ones the record was sent with).
+ */
+export function resolveRef(ref: IdentityRef, identities: readonly Identity[], recordId: string): Identity | { error: string } {
+  const found = identities.find((i) => i.name.toLowerCase() === ref.name.toLowerCase() && i.site === ref.site);
+  const again = `Pass as: "${ref.name}" to send it with the identity as it is now, another identity name, or "anonymous".`;
+  if (!found) return { error: `Not sent: [${recordId}] was sent as identity "${ref.name}", which no longer exists. Its values are not kept with the record. ${HOW_TO_ADD} Or pass as with another identity name, or "anonymous".` };
+  if (found.capturedAt !== ref.capturedAt) return { error: `Not sent: identity "${ref.name}" was captured again after [${recordId}] was sent, so it may be another account now. ${again}` };
+  return found;
 }
 
 function hostOf(url: string): string | undefined {
@@ -95,26 +124,66 @@ export function cookieHeaderFor(cookies: readonly IdentityCookie[], url: string)
 
 /** Shortest cookie value hidden on its own; shorter ones ("1", "en") would blank ordinary text. */
 const MIN_HIDDEN_COOKIE_VALUE = 6;
+const LOOPBACK_V4 = /^127(?:\.\d{1,3}){3}$/;
 
-export type Substituted = { ok: true; request: RequestShape; secrets: string[]; removed: string[] } | { ok: false; error: string };
+/** localhost, *.localhost, 127.x.x.x and [::1]: plain http there never leaves the machine. */
+export function isLocalHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return h === 'localhost' || h.endsWith('.localhost') || LOOPBACK_V4.test(h) || h === '[::1]';
+}
+
+/** Whether an Authorization captured from `origin` may go to `url` (same registrable site assumed). */
+export function authorizationGoesTo(origin: string | undefined, url: string): boolean {
+  if (!origin) return false;
+  let from: URL;
+  let to: URL;
+  try {
+    from = new URL(origin);
+    to = new URL(url);
+  } catch {
+    return false;
+  }
+  if (registrableSite(from.hostname) !== registrableSite(to.hostname)) return false;
+  if (to.protocol === 'https:') return true;
+  return to.protocol === 'http:' && from.protocol === 'http:' && isLocalHost(to.hostname) && to.host === from.host;
+}
+
+const isCredentialName = (name: string) => CREDENTIAL_HEADER.test(name) || isSecretName(name);
 
 /**
- * The request with its recorded Cookie and Authorization replaced by the identity's (or dropped,
- * for anonymous); only for an address on the identity's registrable site. `secrets`: values to
- * keep out of every result.
+ * Credential-named query parameters and top-level body fields of the request: `as` and anonymous
+ * leave them as recorded (the URL and body are not rewritten), so the result names them.
+ */
+export function credentialsLeft(req: RequestShape): string[] {
+  let query: string[] = [];
+  try {
+    query = [...new Set(new URL(req.url).searchParams.keys())];
+  } catch {
+    query = [];
+  }
+  const body = [...new Set(bodyFieldNames(req.body))];
+  return [...query.filter(isCredentialName).map((n) => `${n} (URL query)`), ...body.filter(isCredentialName).map((n) => `${n} (body)`)];
+}
+
+export type Substituted = { ok: true; request: RequestShape; secrets: string[]; removed: string[]; left: string[] } | { ok: false; error: string };
+
+/**
+ * The request with every recorded credential header removed and, for an identity, its Cookie and
+ * Authorization put in (only for an address on its registrable site). The URL and body stay as
+ * recorded: `left` names their credential-named parts. `secrets`: values to keep out of every result.
  */
 export function substituteIdentity(req: RequestShape, who: AsTarget): Substituted {
-  // Every recorded credential goes, not only Cookie and Authorization: an X-Auth-Token of the
+  // Every recorded credential header goes, not only Cookie and Authorization: an X-Auth-Token of the
   // recorded account left in place would make "as B" or "anonymous" look like it got A's data.
   const kept = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !CREDENTIAL_HEADER.test(k)));
   const removed = Object.keys(req.headers).filter((k) => CREDENTIAL_HEADER.test(k) && !/^(?:cookie|authorization)$/i.test(k));
-  if (who === ANONYMOUS) return { ok: true, request: { ...req, headers: kept }, secrets: [], removed };
+  const left = credentialsLeft(req);
+  if (who === ANONYMOUS) return { ok: true, request: { ...req, headers: kept }, secrets: [], removed, left };
   const host = hostOf(req.url);
   const site = host ? registrableSite(host) : '';
   if (!site || site !== who.site) return { ok: false, error: `Not sent: identity "${who.name}" was captured on ${who.site}; ${host ?? req.url} is another site. An identity is only used on the site it was captured on.` };
   const cookie = cookieHeaderFor(who.cookies, req.url);
-  const plainHttp = req.url.toLowerCase().startsWith('http:');
-  const authorization = who.authorization && !(who.secureOnly && plainHttp) ? who.authorization : undefined;
+  const authorization = who.authorization && authorizationGoesTo(who.authorizationOrigin, req.url) ? who.authorization : undefined;
   const headers = { ...kept, ...(cookie ? { Cookie: cookie } : {}), ...(authorization ? { Authorization: authorization } : {}) };
   const secrets = [
     ...who.cookies.map((c) => c.value).filter((v) => v.length >= MIN_HIDDEN_COOKIE_VALUE),
@@ -122,24 +191,29 @@ export function substituteIdentity(req: RequestShape, who: AsTarget): Substitute
     ...(cookie ? [cookie] : []),
     ...(who.authorization ? [who.authorization, who.authorization.replace(/^\S+\s+/, '')] : []),
   ];
-  return { ok: true, request: { ...req, headers }, secrets: secrets.filter(Boolean), removed };
+  return { ok: true, request: { ...req, headers }, secrets: secrets.filter(Boolean), removed, left };
 }
 
-/** The Authorization header of the newest recorded request to `site` that carried one. */
-export function latestAuthorization(
-  entries: readonly { url: string; startedAt: number; requestHeaders: Record<string, string>; resentFrom?: string; asIdentity?: string }[],
-  site: string,
-): string | undefined {
-  const auth = (h: Record<string, string>) => Object.entries(h).find(([k]) => k.toLowerCase() === 'authorization')?.[1];
-  return [...entries]
+type LoggedRequest = { url: string; startedAt: number; requestHeaders: Record<string, string>; resentFrom?: string; asIdentity?: string };
+
+const authOf = (h: Record<string, string>) => Object.entries(h).find(([k]) => k.toLowerCase() === 'authorization')?.[1];
+
+/** The Authorization header of the newest recorded request to `site` that carried one, and that request's origin. */
+export function latestAuthorizationFrom(entries: readonly LoggedRequest[], site: string): { value: string; origin: string } | undefined {
+  const found = [...entries]
     // A request Palinurus resent may have worn another identity: only the page's own requests count.
     .filter((e) => !e.resentFrom && !e.asIdentity)
     .filter((e) => {
       const host = hostOf(e.url);
-      return host && registrableSite(host) === site && auth(e.requestHeaders);
+      return host && registrableSite(host) === site && authOf(e.requestHeaders);
     })
-    .sort((a, b) => b.startedAt - a.startedAt)
-    .map((e) => auth(e.requestHeaders))[0];
+    .sort((a, b) => b.startedAt - a.startedAt)[0];
+  return found ? { value: authOf(found.requestHeaders)!, origin: new URL(found.url).origin } : undefined;
+}
+
+/** The Authorization header of the newest recorded request to `site` that carried one. */
+export function latestAuthorization(entries: readonly LoggedRequest[], site: string): string | undefined {
+  return latestAuthorizationFrom(entries, site)?.value;
 }
 
 export type Verdict = 'same data came back' | 'different' | 'denied' | 'redirected to login' | 'error';

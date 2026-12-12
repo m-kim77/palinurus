@@ -19,7 +19,7 @@ export const RECON_TOOLS: ToolDef[] = [
         set_json: { type: 'object', description: 'For a JSON body: dotted path → new value, e.g. {"user.id": 2, "items.0.qty": 5}' },
         max_body_chars: { type: 'integer', description: 'Characters of the answer body to return (default 4000, max 40000)' },
         note: { type: 'string', description: 'Free text kept with the recorded resend, to tell attempts apart (e.g. "as user B")' },
-        as: { type: 'string', description: 'Send it as another login: the name of an identity the user saved for this site, or "anonymous" (no cookies, no authorization). Only the recorded cookie and authorization are replaced; you never see the identity\'s values.' },
+        as: { type: 'string', description: 'Send it as another login: the name of an identity the user saved for this site, or "anonymous" (no login). It removes every credential header of the recorded account (Cookie, Authorization, X-Api-Key, X-CSRF-Token and the like) and, for an identity, puts in its cookie and authorization. The URL and body are not rewritten: a credential-named query parameter or top-level body field is left as recorded and the result says the request still carries the recorded account\'s value there (change it with the other options if it matters). You never see the identity\'s values.' },
       },
       required: ['id'],
     },

@@ -11,6 +11,7 @@ const B: Identity = {
     { name: 'sec', value: 'only-https', domain: 'shop.test', path: '/', secure: true },
   ],
   authorization: 'Bearer bob-token',
+  authorizationOrigin: 'https://shop.test',
 };
 
 const req = (over: object = {}) => ({ method: 'GET', url: 'http://shop.test/api/users/1', headers: { Cookie: 'sid=alice-session', authorization: 'Bearer alice-token', Accept: 'application/json' }, ...over });
@@ -42,11 +43,11 @@ describe('cookies of an identity for an address', () => {
 
 describe('identity substitution', () => {
   it("replaces the recorded cookie and authorization by the identity's, keeping everything else", () => {
-    const r = substituteIdentity(req(), B);
+    const r = substituteIdentity(req({ url: 'https://shop.test/api/users/1' }), B);
     expect(r).toMatchObject({ ok: true });
     if (!r.ok) return;
-    expect(r.request.headers).toEqual({ Accept: 'application/json', Cookie: 'sid=bob-session; api=bob-api', Authorization: 'Bearer bob-token' });
-    expect(r.request.url).toBe('http://shop.test/api/users/1');
+    expect(r.request.headers).toEqual({ Accept: 'application/json', Cookie: 'sid=bob-session; api=bob-api; sec=only-https', Authorization: 'Bearer bob-token' });
+    expect(r.request.url).toBe('https://shop.test/api/users/1');
     expect(r.secrets).toEqual(expect.arrayContaining(['bob-session', 'bob-api', 'Bearer bob-token']));
   });
 
@@ -88,7 +89,7 @@ describe('identity substitution of other credentials', () => {
   });
 
   it('does not send an Authorization captured over https to a plain http address', () => {
-    const secure = { ...B, secureOnly: true };
+    const secure = { ...B, authorizationOrigin: 'https://shop.test' };
     const plain = substituteIdentity(req(), secure);
     expect(plain.ok && plain.request.headers.Authorization).toBeUndefined();
     const tls = substituteIdentity(req({ url: 'https://shop.test/api/users/1' }), secure);
@@ -178,6 +179,6 @@ describe('D2: an Authorization keeps the origin it was captured from', () => {
   });
 
   it('without a known origin (stored before this change), is sent nowhere', () => {
-    expect(authOf('https://shop.test/x', { ...B, cookies: [] })).toBeUndefined();
+    expect(authOf('https://shop.test/x', { ...B, cookies: [], authorizationOrigin: undefined })).toBeUndefined();
   });
 });
