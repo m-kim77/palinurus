@@ -43,9 +43,12 @@ describe('recon lines', () => {
     expect(on).toMatch(/resend_request/);
     expect(on).toMatch(/allowed to test/);
     expect(on).toMatch(/not confirmed vulnerabilities/);
+    for (const name of ['get_storage', 'search_sources', 'get_source', 'list_sockets', 'get_frames', 'compare_access']) expect(on).toContain(name);
+    expect(on).toMatch(/identity/);
   });
   it('the MCP instructions name the recon tools and the approval and rate limit', () => {
-    for (const name of ['resend_request', 'endpoint_map', 'check_security_headers']) expect(INSTRUCTIONS).toContain(name);
+    for (const name of ['resend_request', 'endpoint_map', 'check_security_headers', 'get_storage', 'search_sources', 'get_source', 'list_sockets', 'get_frames', 'compare_access']) expect(INSTRUCTIONS).toContain(name);
+    expect(INSTRUCTIONS).toMatch(/never see.*identit/);
     expect(INSTRUCTIONS).toMatch(/rate-limited/);
   });
 });

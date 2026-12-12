@@ -53,11 +53,23 @@ function describeAction(name: string, args: Record<string, unknown>): string {
     case 'get_console':
       return t('콘솔 조회', 'Read console');
     case 'resend_request':
-      return `${t('요청 다시 보내기', 'Resend request')} [${String(args.id ?? '').slice(0, 20)}]${args.note ? ` · ${String(args.note).slice(0, 30)}` : ''}`;
+      return `${t('요청 다시 보내기', 'Resend request')} [${String(args.id ?? '').slice(0, 20)}]${args.as ? ` · ${t('신원', 'as')} ${String(args.as).slice(0, 20)}` : ''}${args.note ? ` · ${String(args.note).slice(0, 30)}` : ''}`;
     case 'endpoint_map':
       return `${t('엔드포인트 지도', 'Endpoint map')}${args.host ? ` ${String(args.host).slice(0, 30)}` : ''}`;
     case 'check_security_headers':
       return t('보안 헤더 점검 (보내지 않음)', 'Check security headers (sends nothing)');
+    case 'get_storage':
+      return `${t('쿠키·저장소 보기', 'Read cookies and storage')}${args.kind && args.kind !== 'all' ? ` (${String(args.kind).slice(0, 10)})` : ''}`;
+    case 'search_sources':
+      return `${t('스크립트 검색', 'Search scripts')} ${args.preset ? `[${String(args.preset).slice(0, 12)}]` : `"${String(args.query ?? '').slice(0, 30)}"`}`;
+    case 'get_source':
+      return `${t('스크립트 보기', 'Read script')} ${String(args.script ?? args.url ?? '').slice(0, 40)}${args.line ? `:${args.line}` : ''}`;
+    case 'list_sockets':
+      return t('WebSocket·SSE 연결 목록', 'List WebSocket/SSE connections');
+    case 'get_frames':
+      return `${t('프레임 보기', 'Read frames')} ${String(args.id ?? '').slice(0, 10)}`;
+    case 'compare_access':
+      return `${t('권한 비교', 'Compare access')} ${t('신원', 'as')} ${String(args.as ?? '').slice(0, 20)} (${Array.isArray(args.ids) ? args.ids.length : 0})`;
     case 'evaluate_js':
       return `${t('JS 실행', 'Eval JS')} ${String(args.expression ?? '').slice(0, 35)}`;
     case 'close_tab':
