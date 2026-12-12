@@ -131,7 +131,7 @@ describe('close_tab safety rules', () => {
     const scope = new TabScope([1, 2], 1, aliases);
 
     // User-picked tab T2 cannot be closed
-    await expect(scope.close(2)).rejects.toThrow(/user picked/);
+    await expect(scope.close(2)).rejects.toThrow(/never one the user picked/);
     expect(removedTabs).toEqual([]);
 
     // Open a new AI tab (T3), then close it from a fresh TabScope sharing the same closable set (simulating next chat turn / MCP call)

@@ -122,7 +122,7 @@ export class TabScope {
   async close(id: number): Promise<void> {
     if (!this.has(id)) throw new Error('That tab is not one of your tabs.');
     if (this.ids.length <= 1) throw new Error('Cannot close the last remaining tab.');
-    if (!this.closable.has(id)) throw new Error('Cannot close a tab the user picked; only tabs opened by the AI or a page can be closed.');
+    if (!this.closable.has(id)) throw new Error('Cannot close that tab: only tabs this conversation opened (with open_tab, or a page during its calls) can be closed, never one the user picked or another MCP client opened.');
     if (this.guarded.has(id)) this.unguard(id);
     this.remove(id);
     await chrome.tabs.remove(id).catch(() => {});

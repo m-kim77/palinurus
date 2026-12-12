@@ -38,6 +38,17 @@ export interface BridgeRecord {
 
 export type { BridgePending } from './bridge-ask';
 
+/** What the panel keeps for one MCP client session (see useBridge's sessions). */
+interface BridgeSession {
+  memo: SnapshotMemo;
+  current: number | null;
+  secrets: Set<string>;
+  allowance: SessionAllowance;
+  closable: Set<number>;
+}
+
+const newBridgeSession = (): BridgeSession => ({ memo: {}, current: null, secrets: new Set(), allowance: newSessionAllowance(), closable: new Set() });
+
 const MAX_RECORDS = 300;
 let uid = 1;
 
@@ -83,13 +94,12 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   }, []);
   /**
    * Per client process: the last full snapshot it got (so action results can send only what
-   * changed), the tab it last worked in, any active secret values to mask from tool outputs, and its own "allow this session".
+   * changed), the tab it last worked in, any active secret values to mask from tool outputs, its own
+   * "allow this session", and the tabs it may close (opened by it, or by a page during its calls).
    */
-  const sessions = useRef(new Map<string, { memo: SnapshotMemo; current: number | null; secrets: Set<string>; allowance: SessionAllowance }>());
+  const sessions = useRef(new Map<string, BridgeSession>());
   /** T1, T2… for the clients' tabs, shared by all clients while the panel is open. */
   const aliases = useRef(new Map<number, number>());
-  /** Tabs opened by MCP clients or pages while the panel is open (allowed for close_tab across calls). */
-  const closableTabs = useRef(new Set<number>());
 
   const cfg = settings?.bridge;
   const enabled = !!cfg?.enabled && !!cfg.token;
@@ -167,14 +177,15 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     const label = describeCall(call.name, call.name === 'type' ? { ...call.args, text: MASK } : call.args);
     const id = push({ client, name: call.name, label, status: 'running' });
     let session = sessions.current.get(call.session);
-    if (!session) sessions.current.set(call.session, (session = { memo: {}, current: null, secrets: new Set(), allowance: newSessionAllowance() }));
+    if (!session) sessions.current.set(call.session, (session = newBridgeSession()));
     const own = session;
     runLock.set(true);
     // The user's CAPTCHA answer: hidden for this call only, kept nowhere, gone when it returns.
     const turnSecrets = new Set<string>();
     const scope = new TabScope(ids, own.current ?? ids[0], aliases.current, {
       signal,
-      closable: closableTabs.current,
+      // Its own: one client cannot close a tab another client opened.
+      closable: own.closable,
       onChange: (next, cur) => {
         latest.current.target.setScope(next);
         own.current = cur;

@@ -189,3 +189,23 @@ test('an MCP client is offered fill_identity once an identity profile is stored,
     await claude.close();
   }
 });
+
+test('a tab one MCP client opened can be closed by that client only', async ({ openPanel }) => {
+  const port = await freePort();
+  const token = randomBytes(32).toString('hex');
+  const { page } = await openPanel(site.url + '/', { bridge: { enabled: true, port, token } });
+  const claude = await mcpClient('claude-code', port, token);
+  const codex = await mcpClient('codex-mcp-client', port, token);
+  try {
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    expect(textOf(await claude.callTool({ name: 'open_tab', arguments: { url: `${site.url}/page2.html` } }))).toContain('Opened T2');
+    const refused = await codex.callTool({ name: 'close_tab', arguments: { tab: 'T2' } });
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toMatch(/Cannot close/);
+    expect(textOf(await codex.callTool({ name: 'list_tabs', arguments: {} }))).toContain('T2');
+    expect(textOf(await claude.callTool({ name: 'close_tab', arguments: { tab: 'T2' } }))).toContain('Closed T2');
+  } finally {
+    await codex.close();
+    await claude.close();
+  }
+});
