@@ -154,7 +154,7 @@ function lastRequest(items: UIItem[]): { text: string; plan: PlanStep[] } | null
 
 function settle(item: UIItem): UIItem {
   if (item.kind === 'tool' && item.status === 'running') return { ...item, status: 'error', detail: t('패널이 닫혀 끝나지 않았습니다.', 'Did not finish: the panel was closed.') };
-  if (item.kind === 'plan') return { ...item, steps: item.steps.map((s) => (s.status === 'running' ? { ...s, status: 'pending' } : s)) };
+  if (item.kind === 'plan') return { ...item, steps: item.steps.map((s) => (s.status === 'running' ? { ...s, status: 'pending' as const } : s)) };
   return item;
 }
 

@@ -4,6 +4,7 @@
  * model's answer and the page's own evidence (failed requests, JavaScript
  * errors) collected alongside, so a bug the model missed still shows up.
  */
+import { outputSecrets, recordedSteps } from './tool-output';
 import { BrowserController, isControllableUrl, webUrl } from '../browser/actions';
 import { consoleLog } from '../browser/console';
 import { debuggerManager } from '../browser/debugger';
@@ -393,7 +394,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         signal: opts.signal,
         onEvent: (e) => {
           if (e.type === 'assistant' && e.content) setupAnswer = e.content;
-          if (e.type === 'tool-end' && e.output.secretValue) setupSecrets.add(e.output.secretValue);
+          if (e.type === 'tool-end') for (const v of outputSecrets(e.output)) setupSecrets.add(v);
           if (e.type === 'done') {
             setupReason = e.reason;
             if (e.reason === 'error') setupError = e.error || t('알 수 없는 오류', 'Unknown error');
@@ -764,11 +765,12 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
               }
               // A typed secret is masked in the label once the action knows its field.
               if (e.type === 'tool-end' && e.output.label && toolIndex.has(e.call.id)) r.tools[toolIndex.get(e.call.id)!] = e.output.label;
-              if (e.type === 'tool-end' && e.output.secretValue) secrets.add(e.output.secretValue);
+              if (e.type === 'tool-end') for (const v of outputSecrets(e.output)) secrets.add(v);
               if (e.type === 'tool-end' && e.output.error) r.toolErrors.push(`${e.output.label ?? describeCall(e.call.name, e.call.arguments)}: ${e.output.text.split('\n')[0].slice(0, 160)}`);
-              if (e.type === 'tool-end' && !e.output.error && e.output.step) {
-                if (fallbackRecording) fallbackRecording.push(e.output.step);
-                else if (!savedScript?.length) (r.script ??= []).push(e.output.step);
+              // A batch's done steps are recorded also when a later step failed: they happened.
+              if (e.type === 'tool-end' && recordedSteps(e.output).length) {
+                if (fallbackRecording) fallbackRecording.push(...recordedSteps(e.output));
+                else if (!savedScript?.length) (r.script ??= []).push(...recordedSteps(e.output));
               }
               if (e.type === 'done') {
                 reason = e.reason;

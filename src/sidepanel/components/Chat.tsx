@@ -255,7 +255,7 @@ export function Chat({
               className="ghost"
             title={t('이 대화에서 수행한 동작을 Playwright 테스트 코드로 저장 (모델 없이 재실행)', 'Save the actions of this chat as a Playwright test (replay without a model)')}
             data-testid="export-playwright"
-            disabled={!chat.items.some((it) => it.kind === 'tool' && it.step)}
+            disabled={!chat.items.some((it) => it.kind === 'tool' && (it.step || it.steps?.length))}
             onClick={() => {
               setMoreOpen(false);
               downloadText(`palinurus-chat-${Date.now()}.spec.ts`, chatToPlaywright(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/plain');

@@ -83,9 +83,14 @@ describe('tool groups and linkCheck migration', () => {
     expect(defaultChat).not.toContain('check_accessibility');
     expect(defaultChat).not.toContain('get_console');
     expect(defaultChat).not.toContain('evaluate_js');
-    // 17 before the read bundle, which added load_all, search_text and list_images (view_images needs vision); get_html made 21.
-    expect(defaultChat.length).toBeLessThanOrEqual(21);
+    // 17 before the read bundle, which added load_all, search_text and list_images (view_images needs vision); get_html made 21;
+    // run_steps and fill_form made 23. ask_page is offered only with a model connection for the reader.
+    expect(defaultChat.length).toBeLessThanOrEqual(23);
     expect(defaultChat).toContain('get_html');
+    expect(defaultChat).toEqual(expect.arrayContaining(['run_steps', 'fill_form']));
+    expect(defaultChat).not.toContain('ask_page');
+    expect(READ_ONLY.has('run_steps')).toBe(false);
+    expect(READ_ONLY.has('fill_form')).toBe(false);
 
     const withQa = getToolDefs({ folders: [], vision: false, toolGroups: { qa: true } }).map((d) => d.name);
     expect(withQa).toEqual(expect.arrayContaining(['check_links', 'check_accessibility', 'get_console']));

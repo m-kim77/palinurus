@@ -6,7 +6,7 @@ import { t } from '../../lib/i18n';
 export type UIItem =
   | { id: number; kind: 'user'; text: string; attachments: string[]; url?: string; tab?: string; historyIndex?: number }
   | { id: number; kind: 'assistant'; text: string; reasoning?: string; streaming?: boolean; runId?: string; rating?: 'up' | 'down' }
-  | { id: number; kind: 'tool'; label: string; status: 'running' | 'ok' | 'error'; detail?: string; ms?: number; llmMs?: number; step?: Step; sources?: Source[] }
+  | { id: number; kind: 'tool'; label: string; status: 'running' | 'ok' | 'error'; detail?: string; ms?: number; llmMs?: number; step?: Step; steps?: Step[]; sources?: Source[] }
   | { id: number; kind: 'error'; text: string }
   | { id: number; kind: 'info'; text: string }
   | { id: number; kind: 'plan'; steps: { text: string; status: StepStatus; note?: string }[] }
@@ -14,12 +14,17 @@ export type UIItem =
 
 export type Source = { title: string; url: string; date?: string };
 
+/** The actions a tool item recorded: a batch's steps, or one call's step. */
+export function toolSteps(it: Extract<UIItem, { kind: 'tool' }>): Step[] {
+  return it.steps ?? (it.step ? [it.step] : []);
+}
+
 /** Each user request as one Playwright test made of the browser actions that followed it. */
 export function chatToPlaywright(items: UIItem[], model?: string, secrets: Iterable<string> = []): string {
   const cases: ScriptCase[] = [];
   for (const it of items) {
     if (it.kind === 'user') cases.push({ title: it.text.split('\n')[0].slice(0, 80), text: it.text, status: '', verdict: '', startUrl: it.url, startTab: it.tab, steps: [] });
-    else if (it.kind === 'tool' && it.step && cases.length) cases[cases.length - 1].steps.push(it.step);
+    else if (it.kind === 'tool' && cases.length) cases[cases.length - 1].steps.push(...toolSteps(it));
   }
   // Values typed into password-like fields stay out of the file, also where the request itself names them.
   return maskSecrets(toPlaywright(cases, { model: model ?? '', startedAt: Date.now() }), secrets);

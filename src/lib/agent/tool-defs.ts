@@ -118,6 +118,38 @@ const CORE_TOOLS: ToolDef[] = [
     },
   },
   {
+    name: 'run_steps',
+    description:
+      'Do several page actions in one call, in order: up to 10 steps, each { "tool": one of click, type, select_option, press_key, hover, scroll, wait, plus that tool\'s own arguments }. Use it when you already know the next actions from the latest snapshot (fill a field, pick an option, press a button). Each step is checked and asked about like a single call; the run stops after a step that fails, is declined, moves to another page or opens a dialog, and the rest are reported as not run. Returns one line per step and one page result. Refs are from the snapshot you last saw.',
+    parameters: {
+      type: 'object',
+      properties: {
+        steps: {
+          type: 'array',
+          description: 'e.g. [{"tool":"type","ref":3,"text":"Kim"},{"tool":"select_option","ref":5,"option":"Seoul"},{"tool":"click","ref":8}]',
+          items: { type: 'object', description: '{ tool, ...that tool\'s arguments }' },
+        },
+      },
+      required: ['steps'],
+    },
+  },
+  {
+    name: 'fill_form',
+    description:
+      'Fill several form fields in one call: text for inputs and textareas, the option text or value for a select, true/false for a checkbox or radio. Every field is tried; one that fails does not stop the others. It never submits: press the submit button with click afterwards. Returns one line per field and one page result.',
+    parameters: {
+      type: 'object',
+      properties: {
+        fields: {
+          type: 'array',
+          description: '1–30 fields, e.g. [{"ref":3,"value":"Kim"},{"ref":5,"value":"Seoul"},{"ref":7,"value":true}]',
+          items: { type: 'object', description: '{ ref, value }' },
+        },
+      },
+      required: ['fields'],
+    },
+  },
+  {
     name: 'select_option',
     description: 'Choose an option in a <select> dropdown (role combobox with options=[…]).',
     parameters: { type: 'object', properties: { ref: REF, option: { type: 'string', description: 'Option text or value' } }, required: ['ref', 'option'] },

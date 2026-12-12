@@ -1,3 +1,4 @@
+import { outputSecrets, recordedSteps } from '../../lib/agent/tool-output';
 import { useEffect, useRef, useState } from 'react';
 import type { AgentEvent, StepStatus } from '../../lib/agent/agent';
 import { runTask } from '../../lib/agent/split';
@@ -555,8 +556,9 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         case 'tool-end': {
           const id = toolItems.get(e.call.id);
           toolTotal += e.output.ms ?? 0;
-          if (e.output.secretValue) secrets.current.add(e.output.secretValue);
-          if (id) patch(id, { status: e.output.error ? 'error' : 'ok', detail: e.output.text, ms: e.output.ms, step: e.output.error ? undefined : e.output.step, sources: e.output.sources, ...(e.output.label ? { label: e.output.label } : {}) });
+          for (const v of outputSecrets(e.output)) secrets.current.add(v);
+          const recorded = recordedSteps(e.output);
+          if (id) patch(id, { status: e.output.error ? 'error' : 'ok', detail: e.output.text, ms: e.output.ms, step: recorded.length === 1 && !e.output.steps ? recorded[0] : undefined, steps: e.output.steps?.length ? e.output.steps : undefined, sources: e.output.sources, ...(e.output.label ? { label: e.output.label } : {}) });
           if (e.output.table) push({ kind: 'table', ...e.output.table });
           break;
         }

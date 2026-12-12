@@ -158,6 +158,7 @@ function sanitizeItem(item: UIItem, secretList: string[]): UIItem {
         detail: item.detail ? clipText(trimWebContent(mask(stripSnapshots(item.detail))), DETAIL_CHARS) : undefined,
         sources: item.sources?.map((s) => ({ ...s, title: mask(s.title), url: mask(s.url) })),
         step: item.step ? (maskAny(item.step, secretList) as UIItem extends { step?: infer S } ? S : never) : undefined,
+        steps: item.steps ? (maskAny(item.steps, secretList) as UIItem extends { steps?: infer S } ? S : never) : undefined,
       };
     case 'error':
     case 'info':
