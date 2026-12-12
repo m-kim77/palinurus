@@ -23,11 +23,20 @@ function squeeze(s: string): { text: string; from: number[] } {
 
 /** Shorter quotes are found almost anywhere, so they show nothing about where an answer comes from. */
 export const MIN_QUOTE_CHARS = 5;
+/** Hangul, kana and Han characters: one says about as much as two or three Latin letters ("품절" is a whole word). */
+const DENSE_CHARS = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g;
+const DENSE_CHAR_WEIGHT = 2.5;
+
+/** Whether a quote is too short to show where an answer comes from. */
+function tooShort(quote: string): boolean {
+  const dense = quote.match(DENSE_CHARS)?.length ?? 0;
+  return quote.length + dense * (DENSE_CHAR_WEIGHT - 1) < MIN_QUOTE_CHARS;
+}
 
 /** Where the quote starts in the source, whitespace aside; -1 when it is not there or too short to count. */
 export function locateQuote(source: string, quote: string): number {
   const q = squeeze(quote).text.trim();
-  if (q.length < MIN_QUOTE_CHARS) return -1;
+  if (tooShort(q)) return -1;
   const src = squeeze(source);
   const at = src.text.indexOf(q);
   return at < 0 ? -1 : src.from[at];

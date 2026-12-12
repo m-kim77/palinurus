@@ -43,7 +43,7 @@ function answerBlock(parts: ReadPart[], maxAnswer: number): string {
 
 /** What the quotes back: all found, some dropped, or none given at all. */
 function quoteNote(kept: number, dropped: number): string {
-  if (dropped) return `${dropped} quote${dropped === 1 ? ' was' : 's were'} dropped: not found in the text, or under ${MIN_QUOTE_CHARS} characters, so treat the answer with care.`;
+  if (dropped) return `${dropped} quote${dropped === 1 ? ' was' : 's were'} dropped: not found in the text, or too short to show anything (under ${MIN_QUOTE_CHARS} letters), so treat the answer with care.`;
   if (!kept) return 'The reader gave no quotes from the text, so nothing backs the answer: check it with get_page_text or search_text.';
   return 'Every quote was found in the text.';
 }

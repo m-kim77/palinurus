@@ -229,3 +229,15 @@ describe('ask_page: what the result claims', () => {
     expect(checkQuotes(source, ['e', 'Price: 12,000 won'], 0)).toEqual({ kept: [{ text: 'Price: 12,000 won', offset: source.indexOf('Price') }], dropped: 1 });
   });
 });
+
+describe('how short a quote may be', () => {
+  it('counts a Korean, Chinese or Japanese character for more than a Latin letter', async () => {
+    const { locateQuote } = await import('../../src/lib/reader/quotes');
+    // Two such characters say about as much as a five-letter word.
+    expect(locateQuote('상품 상태: 품절 (재입고 미정)', '품절')).toBe(7);
+    expect(locateQuote('在庫: 売切', '売切')).toBe(4);
+    expect(locateQuote('상품 상태: 품절', '품')).toBe(-1);
+    expect(locateQuote('state: sold', 'sold')).toBe(-1);
+    expect(locateQuote('state: sold out', 'sold out')).toBe(7);
+  });
+});
