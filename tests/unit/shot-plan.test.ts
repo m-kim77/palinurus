@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bandLabels, overviewSize, partRange, planParts, SHOT, screenshotRequest, shotText } from '../../src/lib/browser/shot-plan';
+import { bandLabels, overviewLayout, overviewPlacements, overviewSize, partRange, planParts, SHOT, screenshotRequest, shotText } from '../../src/lib/browser/shot-plan';
 
 describe('screenshot arguments', () => {
   it('do what screenshot always did with neither overview nor part', () => {
@@ -8,8 +8,8 @@ describe('screenshot arguments', () => {
   });
 
   it('ask for the overview', () => {
-    expect(screenshotRequest({ overview: true })).toEqual({ kind: 'overview' });
-    expect(screenshotRequest({ overview: 'true' })).toEqual({ kind: 'overview' });
+    expect(screenshotRequest({ overview: true })).toEqual({ kind: 'overview', page: 1 });
+    expect(screenshotRequest({ overview: 'true' })).toEqual({ kind: 'overview', page: 1 });
   });
 
   it('ask for parts by number, 1-based, once each, at most three', () => {
@@ -69,7 +69,7 @@ describe('screenshot text', () => {
   const plan = planParts({ pageHeight: 2500, viewHeight: 800 });
 
   it('gives the number of parts and the page height with the overview', () => {
-    const text = shotText({ kind: 'overview' }, plan, []);
+    const text = shotText({ kind: 'overview', page: 1 }, plan, []);
     expect(text).toMatch(/4 parts/);
     expect(text).toMatch(/2500 px/);
     expect(text).toMatch(/part: n/);
@@ -84,6 +84,86 @@ describe('screenshot text', () => {
 
   it('says when the page was cut', () => {
     const cut = planParts({ pageHeight: 100_000, viewHeight: 800 });
-    expect(shotText({ kind: 'overview' }, cut, [])).toMatch(/first 24000 px.*30 screens/);
+    expect(shotText({ kind: 'overview', page: 1 }, cut, [])).toMatch(/first 24000 px.*30 screens/);
+  });
+});
+
+describe('overview laid out in columns', () => {
+  it('keeps one column for a page of up to about 6 screens', () => {
+    const layout = overviewLayout({ pageWidth: 1280, viewHeight: 800, parts: 4 });
+    expect(layout.columns).toBe(1);
+    expect(layout.pages).toBe(1);
+    expect(layout.scale).toBeCloseTo(overviewSize(1280, 3200).scale);
+  });
+
+  it('puts the bands of a 30-screen page side by side, each at least 250 px wide, within 1568 px', () => {
+    const layout = overviewLayout({ pageWidth: 1280, viewHeight: 800, parts: 30 });
+    expect(layout.columns).toBeGreaterThan(1);
+    expect(layout.bandWidth).toBeGreaterThanOrEqual(SHOT.minBandWidth);
+    expect(Math.max(layout.width, layout.height)).toBeLessThanOrEqual(SHOT.overviewMaxSide);
+    expect(layout.pages).toBe(1);
+    expect(layout.perPage).toBe(30);
+  });
+
+  it('gives an 8-screen page two columns, which is wider than one', () => {
+    const layout = overviewLayout({ pageWidth: 1280, viewHeight: 800, parts: 8 });
+    expect(layout.columns).toBe(2);
+    expect(layout.bandWidth).toBeGreaterThan(600);
+    expect(layout.height).toBeLessThanOrEqual(SHOT.overviewMaxSide);
+  });
+
+  it('splits into overview pages when even columns cannot keep every band readable', () => {
+    const layout = overviewLayout({ pageWidth: 1280, viewHeight: 800, parts: 30, maxSide: 600 });
+    expect(layout.bandWidth).toBeGreaterThanOrEqual(SHOT.minBandWidth);
+    expect(layout.pages).toBeGreaterThan(1);
+    expect(layout.perPage * layout.pages).toBeGreaterThanOrEqual(30);
+    expect(layout.width).toBeLessThanOrEqual(600);
+    expect(layout.height).toBeLessThanOrEqual(600);
+  });
+
+  it('never asks for bands wider than the page itself (a narrow phone view)', () => {
+    const layout = overviewLayout({ pageWidth: 200, viewHeight: 700, parts: 20 });
+    expect(layout.bandWidth).toBeLessThanOrEqual(200);
+    expect(layout.pages).toBe(1);
+  });
+
+  it('places bands top to bottom, then the next column, numbered like the parts', () => {
+    const plan = planParts({ pageHeight: 8 * 800 - 300, viewHeight: 800 });
+    const layout = overviewLayout({ pageWidth: 1280, viewHeight: 800, parts: plan.parts });
+    const placed = overviewPlacements(plan, layout, 1);
+    expect(placed.map((p) => p.n)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(placed[0]).toMatchObject({ x: 0, y: 0, top: 0, height: 800 });
+    expect(placed[1].x).toBe(0);
+    expect(placed[1].y).toBeGreaterThan(0);
+    expect(placed[4].x).toBeGreaterThan(placed[3].x);
+    expect(placed[4].y).toBe(0);
+    expect(placed[7].height).toBe(500);
+  });
+
+  it('numbers the bands of a later overview page after those of the earlier ones', () => {
+    const plan = planParts({ pageHeight: 30 * 800, viewHeight: 800 });
+    const layout = overviewLayout({ pageWidth: 1280, viewHeight: 800, parts: 30, maxSide: 600 });
+    const second = overviewPlacements(plan, layout, 2);
+    expect(second[0].n).toBe(layout.perPage + 1);
+    expect(second[0]).toMatchObject({ x: 0, y: 0, top: layout.perPage * 800 });
+    expect(overviewPlacements(plan, layout, layout.pages + 1)).toEqual([]);
+  });
+
+  it('reads overview_page, which implies the overview', () => {
+    expect(screenshotRequest({ overview: true, overview_page: 2 })).toEqual({ kind: 'overview', page: 2 });
+    expect(screenshotRequest({ overview_page: '3' })).toEqual({ kind: 'overview', page: 3 });
+    expect(screenshotRequest({ overview_page: 0 })).toMatchObject({ kind: 'error' });
+    expect(screenshotRequest({ overview_page: 2, part: 1 })).toMatchObject({ kind: 'error' });
+  });
+
+  it('says how the bands are laid out and how to get the next overview page', () => {
+    const plan = planParts({ pageHeight: 30 * 800, viewHeight: 800 });
+    const layout = overviewLayout({ pageWidth: 1280, viewHeight: 800, parts: 30, maxSide: 600 });
+    const text = shotText({ kind: 'overview', page: 1 }, plan, [], layout);
+    expect(text).toMatch(/columns/);
+    expect(text).toMatch(new RegExp(`parts 1–${layout.perPage}`));
+    expect(text).toMatch(/overview_page: 2/);
+    const last = shotText({ kind: 'overview', page: layout.pages }, plan, [], layout);
+    expect(last).not.toMatch(/overview_page: \d+ for the next/);
   });
 });
