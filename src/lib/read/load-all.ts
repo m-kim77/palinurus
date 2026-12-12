@@ -4,7 +4,7 @@
  */
 import type { BrowserController } from '../browser/actions';
 import type { ScrollState } from './injected-read';
-import { collectedText, emptyCollected, mergeText, stopReason, type Collected, type StopReason } from './collect';
+import { emptyCollected, MAX_COLLECTED_CHARS, mergeText, stopReason, type Collected, type StopReason } from './collect';
 import type { LoadAllArgs } from './limits';
 import type { PageMark } from './store';
 import { sleep } from '../timers';
@@ -37,17 +37,22 @@ interface Ctx {
   signal?: AbortSignal;
 }
 
-/** One scroll step that throws Navigated when the tab shows another document than the one loading began on. */
+/**
+ * One scroll step that throws Navigated when the tab shows another document than the one loading
+ * began on. The document's mark decides, not its address: feeds change their address with
+ * pushState while you scroll and are still the same page.
+ */
 async function step(c: Ctx, mode: Parameters<BrowserController['scrollStep']>[0]): Promise<ScrollState> {
   let s: ScrollState;
   try {
     s = await c.b.scrollStep(mode);
   } catch (e) {
-    const url = (await c.b.tab().catch(() => undefined))?.url;
-    if (url !== c.mark.url) throw new Navigated();
+    // A closed tab is reported as itself; a page that could not be scripted mid-load has moved on.
+    const tab = await c.b.tab();
+    if (tab.url !== c.mark.url || tab.status === 'loading') throw new Navigated();
     throw e;
   }
-  if (s.token !== c.mark.token || s.url !== c.mark.url) throw new Navigated();
+  if (s.token !== c.mark.token) throw new Navigated();
   return s;
 }
 
@@ -59,7 +64,7 @@ async function pageText(b: BrowserController): Promise<string> {
 async function scrollToEnd(c: Ctx, collected: Collected): Promise<Collected> {
   let out = collected;
   let pos = await step(c, 'none');
-  for (let i = 0; !pos.atBottom && i < MAX_STEPS_PER_ROUND && Date.now() < c.deadline && !c.signal?.aborted; i++) {
+  for (let i = 0; !pos.atBottom && i < MAX_STEPS_PER_ROUND && Date.now() < c.deadline && out.chars < MAX_COLLECTED_CHARS && !c.signal?.aborted; i++) {
     pos = await step(c, 'step');
     await sleep(STEP_PAUSE_MS, c.signal);
     out = mergeText(out, await pageText(c.b));
@@ -76,14 +81,14 @@ export async function loadAll(b: BrowserController, args: LoadAllArgs, signal?: 
   const textBefore = await pageText(b);
   let collected = mergeText(emptyCollected(), textBefore);
   let height = first.height;
-  let chars = collectedText(collected).length;
+  let chars = collected.chars;
   let rounds = 0;
   let stable = 0;
   let reason: StopReason | undefined;
   let scroller = first.scroller;
   try {
     for (;;) {
-      reason = signal?.aborted ? 'stopped' : stopReason({ rounds, maxRounds: args.maxRounds, elapsedMs: Date.now() - started, maxMs, stable });
+      reason = signal?.aborted ? 'stopped' : stopReason({ rounds, maxRounds: args.maxRounds, elapsedMs: Date.now() - started, maxMs, stable, chars });
       if (reason) break;
       collected = await scrollToEnd(c, collected);
       await b.settle(Math.max(0, Math.min(SETTLE_MAX_MS, c.deadline - Date.now())));
@@ -91,7 +96,7 @@ export async function loadAll(b: BrowserController, args: LoadAllArgs, signal?: 
       collected = mergeText(collected, await pageText(b));
       rounds++;
       scroller = after.scroller;
-      const nextChars = collectedText(collected).length;
+      const nextChars = collected.chars;
       stable = after.height > height || nextChars > chars ? 0 : stable + 1;
       height = after.height;
       chars = nextChars;
@@ -101,6 +106,7 @@ export async function loadAll(b: BrowserController, args: LoadAllArgs, signal?: 
     return { rounds, reason: reason ?? 'end reached', heightBefore: first.height, heightAfter: end.height, textBefore, textAfter: await pageText(b), collected, mark: c.mark, scroller };
   } catch (e) {
     if (!(e instanceof Navigated)) throw e;
-    return { rounds, reason: 'page navigated', heightBefore: first.height, heightAfter: height, textBefore, textAfter: '', collected, mark: c.mark, scroller };
+    // Text read after the navigation may belong to the next document: none of it is reported or kept.
+    return { rounds, reason: 'page navigated', heightBefore: first.height, heightAfter: height, textBefore, textAfter: '', collected: emptyCollected(), mark: c.mark, scroller };
   }
 }

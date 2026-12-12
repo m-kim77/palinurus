@@ -37,22 +37,52 @@ describe('read bundle arguments', () => {
 });
 
 describe('collected text', () => {
-  it('keeps every line once, in the order first seen, without changing the earlier collection', () => {
+  const merged = (...steps: string[]) => collectedText(steps.reduce((c, t) => mergeText(c, t), emptyCollected()));
+
+  it('appends what follows the overlap with what was collected, without changing the earlier collection', () => {
     const a = mergeText(emptyCollected(), 'Header\nItem 1\nItem 2');
-    const b = mergeText(a, 'Header\nItem 2\nItem 3\n\n  \nItem 4');
+    const b = mergeText(a, 'Item 1\nItem 2\nItem 3\n\n  \nItem 4');
     expect(collectedText(a)).toBe('Header\nItem 1\nItem 2');
     expect(collectedText(b)).toBe('Header\nItem 1\nItem 2\nItem 3\nItem 4');
   });
 
   it('keeps items a virtualized list removed from the page once they were seen', () => {
-    let c = emptyCollected();
-    for (const window of ['Row 1\nRow 2\nRow 3', 'Row 3\nRow 4\nRow 5', 'Row 5\nRow 6']) c = mergeText(c, window);
-    expect(collectedText(c).split('\n')).toEqual(['Row 1', 'Row 2', 'Row 3', 'Row 4', 'Row 5', 'Row 6']);
+    // Each step shows the rows in view, overlapping the step before by a couple of rows; the title stays on top.
+    expect(merged('Title\nRow 1\nRow 2\nRow 3', 'Title\nRow 2\nRow 3\nRow 4\nRow 5', 'Title\nRow 4\nRow 5\nRow 6').split('\n')).toEqual(['Title', 'Row 1', 'Row 2', 'Row 3', 'Row 4', 'Row 5', 'Row 6']);
+  });
+
+  it('keeps values that repeat across rows, so the rows still line up', () => {
+    const rows = ['Alice', 'Active', 'Bob', 'Active', 'Carol', 'Idle', 'Dan', 'Active', 'Eve', 'Active'];
+    const text = merged(rows.slice(0, 4).join('\n'), rows.slice(2, 8).join('\n'), rows.slice(6).join('\n'));
+    expect(text.split('\n')).toEqual(rows);
+  });
+
+  it('keeps lines that repeat inside one step', () => {
+    expect(merged('Like\nLike\nLike')).toBe('Like\nLike\nLike');
+  });
+
+  it('adds nothing for text that lies wholly inside what was collected', () => {
+    const c = mergeText(emptyCollected(), 'A\nB\nC\nD');
+    expect(mergeText(c, 'B\nC')).toBe(c);
+  });
+
+  it('ends equal to the final text of a page that only grows, footer included', () => {
+    const page = (n: number) => ['Feed', ...Array.from({ length: n }, (_, i) => `Item ${i + 1}`), 'Load more', '© 2026'].join('\n');
+    expect(merged(page(10), page(20), page(20), page(35))).toBe(page(35));
+  });
+
+  it('appends the whole new text when it does not overlap (the list jumped more than a screen)', () => {
+    expect(merged('Row 1\nRow 2\nRow 3', 'Row 9\nRow 10')).toBe('Row 1\nRow 2\nRow 3\nRow 9\nRow 10');
+  });
+
+  it('counts its characters as the joined text does', () => {
+    const c = mergeText(mergeText(emptyCollected(), 'ab\ncd'), 'cd\nefg');
+    expect(c.chars).toBe(collectedText(c).length);
   });
 
   it('previews only what was added since the start', () => {
-    const before = 'Header\nItem 1';
-    const after = mergeText(mergeText(emptyCollected(), before), 'Item 2\nItem 3');
+    const before = 'Header\nItem 1\nLoad more';
+    const after = mergeText(mergeText(emptyCollected(), before), 'Header\nItem 1\nItem 2\nItem 3\nLoad more');
     expect(addedPreview(before, after, 500)).toBe('Item 2\nItem 3');
     expect(addedPreview(before, after, 4)).toBe('Item…');
     expect(addedPreview(before, mergeText(emptyCollected(), before), 500)).toBe('');
@@ -86,6 +116,7 @@ describe('collected text', () => {
     expect(text).toContain('3 requests');
     expect(text).toContain('Item 21');
     expect(text).toMatch(/scrolled to the bottom/i);
+    expect(text).not.toMatch(/duplicate/i);
   });
 });
 
