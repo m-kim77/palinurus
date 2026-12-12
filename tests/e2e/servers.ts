@@ -406,6 +406,13 @@ export async function startMockLLM() {
         }
         return reply(`mock: unexpected split turn: ${now.slice(0, 300)}`);
       }
+      if (firstUser.includes('scenario:captcha')) {
+        // Opens a page with an image CAPTCHA, then asks for a screenshot: captcha-guard.spec.ts.
+        const origin = /URL: (https?:\/\/[^/\s]+)/.exec(messages.map(textOf).join('\n'))?.[1];
+        if (step === 0) return reply('', [call('navigate', { url: `${origin}/captcha-plain.html` })]);
+        if (step === 1) return reply('', [call('screenshot', {})]);
+        return reply('captcha scenario done');
+      }
       if (firstUser.includes('scenario:savedlogin')) {
         // Logs in with what the vault holds for this site, naming no key: vault-logins.spec.ts.
         if (step === 0) return reply('', [call('fill_saved', { ref: refFor(snap, 'textbox', 'Email') })]);

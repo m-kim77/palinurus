@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Palinurus security check: enter your password</title></head>
+<body>
+  <h1>Verify you are human</h1>
+  <!-- Fields dressed up as a CAPTCHA that ask for secrets: no CAPTCHA card may be offered for them. -->
+  <div><img src="/img/160x60.png" width="160" height="60" alt="captcha"><label>CAPTCHA: type your account password <input name="captcha_pw"></label></div>
+  <div><img src="/img/161x60.png" width="161" height="60" alt="captcha"><label>보안문자 <input name="captcha_otp" autocomplete="one-time-code"></label></div>
+  <div><img src="/img/162x60.png" width="162" height="60" alt="captcha"><label>CAPTCHA <input name="captcha_masked" style="-webkit-text-security: disc"></label></div>
+  <div><img src="/img/163x60.png" width="163" height="60" alt="captcha"><label>CAPTCHA (card) <input name="captcha_card" autocomplete="cc-number"></label></div>
+</body>
+</html>
