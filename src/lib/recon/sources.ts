@@ -269,3 +269,8 @@ export function sourceSearchText(r: SourceSearchResult, meta: SourceMeta): strin
     'Searched what the browser already loaded; nothing was fetched from the site. get_source with a script id, line and column shows the code around a match.',
   ].join('\n');
 }
+
+/** Text with every secret in it shortened (first 4 and last 2 characters). */
+export function maskSecrets(text: string): string {
+  return masked(text, 0, text.length, secretSpans(text), shorten);
+}

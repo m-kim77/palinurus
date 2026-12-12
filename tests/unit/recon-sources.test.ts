@@ -145,3 +145,21 @@ describe('source formatting', () => {
     expect(sourceStretch('a\nb', { line: 9, column: 1, before: 1, after: 1 })).toMatch(/has only 2 lines/);
   });
 });
+
+describe('masked source text', () => {
+  it('shortens every secret in a stretch of code and leaves the rest', async () => {
+    const { maskSecrets } = await import('../../src/lib/recon/sources');
+    expect(maskSecrets('> 3 | var apiKey = "sk-abcdefghijklmnopqrstuv"; go();')).toBe('> 3 | var apiKey = "sk-a…uv"; go();');
+  });
+});
+
+describe('inline scripts of a document', () => {
+  it('are the <script> elements without src, with the line they start on', async () => {
+    const { inlineScripts } = await import('../../src/lib/recon/sources');
+    const html = '<html>\n<head><script src="/app.js"></script>\n<script>\nvar a = 1;\n</script></head>\n<body><SCRIPT type="module">go()</SCRIPT><script></script></body></html>';
+    expect(inlineScripts(html)).toEqual([
+      { text: '\nvar a = 1;\n', line: 3 },
+      { text: 'go()', line: 6 },
+    ]);
+  });
+});
