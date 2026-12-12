@@ -385,11 +385,12 @@ const RECON_TOOLS: ToolDef[] = [
 const SCREENSHOT_TOOL: ToolDef = {
   name: 'screenshot',
   description:
-    'Take a screenshot of the visible part of the page. Use when the text snapshot is not enough (images, charts, layout). For a long page: overview: true returns one scaled-down image of the whole page with numbered bands, one per screen-height part, and the number of parts; then part: n (or parts: [n, …], at most 3) returns those parts at readable scale. The user\'s view does not move unless the page must be scrolled to capture, and is put back after. At most 30 screens are captured.',
+    'Take a screenshot of the visible part of the page. Use when the text snapshot is not enough (images, charts, layout). For a long page: overview: true returns one scaled-down image of the whole page with numbered bands, one per screen-height part, and the number of parts (a page longer than about 6 screens has its bands laid out in columns, read top to bottom then the next column; if even that cannot keep them readable, the result says to ask for overview_page: 2 and on); then part: n (or parts: [n, …], at most 3) returns those parts at readable scale. The user\'s view does not move unless the page must be scrolled to capture, and is put back after. At most 30 screens are captured.',
   parameters: {
     type: 'object',
     properties: {
       overview: { type: 'boolean', description: 'One image of the whole page scaled to fit, with numbered bands (one per screen-height part)' },
+      overview_page: { type: 'integer', description: 'Which overview image, 1-based, when the result says the overview takes more than one (implies overview)' },
       part: { type: 'integer', description: 'One screen-height part to return at readable scale, 1-based (see overview for the count)' },
       parts: { type: 'array', items: { type: 'integer' }, description: 'Up to 3 parts to return at readable scale, 1-based' },
     },

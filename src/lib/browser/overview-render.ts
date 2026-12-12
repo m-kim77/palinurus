@@ -1,14 +1,15 @@
 /**
  * screenshot overview: puts the captured page (one piece, or one per part when it had to be
- * scrolled) on one small canvas and draws a numbered band per part. Runs in the side panel.
+ * scrolled) on one small canvas, band by band in columns, and numbers each band with its part.
+ * Runs in the side panel.
  */
 import { drawLabel, toDataUrl } from '../read/sheet-render';
-import type { Band } from './shot-plan';
+import type { Placement } from './shot-plan';
 
-/** A captured JPEG (base64) and where its top goes on the overview, in overview pixels. */
+/** A captured JPEG (base64) and the stretch of the page it shows, in CSS px. */
 export interface OverviewPiece {
   data: string;
-  y: number;
+  top: number;
   height: number;
 }
 
@@ -21,27 +22,41 @@ async function bitmapOf(base64: string): Promise<ImageBitmap> {
   return createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
 }
 
-export async function renderOverview(pieces: readonly OverviewPiece[], size: { width: number; height: number }, bands: readonly Band[]): Promise<string> {
+const COLUMN_GAP_FILL = '#888';
+
+/** Draws the bands that lie in one piece: the piece's rows for each band, scaled into its place. */
+function drawPiece(g: OffscreenCanvasRenderingContext2D, bmp: ImageBitmap, piece: OverviewPiece, placed: readonly Placement[]): void {
+  const perPx = bmp.height / Math.max(1, piece.height);
+  for (const p of placed) {
+    if (p.top < piece.top || p.top >= piece.top + piece.height) continue;
+    const sy = (p.top - piece.top) * perPx;
+    const sh = Math.max(1, Math.min(p.height * perPx, bmp.height - sy));
+    g.drawImage(bmp, 0, sy, bmp.width, sh, p.x, p.y, p.width, p.drawHeight);
+  }
+}
+
+export async function renderOverview(pieces: readonly OverviewPiece[], size: { width: number; height: number }, placed: readonly Placement[]): Promise<string> {
   const canvas = new OffscreenCanvas(size.width, size.height);
   const g = canvas.getContext('2d');
   if (!g) throw new Error('The browser could not create a canvas to draw the overview on.');
-  g.fillStyle = '#fff';
+  g.fillStyle = COLUMN_GAP_FILL;
   g.fillRect(0, 0, size.width, size.height);
-  for (const p of pieces) {
-    const bmp = await bitmapOf(p.data);
+  for (const piece of pieces) {
+    const bmp = await bitmapOf(piece.data);
     try {
-      g.drawImage(bmp, 0, p.y, size.width, p.height);
+      drawPiece(g, bmp, piece, placed);
     } finally {
       bmp.close();
     }
   }
-  const fontPx = Math.max(LABEL_MIN_PX, Math.min(LABEL_MAX_PX, Math.round(size.width / 8)));
-  for (const b of bands) {
-    if (b.n > 1) {
+  const bandWidth = placed[0]?.width ?? size.width;
+  const fontPx = Math.max(LABEL_MIN_PX, Math.min(LABEL_MAX_PX, Math.round(bandWidth / 8)));
+  for (const p of placed) {
+    if (p.y > 0) {
       g.fillStyle = BAND_LINE;
-      g.fillRect(0, b.y - 1, size.width, 2);
+      g.fillRect(p.x, p.y - 1, p.width, 2);
     }
-    drawLabel(g, String(b.n), 0, b.y, fontPx);
+    drawLabel(g, String(p.n), p.x, p.y, fontPx);
   }
   return toDataUrl(canvas);
 }

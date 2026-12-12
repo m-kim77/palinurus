@@ -81,21 +81,6 @@ export function overviewSize(width: number, height: number, maxSide: number = SH
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), scale };
 }
 
-export interface Band {
-  n: number;
-  /** Top and height in overview pixels. */
-  y: number;
-  height: number;
-}
-
-/** One band per part, placed in overview pixels. */
-export function bandLabels(plan: PartPlan, scale: number): Band[] {
-  return Array.from({ length: plan.parts }, (_, i) => {
-    const r = partRange(plan, i + 1);
-    return { n: i + 1, y: Math.round(r.top * scale), height: Math.round(r.height * scale) };
-  });
-}
-
 export interface OverviewLayout {
   columns: number;
   /** Bands one above the other in each column. */
@@ -200,8 +185,8 @@ const cutNote = (plan: PartPlan) => (plan.cut ? ` Only the first ${plan.captured
 /** The text that goes with the images; `shown` lists the parts attached. */
 function overviewText(req: Extract<ShotRequest, { kind: 'overview' }>, plan: PartPlan, page: string, layout?: OverviewLayout): string {
   const readParts = `Take screenshot with part: n (or parts: [n, …], at most ${SHOT.partsPerCall}) to read a part at full scale.`;
+  if (layout && req.page > layout.pages) return `There is no overview_page ${req.page}: the overview of this page takes ${layout.pages} image${layout.pages === 1 ? '' : 's'}. ${page}`;
   if (!layout || layout.columns === 1) return `Overview attached: the whole page scaled down, with numbered bands, one per part. ${page} ${readParts}`;
-  if (req.page > layout.pages) return `There is no overview_page ${req.page}: the overview of this page takes ${layout.pages} image${layout.pages === 1 ? '' : 's'}. ${page}`;
   const first = (req.page - 1) * layout.perPage + 1;
   const last = Math.min(plan.parts, first + layout.perPage - 1);
   const which = layout.pages > 1 ? ` Overview image ${req.page} of ${layout.pages}: parts ${first}–${last}.` : '';

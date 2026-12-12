@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bandLabels, overviewLayout, overviewPlacements, overviewSize, partRange, planParts, SHOT, screenshotRequest, shotText } from '../../src/lib/browser/shot-plan';
+import { overviewLayout, overviewPlacements, overviewSize, partRange, planParts, SHOT, screenshotRequest, shotText } from '../../src/lib/browser/shot-plan';
 
 describe('screenshot arguments', () => {
   it('do what screenshot always did with neither overview nor part', () => {
@@ -54,15 +54,6 @@ describe('overview', () => {
     expect(overviewSize(800, 600)).toEqual({ width: 800, height: 600, scale: 1 });
   });
 
-  it('places one numbered band per part, in overview pixels', () => {
-    const plan = planParts({ pageHeight: 2500, viewHeight: 800 });
-    expect(bandLabels(plan, 0.5)).toEqual([
-      { n: 1, y: 0, height: 400 },
-      { n: 2, y: 400, height: 400 },
-      { n: 3, y: 800, height: 400 },
-      { n: 4, y: 1200, height: 50 },
-    ]);
-  });
 });
 
 describe('screenshot text', () => {

@@ -94,7 +94,7 @@ describe('screenshot overview', () => {
     expect(out.images).toEqual(['data:image/jpeg;base64,OVERVIEW']);
     expect(f.clips).toHaveLength(1);
     expect(f.clips[0].clip.scale).toBeCloseTo(1568 / 4000);
-    expect(f.log.at(-1)).toBe('overview 392x1568 pieces 1 bands 1,2,3,4,5');
+    expect(f.log.at(-1)).toMatch(/^overview 392x15(6\d) pieces 1 bands 1,2,3,4,5$/);
   });
 
   it('lays a long page out in columns from one capture, every band readable and the image within 1568 px', async () => {

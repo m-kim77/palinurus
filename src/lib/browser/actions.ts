@@ -3,7 +3,7 @@ import { CommandTimeoutError, debuggerManager } from './debugger';
 import { hideTopFixed, shotMetrics } from './injected-shot';
 import { renderOverview } from './overview-render';
 import { pageShots, type PageShots, type ShotPort } from './page-shots';
-import { bandLabels, type ShotRequest } from './shot-plan';
+import type { ShotRequest } from './shot-plan';
 import { formatSnapshot } from './format';
 import {
   type ElementMeta,
@@ -275,7 +275,7 @@ export class BrowserController {
       scrollTo: (y) => this.scrollStep('to', y),
       hideTopFixed: async (hide) => void (await exec(this.tabId, hideTopFixed, [hide])),
       pause: (ms) => sleep(ms, this.signal),
-      renderOverview: (pieces, size, plan, scale) => renderOverview(pieces, size, bandLabels(plan, scale)),
+      renderOverview: (pieces, size, placed) => renderOverview(pieces, size, placed),
     };
     return pageShots(port, req);
   }

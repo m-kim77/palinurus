@@ -5,7 +5,7 @@
  */
 import type { ScrollState } from '../read/injected-read';
 import type { ShotMetrics } from './injected-shot';
-import { overviewSize, partRange, planParts, shotText, type PartPlan, type ShotRequest } from './shot-plan';
+import { overviewImageSize, overviewLayout, overviewPlacements, partRange, planParts, shotText, type OverviewLayout, type PartPlan, type Placement, type ShotRequest } from './shot-plan';
 import type { OverviewPiece } from './overview-render';
 
 /** A region of the page in CSS px, as Page.captureScreenshot takes it. */
@@ -26,7 +26,7 @@ export interface ShotPort {
   scrollTo(y: number): Promise<ScrollState>;
   hideTopFixed(hide: boolean): Promise<void>;
   pause(ms: number): Promise<void>;
-  renderOverview(pieces: readonly OverviewPiece[], size: { width: number; height: number }, plan: PartPlan, scale: number): Promise<string>;
+  renderOverview(pieces: readonly OverviewPiece[], size: { width: number; height: number }, placed: readonly Placement[]): Promise<string>;
 }
 
 export interface PageShots {
@@ -49,16 +49,22 @@ interface Job {
   req: WholePage;
   plan: PartPlan;
   metrics: ShotMetrics;
-  /** Parts to capture: every part for the overview. */
+  /** Parts to capture: the bands of the overview image asked for. */
   parts: number[];
+  /** The overview's layout and the bands of the image asked for. */
+  layout: OverviewLayout;
+  placed: Placement[];
 }
 
 async function viaDebugger(j: Job): Promise<string[]> {
   const width = j.metrics.width;
   if (j.req.kind === 'overview') {
-    const size = overviewSize(width, j.plan.capturedHeight);
-    const data = await j.port.capture({ x: 0, y: 0, width, height: j.plan.capturedHeight, scale: size.scale }, true);
-    return [await j.port.renderOverview([{ data, y: 0, height: size.height }], size, j.plan, size.scale)];
+    // One capture of the image's bands, cut into its columns when drawn.
+    const top = j.placed[0].top;
+    const last = j.placed[j.placed.length - 1];
+    const height = last.top + last.height - top;
+    const data = await j.port.capture({ x: 0, y: top, width, height, scale: j.layout.scale }, true);
+    return [await j.port.renderOverview([{ data, top, height }], overviewImageSize(j.layout, j.placed), j.placed)];
   }
   const out: string[] = [];
   for (const n of j.parts) {
@@ -69,7 +75,7 @@ async function viaDebugger(j: Job): Promise<string[]> {
 }
 
 /** Scrolls to part n and captures what of it is in view; the page's own scroll position is clamped at the end. */
-async function capturePart(j: Job, n: number, scale: number): Promise<string> {
+async function capturePart(j: Job, n: number, scale: number): Promise<OverviewPiece> {
   const r = partRange(j.plan, n);
   const s = await j.port.scrollTo(r.top);
   await j.port.pause(SCROLL_PAUSE_MS);
@@ -77,13 +83,13 @@ async function capturePart(j: Job, n: number, scale: number): Promise<string> {
   const height = Math.max(1, Math.min(r.height, j.metrics.height - offset));
   // Capture clips are in document coordinates: the window's scroll position counts.
   const scrollY = j.metrics.windowScrolls ? s.top : j.metrics.scrollY;
-  return j.port.capture({ x: j.metrics.x + j.metrics.scrollX, y: j.metrics.y + scrollY + offset, width: j.metrics.width, height, scale }, false);
+  const data = await j.port.capture({ x: j.metrics.x + j.metrics.scrollX, y: j.metrics.y + scrollY + offset, width: j.metrics.width, height, scale }, false);
+  return { data, top: r.top, height };
 }
 
 async function viaScrolling(j: Job, startTop: number): Promise<string[]> {
-  const size = overviewSize(j.metrics.width, j.plan.capturedHeight);
-  const scale = j.req.kind === 'overview' ? size.scale : 1;
-  const shots: { n: number; data: string }[] = [];
+  const scale = j.req.kind === 'overview' ? j.layout.scale : 1;
+  const shots: OverviewPiece[] = [];
   let hidden = false;
   try {
     for (const n of j.parts) {
@@ -97,33 +103,32 @@ async function viaScrolling(j: Job, startTop: number): Promise<string[]> {
         await j.port.hideTopFixed(false);
         hidden = false;
       }
-      shots.push({ n, data: await capturePart(j, n, scale) });
+      shots.push(await capturePart(j, n, scale));
     }
   } finally {
     if (hidden) await j.port.hideTopFixed(false).catch(() => {});
     await j.port.scrollTo(startTop).catch(() => undefined);
   }
   if (j.req.kind !== 'overview') return shots.map((s) => jpeg(s.data));
-  const pieces = shots.map(({ n, data }) => {
-    const r = partRange(j.plan, n);
-    return { data, y: Math.round(r.top * size.scale), height: Math.max(1, Math.round(r.height * size.scale)) };
-  });
-  return [await j.port.renderOverview(pieces, size, j.plan, size.scale)];
+  return [await j.port.renderOverview(shots, overviewImageSize(j.layout, j.placed), j.placed)];
 }
 
 /** The overview or the parts asked for, with the text naming them. */
 export async function pageShots(port: ShotPort, req: WholePage): Promise<PageShots> {
   const { state, metrics } = await port.measure();
   const plan = planParts({ pageHeight: state.height, viewHeight: state.client });
-  const parts = req.kind === 'overview' ? Array.from({ length: plan.parts }, (_, i) => i + 1) : req.parts.filter((n) => n <= plan.parts);
-  if (!parts.length) return { text: shotText(req, plan, []), images: [], error: true };
-  const job: Job = { port, req, plan, metrics, parts };
+  const layout = overviewLayout({ pageWidth: metrics.width, viewHeight: plan.viewHeight, parts: plan.parts });
+  const placed = req.kind === 'overview' ? overviewPlacements(plan, layout, req.page) : [];
+  const parts = req.kind === 'overview' ? placed.map((p) => p.n) : req.parts.filter((n) => n <= plan.parts);
+  const text = shotText(req, plan, parts, layout);
+  if (!parts.length) return { text, images: [], error: true };
+  const job: Job = { port, req, plan, metrics, parts, layout, placed };
   if (metrics.windowScrolls) {
     try {
-      return { text: shotText(req, plan, parts), images: await viaDebugger(job), method: 'debugger' };
+      return { text, images: await viaDebugger(job), method: 'debugger' };
     } catch {
       // Some pages refuse a capture beyond the viewport: scrolling still works.
     }
   }
-  return { text: shotText(req, plan, parts), images: await viaScrolling(job, state.top), method: 'scrolling' };
+  return { text, images: await viaScrolling(job, state.top), method: 'scrolling' };
 }
