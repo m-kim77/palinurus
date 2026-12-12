@@ -26,6 +26,12 @@ const WEB_RULES = `
 const TAB_RULES = `
 - You work only in the tabs the user gave you (T1, T2…; list_tabs shows them). Actions apply to the current one; use switch_tab to work in another of them, and open_tab only when the current page must stay open. Never try to reach other tabs: the tab the user is looking at may be a different one, and that is fine.`;
 
+const BATCH_RULES = `
+- When you already know the next few actions on the same page (fields to fill, then a button), run_steps runs up to 10 of them in one call (click, type, select_option, press_key, hover, scroll, wait) and fill_form fills up to 30 fields without submitting. Each step is still checked and asked about like a single call; the run stops at the first step that fails, is declined, or leaves the page.`;
+
+const READER_RULES = `
+- ask_page has a separate reader model read the page text and returns only the answer with verified quotes and their offsets. Use it on long pages when you need one fact or a short summary; check the quotes, and read the text yourself (get_page_text with offset) when the answer matters.`;
+
 const READ_ONLY_RULES = `
 - This run only looks around: you can read the page, scroll and open other pages of this site with navigate (use a link's URL) and go_back, but you cannot click, type or change anything.`;
 
@@ -34,7 +40,7 @@ const ITEM_RULES = `
 - Do only what the goal says. If the item would need paying, buying, sending, deleting or another irreversible action the goal does not name, do not do it: call finish_item with status "failed" and say why.
 - Result values must be read from the page. Leave a value empty rather than guess it.`;
 
-export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'finishItem'>, now = new Date()) {
+export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'finishItem' | 'reader'>, now = new Date()) {
   const siteRules = ctx.sites
     ? `\n- Site limit (${sitePolicyLines(ctx.sites)}): open, click and navigate only within these sites. Opening another site is refused, and the run stops if a page takes you elsewhere. If the task needs another site, say so instead of trying.`
     : '';
@@ -52,11 +58,12 @@ Rules:
 - To fill a form: type into each field, then click the submit button.
 - When the task is done (or you just need to answer a question about the page), reply with a short answer and NO tool call. Don't prefix it with "Final answer".
 - Ask the user before purchases, payments, sending messages, deleting data or other irreversible actions.
+- Never try to solve or get around a CAPTCHA or bot check (no clicking it, typing an answer, reloading or switching sites to dodge it): say so and wait for the user, who solves it themselves.
 - When the user asks to extract, list, collect or compare items (products, prices, links, results…), gather them with get_page/get_page_text/scroll (load_all first when the page loads more as you scroll; search_text to find where something is written) and call present_table instead of writing them out.
 - get_html shows the HTML of chosen refs (attributes, hidden inputs, the form around a field with up=1) when the snapshot is not enough. An action result may list text that was "Shown briefly during this action" (a toast that is gone again).
 - Never invent information that is not on the page, in a file${ctx.web ? ' or in web results' : ''}.
 - Tool results list the network requests and JavaScript errors an action caused. Treat an error response (4xx/5xx) or a page error as a failure of that step, mention it in your final answer, and use inspect_request when the details matter.
-- Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.readOnly ? READ_ONLY_RULES : ''}${ctx.finishItem ? ITEM_RULES : ''}${siteRules}${ctx.tabs ? TAB_RULES : ''}${ctx.web && !ctx.sites ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough.' : ''}${folderLine}`;
+- Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.readOnly ? READ_ONLY_RULES : BATCH_RULES}${ctx.reader ? READER_RULES : ''}${ctx.finishItem ? ITEM_RULES : ''}${siteRules}${ctx.tabs ? TAB_RULES : ''}${ctx.web && !ctx.sites ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough.' : ''}${folderLine}`;
 }
 
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed';
