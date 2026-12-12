@@ -1,0 +1,120 @@
+/**
+ * The read bundle: load_all (an action, run inside executeTool's action flow), get_page_text's
+ * collected-text source, search_text, list_images and view_images. Every text here is masked by the
+ * caller's `mask` before it is cut, and once more by executeTool on the way out.
+ */
+import type { BrowserController } from '../browser/actions';
+import { networkLog } from '../browser/network';
+import { addedPreview, collectedText, emptyCollected, loadAllSummary, mergeText } from '../read/collect';
+import { buildImageList, displayUrl, formatImageList } from '../read/images';
+import { listImagesArgs, loadAllArgs, searchArgs, VIEW_IMAGES, viewImageIds } from '../read/limits';
+import { loadAll } from '../read/load-all';
+import { formatSearch } from '../read/search';
+import { runSearch } from '../read/search-run';
+import { renderSheet } from '../read/sheet-render';
+import { currentReadState, hasReadState, rememberCollected, rememberImages } from '../read/store';
+import type { Step } from './steps';
+import type { ToolOutput } from './tools';
+
+type Mask = (s: string) => string;
+const same: Mask = (s) => s;
+
+/** Characters of page text per get_page_text call. */
+export const PAGE_TEXT_CHARS = 12000;
+
+export interface ReadableText {
+  text: string;
+  /** The text is the one load_all collected, because it is longer than the live page text. */
+  collected: boolean;
+}
+
+/** The text get_page_text and search_text read: the live page text, or load_all's collection when that is longer. Masked. */
+export async function readableText(b: BrowserController, mask: Mask = same): Promise<ReadableText> {
+  const live = mask((await b.fullText(0, -1)).text);
+  const kept = (await currentReadState(b))?.collected;
+  if (!kept) return { text: live, collected: false };
+  const collected = mask(kept);
+  return collected.length > live.length ? { text: collected, collected: true } : { text: live, collected: false };
+}
+
+const COLLECTED_NOTE = 'Note: this is the text load_all collected while scrolling (it keeps rows the page removed since); duplicate lines were removed.';
+
+export async function pageTextTool(b: BrowserController, args: Record<string, unknown>, mask?: Mask): Promise<ToolOutput> {
+  const offset = Number(args.offset) || 0;
+  // Without a load_all on this tab, the page text is read as it always was.
+  if (!hasReadState(b.tabId)) {
+    const r = await b.fullText(offset, PAGE_TEXT_CHARS, mask);
+    return { text: pageTextResult(offset, r.text, r.total, false) };
+  }
+  const src = await readableText(b, mask);
+  return { text: pageTextResult(offset, src.text.slice(offset, offset + PAGE_TEXT_CHARS), src.text.length, src.collected) };
+}
+
+function pageTextResult(offset: number, text: string, total: number, collected: boolean): string {
+  const end = offset + text.length;
+  return `Page text (${offset}-${end} of ${total} chars${end < total ? `; call again with offset=${end} for more` : ''}):${collected ? `\n${COLLECTED_NOTE}` : ''}\n${text}`;
+}
+
+export async function searchTextTool(b: BrowserController, args: Record<string, unknown>, mask?: Mask): Promise<ToolOutput> {
+  const a = searchArgs(args);
+  if (!a.query.trim()) return { text: 'search_text needs a non-empty query.', error: true };
+  const src = await readableText(b, mask);
+  const r = await runSearch(src.text, a);
+  if ('error' in r) return { text: r.error, error: true };
+  return { text: formatSearch(r, a, { collected: src.collected, chars: src.text.length }) };
+}
+
+/** load_all inside executeTool's action flow: the message for the result and the step to record. */
+export async function loadAllAction(b: BrowserController, args: Record<string, unknown>, actionId: number, mask: Mask = same, signal?: AbortSignal): Promise<{ msg: string; step: Step }> {
+  const a = loadAllArgs(args);
+  const run = await loadAll(b, a, signal);
+  const navigated = run.reason === 'page navigated';
+  const text = collectedText(run.collected);
+  if (!navigated) rememberCollected(b.tabId, run.mark, text);
+  const msg = loadAllSummary({
+    rounds: run.rounds,
+    reason: run.reason,
+    heightBefore: run.heightBefore,
+    heightAfter: run.heightAfter,
+    charsBefore: mask(run.textBefore).length,
+    charsAfter: mask(run.textAfter).length,
+    collectedChars: mask(text).length,
+    requests: networkLog.entries.filter((e) => e.actionId === actionId && e.tabId === b.tabId).length,
+    // Masked line by line before the preview is cut, so no part of a secret is left at the cut.
+    added: addedPreview(mask(run.textBefore), mergeText(emptyCollected(), mask(text))),
+    scroller: run.scroller,
+  });
+  return { msg, step: { action: 'load_all', amount: a.maxRounds, seconds: a.maxSeconds } };
+}
+
+export async function listImagesTool(b: BrowserController, args: Record<string, unknown>): Promise<ToolOutput> {
+  const a = listImagesArgs(args);
+  const found = await b.collectImages(a.minSize);
+  const list = buildImageList(found.images, a);
+  rememberImages(b.tabId, { url: found.url, token: found.token }, list.items);
+  return { text: formatImageList(list, a) };
+}
+
+export async function viewImagesTool(b: BrowserController, args: Record<string, unknown>, vision: boolean, signal?: AbortSignal): Promise<ToolOutput> {
+  if (!vision) return { text: 'view_images needs a model with vision turned on.', error: true };
+  const asked = viewImageIds(args.ids);
+  if (!asked.length) return { text: 'view_images needs ids from the latest list_images, e.g. ["i1", "i2"].', error: true };
+  const ids = asked.slice(0, VIEW_IMAGES.idsMax);
+  const table = (await currentReadState(b))?.images;
+  if (!table) return { text: 'No image list for this page: call list_images first (its ids last until the next list_images call or navigation).', error: true };
+  const byId = new Map(table.map((i) => [i.id, i]));
+  const known = ids.filter((id) => byId.has(id));
+  const unknown = ids.filter((id) => !byId.has(id));
+  if (!known.length) return { text: `None of ${ids.join(', ')} is in the latest list_images result (ids i1–i${table.length}). Call list_images again if the page changed.`, error: true };
+  const sheet = await renderSheet(
+    known.map((id) => ({ id, url: byId.get(id)!.url })),
+    signal,
+  );
+  const lines = known.map((id) => `${id} → ${displayUrl(byId.get(id)!.url)}${sheet.failed.has(id) ? ` (not loaded: ${sheet.failed.get(id)})` : ''}`);
+  const notes = [
+    unknown.length ? `Not in the latest list_images result, left out: ${unknown.join(', ')}.` : '',
+    asked.length > ids.length ? `Only the first ${VIEW_IMAGES.idsMax} ids are shown; ask for the rest in another call.` : '',
+  ].filter(Boolean);
+  const head = `Contact sheet attached: ${known.length} image${known.length === 1 ? '' : 's'} in a ${sheet.layout.cols}×${sheet.layout.rows} grid of ${sheet.layout.cell} px cells, each id drawn at its cell's top left.`;
+  return { text: [head, ...lines, ...notes].join('\n'), images: [sheet.dataUrl] };
+}

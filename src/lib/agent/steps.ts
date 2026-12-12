@@ -9,8 +9,11 @@ import { vaultKeyToEnvVar } from '../vault/store';
 import { CASE_CHECK_TIMEOUT, type CaseCheck } from './case-checks';
 
 export interface Step {
-  /** identity: fill_identity ran with the profile named in value; never replayed without a model, never holds the values. */
-  action: 'click' | 'type' | 'select' | 'hover' | 'upload' | 'press' | 'scroll' | 'goto' | 'back' | 'forward' | 'reload' | 'wait' | 'tab' | 'close_tab' | 'drag' | 'identity';
+  /**
+   * identity: fill_identity ran with the profile named in value; never replayed without a model, never holds the values.
+   * load_all: the page was scrolled to its end until it stopped growing (amount: round limit, seconds: time limit).
+   */
+  action: 'click' | 'type' | 'select' | 'hover' | 'upload' | 'press' | 'scroll' | 'load_all' | 'goto' | 'back' | 'forward' | 'reload' | 'wait' | 'tab' | 'close_tab' | 'drag' | 'identity';
   target?: ElementMeta;
   /** drag: destination element when dragging to another ref. */
   toTarget?: ElementMeta;
@@ -254,6 +257,17 @@ export function stepToCode(s: Step): string {
       }
       break;
     }
+    case 'load_all':
+      // Scroll to the end until the height stops growing, like load_all (which also stops after two quiet rounds).
+      lines.push(
+        `for (let round = 0, last = -1, quiet = 0; round < ${s.amount ?? 20} && quiet < 2; round++) {`,
+        `  const height = await page.evaluate(() => { const el = document.scrollingElement ?? document.documentElement; el.scrollTo(0, el.scrollHeight); return el.scrollHeight; });`,
+        `  await page.waitForLoadState('networkidle').catch(() => {});`,
+        `  quiet = height === last ? quiet + 1 : 0;`,
+        `  last = height;`,
+        `}`,
+      );
+      break;
     case 'identity':
       lines.push(`// Identity details (profile ${q(s.value ?? '')}) were filled here from the vault; they are not exported. Fill the form in this step yourself.`);
       break;

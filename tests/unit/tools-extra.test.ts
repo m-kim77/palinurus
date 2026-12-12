@@ -83,7 +83,8 @@ describe('tool groups and linkCheck migration', () => {
     expect(defaultChat).not.toContain('check_accessibility');
     expect(defaultChat).not.toContain('get_console');
     expect(defaultChat).not.toContain('evaluate_js');
-    expect(defaultChat.length).toBeLessThanOrEqual(18);
+    // 17 before the read bundle, which added load_all, search_text and list_images (view_images needs vision).
+    expect(defaultChat.length).toBeLessThanOrEqual(20);
 
     const withQa = getToolDefs({ folders: [], vision: false, toolGroups: { qa: true } }).map((d) => d.name);
     expect(withQa).toEqual(expect.arrayContaining(['check_links', 'check_accessibility', 'get_console']));

@@ -28,6 +28,7 @@ import { siteRefusal, type SitePolicy } from './sites';
 import { devToolsEnabled, qaToolsEnabled, READ_ONLY, type ToolGroupFlags } from './tool-defs';
 import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
+import { listImagesTool, loadAllAction, pageTextTool, searchTextTool, viewImagesTool } from './read-tools';
 import { readFinishArgs, type FinishCall } from '../autopilot/judge';
 import type { ResultColumn } from '../autopilot/types';
 
@@ -147,7 +148,7 @@ export interface ToolOutput {
   secretValue?: string;
 }
 
-const ACTIONS = new Set(['click', 'type', 'fill_saved', 'fill_identity', 'select_option', 'hover', 'drag', 'press_key', 'scroll', 'navigate', 'go_back', 'go_forward', 'reload', 'wait', 'upload_file']);
+const ACTIONS = new Set(['click', 'type', 'fill_saved', 'fill_identity', 'select_option', 'hover', 'drag', 'press_key', 'scroll', 'load_all', 'navigate', 'go_back', 'go_forward', 'reload', 'wait', 'upload_file']);
 const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console', 'list_requests', 'get_request']);
 
 function makeMaskFn(ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ((s: string) => string) | undefined {
@@ -241,12 +242,10 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   const b = ctx.browser;
   try {
     if (name === 'get_page') return withPage(ctx, '', false);
-    if (name === 'get_page_text') {
-      const offset = Number(args.offset) || 0;
-      const r = await b.fullText(offset, 12000, makeMaskFn(ctx));
-      const end = offset + r.text.length;
-      return { text: `Page text (${offset}-${end} of ${r.total} chars${end < r.total ? `; call again with offset=${end} for more` : ''}):\n${r.text}` };
-    }
+    if (name === 'get_page_text') return await pageTextTool(b, args, makeMaskFn(ctx));
+    if (name === 'search_text') return await searchTextTool(b, args, makeMaskFn(ctx));
+    if (name === 'list_images') return await listImagesTool(b, args);
+    if (name === 'view_images') return await viewImagesTool(b, args, ctx.vision, ctx.signal);
     if (name === 'find') {
       const query = String(args.query ?? '').trim();
       if (!query) return { text: 'find needs a non-empty query.', error: true };
@@ -516,6 +515,9 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           step = { action: 'scroll', value: dir, amount: Number(/(\d+)px/.exec(msg)?.[1]) || undefined };
           break;
         }
+        case 'load_all':
+          ({ msg, step } = await loadAllAction(b, args, actionId, makeMaskFn(ctx), ctx.signal));
+          break;
         case 'navigate':
           msg = await b.navigate(String(args.url ?? ''));
           step = { action: 'goto', value: msg.replace(/^Navigated to /, '') };
@@ -547,7 +549,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           step = { action: 'wait', value: until || undefined, seconds: s };
         }
       }
-      await b.settle();
+      // load_all let the network settle at the end of each of its rounds.
+      if (name !== 'load_all') await b.settle();
     } finally {
       networkLog.endAction(actionId);
       consoleLog.setAction(undefined);

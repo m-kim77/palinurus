@@ -27,6 +27,8 @@ import {
   type PageSnapshot,
 } from './injected';
 import { sleep } from '../timers';
+import { collectImages, readToken, scrollStep, type ScrollMode, type ScrollState } from '../read/injected-read';
+import type { RawImage } from '../read/images';
 import type { IdentityAdapter } from '../identity/adapters';
 import { identityFill, identityProbe, type IdentityFillPlan, type IdentityFillResult, type IdentityProbe } from '../identity/injected';
 import { a11yAudit, collectLinks, type A11yReport, type PageLink } from './audit';
@@ -155,6 +157,20 @@ export class BrowserController {
     const r = await exec(this.tabId, pageText, [0, -1]);
     const masked = mask(r.text);
     return { text: masked.slice(offset, offset + maxChars), total: masked.length };
+  }
+
+  /** Scrolls the page's scroller (see scrollStep) and measures it. */
+  async scrollStep(mode: ScrollMode): Promise<ScrollState> {
+    return exec(this.tabId, scrollStep, [mode]);
+  }
+
+  /** The mark load_all and list_images left in this document, or '' (a new document since). */
+  async readToken(): Promise<string> {
+    return (await exec(this.tabId, readToken, [])) ?? '';
+  }
+
+  async collectImages(minSize: number): Promise<{ token: string; url: string; images: RawImage[] }> {
+    return exec(this.tabId, collectImages, [minSize]);
   }
 
   async screenshot(secrets?: Iterable<string>): Promise<string> {

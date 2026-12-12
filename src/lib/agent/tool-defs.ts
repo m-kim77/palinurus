@@ -28,7 +28,8 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: 'find',
-    description: 'Search the whole page (including elements beyond the 150-element snapshot cap) by visible text, label, test id, id or href, and return usable [ref] numbers.',
+    description:
+      'Search the whole page (including elements beyond the 150-element snapshot cap) by visible text, label, test id, id or href, and return usable [ref] numbers. Use it to get an element to click or type into; to find where words occur in the text, use search_text.',
     parameters: {
       type: 'object',
       properties: {
@@ -36,6 +37,35 @@ const CORE_TOOLS: ToolDef[] = [
         max: { type: 'integer', description: 'Maximum matches to return (default 20)' },
       },
       required: ['query'],
+    },
+  },
+  {
+    name: 'search_text',
+    description:
+      'Search the page text (the same text get_page_text returns: iframes included, or what load_all collected) and return each match with its character offset and the lines around it. Use it to find where or how often something is written; jump there with get_page_text offset. It returns no [ref] numbers: use find for an element to act on.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Text to look for (case-insensitive)' },
+        regex: { type: 'boolean', description: 'Treat query as a regular expression (default false; case-insensitive either way)' },
+        context: { type: 'integer', description: 'Lines to show before and after each match (default 1, max 5)' },
+        max_matches: { type: 'integer', description: 'Matches to show (default 20, max 100); the total is reported either way' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'list_images',
+    description:
+      'List the images on the page as a text table, one line each: id (i1, i2…), rendered and natural size, alt text, URL, the link it sits in, and whether it is in view. Covers <img>, <picture>, video posters and CSS background images. Pass the ids to view_images to see them.',
+    parameters: {
+      type: 'object',
+      properties: {
+        min_size: { type: 'integer', description: 'Leave out images smaller than this many px on the shorter side (default 50)' },
+        offset: { type: 'integer', description: 'Skip this many (for the next page)' },
+        limit: { type: 'integer', description: 'Lines per page (default 50, max 200)' },
+        in_view_only: { type: 'boolean', description: 'Only images in the visible part of the page (default false)' },
+      },
     },
   },
   {
@@ -102,6 +132,18 @@ const CORE_TOOLS: ToolDef[] = [
         ref: { type: 'integer', description: 'Optional element to scroll inside' },
       },
       required: ['direction'],
+    },
+  },
+  {
+    name: 'load_all',
+    description:
+      'Load a page that adds content as you scroll (infinite scroll, lazy lists) to its end in one call: scrolls down, waits for the network to settle, and repeats until the page stops growing or a limit is hit. The text seen along the way, including rows a virtualized list removes again, is kept for get_page_text and search_text. Returns a short summary, not the text; the page is left scrolled to the bottom. Only scrolls: it never clicks "load more" buttons.',
+    parameters: {
+      type: 'object',
+      properties: {
+        max_rounds: { type: 'integer', description: 'Scroll-and-wait rounds at most (default 20, max 60)' },
+        max_seconds: { type: 'integer', description: 'Seconds at most (default 30, max 120)' },
+      },
     },
   },
   {
@@ -233,6 +275,17 @@ const SCREENSHOT_TOOL: ToolDef = {
   parameters: { type: 'object', properties: {} },
 };
 
+const VIEW_IMAGES_TOOL: ToolDef = {
+  name: 'view_images',
+  description:
+    'See several images from the latest list_images at once: returns one contact sheet with each image in a cell marked with its id, plus a line mapping the ids to URLs. Faster than scrolling to each image and taking screenshots.',
+  parameters: {
+    type: 'object',
+    properties: { ids: { type: 'array', items: { type: 'string' }, description: '1 to 16 ids from the latest list_images, e.g. ["i1", "i4"]' } },
+    required: ['ids'],
+  },
+};
+
 const FILE_TOOLS: ToolDef[] = [
   {
     name: 'list_files',
@@ -335,7 +388,11 @@ export const READ_ONLY = new Set([
   'get_page',
   'get_page_text',
   'find',
+  'search_text',
+  'list_images',
+  'view_images',
   'scroll',
+  'load_all',
   'navigate',
   'go_back',
   'go_forward',
@@ -399,7 +456,7 @@ function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs
     ...(dev ? DEV_TOOLS : []),
     ...(ctx.tabs ? TAB_TOOLS : []),
     ...(ctx.web && !ctx.sites ? [WEB_TOOL] : []),
-    ...(ctx.vision ? [SCREENSHOT_TOOL] : []),
+    ...(ctx.vision ? [SCREENSHOT_TOOL, VIEW_IMAGES_TOOL] : []),
     ...(ctx.folders.length ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
     ...(hasVault ? [FILL_SAVED_TOOL] : []),
     ...(ctx.identity?.length ? [FILL_IDENTITY_TOOL] : []),

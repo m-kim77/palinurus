@@ -21,6 +21,8 @@ function describeAction(name: string, args: Record<string, unknown>): string {
       return `${t('키', 'Key')} ${args.key}`;
     case 'scroll':
       return `${t('스크롤', 'Scroll')} ${args.direction ?? 'down'}`;
+    case 'load_all':
+      return t('끝까지 불러오기', 'Load to the end');
     case 'navigate':
       return `${t('이동', 'Go to')} ${args.url}`;
     case 'go_back':
@@ -35,6 +37,12 @@ function describeAction(name: string, args: Record<string, unknown>): string {
         : t(`드래그 [${args.from_ref}] (${args.dx ?? 0}, ${args.dy ?? 0})`, `Drag [${args.from_ref}] (${args.dx ?? 0}, ${args.dy ?? 0})`);
     case 'find':
       return `${t('요소 찾기', 'Find')} "${String(args.query ?? '').slice(0, 30)}"`;
+    case 'search_text':
+      return `${t('텍스트 검색', 'Search text')} "${String(args.query ?? '').slice(0, 30)}"`;
+    case 'list_images':
+      return t('이미지 목록', 'List images');
+    case 'view_images':
+      return `${t('이미지 보기', 'View images')} ${(Array.isArray(args.ids) ? args.ids : [args.ids ?? '']).slice(0, 6).join(', ')}`.trim();
     case 'get_console':
       return t('콘솔 조회', 'Read console');
     case 'evaluate_js':

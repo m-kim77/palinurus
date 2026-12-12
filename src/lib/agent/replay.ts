@@ -18,6 +18,8 @@ import { isRiskyLabel } from './risky';
 import { siteRefusal, type SitePolicy } from './sites';
 import type { Step } from './steps';
 import type { SuiteRun } from './suites';
+import { loadAll } from '../read/load-all';
+import { LOAD_ALL } from '../read/limits';
 
 const GENERATED_ID = /^:|^(mui|ember|radix|headlessui|react-select|react-aria|chakra|downshift|ui-id)[-_:]?\d|\d{3,}/i;
 
@@ -148,6 +150,8 @@ function describeStep(s: Step): string {
       return `press ${s.value ?? ''}`;
     case 'scroll':
       return `scroll ${s.value ?? 'down'}`;
+    case 'load_all':
+      return 'load all';
     case 'wait':
       return s.value ? `wait "${s.value}"` : `wait ${s.seconds ?? 1}s`;
     default:
@@ -301,6 +305,12 @@ export async function replaySteps(opts: {
           }
           await browser.scroll(dir, s.amount, ref);
           await browser.settle();
+          break;
+        }
+        case 'load_all': {
+          const run = await loadAll(browser, { maxRounds: s.amount ?? LOAD_ALL.roundsDefault, maxSeconds: s.seconds ?? LOAD_ALL.secondsDefault }, signal);
+          if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
+          if (run.reason === 'page navigated') return { ok: false, fallbackReason: 'The page navigated away while loading it to its end.', completedSteps: i, tools, secrets };
           break;
         }
         case 'press': {
