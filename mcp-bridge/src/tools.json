@@ -667,6 +667,10 @@
         "note": {
           "type": "string",
           "description": "Free text kept with the recorded resend, to tell attempts apart (e.g. \"as user B\")"
+        },
+        "as": {
+          "type": "string",
+          "description": "Send it as another login: the name of an identity the user saved for this site, or \"anonymous\" (no cookies, no authorization). Only the recorded cookie and authorization are replaced; you never see the identity's values."
         }
       },
       "required": [
@@ -722,6 +726,195 @@
           "description": "Also the recorded XHR/fetch answers of the same site, at most 30 (default true)"
         }
       }
+    }
+  },
+  {
+    "name": "get_storage",
+    "description": "The tab's cookies (HttpOnly ones too, with domain, path, expiry, size and the HttpOnly / Secure / SameSite / partitioned flags) and the local and session storage of the page and of its frames the site limit allows. Reads only, sends nothing. Cookie values and credential-like storage values are hidden unless the user opened the site up; a hidden value says what it looks like (JWT with its header, claim names and dates; hex or base64 of N chars; JSON with its keys). Ends with observations to verify (a session cookie without HttpOnly or Secure, SameSite=None, a token in localStorage, a very long expiry).",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "cookies",
+            "local",
+            "session",
+            "all"
+          ],
+          "description": "What to list (default all)"
+        },
+        "filter": {
+          "type": "string",
+          "description": "Only names containing this"
+        },
+        "max_value_chars": {
+          "type": "integer",
+          "description": "Characters of each shown value (default 200, max 4000)"
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Skip this many rows (for the next page)"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Rows per page (default 50, max 200)"
+        }
+      }
+    }
+  },
+  {
+    "name": "search_sources",
+    "description": "Search the scripts the page loaded (external and inline, read from what the browser already has; nothing is fetched). Matches are grouped by script with line, column and surrounding text; use get_source with the script id to read around one. Presets: endpoints (URL paths, fetch/XHR/WebSocket addresses), secrets (key-shaped strings and credential-named values, shown as kind plus first 4 and last 2 characters unless the user opened the site up), sinks (innerHTML, document.write, eval, message listeners, location assignments), comments (TODO/FIXME, debug flags), sourcemaps. Matches inside hidden values are left out. Results are leads to verify.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Text to find (case-insensitive), or a regular expression with regex: true"
+        },
+        "regex": {
+          "type": "boolean",
+          "description": "Read query as a regular expression (default false)"
+        },
+        "preset": {
+          "type": "string",
+          "enum": [
+            "endpoints",
+            "secrets",
+            "sinks",
+            "comments",
+            "sourcemaps"
+          ],
+          "description": "A ready-made search instead of a query"
+        },
+        "context": {
+          "type": "integer",
+          "description": "Characters shown on each side of a match (default 80, max 300)"
+        },
+        "max_matches": {
+          "type": "integer",
+          "description": "Matches shown in all (default 30, max 200)"
+        },
+        "url_filter": {
+          "type": "string",
+          "description": "Only scripts whose address contains this"
+        },
+        "include_inline": {
+          "type": "boolean",
+          "description": "Also inline <script> elements (default true)"
+        }
+      }
+    }
+  },
+  {
+    "name": "get_source",
+    "description": "Read a stretch of a loaded script around a line and column, numbered; a minified line is pretty-printed around the column (broken on ; { }). Reads only. Secrets in it are shortened unless the user opened the site up.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "script": {
+          "type": "string",
+          "description": "A script id from the latest search_sources, e.g. s3"
+        },
+        "url": {
+          "type": "string",
+          "description": "Or the address of a loaded script"
+        },
+        "line": {
+          "type": "integer",
+          "description": "1-based line (default 1)"
+        },
+        "column": {
+          "type": "integer",
+          "description": "1-based column (default 1); matters for a minified line"
+        },
+        "before": {
+          "type": "integer",
+          "description": "Lines before (default 20, max 200)"
+        },
+        "after": {
+          "type": "integer",
+          "description": "Lines after (default 20, max 200)"
+        }
+      }
+    }
+  },
+  {
+    "name": "list_sockets",
+    "description": "The tab's WebSocket and server-sent event connections recorded while the panel was open: address, status, open/close times, frames sent and received, last activity. Reads only. Sending frames is not possible with these tools.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "get_frames",
+    "description": "The recorded frames of one connection from list_sockets: direction, time, opcode or event name, and payload (text up to 4 KB kept; larger and binary frames by length and a short prefix). Credential fields of JSON payloads are hidden unless the user opened the site up. Reads only; sending frames is not possible.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Connection id from list_sockets, e.g. ws1"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "sent",
+            "received",
+            "all"
+          ],
+          "description": "Only one direction (default all)"
+        },
+        "filter": {
+          "type": "string",
+          "description": "Only frames whose shown payload contains this"
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Skip this many frames (for the next page)"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Frames per page (default 50, max 200)"
+        },
+        "max_chars": {
+          "type": "integer",
+          "description": "Characters per frame (default 500, max 4000)"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "name": "compare_access",
+    "description": "Resend recorded GET/HEAD requests as another login and compare: each id is sent through resend_request's path (same site, site limit, rate limit, approval where needed, recorded) as the identity the user saved, or as anonymous, and you get a table: original status and length, new status and length, and a verdict (same data came back / different / denied / redirected to login / error), with the JSON key diff of the first differing ones. Other methods are listed as skipped: resend them one by one with resend_request and as. You never see the identity's values; a missing identity is an error that says how the user adds one.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "1 to 20 request ids from list_requests"
+        },
+        "as": {
+          "type": "string",
+          "description": "An identity name the user saved for this site, or \"anonymous\""
+        },
+        "max_body_chars": {
+          "type": "integer",
+          "description": "Characters of each answer body compared (default 40000, max 40000); bodies are never shown in the table"
+        }
+      },
+      "required": [
+        "ids",
+        "as"
+      ]
     }
   },
   {
@@ -781,13 +974,17 @@
   },
   {
     "name": "screenshot",
-    "description": "Take a screenshot of the visible part of the page. Use when the text snapshot is not enough (images, charts, layout). For a long page: overview: true returns one scaled-down image of the whole page with numbered bands, one per screen-height part, and the number of parts; then part: n (or parts: [n, …], at most 3) returns those parts at readable scale. The user's view does not move unless the page must be scrolled to capture, and is put back after. At most 30 screens are captured.",
+    "description": "Take a screenshot of the visible part of the page. Use when the text snapshot is not enough (images, charts, layout). For a long page: overview: true returns one scaled-down image of the whole page with numbered bands, one per screen-height part, and the number of parts (a page longer than about 6 screens has its bands laid out in columns, read top to bottom then the next column; if even that cannot keep them readable, the result says to ask for overview_page: 2 and on); then part: n (or parts: [n, …], at most 3) returns those parts at readable scale. The user's view does not move unless the page must be scrolled to capture, and is put back after. At most 30 screens are captured.",
     "parameters": {
       "type": "object",
       "properties": {
         "overview": {
           "type": "boolean",
           "description": "One image of the whole page scaled to fit, with numbered bands (one per screen-height part)"
+        },
+        "overview_page": {
+          "type": "integer",
+          "description": "Which overview image, 1-based, when the result says the overview takes more than one (implies overview)"
         },
         "part": {
           "type": "integer",
