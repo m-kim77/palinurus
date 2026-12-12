@@ -126,3 +126,12 @@ describe('hardening against page-chosen names (security review)', () => {
     expect(ruleSummary({ site: 'https://a.com', text: 'Pay‮\n now', effect: 'allow' })).toBe('https://a.com · "Pay now" · Run right away');
   });
 });
+
+describe('normalizeRuleSite: a wildcard may not cover other people\'s sites', () => {
+  it('refuses a wildcard over a public suffix or a shared host', () => {
+    for (const s of ['*.github.io', '*.co.uk', '*.com', '*.vercel.app', '*.seoul.kr', '*.amazonaws.com', '*.s3.amazonaws.com']) expect(normalizeRuleSite(s), s).toBe('');
+  });
+  it('keeps a wildcard over a site somebody owns', () => {
+    for (const s of ['*.example.com', '*.shop.co.uk', '*.myname.github.io']) expect(normalizeRuleSite(s), s).toBe(s);
+  });
+});

@@ -4,6 +4,7 @@
  * panel stores them (store.ts) and only the user writes them, on the Permissions screen or from the
  * approval card.
  */
+import { isPublicSuffix, MULTI_TENANT_HOSTS } from '../browser/public-suffix';
 import { t } from '../i18n';
 
 export type RuleEffect = 'allow' | 'ask' | 'refuse';
@@ -67,7 +68,10 @@ export function normalizeRuleSite(raw: string): string {
   if (s.startsWith('*.')) {
     const domain = s.slice(2);
     // The last label must have a letter: "*.168.1.1" would be every address ending so.
-    return HOST_LABELS.test(domain) && /[a-z]/.test(domain.split('.').pop() ?? '') ? `*.${domain}` : '';
+    if (!HOST_LABELS.test(domain) || !/[a-z]/.test(domain.split('.').pop() ?? '')) return '';
+    // "*.github.io" or "*.co.uk" would cover sites of other people.
+    const shared = isPublicSuffix(domain) || MULTI_TENANT_HOSTS.some((h) => domain === h || domain.endsWith(`.${h}`));
+    return shared ? '' : `*.${domain}`;
   }
   if (s.includes('*')) return '';
   if (/^https?:\/\//.test(s)) return originOf(s);
