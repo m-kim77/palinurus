@@ -121,7 +121,7 @@ async function fillOne(ctx: ToolContext, field: PlannedField, n: number, total: 
 
 /** fill_form: every field is tried; a failed one does not stop the others. A decline or a page change stops what is left. */
 export async function fillFormTool(args: Record<string, unknown>, ctx: ToolContext, pageAfter: PageAfter): Promise<ToolOutput> {
-  const check = validateFields(args.fields, { vault: !!ctx.vault?.length || !!ctx.hasVault });
+  const check = validateFields(args.fields, { vault: !!ctx.vault?.length || !!ctx.hasVault || !!ctx.vaultLocked });
   if (!check.ok) return { text: check.error, error: true };
   const total = check.fields.length;
   let got = emptyCollected();

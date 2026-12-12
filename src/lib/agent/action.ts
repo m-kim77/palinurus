@@ -15,7 +15,8 @@ import { defaultIdentityDeps, runIdentityFill } from '../identity/fill';
 import { isIdentitySubmit } from '../identity/hints';
 import { briefSection, type BriefRaw } from '../read/brief';
 import { sleep } from '../timers';
-import { isAllowedSecretOrigin, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity } from '../vault/store';
+import { isAllowedSecretOrigin, sessionActiveSecrets, touchVaultActivity } from '../vault/store';
+import { openVaultEntries, pickSavedEntry } from './saved-fill';
 import { originOfUrl } from './allow';
 import { parseBool, parseRef } from './history';
 import { loadAllAction } from './read-tools';
@@ -260,17 +261,15 @@ async function typeText(ctx: ToolContext, args: Record<string, unknown>, dialog:
 
 async function fillSaved(ctx: ToolContext, args: Record<string, unknown>, dialog: boolean): Promise<Ran> {
   const b = ctx.browser;
-  const key = String(args.key ?? '').trim();
   const ref = parseRef(args.ref);
   const submit = parseBool(args.submit, false);
   // Always resolve from live vault state so locking or idle-expiry stops in-flight fills.
-  const liveVault = await loadVaultEntries();
-  if (!liveVault) throw new Error('The vault is locked or empty. Ask the user to unlock it in Settings.');
+  // The field first: the user is asked for the vault password only for a field that exists, with its site named.
   const info = await b.refOriginInfo(ref);
   if (!info?.ok) throw new Error(info?.error ?? `ref ${ref} not found.`);
-  const entry = liveVault.find((e) => e.key === key && originMatches(info.origin, e.origins));
-  // Uniform error prevents cross-origin key existence probing.
-  if (!entry) throw new Error(`Saved key "${key}" is not available for origin "${info.origin || '(unknown)'}".`);
+  const liveVault = await openVaultEntries(ctx.unattended ? undefined : ctx.unlockVault, info);
+  const entry = pickSavedEntry(liveVault, String(args.key ?? '').trim(), info);
+  const key = entry.key;
   if (entry.kind === 'secret' && (!info.origin || !isAllowedSecretOrigin(info.origin))) {
     throw new Error(`Saved secret "${key}" requires HTTPS (http:// is only allowed for localhost, 127.0.0.1, or [::1]); refused on "${info.origin || '(unknown)'}".`);
   }

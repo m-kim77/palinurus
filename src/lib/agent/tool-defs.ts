@@ -465,16 +465,16 @@ const TAB_TOOLS: ToolDef[] = [
 const FILL_SAVED_TOOL: ToolDef = {
   name: 'fill_saved',
   description:
-    'Fill an input with a value from the user\'s saved vault by key name (the secret value itself is never shown to you). Only works when the element\'s frame origin matches the entry\'s allowed origins; secrets can only be filled into password fields.',
+    'Fill an input with a value from the user\'s saved vault (the secret value itself is never shown to you). This is how you log in: call it on the id field and on the password field. `key` may be left out: what is saved for this site is used, the password for a password field and the id for any other. If the vault is locked, the user is asked for its password in the side panel and the call goes on once it is open. Only works when the element\'s frame origin matches the entry\'s allowed origins; secrets can only be filled into password fields.',
   parameters: {
     type: 'object',
     properties: {
       ref: REF,
-      key: { type: 'string', description: 'Saved entry key name listed for this site' },
+      key: { type: 'string', description: 'Saved entry key name listed for this site; leave out to use what is saved for this site' },
       submit: { type: 'boolean', description: 'Press Enter after filling' },
       accept_dialog: ACCEPT_DIALOG,
     },
-    required: ['ref', 'key'],
+    required: ['ref'],
   },
 };
 
@@ -587,16 +587,16 @@ export function finishItemTool(columns: readonly { name: string; required: boole
   };
 }
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'identity' | 'finishItem' | 'reader'>): ToolDef[] {
+export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'finishItem' | 'reader'>): ToolDef[] {
   const all = ctx.finishItem ? [...allToolDefs(ctx), finishItemTool(ctx.finishItem.columns)] : allToolDefs(ctx);
   return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
 }
 
-function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'identity' | 'reader'>): ToolDef[] {
+function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'>): ToolDef[] {
   const qa = qaToolsEnabled(ctx);
   const dev = devToolsEnabled(ctx);
   const recon = reconToolsEnabled(ctx);
-  const hasVault = ctx.hasVault ?? !!(ctx.vault && ctx.vault.length > 0);
+  const hasVault = ctx.hasVault ?? (!!(ctx.vault && ctx.vault.length > 0) || !!ctx.vaultLocked);
   return [
     ...CORE_TOOLS,
     ...(ctx.reader ? [ASK_PAGE_TOOL] : []),

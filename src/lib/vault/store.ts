@@ -196,7 +196,12 @@ export function vaultHintsForUrl(entries: readonly VaultEntry[] | undefined, url
   const matched = entries.filter((e) => originMatches(origin, e.origins) && (e.kind !== 'secret' || isAllowedSecretOrigin(origin)));
   if (!matched.length) return '';
   const list = matched.map((e) => `${e.key}${e.label && e.label !== e.key ? ` ("${e.label}")` : ''} [${e.kind}]`).join(', ');
-  return `Saved values available for this site (use fill_saved {ref, key}; secret values stay hidden from you): ${list}`;
+  return `Saved values available for this site (use fill_saved {ref, key}; secret values stay hidden from you): ${list}. To log in here, fill the id and the password fields with fill_saved yourself instead of asking the user, and never type a password.`;
+}
+
+/** What the model is told while a vault exists but is locked: it cannot see what is saved, only that the user can open it. */
+export function lockedVaultHint(): string {
+  return "The user's vault of saved logins is locked. If a page needs a login, call fill_saved {ref} on its id field and on its password field (no key needed): the user is asked for the vault password, and what is saved for that site is filled in, hidden from you. Never type a password yourself; if nothing is saved for the site, ask the user with request_user_action.";
 }
 
 /**

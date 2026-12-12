@@ -7,6 +7,7 @@ import {
   getVaultStatus,
   LEGACY_PBKDF2_ITERATIONS,
   loadVaultEntries,
+  lockedVaultHint,
   lockVault,
   MIN_PASSPHRASE_LENGTH,
   originMatches,
@@ -59,7 +60,7 @@ vi.stubGlobal('chrome', {
   },
 });
 
-const { executeTool } = await import('../../src/lib/agent/tools');
+const { executeTool, getToolDefs } = await import('../../src/lib/agent/tools');
 const { buildUserTurn } = await import('../../src/lib/agent/prompt');
 const { consoleLog } = await import('../../src/lib/browser/console');
 const { networkLog } = await import('../../src/lib/browser/network');
@@ -808,5 +809,157 @@ describe('vault hardening: PBKDF2 600k+, min 8-char passphrase, legacy re-encryp
     const directRes = fillSavedDirect(1, 'PlainPass123', true, ['http://example.com']);
     expect(directRes.ok).toBe(false);
     expect(input.value).toBe('');
+  });
+});
+
+describe('fill_saved: a locked vault is opened where it is needed, and the site decides the value', () => {
+  const PASS = 'my-strong-passphrase';
+  const login: VaultEntry[] = [
+    { key: 'app_id', label: 'App 아이디', value: 'alice@example.com', kind: 'snippet', origins: ['https://app.example.com'] },
+    { key: 'app_pw', label: 'App 비밀번호', value: 'MyUltraSecret77', kind: 'secret', origins: ['https://app.example.com'] },
+    { key: 'other_pw', label: 'Other 비밀번호', value: 'ElsewhereSecret88', kind: 'secret', origins: ['https://other.example.com'] },
+  ];
+
+  function browserOn(origin: string, inputType: string) {
+    const typed: string[] = [];
+    const b = {
+      tabId: 5,
+      lastTarget: { role: 'textbox', name: 'Field', tag: 'input', inputType },
+      tab: async () => ({ id: 5, url: `${origin}/login` }),
+      refOriginInfo: async () => ({ ok: true, origin, inputType, tag: 'input' }),
+      type: async (_ref: number, text: string) => {
+        typed.push(text);
+        return 'Typed';
+      },
+      settle: async () => {},
+      submitLabel: async () => '',
+      snapshot: async () => ({ url: `${origin}/login`, title: 'Login', scrollY: 0, scrollHeight: 600, viewportHeight: 600, viewportWidth: 800, elements: [], omitted: 0, text: 'Login', textTruncated: false }),
+    } as any;
+    return { b, typed };
+  }
+
+  async function lockedVault(entries: VaultEntry[] = login) {
+    await setupVault(PASS);
+    await saveVaultEntries(entries);
+    await lockVault();
+  }
+
+  it('asks for the vault password when the vault is locked, and fills once it is open', async () => {
+    await lockedVault();
+    const { b, typed } = browserOn('https://app.example.com', 'password');
+    const unlockVaultAsked = vi.fn(async () => {
+      await unlockVault(PASS);
+      return true;
+    });
+    const res = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, unlockVault: unlockVaultAsked });
+    expect(res.error).toBeFalsy();
+    expect(unlockVaultAsked).toHaveBeenCalledWith('login', 'https://app.example.com');
+    expect(typed).toEqual(['MyUltraSecret77']);
+    expect(res.text).not.toContain('MyUltraSecret77');
+  });
+
+  it('fills nothing and says not to retry when the user closes the password card', async () => {
+    await lockedVault();
+    const { b, typed } = browserOn('https://app.example.com', 'password');
+    const res = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, unlockVault: async () => false });
+    expect(res.error).toBe(true);
+    expect(res.text).toMatch(/did not open/i);
+    expect(res.text).toMatch(/do not retry/i);
+    expect(typed).toEqual([]);
+  });
+
+  it('does not ask for the password in a run nobody watches', async () => {
+    await lockedVault();
+    const { b, typed } = browserOn('https://app.example.com', 'password');
+    const unlockVaultAsked = vi.fn(async () => true);
+    const res = await executeTool('fill_saved', { ref: 1, key: 'app_pw' }, { browser: b, folders: [], vision: false, unattended: true, unlockVault: unlockVaultAsked });
+    expect(res.error).toBe(true);
+    expect(res.text).toMatch(/saved logins/i);
+    expect(unlockVaultAsked).not.toHaveBeenCalled();
+    expect(typed).toEqual([]);
+  });
+
+  it('does not ask for the password for a field that is not there, or when the vault is already open', async () => {
+    await lockedVault();
+    const unlockVaultAsked = vi.fn(async () => true);
+    const gone = browserOn('https://app.example.com', 'password');
+    gone.b.refOriginInfo = async () => ({ ok: false, error: 'ref 999 not found.' });
+    const missing = await executeTool('fill_saved', { ref: 999 }, { browser: gone.b, folders: [], vision: false, unlockVault: unlockVaultAsked });
+    expect(missing.error).toBe(true);
+    expect(missing.text).toContain('ref 999 not found');
+    await unlockVault(PASS);
+    const { b, typed } = browserOn('https://app.example.com', 'password');
+    await executeTool('fill_saved', { ref: 1 }, { browser: b, folders: [], vision: false, unlockVault: unlockVaultAsked });
+    expect(typed).toEqual(['MyUltraSecret77']);
+    expect(unlockVaultAsked).not.toHaveBeenCalled();
+  });
+
+  it('without a key, leaves a search box alone', async () => {
+    await setupVault(PASS);
+    await saveVaultEntries(login);
+    const search = browserOn('https://app.example.com', 'search');
+    const searched = await executeTool('fill_saved', { ref: 1 }, { browser: search.b, folders: [], vision: false });
+    expect(searched.error).toBe(true);
+    expect(searched.text).toMatch(/name the key/i);
+    expect(search.typed).toEqual([]);
+  });
+
+  it("without a key, puts the site's saved id into a text field and its password into a password field", async () => {
+    await setupVault(PASS);
+    await saveVaultEntries(login);
+    const id = browserOn('https://app.example.com', 'email');
+    const idRes = await executeTool('fill_saved', { ref: 1 }, { browser: id.b, folders: [], vision: false });
+    expect(idRes.error).toBeFalsy();
+    expect(id.typed).toEqual(['alice@example.com']);
+    const pw = browserOn('https://app.example.com', 'password');
+    const pwRes = await executeTool('fill_saved', { ref: 2 }, { browser: pw.b, folders: [], vision: false });
+    expect(pwRes.error).toBeFalsy();
+    expect(pw.typed).toEqual(['MyUltraSecret77']);
+    expect(pwRes.text).toContain('app_pw');
+    expect(pwRes.text).not.toContain('MyUltraSecret77');
+  });
+
+  it('without a key, names the choices when several fit this site, and nothing of other sites', async () => {
+    await setupVault(PASS);
+    await saveVaultEntries([...login, { key: 'app2_pw', label: 'App 둘째 비밀번호', value: 'SecondSecret99', kind: 'secret', origins: ['https://app.example.com'] }]);
+    const { b, typed } = browserOn('https://app.example.com', 'password');
+    const res = await executeTool('fill_saved', { ref: 1 }, { browser: b, folders: [], vision: false });
+    expect(res.error).toBe(true);
+    expect(res.text).toContain('app_pw');
+    expect(res.text).toContain('app2_pw');
+    expect(res.text).not.toContain('other_pw');
+    expect(res.text).not.toMatch(/Secret/);
+    expect(typed).toEqual([]);
+  });
+
+  it('without a key, says that nothing is saved for a site that has no entry', async () => {
+    await setupVault(PASS);
+    await saveVaultEntries(login);
+    const { b, typed } = browserOn('https://phishing.example.com', 'password');
+    const res = await executeTool('fill_saved', { ref: 1 }, { browser: b, folders: [], vision: false });
+    expect(res.error).toBe(true);
+    expect(res.text).toMatch(/nothing is saved/i);
+    expect(res.text).not.toContain('app_pw');
+    expect(typed).toEqual([]);
+  });
+});
+
+describe('what the model is told about saved logins', () => {
+  it('offers fill_saved while the vault is locked, with a key that may be left out', () => {
+    const names = (ctx: object) => getToolDefs({ folders: [], vision: false, ...ctx }).map((d) => d.name);
+    expect(names({})).not.toContain('fill_saved');
+    expect(names({ vaultLocked: true })).toContain('fill_saved');
+    const def = getToolDefs({ folders: [], vision: false, vaultLocked: true }).find((d) => d.name === 'fill_saved');
+    expect((def?.parameters as { required: string[] }).required).toEqual(['ref']);
+  });
+
+  it('says how to log in with what is saved for the site, and that a locked vault is opened by the user', () => {
+    const entries: VaultEntry[] = [{ key: 'site_pw', label: 'Login PW', value: 'TopSecret123', kind: 'secret', origins: ['https://app.example.com'] }];
+    expect(vaultHintsForUrl(entries, 'https://app.example.com/login')).toMatch(/log in/i);
+    const locked = lockedVaultHint();
+    expect(locked).toContain('fill_saved');
+    expect(locked).toMatch(/locked/i);
+    expect(locked).toMatch(/never type a password/i);
+    expect(locked).toMatch(/the user is asked for the vault password/i);
   });
 });
