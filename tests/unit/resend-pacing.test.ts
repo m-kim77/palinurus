@@ -73,6 +73,22 @@ describe('resend_request pacing', () => {
     for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(1000);
   });
 
+  it("reports a Stop during the wait for its turn as the user's stop, and sends nothing", async () => {
+    vi.useFakeTimers({ now: 2_000_000 });
+    globalThis.fetch = vi.fn(async () => ok());
+    const limits = { resendLimits: { perSecond: 1, cap: 10 } };
+    expect((await tools.executeTool('resend_request', { id: '9:a' }, ctx(limits))).error).toBeFalsy();
+    const stop = new AbortController();
+    const pending = tools.executeTool('resend_request', { id: '9:a' }, ctx({ ...limits, signal: stop.signal }));
+    await vi.advanceTimersByTimeAsync(100);
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(10);
+    const out = await pending;
+    expect(out).toMatchObject({ error: true, aborted: true });
+    expect(out.text).toMatch(/stopped while it waited for its turn/);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('counts the cap for the whole conversation, not for one page snapshot memo', async () => {
     globalThis.fetch = vi.fn(async () => ok());
     const conversation = {};

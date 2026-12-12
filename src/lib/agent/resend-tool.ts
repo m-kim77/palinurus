@@ -409,7 +409,8 @@ export async function resendOnce(args: Record<string, unknown>, ctx: ToolContext
     const rec = recordResend(prepared.entry, prepared.plan, startedAt, { result }, note, prepared);
     return { prepared, rec, result, policy, secrets, approval: approval.note, waitedMs };
   } catch (e) {
-    if (e instanceof NoTurn) return { text: e.message, error: true };
+    // Stopped while it waited for its turn: the user's stop, as during the approval.
+    if (e instanceof NoTurn) return { text: e.message, error: true, ...(ctx.signal?.aborted ? { aborted: true } : {}) };
     const message = e instanceof Error ? e.message : String(e);
     const rec = recordResend(prepared.entry, prepared.plan, startedAt, { error: message }, note, prepared);
     return { text: shown('text', `The resend [${rec.key}] failed: ${message} It may or may not have reached the server.`, maskedPolicy(maskContextOf(ctx)), { secrets }), error: true };
