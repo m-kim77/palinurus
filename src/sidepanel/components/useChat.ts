@@ -377,6 +377,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       sites: sitePolicy(settings),
       toolGroups: settings.toolGroups,
       rawRequestSites: rawRequestSites(settings),
+      resendLimits: { perSecond: settings.resendPerSecond, cap: settings.resendCap },
       pageDetail: settings.pageDetail,
       vault,
       identity,

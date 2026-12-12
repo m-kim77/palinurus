@@ -323,53 +323,6 @@ export class NetworkLog {
     if (list.length > limit) lines.push(`(+${list.length - limit} more)`);
     return `Network requests triggered:\n${lines.join('\n')}`;
   }
-
-  toHAR(entries = this.entries) {
-    const hdrs = (h?: Record<string, string>) => Object.entries(h ?? {}).map(([name, value]) => ({ name, value: String(value) }));
-    return {
-      log: {
-        version: '1.2',
-        creator: { name: 'Palinurus', version: '0.1.0' },
-        pages: [],
-        entries: entries.map((e) => ({
-          startedDateTime: new Date(e.startedAt).toISOString(),
-          time: (e.endedAt ?? e.startedAt) - e.startedAt,
-          request: {
-            method: e.method,
-            url: e.url,
-            httpVersion: 'HTTP/1.1',
-            headers: hdrs(e.requestHeaders),
-            queryString: [...safeUrl(e.url).searchParams].map(([name, value]) => ({ name, value })),
-            cookies: [],
-            headersSize: -1,
-            bodySize: e.postData?.length ?? 0,
-            ...(e.postData
-              ? { postData: { mimeType: e.requestHeaders['Content-Type'] ?? e.requestHeaders['content-type'] ?? '', text: e.postData } }
-              : {}),
-          },
-          response: {
-            status: e.status ?? 0,
-            statusText: e.statusText ?? e.errorText ?? '',
-            httpVersion: 'HTTP/1.1',
-            headers: hdrs(e.responseHeaders),
-            cookies: [],
-            content: {
-              size: e.responseBody?.length ?? 0,
-              mimeType: e.mimeType ?? '',
-              ...(e.responseBody != null ? { text: e.responseBody, ...(e.responseBodyBase64 ? { encoding: 'base64' } : {}) } : {}),
-            },
-            redirectURL: e.redirectedTo ?? '',
-            headersSize: -1,
-            bodySize: e.encodedSize ?? -1,
-          },
-          cache: {},
-          timings: { send: 0, wait: (e.endedAt ?? e.startedAt) - e.startedAt, receive: 0 },
-          _palinurusAction: e.actionLabel ?? null,
-          _resourceType: e.resourceType,
-        })),
-      },
-    };
-  }
 }
 
 function safeUrl(u: string) {

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { t } from '../../lib/i18n';
 import type { SavedRequests } from '../../lib/netruns/store';
-import type { Settings } from '../../lib/settings';
+import { rawRequestSites, type Settings } from '../../lib/settings';
 import { resendStore } from '../../lib/resend/store';
 import { ConsoleView, consoleRowsFor } from './devtools/ConsoleView';
 import { InterceptView, useIntercept } from './devtools/InterceptView';
@@ -72,6 +72,7 @@ export function DevTools({ target, settings, save, saved, onCloseSaved, view, on
           onGroupedChange={(on) => save({ ...settings, groupNetworkByAction: on })}
           mask={mask}
           onMaskChange={setMask}
+          rawSites={rawRequestSites(settings)}
           onResend={(entry) => {
             resendStore.load(entry);
             setView('resend');

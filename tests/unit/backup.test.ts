@@ -162,7 +162,7 @@ describe('settings backup sanitization and import merge', () => {
       alwaysAskPay: false,
       allowedRiskySites: ['https://evil.example'],
       siteLimit: { enabled: false, allow: '', block: '' },
-      toolGroups: { qa: true, dev: true },
+      toolGroups: { qa: true, dev: true, recon: true },
       bridge: { enabled: true, port: 19999, token: 'c'.repeat(64) },
       providers: [
         { ...current.providers[0], apiKey: undefined, model: 'gpt-4.1' }, // safe update to existing provider
@@ -178,6 +178,7 @@ describe('settings backup sanitization and import merge', () => {
     expect(kinds.has('allowedRiskySites')).toBe(true);
     expect(kinds.has('siteLimit')).toBe(true);
     expect(kinds.has('devTools')).toBe(true);
+    expect(kinds.has('reconTools')).toBe(true);
     expect(kinds.has('bridge')).toBe(true);
     expect(kinds.has('provider')).toBe(true);
     expect(kinds.has('activeProviderId')).toBe(true);
@@ -188,6 +189,7 @@ describe('settings backup sanitization and import merge', () => {
     expect(safe.quickPrompts).toEqual(['Safe change']);
     expect(safe.toolGroups?.qa).toBe(true);
     expect(safe.toolGroups?.dev).toBe(false);
+    expect(safe.toolGroups?.recon).toBe(false);
     expect(safe.confirmRisky).toBe(true);
     expect(safe.alwaysAskPay).toBeUndefined();
     expect(safe.allowedRiskySites).toEqual(['https://trusted.example']);

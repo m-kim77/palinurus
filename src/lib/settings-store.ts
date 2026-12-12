@@ -10,6 +10,7 @@ import { makeSitePolicy, type SitePolicy } from './agent/sites';
 import type { ToolGroupFlags } from './agent/tool-defs';
 import { DEFAULT_PORT, MIN_TOKEN_LENGTH, randomHex } from '../../mcp-bridge/src/protocol';
 import { PAGE_DETAILS, type PageDetail } from './read/detail';
+import { clampCap, clampPerSecond } from './recon/limiter';
 
 export interface WebSettings {
   /** Give the chat's AI the web_search tool (default on). */
@@ -148,6 +149,10 @@ export interface Settings {
   pageDetail?: PageDetail;
   /** The model ask_page's reader uses: 'same' (default: the chat's connection) or the id of another saved connection. */
   readerModel?: string;
+  /** resend_request: sends per second, shared by the chat and every MCP client (default 2, 1–10). */
+  resendPerSecond?: number;
+  /** resend_request: sends per conversation or MCP session (default 200, 1–1000). */
+  resendCap?: number;
 }
 
 const lines = (v: string | undefined) =>
@@ -297,7 +302,7 @@ function normalizeSiteLimit(v: unknown): SiteLimitSettings | undefined {
 
 function normalizeToolGroups(v: unknown, legacyLinkCheck?: boolean): ToolGroupFlags | undefined {
   if (isObj(v)) {
-    const out = compact({ qa: bool(v.qa), dev: bool(v.dev) });
+    const out = compact({ qa: bool(v.qa), dev: bool(v.dev), recon: bool(v.recon) });
     return Object.keys(out).length ? out : undefined;
   }
   // Migrate legacy linkCheck setting into toolGroups.qa when toolGroups has not been saved yet.
@@ -394,6 +399,8 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     groupNetworkByAction: bool(v.groupNetworkByAction),
     saveRequests: oneOf(v.saveRequests, SAVE_REQUESTS_MODES),
     rawRequestSites: str(v.rawRequestSites),
+    resendPerSecond: num(v.resendPerSecond) === undefined ? undefined : clampPerSecond(v.resendPerSecond),
+    resendCap: num(v.resendCap) === undefined ? undefined : clampCap(v.resendCap),
     pageDetail: oneOf(v.pageDetail, PAGE_DETAILS),
     readerModel: str(v.readerModel),
   });

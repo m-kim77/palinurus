@@ -2,7 +2,8 @@ import { scopeHost } from '../../../lib/browser/fixed-headers';
 import { t } from '../../../lib/i18n';
 import { rawRequestSites } from '../../../lib/settings';
 import type { Settings } from '../../../lib/settings';
-import { Check, CommitText } from './fields';
+import { clampCap, clampPerSecond, RESEND_CAP_MAX, RESEND_CAP_MIN, RESEND_PER_SECOND_MAX, RESEND_PER_SECOND_MIN } from '../../../lib/recon/limiter';
+import { Check, CommitText, NumberField } from './fields';
 
 interface DeveloperSectionProps {
   settings: Settings;
@@ -39,6 +40,28 @@ export function DeveloperSection({ settings, save }: DeveloperSectionProps) {
         label={t('JavaScript 실행 도구 (evaluate_js)', 'JavaScript tool (evaluate_js)')}
         desc={t('페이지에서 JavaScript 식을 실행합니다. 채팅과 MCP에서는 실행할 때마다 코드를 보여주고 확인을 받습니다.', 'Evaluates a JavaScript expression in the page. Always asks for confirmation showing the code in Chat and MCP.')}
       />
+      <Check
+        testId="tool-group-recon"
+        checked={!!settings.toolGroups?.recon}
+        onChange={(on) => save({ ...settings, toolGroups: { ...settings.toolGroups, recon: on } })}
+        label={t('Recon 도구 (요청 다시 보내기 · 엔드포인트 지도 · 보안 헤더 점검)', 'Recon tools (resend requests, endpoint map, security headers)')}
+        desc={t(
+          '이 도구는 사용자의 로그인으로 요청을 보냅니다. 테스트가 허락된 사이트에서만 켜세요. 채팅과 MCP에서 resend_request, endpoint_map, check_security_headers를 켭니다. GET이 아닌 요청은 매번 확인을 받고, 자동화에는 들어가지 않습니다.',
+          "These tools send requests with your login: turn them on only for sites you are allowed to test. Enables resend_request, endpoint_map and check_security_headers in Chat and MCP. Anything but GET asks first; never offered in Automation.",
+        )}
+      />
+      {settings.toolGroups?.recon && (
+        <div className="row" data-testid="recon-limits">
+          <label className="field">
+            <span>{t('초당 다시 보내기', 'Resends per second')}</span>
+            <NumberField min={RESEND_PER_SECOND_MIN} max={RESEND_PER_SECOND_MAX} value={clampPerSecond(settings.resendPerSecond)} onCommit={(n) => save({ ...settings, resendPerSecond: clampPerSecond(n) })} data-testid="resend-per-second" />
+          </label>
+          <label className="field">
+            <span>{t('대화·MCP 세션당 최대', 'Most per conversation or MCP session')}</span>
+            <NumberField min={RESEND_CAP_MIN} max={RESEND_CAP_MAX} value={clampCap(settings.resendCap)} onCommit={(n) => save({ ...settings, resendCap: clampCap(n) })} data-testid="resend-cap" />
+          </label>
+        </div>
+      )}
       <label className="field">
         <span>{t('AI에게 요청을 원본 그대로 보여 줄 사이트', 'Sites whose requests the AI sees unmasked')}</span>
         <CommitText multiline testId="raw-request-sites" value={settings.rawRequestSites ?? ''} onCommit={(v) => save({ ...settings, rawRequestSites: v || undefined })} placeholder={'staging.example.com\nlocalhost:3000'} />

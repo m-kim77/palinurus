@@ -96,6 +96,15 @@ describe('tool groups and linkCheck migration', () => {
     expect(withQa).toEqual(expect.arrayContaining(['check_links', 'check_accessibility', 'get_console']));
     expect(withQa).not.toContain('evaluate_js');
 
+    // The recon group: off by default, three tools when on, the two passive ones read-only.
+    expect(normalizeSettings({ toolGroups: { recon: true } }).toolGroups).toEqual({ recon: true });
+    for (const n of ['resend_request', 'endpoint_map', 'check_security_headers']) expect(defaultChat).not.toContain(n);
+    const withRecon = getToolDefs({ folders: [], vision: false, toolGroups: { recon: true } }).map((d) => d.name);
+    expect(withRecon.length - defaultChat.length).toBe(3);
+    expect(READ_ONLY.has('endpoint_map')).toBe(true);
+    expect(READ_ONLY.has('check_security_headers')).toBe(true);
+    expect(READ_ONLY.has('resend_request')).toBe(false);
+
     const withDev = getToolDefs({ folders: [], vision: false, toolGroups: { dev: true } }).map((d) => d.name);
     expect(withDev).toContain('evaluate_js');
 

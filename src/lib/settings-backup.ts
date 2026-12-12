@@ -18,7 +18,7 @@ function normalizeProviderTargetUrl(raw: string): string {
 }
 
 export interface BackupSecurityChange {
-  kind: 'confirmRisky' | 'alwaysAskPay' | 'allowedRiskySites' | 'siteLimit' | 'devTools' | 'bridge' | 'provider' | 'activeProviderId' | 'readerModel';
+  kind: 'confirmRisky' | 'alwaysAskPay' | 'allowedRiskySites' | 'siteLimit' | 'devTools' | 'reconTools' | 'bridge' | 'provider' | 'activeProviderId' | 'readerModel';
   summary: string;
 }
 
@@ -219,6 +219,19 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     });
   }
 
+  // Recon tools send requests with the user's login: switching them on from a file is reviewed like evaluate_js.
+  const curRecon = !!current.toolGroups?.recon;
+  const nextRecon = !!merged.toolGroups?.recon;
+  if (curRecon !== nextRecon) {
+    securityChanges.push({
+      kind: 'reconTools',
+      summary: t(
+        `Recon 도구(resend_request 등): ${curRecon ? '켜짐' : '꺼짐'} → ${nextRecon ? '켜짐' : '꺼짐'}`,
+        `Recon tools (resend_request and others): ${curRecon ? 'on' : 'off'} → ${nextRecon ? 'on' : 'off'}`,
+      ),
+    });
+  }
+
   const curBridge = normalizeBridge(current.bridge);
   const nextBridge = normalizeBridge(merged.bridge);
   if (curBridge.enabled !== nextBridge.enabled || curBridge.port !== nextBridge.port || curBridge.token !== nextBridge.token) {
@@ -257,6 +270,7 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
       ? {
           ...(merged.toolGroups ?? current.toolGroups),
           dev: current.toolGroups?.dev ?? false,
+          recon: current.toolGroups?.recon ?? false,
         }
       : undefined;
 

@@ -187,6 +187,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         sites,
         toolGroups: settings.toolGroups,
         rawRequestSites: rawRequestSites(settings),
+        resendLimits: { perSecond: settings.resendPerSecond, cap: settings.resendCap },
         pageDetail: settings.pageDetail,
         vault,
         identity: identityNow,

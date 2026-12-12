@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, effectiveQuickPrompts, normalizeSettings, validSettingsFields } from '../../src/lib/settings-store';
 
 describe('normalizeSettings', () => {
+  it('clamps the resend rate and cap', () => {
+    expect(normalizeSettings({ resendPerSecond: 50, resendCap: 0 })).toMatchObject({ resendPerSecond: 10, resendCap: 1 });
+    expect(normalizeSettings({ resendPerSecond: 3 }).resendPerSecond).toBe(3);
+    const none = normalizeSettings({ resendPerSecond: 'x' });
+    expect(none.resendPerSecond).toBeUndefined();
+    expect(none.resendCap).toBeUndefined();
+  });
+
   it('drops fields of the wrong type instead of keeping them', () => {
     const s = normalizeSettings({
       providers: [{ id: 'a', name: 'A', kind: 'openai', baseUrl: 'http://x/v1', model: 'm', numCtx: 'big' }, { id: 'b', kind: 'nope' }, 'junk', { id: 'a', kind: 'ollama' }],

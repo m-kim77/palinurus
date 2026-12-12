@@ -3,7 +3,8 @@
  * Developer tools tab. Copies hide credentials unless the user switches that off.
  */
 import type { ConsoleEntry } from './console';
-import { isSecretName, networkLog, redactBody, redactHeader, redactUrl, type NetEntry } from './network';
+import { isSecretName, redactBody, redactHeader, redactUrl, type NetEntry } from './network';
+import { buildHar } from '../recon/har';
 
 export type CopyFormat = 'summary' | 'curl' | 'raw' | 'har';
 
@@ -122,11 +123,12 @@ function summaryLine(e: NetEntry): string {
 }
 
 /** Text to put on the clipboard for the given requests. */
-export function formatEntries(entries: NetEntry[], format: CopyFormat, opts: { mask: boolean }): string {
+export function formatEntries(entries: NetEntry[], format: CopyFormat, opts: { mask: boolean; rawSites?: readonly string[] }): string {
+  // HAR masks per request: a site the user opened up (rawRequestSites) keeps its values.
+  if (format === 'har') return JSON.stringify(buildHar(entries, { rawSites: opts.rawSites ?? [], mask: opts.mask }), null, 2);
   const list = opts.mask ? entries.map(maskEntry) : entries;
   if (format === 'summary') return list.map(summaryLine).join('\n');
   if (format === 'curl') return list.map(toCurl).join('\n\n');
-  if (format === 'har') return JSON.stringify(networkLog.toHAR(list), null, 2);
   return list.map((e) => `${requestText(e)}\n\n${responseText(e)}`).join(RAW_SEPARATOR);
 }
 

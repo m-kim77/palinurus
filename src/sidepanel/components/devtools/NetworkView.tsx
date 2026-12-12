@@ -57,9 +57,11 @@ interface NetworkViewProps {
   onMaskChange: (mask: boolean) => void;
   /** Opens this request in the resend editor. */
   onResend: (entry: NetEntry) => void;
+  /** Sites whose values HAR files keep as recorded (Settings → rawRequestSites). */
+  rawSites: readonly string[];
 }
 
-export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onMaskChange, onResend }: NetworkViewProps) {
+export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onMaskChange, onResend, rawSites }: NetworkViewProps) {
   const log = networkLog;
   const attached = useDebuggerAttached(target?.id);
   const [filter, setFilter] = useState('');
@@ -100,7 +102,7 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
   };
 
   const copyAs = (format: CopyFormat, label: string) =>
-    copier.copy(formatEntries(copyTargets, format, { mask }), t(`요청 ${copyTargets.length}개를 복사했습니다 (${label})`, `Copied ${copyTargets.length} request${copyTargets.length === 1 ? '' : 's'} (${label})`));
+    copier.copy(formatEntries(copyTargets, format, { mask, rawSites }), t(`요청 ${copyTargets.length}개를 복사했습니다 (${label})`, `Copied ${copyTargets.length} request${copyTargets.length === 1 ? '' : 's'} (${label})`));
 
   const row = (e: NetEntry) => {
     const { host, path } = pathOf(e.url, pageHost);
@@ -194,8 +196,8 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
               </button>
             ))}
             <span className="spacer" />
-            <button className="link small" disabled={!copyTargets.length} data-testid="net-export" onClick={() => saveFile(`palinurus-${Date.now()}.har`, formatEntries(copyTargets, 'har', { mask }), 'application/json')}>
-              {t('HAR 파일로 저장', 'Save as HAR file')}
+            <button className="link small" disabled={!copyTargets.length} data-testid="net-export" onClick={() => saveFile(`palinurus-${Date.now()}.har`, formatEntries(copyTargets, 'har', { mask, rawSites }), 'application/json')}>
+              {t('HAR 내보내기', 'Export HAR')}
             </button>
           </div>
           <div className={`n-status small ${copier.failed ? 'bad' : 'muted'}`} data-testid="net-copy-note" role="status">
