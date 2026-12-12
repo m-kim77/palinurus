@@ -1,9 +1,7 @@
 /** Where a resend may go: an address the site limit allows, on the same registrable site as the request it came from. */
 import { siteRefusal, type SitePolicy } from '../agent/sites';
-import { registrableDomain } from '../browser/public-suffix';
+import { MULTI_TENANT_HOSTS, registrableDomain } from '../browser/public-suffix';
 
-/** Hosts under these belong to many unrelated tenants at any depth: each whole host is its own site, stricter than the list. */
-const HOST_IS_SITE = ['amazonaws.com', 'cloudapp.net', 'azure-api.net', 'r2.dev'];
 
 /**
  * The registrable part of a host name (eTLD+1) by the Public Suffix List, ICANN and PRIVATE
@@ -11,7 +9,7 @@ const HOST_IS_SITE = ['amazonaws.com', 'cloudapp.net', 'azure-api.net', 'r2.dev'
  */
 export function registrableSite(hostname: string): string {
   const host = hostname.toLowerCase().replace(/\.$/, '');
-  if (HOST_IS_SITE.some((s) => host.endsWith(`.${s}`))) return host;
+  if (MULTI_TENANT_HOSTS.some((s) => host.endsWith(`.${s}`))) return host;
   return registrableDomain(host);
 }
 

@@ -148,6 +148,11 @@ export function authorizationGoesTo(origin: string | undefined, url: string): bo
   return to.protocol === 'http:' && from.protocol === 'http:' && isLocalHost(to.hostname) && to.host === from.host;
 }
 
+function withheldWords(who: Identity): string {
+  const from = who.authorizationOrigin ? `captured from ${who.authorizationOrigin}` : 'saved before Palinurus kept where it was captured';
+  return `the Authorization of identity "${who.name}" was not sent: it was ${from}, and it goes only to https on ${who.site} (plain http only to the localhost-style host it was captured from). A "denied" answer may come from that; the user can save the identity again.`;
+}
+
 const isCredentialName = (name: string) => CREDENTIAL_HEADER.test(name) || isSecretName(name);
 
 /**
@@ -165,7 +170,7 @@ export function credentialsLeft(req: RequestShape): string[] {
   return [...query.filter(isCredentialName).map((n) => `${n} (URL query)`), ...body.filter(isCredentialName).map((n) => `${n} (body)`)];
 }
 
-export type Substituted = { ok: true; request: RequestShape; secrets: string[]; removed: string[]; left: string[] } | { ok: false; error: string };
+export type Substituted = { ok: true; request: RequestShape; secrets: string[]; removed: string[]; left: string[]; withheld?: string } | { ok: false; error: string };
 
 /**
  * The request with every recorded credential header removed and, for an identity, its Cookie and
@@ -191,7 +196,8 @@ export function substituteIdentity(req: RequestShape, who: AsTarget): Substitute
     ...(cookie ? [cookie] : []),
     ...(who.authorization ? [who.authorization, who.authorization.replace(/^\S+\s+/, '')] : []),
   ];
-  return { ok: true, request: { ...req, headers }, secrets: secrets.filter(Boolean), removed, left };
+  const withheld = who.authorization && !authorization ? withheldWords(who) : undefined;
+  return { ok: true, request: { ...req, headers }, secrets: secrets.filter(Boolean), removed, left, ...(withheld ? { withheld } : {}) };
 }
 
 type LoggedRequest = { url: string; startedAt: number; requestHeaders: Record<string, string>; resentFrom?: string; asIdentity?: string };

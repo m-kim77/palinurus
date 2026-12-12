@@ -8,7 +8,7 @@ import type { ResendResult } from '../resend/send';
 import { compareResponses } from '../recon/compare';
 import { accessText, ANONYMOUS, classifyAccess, resolveAs, type AccessRow } from '../recon/identity';
 import { listIdentities } from '../recon/identity-store';
-import { resendOnce } from './resend-tool';
+import { leftWords, resendOnce } from './resend-tool';
 import { makeMaskFn } from './tool-mask';
 import type { ToolContext, ToolOutput } from './tools';
 
@@ -56,6 +56,7 @@ async function compareOne(id: string, as: string, ctx: ToolContext, diffsLeft: n
   const bodies = comparable(entry, result);
   const verdict = classifyAccess({ status: entry.status, body: bodies.before }, { status: result.status, body: bodies.after, location: result.redirectTo });
   const keyDiff = verdict === 'different' && diffsLeft > 0 ? keyDiffWords(scrub(bodies.before), scrub(bodies.after)) : undefined;
+  const note = [bodies.note, ...leftWords(done.prepared.left), done.prepared.withheld].filter(Boolean).join('; ');
   return {
     id,
     method,
@@ -64,7 +65,7 @@ async function compareOne(id: string, as: string, ctx: ToolContext, diffsLeft: n
     after: { status: result.status, length: result.bytes },
     verdict,
     ...(keyDiff ? { keyDiff: cutTo(keyDiff, maxShown) } : {}),
-    ...(bodies.note ? { note: bodies.note } : {}),
+    ...(note ? { note } : {}),
   };
 }
 

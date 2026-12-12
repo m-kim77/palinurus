@@ -80,6 +80,12 @@ function toBase64(v: string): string {
   }
 }
 
+/** A value and the forms a server may echo it in: URL-encoded, JSON-escaped, base64. */
+function secretForms(values: readonly string[]): string[] {
+  const forms = values.flatMap((v) => [v, encodeURIComponent(v), JSON.stringify(v).slice(1, -1), toBase64(v)]);
+  return [...new Set(forms)].filter((v) => v.length >= MIN_SCRUB_LENGTH).sort((a, b) => b.length - a.length);
+}
+
 export function scrubber(values: readonly string[]): (s: string) => string {
   return (s) => values.reduce((acc, v) => acc.split(v).join('(hidden)'), s);
 }
@@ -196,6 +202,10 @@ interface Prepared {
   ref?: IdentityRef;
   /** Values of the identity used, kept out of every result. */
   identitySecrets: string[];
+  /** Credential-named query parameters and body fields of the recorded account that `as` left in place. */
+  left: string[];
+  /** Why the identity's Authorization was not sent, when it was not. */
+  withheld?: string;
 }
 
 const asWords = (as?: string) => (!as ? '' : as === ANONYMOUS ? ' as anonymous (no login)' : ` as identity "${as}"`);
@@ -207,6 +217,7 @@ interface Wearing {
   secrets: string[];
   removed: string[];
   left: string[];
+  withheld?: string;
   carried?: string;
 }
 
@@ -214,7 +225,7 @@ function wear(request: RequestShape, target: AsTarget): Wearing | ToolOutput {
   const worn = substituteIdentity(request, target);
   if (!worn.ok) return { text: worn.error, error: true };
   const named = target === ANONYMOUS ? { name: ANONYMOUS } : { name: target.name, ref: identityRef(target) };
-  return { request: worn.request, ...named, secrets: worn.secrets, removed: worn.removed, left: worn.left };
+  return { request: worn.request, ...named, secrets: secretForms(worn.secrets), removed: worn.removed, left: worn.left, ...(worn.withheld ? { withheld: worn.withheld } : {}) };
 }
 
 /** The request wearing the identity `as` names, or why not. */
@@ -242,7 +253,12 @@ async function wearCarried(request: RequestShape, entry: NetEntry): Promise<Wear
   return 'text' in worn ? worn : { ...worn, carried };
 }
 
-const leftWords = (left: readonly string[]) => left.map((n) => `still carries the recorded account's ${n}`);
+const LEFT_SCOPE = 'only credential-named query parameters and top-level body fields are checked';
+
+/** The credentials `as` left in the URL and body, by name, as one line; empty when none. */
+export function leftWords(left: readonly string[]): string[] {
+  return left.length ? [`${left.map((n) => `still carries the recorded account's ${n}`).join(', ')} (${LEFT_SCOPE})`] : [];
+}
 
 async function prepare(args: Record<string, unknown>, ctx: ToolContext): Promise<Prepared | ToolOutput> {
   const id = String(args.id ?? '').replace(/^\[|\]$/g, '').trim();
@@ -262,8 +278,8 @@ async function prepare(args: Record<string, unknown>, ctx: ToolContext): Promise
   if (!planned.ok) return { text: `Not sent: ${planned.error}`, error: true };
   const dropped = worn.removed.length ? [`removed the recorded account's ${worn.removed.join(', ')}`] : [];
   const wearing = worn.name ? [`sent${asWords(worn.name)}${worn.carried ? ` (${worn.carried}, looked up again)` : ''}`] : [];
-  const changes = [...describeChanges(read.changes), ...wearing, ...dropped, ...leftWords(worn.left)];
-  return { entry, request, plan: planned.plan, changes, ...(worn.name ? { as: worn.name } : {}), ...(worn.ref ? { ref: worn.ref } : {}), identitySecrets: worn.secrets };
+  const changes = [...describeChanges(read.changes), ...wearing, ...dropped, ...leftWords(worn.left), ...(worn.withheld ? [worn.withheld] : [])];
+  return { entry, request, plan: planned.plan, changes, ...(worn.name ? { as: worn.name } : {}), ...(worn.ref ? { ref: worn.ref } : {}), identitySecrets: worn.secrets, left: worn.left, ...(worn.withheld ? { withheld: worn.withheld } : {}) };
 }
 
 /** Asks like a risky click; returns the line for the result, or the declined result. */
@@ -341,6 +357,15 @@ export interface ResendDone {
   waitedMs: number;
 }
 
+/** The identity worn was deleted or captured again while the user was being asked: its old values are not sent. */
+async function identityChangedSince(p: Prepared): Promise<ToolOutput | undefined> {
+  if (!p.ref) return undefined;
+  const ref = p.ref;
+  const now = (await listIdentities()).find((i) => i.name.toLowerCase() === ref.name.toLowerCase() && i.site === ref.site);
+  if (now && now.capturedAt === ref.capturedAt) return undefined;
+  return { text: `Not sent: identity "${ref.name}" was ${now ? 'captured again' : 'deleted'} while the user was being asked, so the approved request would carry another login. Nothing was sent; ask again with as: "${ref.name}" if it should go as the identity now saved.`, error: true };
+}
+
 /**
  * One resend through the whole path: target check, identity, approval, rate limit, send, record.
  * A refusal, a decline or a failed send comes back as the ToolOutput to return.
@@ -354,6 +379,8 @@ export async function resendOnce(args: Record<string, unknown>, ctx: ToolContext
   if (resendLimiter.remaining(key, limits.cap) <= 0) return { text: capReason(limits.cap), error: true };
   const approval = await approve(prepared, ctx);
   if ('text' in approval) return approval;
+  const changed = await identityChangedSince(prepared);
+  if (changed) return changed;
   const turn = await resendLimiter.acquire(key, limits, ctx.signal);
   if (!turn.ok) return { text: turn.reason, error: true };
 

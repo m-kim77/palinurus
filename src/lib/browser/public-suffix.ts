@@ -7,6 +7,8 @@ import { getDomain, getPublicSuffix } from 'tldts';
 import { scopeHost } from './fixed-headers';
 
 const OPTIONS = { allowPrivateDomains: true } as const;
+/** Hosts under these belong to many unrelated tenants at any depth: stricter than the list, each whole host is its own site. */
+export const MULTI_TENANT_HOSTS = ['amazonaws.com', 'cloudapp.net', 'azure-api.net', 'r2.dev'] as const;
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 const normal = (host: string) => host.toLowerCase().replace(/\.$/, '');
@@ -30,5 +32,6 @@ export function isPublicSuffix(hostname: string): boolean {
 export function isPublicSuffixEntry(entry: string): boolean {
   const scope = scopeHost(entry);
   if (!scope) return false;
-  return isPublicSuffix(scope.replace(/:\d+$/, ''));
+  const host = scope.replace(/:\d+$/, '');
+  return isPublicSuffix(host) || MULTI_TENANT_HOSTS.some((m) => m === host || m.endsWith(`.${host}`));
 }
