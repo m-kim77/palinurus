@@ -131,7 +131,7 @@ export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
               : t(`${p.client}가 누르려고 합니다`, `${p.client} is about to click`)}
         : {p.kind === 'eval' ? <pre className="eval-code">{p.what}</pre> : <b>{p.what}</b>}
       </span>
-      <ConfirmButtons kind={p.kind} host={p.host} answer={p.answer} testPrefix="bridge-confirm" />
+      <ConfirmButtons kind={p.kind} host={p.host} offerRule={p.offerRule} answer={p.answer} testPrefix="bridge-confirm" />
     </div>
   );
 }

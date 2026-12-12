@@ -5,11 +5,17 @@
  * MCP that changes it.
  */
 import { t } from '../i18n';
-import { BURST_LIMIT, BURST_WINDOW_MS, DEFAULT_AUTONOMY, decide, isAutonomy, type AllowAction, type AllowKind, type Autonomy, type Decision } from './rules';
+import { BURST_LIMIT, BURST_WINDOW_MS, DEFAULT_AUTONOMY, decide, isAutonomy, kindsOf, policyOf, type ActionCategory, type AllowAction, type AllowKind, type Autonomy, type Decision, type NamedLevel } from './rules';
+import { loadRules } from './rule-store';
+import type { UserRule } from './user-rules';
+
+export { loadRules, onRulesChange, removeRule, saveRule, storeRules, RULES_KEY, type SaveRuleResult } from './rule-store';
 
 const LOG_LOCK = 'palinurus-auto-allow-log';
 
 export const AUTONOMY_KEY = 'autonomy';
+/** The kinds the user moved by hand, read only while the level is 'custom'. */
+export const KINDS_KEY = 'autonomyKinds';
 const LOG_KEY = 'autoAllowLog';
 export const MAX_LOG = 300;
 const MAX_TEXT = 200;
@@ -23,9 +29,11 @@ export interface AutoAllowEntry {
   url: string;
   /** The button's name. */
   what: string;
-  category: AllowKind;
+  category: ActionCategory;
   /** The level that let it through. */
   level?: Autonomy;
+  /** The user's rule that let it through, when one did. */
+  rule?: Pick<UserRule, 'site' | 'text'>;
   /** Records from before the levels: the site entry of the rule that covered it. */
   pattern?: string;
   /** Who pressed: 'chat', or the name of the MCP client. */
@@ -34,6 +42,8 @@ export interface AutoAllowEntry {
 
 export interface AutoAllowState {
   level: Autonomy;
+  /** What the level lets through without asking. */
+  kinds: readonly AllowKind[];
   /** Why the level went back to asking without the user choosing it. */
   ended?: string;
 }
@@ -69,6 +79,13 @@ export async function loadAutonomy(): Promise<Autonomy> {
   return isAutonomy(stored) ? stored : DEFAULT_AUTONOMY;
 }
 
+/** The user's own set as stored; only kinds that exist count. */
+export async function loadCustomKinds(): Promise<readonly AllowKind[]> {
+  return kindsOf('custom', asList((await chrome.storage.local.get(KINDS_KEY))[KINDS_KEY]));
+}
+
+const asList = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
+
 /** The address as the record keeps it: where the button was, never the values in the query, a fragment or a login in the address. */
 const safeUrl = (url: string | undefined): string => {
   try {
@@ -103,8 +120,12 @@ const burstNote = (what: string, sameButton: boolean): string =>
     ? t(`"${what.slice(0, 40)}" 버튼이 1분 안에 ${BURST_LIMIT}번 넘게 눌려 '매번 묻기'로 돌렸습니다. 설정에서 다시 바꿀 수 있습니다.`, `Back to "Ask every time": "${what.slice(0, 40)}" was pressed more than ${BURST_LIMIT} times within a minute. You can change it again in Settings.`)
     : t("1분 안에 묻지 않고 누른 동작이 너무 많아 '매번 묻기'로 돌렸습니다. 설정에서 다시 바꿀 수 있습니다.", 'Back to "Ask every time": too many actions went through unasked within a minute. You can change it again in Settings.');
 
+const sameKinds = (a: readonly AllowKind[], b: readonly AllowKind[]): boolean => a.length === b.length && a.every((k, i) => k === b[i]);
+
 export class AutoAllow {
-  state: AutoAllowState = { level: DEFAULT_AUTONOMY };
+  state: AutoAllowState = { level: DEFAULT_AUTONOMY, kinds: kindsOf(DEFAULT_AUTONOMY, []) };
+  /** The user's own set as last read, kept for when the level is 'custom'. */
+  private custom: readonly AllowKind[] = [];
   private listeners = new Set<() => void>();
   private chain: Promise<unknown> = Promise.resolve();
   private listening = false;
@@ -134,26 +155,49 @@ export class AutoAllow {
     if (!this.listening) {
       this.listening = true;
       chrome.storage.onChanged.addListener((changes, area) => {
-        if (area !== 'local' || !(AUTONOMY_KEY in changes)) return;
-        const next = changes[AUTONOMY_KEY].newValue;
+        if (area !== 'local' || !(AUTONOMY_KEY in changes || KINDS_KEY in changes)) return;
+        if (KINDS_KEY in changes) this.custom = kindsOf('custom', asList(changes[KINDS_KEY].newValue));
+        const next = AUTONOMY_KEY in changes ? changes[AUTONOMY_KEY].newValue : this.state.level;
         const level = isAutonomy(next) ? next : DEFAULT_AUTONOMY;
         if (level !== DEFAULT_AUTONOMY) this.forcedLow = false;
-        if (level !== this.state.level) this.set({ level, ended: level === DEFAULT_AUTONOMY ? this.state.ended : undefined });
+        const kinds = kindsOf(level, this.custom);
+        if (level !== this.state.level || !sameKinds(kinds, this.state.kinds)) this.set({ level, kinds, ended: level === DEFAULT_AUTONOMY ? this.state.ended : undefined });
       });
     }
-    const level = await loadAutonomy();
-    if (level !== this.state.level) this.set({ ...this.state, level });
+    const [level, custom] = await Promise.all([loadAutonomy(), loadCustomKinds()]);
+    this.custom = custom;
+    const kinds = kindsOf(level, custom);
+    if (level !== this.state.level || !sameKinds(kinds, this.state.kinds)) this.set({ ...this.state, level, kinds });
   }
 
-  /** The user picked a level. */
-  async setLevel(level: Autonomy): Promise<void> {
+  /** The user picked a named level: it replaces the custom set. */
+  async setLevel(level: NamedLevel): Promise<void> {
     await chrome.storage.local.set({ [AUTONOMY_KEY]: level });
+    await chrome.storage.local.remove(KINDS_KEY);
     this.forcedLow = false;
-    this.set({ level });
+    this.custom = [];
+    this.set({ level, kinds: kindsOf(level, []) });
+  }
+
+  /** The user clicked a kind's chip: it moves to the other side, and the level becomes their own set. */
+  toggleKind(kind: AllowKind): Promise<void> {
+    // In turn with every other change and check: two quick presses each start from the other's result.
+    return this.serial(() => this.moveKind(kind));
+  }
+
+  private async moveKind(kind: AllowKind): Promise<void> {
+    // From storage, not this panel's state: another window may have moved a chip a moment ago.
+    const [level, custom] = await Promise.all([loadAutonomy(), loadCustomKinds()]);
+    const current = kindsOf(level, custom);
+    const next = kindsOf('custom', current.includes(kind) ? current.filter((k) => k !== kind) : [...current, kind]);
+    await chrome.storage.local.set({ [AUTONOMY_KEY]: 'custom', [KINDS_KEY]: [...next] });
+    this.forcedLow = false;
+    this.custom = next;
+    this.set({ level: 'custom', kinds: next });
   }
 
   dismissEnded(): void {
-    if (this.state.ended) this.set({ level: this.state.level });
+    if (this.state.ended) this.set({ level: this.state.level, kinds: this.state.kinds });
   }
 
   /** Whether this press is let through without asking. A yes is written to the record first; anything else means: ask the user. */
@@ -164,7 +208,7 @@ export class AutoAllow {
   /** Back to asking every time, with the reason shown across the panel. Asked about from this press on, even if storage cannot be written. */
   private async fallBack(ended: string): Promise<void> {
     this.forcedLow = true;
-    this.set({ level: DEFAULT_AUTONOMY, ended });
+    this.set({ level: DEFAULT_AUTONOMY, kinds: kindsOf(DEFAULT_AUTONOMY, []), ended });
     await chrome.storage.local.set({ [AUTONOMY_KEY]: DEFAULT_AUTONOMY }).catch(() => undefined);
   }
 
@@ -172,9 +216,11 @@ export class AutoAllow {
     const now = Date.now();
     let log: AutoAllowEntry[];
     let level: Autonomy;
+    let custom: readonly AllowKind[];
+    let rules: UserRule[];
     try {
-      // Read here, not from the state: the level another window set a moment ago counts.
-      [log, level] = await Promise.all([loadAllowLog(), loadAutonomy()]);
+      // Read here, not from the state: the level or rule another window set a moment ago counts.
+      [log, level, custom, rules] = await Promise.all([loadAllowLog(), loadAutonomy(), loadCustomKinds(), loadRules()]);
     } catch {
       // Nothing goes through unrecorded: without the record, the user is asked as usual.
       return { allow: false, reason: 'off' };
@@ -185,7 +231,7 @@ export class AutoAllow {
     const key = buttonKey(action.url, action.what);
     const lately = log.filter((entry) => now - entry.at < BURST_WINDOW_MS);
     const same = lately.filter((entry) => buttonKey(entry.url, entry.what) === key).map((entry) => entry.at);
-    const decision = decide(level, action, now, same, lately.length);
+    const decision = decide(policyOf(level, custom, rules), action, now, same, lately.length);
     if (!decision.allow) {
       if (decision.reason === 'burst') await this.fallBack(burstNote(action.what, same.length >= BURST_LIMIT));
       return decision;
@@ -198,6 +244,7 @@ export class AutoAllow {
       what: action.what.slice(0, MAX_TEXT),
       category: decision.category,
       level: decision.level,
+      ...(decision.rule ? { rule: { site: decision.rule.site, text: decision.rule.text.slice(0, MAX_TEXT) } } : {}),
       by: action.by.slice(0, MAX_TEXT),
     };
     try {

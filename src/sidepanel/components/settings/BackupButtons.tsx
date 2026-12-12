@@ -1,13 +1,18 @@
 import { useRef, useState } from 'react';
+import { applyPermissionsBackup, loadPermissionsBackup, reviewPermissions, validPermissionsBackup, type PermissionsBackup } from '../../../lib/autoallow/backup';
 import { mergeImportedSuites, migrateAutomationStore, sanitizeSuitesForBackup } from '../../../lib/agent/suites';
 import { t } from '../../../lib/i18n';
-import { mergeImportedSettingsWithReview, prepareBackupSettings, type BackupImportReview } from '../../../lib/settings-backup';
+import { mergeImportedSettingsWithReview, prepareBackupSettings, type BackupImportReview, type BackupSecurityChange } from '../../../lib/settings-backup';
 import type { Settings } from '../../../lib/settings';
 import { Check } from './fields';
 
 interface PendingBackupImport {
   review: BackupImportReview;
   automation: unknown;
+  /** The permission level and button rules the file brings, applied only with the security changes. */
+  permissions?: PermissionsBackup;
+  /** Every security change: the settings' and the permissions'. */
+  changes: BackupSecurityChange[];
 }
 
 export function BackupButtons({ settings, save }: { settings: Settings; save: (s: Settings) => Promise<void> }) {
@@ -15,16 +20,20 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
   const [includeSecrets, setIncludeSecrets] = useState(false);
   const [pending, setPending] = useState<PendingBackupImport | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const exportAll = async () => {
+  const exportAll = () =>
+    exportFile().catch((e: unknown) => setStatus(`${t('내보내기 실패', 'Export failed')}: ${(e as Error).message}`));
+  const exportFile = async () => {
     const rawAuto = (await chrome.storage.local.get('automation')).automation;
     const autoStore = rawAuto ? migrateAutomationStore(rawAuto) : undefined;
     const exportedSettings = prepareBackupSettings(settings, includeSecrets);
+    const permissions = await loadPermissionsBackup();
     const data = {
       app: 'palinurus',
       version: 1,
       exportedAt: new Date().toISOString(),
       includesSecrets: includeSecrets,
       settings: exportedSettings,
+      permissions,
       automation: autoStore
         ? {
             text: autoStore.text,
@@ -41,10 +50,12 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   };
-  const applyImport = async (review: BackupImportReview, automationData: unknown, applySecurityChanges: boolean) => {
+  const applyImport = async (review: BackupImportReview, automationData: unknown, applySecurityChanges: boolean, permissions?: PermissionsBackup) => {
     try {
       const nextSettings = applySecurityChanges ? review.merged : review.safeMerged;
       const providerCount = applySecurityChanges ? review.importedProviders : review.safeImportedProviders;
+      // The permissions first: if they cannot be written, nothing of the file is half applied.
+      if (applySecurityChanges && permissions) await applyPermissionsBackup(permissions);
       await save(nextSettings);
       const autoObj = automationData && typeof automationData === 'object' ? (automationData as Record<string, unknown>) : undefined;
       const cases = typeof autoObj?.text === 'string' ? autoObj.text : '';
@@ -81,9 +92,11 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
         throw new Error(t('Palinurus 설정 파일이 아닙니다.', 'Not a Palinurus settings file.'));
       }
       const review = mergeImportedSettingsWithReview(settings, data.settings);
-      if (review.securityChanges.length > 0) {
+      const permissions = validPermissionsBackup(data.permissions);
+      const changes = [...review.securityChanges, ...reviewPermissions(await loadPermissionsBackup(), permissions)];
+      if (changes.length > 0) {
         setStatus('');
-        setPending({ review, automation: data.automation });
+        setPending({ review, automation: data.automation, permissions, changes });
         return;
       }
       await applyImport(review, data.automation, true);
@@ -135,8 +148,10 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
             )}
           </p>
           <ul className="hint small">
-            {pending.review.securityChanges.map((c, idx) => (
-              <li key={`${c.kind}-${idx}`}>{c.summary}</li>
+            {pending.changes.map((c, idx) => (
+              <li key={`${c.kind}-${idx}`} data-testid="backup-security-change">
+                {c.summary}
+              </li>
             ))}
           </ul>
           <div className="row backup-confirm-actions">
@@ -153,7 +168,7 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
             <button
               className="danger small-btn"
               data-testid="backup-confirm-apply-all"
-              onClick={() => void applyImport(pending.review, pending.automation, true)}
+              onClick={() => void applyImport(pending.review, pending.automation, true, pending.permissions)}
             >
               {t('보안 변경 포함 적용', 'Apply all changes')}
             </button>

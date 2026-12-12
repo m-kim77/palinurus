@@ -30,11 +30,13 @@ interface ConfirmButtonsProps {
   kind: AskKind;
   /** The page's host, for "always allow on this site". */
   host?: string;
+  /** Offer "Don't ask again for this button on this site" (a run-right-away rule from the site and the button's name). */
+  offerRule?: boolean;
   answer: (c: ConfirmChoice) => void;
   testPrefix: string;
 }
 
-export function ConfirmButtons({ kind, host, answer, testPrefix }: ConfirmButtonsProps) {
+export function ConfirmButtons({ kind, host, offerRule, answer, testPrefix }: ConfirmButtonsProps) {
   const armed = useClickGuard();
   const beyondOnce = canAllowBeyondOnce(kind);
   const site = host ? siteKey(host) : '';
@@ -50,7 +52,21 @@ export function ConfirmButtons({ kind, host, answer, testPrefix }: ConfirmButton
       </div>
       {kind === 'pay' && (
         <div className="confirm-more muted" data-testid={`${testPrefix}-pay-note`}>
-          {t('결제·구매 버튼은 매번 묻습니다. 설정 → 안전과 통제에서 바꿀 수 있습니다.', 'Pay and buy buttons are asked about every time. You can change this in Settings → Safety.')}
+          {t('결제·구매는 지금 권한 단계에서 매번 묻습니다. 설정 → 안전과 통제 → 권한에서 바꿀 수 있습니다.', 'Pay and buy buttons are asked about every time at your permission level. You can change this in Settings → Safety → Permissions.')}
+        </div>
+      )}
+      {offerRule && (
+        <div className="confirm-more">
+          <button
+            className="link"
+            data-testid={`${testPrefix}-allow-rule`}
+            disabled={!armed}
+            onKeyDown={blockEnter}
+            title={t('이번에 허용하고, 이 사이트에서 이름에 이 글자가 들어간 버튼은 앞으로 바로 실행합니다. 설정 → 권한의 버튼별 규칙에서 지울 수 있습니다.', 'Allows it now, and buttons on this site whose name contains this text run right away from now on. You can remove it under Settings → Permissions → Button rules.')}
+            onClick={() => answer('rule')}
+          >
+            {t('이 사이트의 이 버튼은 앞으로 묻지 않기', "Don't ask again for this button on this site")}
+          </button>
         </div>
       )}
       {beyondOnce && (
