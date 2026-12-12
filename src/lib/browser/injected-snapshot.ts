@@ -82,7 +82,12 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
   // A password field a page switched to text ("show password") stays hidden: remembered once seen as a
   // password, or known by its autocomplete, name or id. Defined here: this function runs in the page.
   const wasPassword: WeakSet<Element> = W.__bpWasPassword ?? (W.__bpWasPassword = new WeakSet<Element>());
-  const PASSWORD_NAME = /pass(?:word|wd|code)?(?![a-z])|(?:^|[-_.\s])(?:pwd|pin|otp)(?:[-_.\s]|$)|secret/i;
+  // PASSWORD_NAME: the same in every injected copy (tests/unit/password-name.test.ts compares them).
+  const PASSWORD_WORD = /password|passwd|passcode|passphrase|secret/i;
+  const PASSWORD_TOKEN = /^(?:pass|pin|otp)\d*$|pwd?\d*$/;
+  // Split at separators and camelCase humps: userPwd, user_pw, loginPw1; not passport or bypass.
+  const passwordName = (name = '') => PASSWORD_WORD.test(name) || name.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z\d]+/).some((t) => PASSWORD_TOKEN.test(t));
+  // PASSWORD_NAME end
   const passwordLike = (input: HTMLInputElement): boolean => {
     if (input.type === 'password') {
       wasPassword.add(input);
@@ -90,7 +95,7 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     }
     if (wasPassword.has(input)) return true;
     if (/password|one-time-code/i.test(input.getAttribute('autocomplete') ?? '')) return true;
-    return PASSWORD_NAME.test(input.name || '') || PASSWORD_NAME.test(input.id || '');
+    return passwordName(input.name) || passwordName(input.id);
   };
 
   const SELECTOR = [

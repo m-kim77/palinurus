@@ -218,7 +218,12 @@ export function locateRef(ref: number, highlight: boolean, scroll = true): Eleme
 export function findElements(query: string, max = 20): { ref: number; role: string; name: string; tag: string; hint?: string; inView: boolean }[] {
   const W = window as any;
   const wasPassword: WeakSet<Element> = W.__bpWasPassword ?? (W.__bpWasPassword = new WeakSet<Element>());
-  const PASSWORD_NAME = /pass(?:word|wd|code)?(?![a-z])|(?:^|[-_.\s])(?:pwd|pin|otp)(?:[-_.\s]|$)|secret/i;
+  // PASSWORD_NAME: the same in every injected copy (tests/unit/password-name.test.ts compares them).
+  const PASSWORD_WORD = /password|passwd|passcode|passphrase|secret/i;
+  const PASSWORD_TOKEN = /^(?:pass|pin|otp)\d*$|pwd?\d*$/;
+  // Split at separators and camelCase humps: userPwd, user_pw, loginPw1; not passport or bypass.
+  const passwordName = (name = '') => PASSWORD_WORD.test(name) || name.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z\d]+/).some((t) => PASSWORD_TOKEN.test(t));
+  // PASSWORD_NAME end
   const CREDENTIAL_PARAM = /([?&#;][^=&#]*(?:token|secret|pass|key|auth|session|sid|sig|code|csrf|xsrf|jwt|nonce|ticket)[^=&#]*=)[^&#]*/gi;
   const isPasswordLike = (el: Element): boolean => {
     if (el.tagName !== 'INPUT') return false;
@@ -228,7 +233,7 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
       return true;
     }
     if (wasPassword.has(input) || /password|one-time-code/i.test(input.getAttribute('autocomplete') ?? '')) return true;
-    return PASSWORD_NAME.test(input.name || '') || PASSWORD_NAME.test(input.id || '');
+    return passwordName(input.name) || passwordName(input.id);
   };
   const q = query.trim().toLowerCase();
   if (!q) return [];
@@ -582,9 +587,14 @@ export function maskDomSecrets(secrets: string[]): number {
   const secretEls: WeakSet<Element> | undefined = W.__bpSecretEls;
   // A password field a page switched to text shows its value in the picture: hidden whole, like a vault field.
   const wasPassword: WeakSet<Element> | undefined = W.__bpWasPassword;
-  const PASSWORD_NAME = /pass(?:word|wd|code)?(?![a-z])|(?:^|[-_.\s])(?:pwd|pin|otp)(?:[-_.\s]|$)|secret/i;
+  // PASSWORD_NAME: the same in every injected copy (tests/unit/password-name.test.ts compares them).
+  const PASSWORD_WORD = /password|passwd|passcode|passphrase|secret/i;
+  const PASSWORD_TOKEN = /^(?:pass|pin|otp)\d*$|pwd?\d*$/;
+  // Split at separators and camelCase humps: userPwd, user_pw, loginPw1; not passport or bypass.
+  const passwordName = (name = '') => PASSWORD_WORD.test(name) || name.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z\d]+/).some((t) => PASSWORD_TOKEN.test(t));
+  // PASSWORD_NAME end
   const shownPassword = (inp: HTMLInputElement | HTMLTextAreaElement): boolean =>
-    inp.tagName === 'INPUT' && (!!wasPassword?.has(inp) || /password|one-time-code/i.test(inp.getAttribute('autocomplete') ?? '') || PASSWORD_NAME.test(inp.name || '') || PASSWORD_NAME.test(inp.id || ''));
+    inp.tagName === 'INPUT' && (!!wasPassword?.has(inp) || /password|one-time-code/i.test(inp.getAttribute('autocomplete') ?? '') || passwordName(inp.name) || passwordName(inp.id));
   const saved: { kind: 'text' | 'input'; node: any; prev: string }[] = [];
   const maskText = (s: string) => {
     let out = s;
