@@ -8,6 +8,7 @@ import { fieldCall, fieldLines, formatFillHead, validateFields, type FieldMeta, 
 import { formatRunHead, outcomeLines, stopsRun, tagPart, validateSteps, type PlannedStep, type StepOutcome } from './run-steps';
 import { MASK, type Step } from './steps';
 import { describeCall } from './tool-labels';
+import { checkCaptcha } from './captcha-check';
 import type { ToolContext, ToolOutput } from './tools';
 
 /** The page after a batch: changed lines against the snapshot before it, or the whole page (after a navigation). */
@@ -50,7 +51,8 @@ function outcomeOf(n: number, step: PlannedStep, r: ActionResult): StepOutcome {
 
 /** A batch result's page part and flags, shared by run_steps and fill_form. */
 async function finish(ctx: ToolContext, pageAfter: PageAfter, body: string, got: Collected, flags: { navigated: boolean; declined: boolean; failed: boolean; label: string }): Promise<ToolOutput> {
-  const prefix = [body, ...got.extras].join('\n');
+  const captcha = await checkCaptcha(ctx);
+  const prefix = [body, ...got.extras, captcha].filter(Boolean).join('\n');
   const page = await pageAfter(ctx, prefix, !flags.navigated);
   return {
     ...page,

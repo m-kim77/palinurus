@@ -25,6 +25,7 @@ import { ACTIONS, answerOf, extrasText, performAction } from './action';
 import { offSite, siteLimitRefusal, siteLimitStop } from './site-guard';
 import { makeMaskFn } from './tool-mask';
 import { fillFormTool, runStepsTool } from './run-steps-tool';
+import { checkCaptcha, type CaptchaNotice, type CaptchaNoticeHandle } from './captcha-check';
 import { devToolsEnabled, qaToolsEnabled, READ_ONLY, type ToolGroupFlags } from './tool-defs';
 import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
@@ -121,6 +122,15 @@ export interface ToolContext {
    * about like such a button, and saved logins and identity profiles are not used.
    */
   unattended?: boolean;
+  /**
+   * Shows the user a notice about a CAPTCHA on the page (tab name, "Go to tab", Skip); absent in
+   * unattended runs, which only tell the model. The call waits for the challenge to go away.
+   */
+  captchaNotice?: (notice: CaptchaNotice) => CaptchaNoticeHandle;
+  /** How long a call waits for the user to solve a CAPTCHA; absent: until solved, Skip or Stop (chat). */
+  captchaWaitMs?: number;
+  /** How often the page is looked at while waiting (tests). */
+  captchaPollMs?: number;
 }
 
 export interface ToolOutput {
@@ -358,7 +368,8 @@ async function singleAction(name: string, args: Record<string, unknown>, ctx: To
   if (r.status === 'declined') return { text: r.msg, error: true, declined: true };
   if (r.status === 'stopped') return { text: r.msg, error: true, fatal: true, step: r.step };
   const extras = extrasText(r.extras);
-  const out = await withPage(ctx, r.msg + (extras ? `\n${extras}` : ''), true);
+  const captcha = await checkCaptcha(ctx);
+  const out = await withPage(ctx, [r.msg, extras, captcha].filter(Boolean).join('\n'), true);
   return {
     ...out,
     step: r.step,
@@ -496,10 +507,11 @@ async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean, d
   if (!delta && memo) rememberSnapshot(memo, ctx.browser.tabId, snap, detail);
   const shown = maskList.length ? maskSecrets(delta ?? snap, maskList) : (delta ?? snap);
   const vaultHint = [vaultHintsForUrl(ctx.vault, pageUrl), identityHintForUrl(ctx.identity, pageUrl)].filter(Boolean).join('\n');
+  // After an action checkCaptcha has already said so (and waited); a plain read gets the rule.
   const captchaHint =
-    captcha && ctx.requestUserAction
-      ? '\n\nNote: a CAPTCHA widget is visible on this page. Call request_user_action with reason "captcha" so the user can solve it.'
-      : '';
+    !captcha || /A CAPTCHA \(/.test(prefix)
+      ? ''
+      : `\n\nNote: a CAPTCHA widget is visible on this page. Only the user can solve it: do not try to solve it or get around it. ${ctx.requestUserAction ? 'Call request_user_action with reason "captcha" so the user can solve it.' : 'Tell the user it needs them.'}`;
   return {
     text: (prefix ? prefix + '\n\n' : '') + (vaultHint ? vaultHint + '\n\n' : '') + shown + captchaHint,
     images,

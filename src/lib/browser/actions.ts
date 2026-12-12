@@ -29,6 +29,8 @@ import {
 import { sleep } from '../timers';
 import { collectImages, documentMark, readToken, scrollStep, type ScrollMode, type ScrollState } from '../read/injected-read';
 import { collectHtml } from '../read/injected-html';
+import { captchaAnswer, captchaImageRect, captchaProbe } from '../read/injected-captcha';
+import type { CaptchaProbe } from '../read/captcha';
 import { frameTextReport } from '../read/injected-frames';
 import { startBriefWatch, stopBriefWatch } from '../read/injected-brief';
 import { BRIEF_SAFETY_MS, type BriefRaw } from '../read/brief';
@@ -244,6 +246,24 @@ export class BrowserController {
     } finally {
       if (masked > 0) await execAllFrames(this.tabId, restoreDomSecrets, []).catch(() => {});
     }
+  }
+
+  /** The page's structure as CAPTCHA detection reads it (frames, site-key widgets, Cloudflare marks, image-and-text fields). */
+  async captchaProbe(): Promise<CaptchaProbe> {
+    return exec(this.tabId, captchaProbe, []);
+  }
+
+  /** A picture of the plain CAPTCHA's image (from the latest captchaProbe), clipped from a screenshot. Shown to the user only. */
+  async captchaImage(index: number): Promise<string | undefined> {
+    const rect = await exec(this.tabId, captchaImageRect, [index]);
+    if (!rect || rect.width < 1 || rect.height < 1) return undefined;
+    const res = await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', { format: 'png', clip: { ...rect, scale: 1 }, captureBeyondViewport: false });
+    return `data:image/png;base64,${res.data}`;
+  }
+
+  /** Types the user's own answer into the plain CAPTCHA's field; false when it is gone. */
+  async captchaAnswer(index: number, text: string): Promise<boolean> {
+    return (await exec(this.tabId, captchaAnswer, [index, text])) === true;
   }
 
   async refOriginInfo(ref: number) {

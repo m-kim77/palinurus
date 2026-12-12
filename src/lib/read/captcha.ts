@@ -1,0 +1,141 @@
+/**
+ * CAPTCHA and bot checks, the pure part: deciding from what the page probe reports (see
+ * injected-captcha.ts) whether a challenge is shown, waiting for it to go away, and what the model
+ * is told. The extension never solves one or helps a model solve one: only the user can.
+ */
+
+/** What the injected probe reports about the page. Only structure: the page's text is never read for this. */
+export interface CaptchaProbe {
+  url: string;
+  title: string;
+  /** Iframes of the page with their address. */
+  frames: { src: string; visible: boolean }[];
+  /** Elements with data-sitekey, and the usual widget containers (.g-recaptcha, .h-captcha, .cf-turnstile). */
+  widgets: { className: string; id: string; hasSitekey: boolean; size: string; visible: boolean }[];
+  /** Cloudflare interstitial marks found: element ids (challenge-form, cf-challenge-running, challenge-stage) and the _cf_chl_opt script variable. */
+  cfMarkers: string[];
+  /** Text fields that have an image (or canvas) next to them, with what names them. */
+  plain: { name: string; id: string; label: string; placeholder: string; imageNear: boolean; visible: boolean }[];
+}
+
+export type CaptchaKind = 'recaptcha' | 'hcaptcha' | 'turnstile' | 'cloudflare' | 'sitekey' | 'plain';
+
+export interface CaptchaFinding {
+  kind: CaptchaKind;
+  /** The kind as people call it. */
+  label: string;
+  /** The plain kind: which of the probe's text fields it is (the user's answer goes there). */
+  plainIndex?: number;
+}
+
+const LABELS: Record<CaptchaKind, string> = {
+  recaptcha: 'reCAPTCHA',
+  hcaptcha: 'hCaptcha',
+  turnstile: 'Cloudflare Turnstile',
+  cloudflare: 'Cloudflare check',
+  sitekey: 'CAPTCHA widget',
+  plain: 'image CAPTCHA',
+};
+
+const FRAME_HOSTS: { kind: CaptchaKind; re: RegExp }[] = [
+  { kind: 'recaptcha', re: /^https:\/\/(?:www\.)?(?:google\.com|recaptcha\.net)\/recaptcha\//i },
+  { kind: 'hcaptcha', re: /^https:\/\/(?:[a-z0-9-]+\.)*hcaptcha\.com\//i },
+  { kind: 'turnstile', re: /^https:\/\/challenges\.cloudflare\.com\//i },
+];
+
+const CONTAINER_CLASSES: { kind: CaptchaKind; re: RegExp }[] = [
+  { kind: 'recaptcha', re: /(?:^|\s)g-recaptcha(?:\s|$)/ },
+  { kind: 'hcaptcha', re: /(?:^|\s)h-captcha(?:\s|$)/ },
+  { kind: 'turnstile', re: /(?:^|\s)cf-turnstile(?:\s|$)/ },
+];
+
+/** Words that name a CAPTCHA field (English and Korean). A one-time code or "verification code" is a 2FA field, not this. */
+const CAPTCHA_WORDS = /captcha|보안\s*문자|자동\s*입력\s*방지/i;
+
+const finding = (kind: CaptchaKind, plainIndex?: number): CaptchaFinding => ({ kind, label: LABELS[kind], ...(plainIndex != null ? { plainIndex } : {}) });
+
+/** Invisible reCAPTCHA (v3, or v2 on a button) shows nothing until it decides to challenge. */
+const isInvisible = (src: string): boolean => /[?&]size=invisible(?:&|$)/i.test(src);
+
+function fromFrames(frames: CaptchaProbe['frames']): CaptchaFinding | null {
+  for (const f of frames) {
+    if (!f.visible || isInvisible(f.src)) continue;
+    const hit = FRAME_HOSTS.find((h) => h.re.test(f.src));
+    if (hit) return finding(hit.kind);
+  }
+  return null;
+}
+
+function fromWidgets(widgets: CaptchaProbe['widgets']): CaptchaFinding | null {
+  for (const w of widgets) {
+    if (!w.visible || !w.hasSitekey || w.size.toLowerCase() === 'invisible') continue;
+    return finding(CONTAINER_CLASSES.find((c) => c.re.test(w.className))?.kind ?? 'sitekey');
+  }
+  return null;
+}
+
+function fromPlain(plain: CaptchaProbe['plain']): CaptchaFinding | null {
+  const at = plain.findIndex((p) => p.visible && p.imageNear && CAPTCHA_WORDS.test(`${p.name} ${p.id} ${p.label} ${p.placeholder}`));
+  return at >= 0 ? finding('plain', at) : null;
+}
+
+/** The challenge shown on the page, or null. A page that only mentions the word is not one. */
+export function detectCaptcha(p: CaptchaProbe): CaptchaFinding | null {
+  if (p.cfMarkers.length) return finding('cloudflare');
+  return fromFrames(p.frames) ?? fromWidgets(p.widgets) ?? fromPlain(p.plain);
+}
+
+export type CaptchaOutcome = 'gone' | 'skipped' | 'timeout' | 'aborted';
+
+export interface CaptchaWaitDeps {
+  /** The challenge on the page now, or null; may reject while the page loads. */
+  probe(): Promise<CaptchaFinding | null>;
+  sleep(ms: number, signal?: AbortSignal): Promise<void>;
+  now(): number;
+}
+
+export interface CaptchaWaitOptions {
+  pollMs: number;
+  /** How long to wait at most; absent: until the user solves it, presses Skip or stops the run. */
+  timeoutMs?: number;
+  /** Settles when the user presses Skip. */
+  skipped: Promise<void>;
+  signal?: AbortSignal;
+}
+
+/** Waits until the challenge has gone from the page, the user presses Skip, the time is up or the run is stopped. */
+export async function waitForCaptchaGone(deps: CaptchaWaitDeps, opts: CaptchaWaitOptions): Promise<CaptchaOutcome> {
+  let skipped = false;
+  void opts.skipped.then(() => {
+    skipped = true;
+  });
+  const started = deps.now();
+  for (;;) {
+    if (opts.signal?.aborted) return 'aborted';
+    if (skipped) return 'skipped';
+    const now = await deps.probe().catch(() => undefined);
+    if (now === null) return 'gone';
+    if (opts.timeoutMs != null && deps.now() - started >= opts.timeoutMs) return 'timeout';
+    // A Skip press wakes the wait at once rather than after the next poll.
+    await Promise.race([deps.sleep(opts.pollMs, opts.signal).catch(() => {}), opts.skipped]);
+  }
+}
+
+const ONLY_USER = 'Only the user can solve it: do not try to solve it or get around it (no clicking it, no other tools against it, no other site to avoid it).';
+
+/** What the model is told about a challenge, by how the wait ended ('unattended': nobody could be asked). */
+export function captchaText(f: CaptchaFinding, outcome: CaptchaOutcome | 'unattended', waitedMs = 0): string {
+  const what = `A CAPTCHA (${f.label})`;
+  switch (outcome) {
+    case 'gone':
+      return `${what} was shown; the user solved it and it is gone. The page as it is now follows.`;
+    case 'skipped':
+      return `${what} is still shown: the user chose Skip in the Palinurus side panel. ${ONLY_USER} Stop here and tell the user.`;
+    case 'timeout':
+      return `${what} is still shown after ${Math.round(waitedMs / 1000)} seconds of waiting for the user. ${ONLY_USER} Tell the user in this chat to solve it in Chrome (the Palinurus side panel has a "Go to tab" button), then call get_page or your next tool again.`;
+    case 'aborted':
+      return `${what} is shown, and the run was stopped while waiting for the user.`;
+    default:
+      return `${what} is shown on this page. ${ONLY_USER} Stop here and tell the user that it needs them.`;
+  }
+}
