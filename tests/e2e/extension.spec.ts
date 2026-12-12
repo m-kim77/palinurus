@@ -267,6 +267,13 @@ test('the developer tools tab is hidden on a new install and appears when switch
   await expect(page.getByTestId('raw-request-warning')).toHaveClass(/warn/);
   await expect(page.getByTestId('raw-request-warning')).toContainText('클라우드 모델');
   expect(await page.evaluate(async () => (await chrome.storage.local.get('settings')).settings.rawRequestSites)).toBe('staging.example.com');
+
+  // A public suffix names many unrelated sites: it is refused, with a message.
+  await expect(page.getByTestId('raw-request-public-suffix')).toHaveCount(0);
+  await page.getByTestId('raw-request-sites').fill('staging.example.com\nco.uk\ngithub.io');
+  await page.getByTestId('raw-request-sites').blur();
+  await expect(page.getByTestId('raw-request-public-suffix')).toContainText('co.uk, github.io');
+  await expect(page.getByTestId('raw-request-public-suffix')).toContainText('공개 접미사');
 });
 
 test('off-screen elements are scrolled into view and clicked', async ({ openPanel }) => {
