@@ -2,7 +2,7 @@
 
 [← README](../README.md)
 
-`mcp-bridge/` is an MCP server that lets Claude Code, Codex or any other MCP client use Palinurus's browser tools (`get_page`, `click`, `type`, `navigate`, `screenshot`, `get_html`, `load_all`, `search_text`, `list_images`, `view_images`, `list_tabs`, `check_links`, `inspect_request`, `list_requests`, `get_request`, …) in your own Chrome:
+`mcp-bridge/` is an MCP server that lets Claude Code, Codex or any other MCP client use Palinurus's browser tools (`get_page`, `click`, `type`, `navigate`, `screenshot`, `get_html`, `load_all`, `search_text`, `run_steps`, `fill_form`, `ask_page`, `list_images`, `view_images`, `list_tabs`, `check_links`, `inspect_request`, `list_requests`, `get_request`, …) in your own Chrome:
 
 ```
 Claude Code / Codex ─(MCP over stdio)─> mcp-bridge ─(WebSocket on 127.0.0.1 + token)─> side panel ─> the chat's tools
@@ -54,6 +54,8 @@ To keep the token in your shell instead, drop it from the `env` table and add `e
 - Tabs: the AI tabs above the chat, meaning the tabs you picked, or the tab you were viewing when the first call came. `list_tabs`, `switch_tab` and `open_tab` stay within them. Each client keeps its own current tab and its own last snapshot, so `<page_changes>` results never refer to a page that client has not seen.
 - The site limit and the link-check switch (Settings → Site limit).
 - A click on a pay / buy / delete / send control, or Enter on such a form, waits for **Allow / Deny**. The bar appears above every tab of the panel, and a system notification is shown too. A denial returns an error telling the client not to retry. The "Ask before clicking…" switch in Settings → Agent covers the chat and the clients alike.
+- `run_steps` and `fill_form` ask about each risky step like a single call (the bar names the step); a denied step ends the run as denied. `ask_page` is offered when a model connection exists and reads with the reader model chosen in Settings → Model.
+- A CAPTCHA or bot check after an action shows a notice in the panel with a **Go to tab** button and a notification; the call waits up to 90 s for you to solve it, then returns the fresh page or says it is still there. The client is told never to try to solve it.
 - Calls run one at a time. While a chat or automation run is using the browser, calls are refused with a "busy" message.
 - `web_search` and `present_table` are not offered, because the clients search the web and show tables themselves. Results are text, except `screenshot`, `view_images` (one contact sheet of the chosen images) and image files read with `read_file`, which return images.
 

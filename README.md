@@ -101,6 +101,12 @@ Settings → Chat and tasks → **Page detail**: **Compact** for small local mod
 
 → More: [Features · Page detail](docs/features.md#page-detail)
 
+### Fewer round trips, and CAPTCHAs left to you
+
+The AI can run up to 10 known actions on one page in one call (`run_steps`) or fill up to 30 fields without submitting (`fill_form`); every step is still checked and asked about like a single action. With `ask_page`, a separate reader model (Settings → Model → **Reader model**, e.g. a small local one) reads a long page and returns only the answer, with quotes checked against the text. When a CAPTCHA or bot check shows up, the AI is told never to try it; the side panel shows a notice with **Go to tab** and waits for you.
+
+→ More: [Features · Several actions in one call](docs/features.md#several-actions-in-one-call), [CAPTCHAs and bot checks](docs/features.md#captchas-and-bot-checks)
+
 ### Web search
 
 When the answer is not on the page (news, documentation, prices, fact checks), the AI searches the web and reads the result pages **without leaving your tab**, then answers with the source. The query does go to the search engine; switch it off with the **Web search** button in the chat box if you do not want that.

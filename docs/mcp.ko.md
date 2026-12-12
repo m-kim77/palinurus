@@ -2,7 +2,7 @@
 
 [← README](../README.ko.md)
 
-`mcp-bridge/`는 Claude Code, Codex 같은 MCP 클라이언트가 이 확장의 브라우저 도구(`get_page`, `click`, `type`, `navigate`, `screenshot`, `get_html`, `load_all`, `search_text`, `list_images`, `view_images`, `list_tabs`, `check_links`, `inspect_request`, `list_requests`, `get_request` …)를 내 Chrome에서 쓰게 하는 MCP 서버입니다.
+`mcp-bridge/`는 Claude Code, Codex 같은 MCP 클라이언트가 이 확장의 브라우저 도구(`get_page`, `click`, `type`, `navigate`, `screenshot`, `get_html`, `load_all`, `search_text`, `run_steps`, `fill_form`, `ask_page`, `list_images`, `view_images`, `list_tabs`, `check_links`, `inspect_request`, `list_requests`, `get_request` …)를 내 Chrome에서 쓰게 하는 MCP 서버입니다.
 
 ```
 Claude Code / Codex ─(MCP stdio)─> mcp-bridge ─(127.0.0.1 WebSocket + 토큰)─> 사이드 패널 ─> 채팅과 같은 도구
@@ -54,6 +54,8 @@ PALINURUS_PORT = "18741"
 - 탭: 채팅 위의 AI 탭(직접 고른 탭, 없으면 첫 호출 때 보고 있던 탭)만 씁니다. `list_tabs`·`switch_tab`·`open_tab`도 그 안에서만 동작합니다. 클라이언트마다 현재 탭과 마지막 스냅샷을 따로 가지므로, `<page_changes>`는 그 클라이언트가 본 페이지 기준입니다.
 - 사이트 제한과 링크 점검 스위치(설정 → 사이트 제한).
 - 결제·구매·삭제·전송 버튼 클릭(그런 폼에서 Enter 포함)은 **허용 / 거부**를 기다립니다. 막대는 패널의 모든 탭 위에 뜨고 시스템 알림도 옵니다. 거부하면 다시 시도하지 말라는 오류가 클라이언트에 돌아갑니다. 설정 → 에이전트의 "누르기 전에 물어보기"가 채팅과 클라이언트에 함께 적용됩니다.
+- `run_steps`와 `fill_form`은 위험한 단계마다 한 번 부를 때처럼 묻고(막대에 단계가 나옵니다), 거부된 단계가 있으면 실행 전체가 거부로 끝납니다. `ask_page`는 모델 연결이 있을 때만 넘기며, 설정 → 모델에서 고른 읽기 모델로 읽습니다.
+- 동작 뒤에 CAPTCHA나 봇 확인이 뜨면 패널에 **탭으로 가기** 버튼이 있는 알림과 시스템 알림이 뜨고, 호출은 직접 풀 때까지 최대 90초 기다린 뒤 새 페이지를 돌려주거나 아직 떠 있다고 알립니다. 클라이언트에게는 절대 풀려고 하지 말라고 알립니다.
 - 호출은 한 번에 하나씩 실행됩니다. 채팅이나 자동화 실행이 브라우저를 쓰는 동안에는 "busy"로 거절됩니다.
 - `web_search`와 `present_table`은 넘기지 않습니다. 웹 검색과 표는 클라이언트가 직접 합니다. 결과는 텍스트이며, `screenshot`, `view_images`(고른 이미지를 모은 한 장), `read_file`로 읽은 이미지 파일만 이미지로 돌아갑니다.
 

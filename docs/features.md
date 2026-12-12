@@ -62,7 +62,14 @@ Fill in this form from my file
 - **Frames of other sites**: `get_page_text`, `search_text` and what `load_all` collects include the text of frames from other sites (up to 3 deep, 20 frames, 10,000 characters each), each under a `[frame: origin]` line in document order; hidden and zero-size frames are skipped. A frame on a site outside the site limit is named but not read. Elements inside such frames are not listed or clickable.
 - **HTML of chosen elements**: `get_html` returns the HTML of up to 30 refs at once, or of their ancestors (`up`, e.g. the `<form>` around a field), with children to a chosen depth. It shortens by structure, never mid-tag: every tag and attribute name stays, long texts and attribute values keep their start with a count of what was left out, runs of look-alike siblings show three, deeper levels become a comment with their count and size, and inline scripts keep their first 500 characters. The total per call depends on the page detail (4,000 / 12,000 / 40,000 characters) and is shared among the elements. Values of hidden and password inputs and of token-, csrf-, session- or key-like attributes are hidden unless the site is listed in Settings → Developer → "Sites whose requests the AI sees unmasked". Read-only: it sends no request.
 - **Text that flashes by**: while an action runs, text that appears and goes again before the page is read (a toast, a status line, an alert in a live region) is listed in the action's result with how long it was visible, at most 5 entries.
+- **Ask a reader model instead of reading it all** (`ask_page`, offered when a model connection exists): the page text (or chosen refs, or a stretch given by offset and length) is copied by code, secrets masked, cut into parts that fit the reader model's context (at most 8, read one after another), and sent to that model in separate calls with no tools. It must reply in a fixed JSON shape (found, answer, quotes, read fully). Each quote is checked against the text, ignoring whitespace: quotes that are not there are dropped and counted, kept ones get their character offset. The result is framed as data, says how much text was read, and a not-found answer is one line. Settings → Model → **Reader model (ask_page)**: "Same as the chat" (the default) or another saved connection, for example a small local model. Its calls are recorded in Usage under their own reason and do not count toward the completion rate. If the model is not loaded, its server is off, or its context is too small, the result says so and what to do.
 - Saved secrets are hidden in everything these tools return, as in the page text.
+
+### Several actions in one call
+
+- **`run_steps`** runs 1–10 actions on the current page in one call: click, type, select_option, press_key, hover, scroll and wait. No navigation, no JavaScript and no vault fills. The list is checked first; an invalid list runs nothing. Each step goes through exactly what a single call goes through: the site limit, the risky-click check and its question (which names the step, e.g. "step 2 of 3 of run_steps"), permission levels and auto-allow, secret masking, step recording, and the requests and JS errors it caused. The run stops after the first step that fails, is declined, moves to another document or opens a dialog; the rest are reported as not run. The result is one line per step, then one page result (the changes, or the whole page after a navigation), with requests, errors and toasts tagged by step number.
+- **`fill_form`** fills 1–30 fields (`ref` and `value`: text, an option's text or value, or true/false for a checkbox or radio; a vault key with `saved`). It never submits, tries every field, and reports one line per field plus one page result. Saved steps and secrets are the same as for separate `type` / `select_option` / `click` calls.
+- Automation recordings, autopilot and replay treat a run as its separate steps.
 
 ### Page detail
 
@@ -142,6 +149,10 @@ In the chat, a click on a control whose name or test id says pay, buy, place ord
 - How much is asked is set by the **permission level** below.
 
 </details>
+
+### CAPTCHAs and bot checks
+
+After an action or a page load, Palinurus looks for reCAPTCHA, hCaptcha and Turnstile (their frames, or a container with `data-sitekey`), a Cloudflare "checking your browser" page, and a plain image with a captcha-named text field. The AI is told that only you can solve it and that it must not try. The side panel shows a notice with the tab's name and a **Go to tab** button (the tab is not brought forward by itself) and waits: in the chat until it is gone or you press **Skip**, for MCP clients as long as an approval waits (90 s). Then the AI gets the fresh page, or is told the check is still there and that it must tell you. For the plain kind only, the notice shows the clipped image and a field; what you type goes into the page's field. The image and your answer never reach the model, the chat history, usage or logs. Unattended runs (automation) do not wait; the item reports the check.
 
 ### Permission levels (how much the AI does on its own)
 
