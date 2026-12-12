@@ -26,6 +26,7 @@ import { offSite, siteLimitRefusal, siteLimitStop } from './site-guard';
 import { makeMaskFn } from './tool-mask';
 import { fillFormTool, runStepsTool } from './run-steps-tool';
 import { checkCaptcha, type CaptchaNotice, type CaptchaNoticeHandle } from './captcha-check';
+import { askPageTool, type ReaderSetup } from './ask-tool';
 import { devToolsEnabled, qaToolsEnabled, READ_ONLY, type ToolGroupFlags } from './tool-defs';
 import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
@@ -131,6 +132,8 @@ export interface ToolContext {
   captchaWaitMs?: number;
   /** How often the page is looked at while waiting (tests). */
   captchaPollMs?: number;
+  /** ask_page's reader model; present = a model connection exists and ask_page is offered. */
+  reader?: ReaderSetup;
 }
 
 export interface ToolOutput {
@@ -256,6 +259,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'get_html') return await getHtmlTool(b, args, { detail: resolveDetail(undefined, ctx.pageDetail), rawSites: ctx.rawRequestSites ?? [], mask: makeMaskFn(ctx) });
     if (name === 'list_images') return await listImagesTool(b, args, makeMaskFn(ctx));
     if (name === 'view_images') return await viewImagesTool(b, args, { vision: ctx.vision, sites: ctx.sites, mask: makeMaskFn(ctx), signal: ctx.signal });
+    if (name === 'ask_page') return await askPageTool(args, ctx);
     if (name === 'find') {
       const query = String(args.query ?? '').trim();
       if (!query) return { text: 'find needs a non-empty query.', error: true };

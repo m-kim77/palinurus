@@ -142,7 +142,8 @@ export function aggregateUsage(
       };
       map.set(key, acc);
     }
-    const stopped = isUserStopped(r);
+    // A reader call (ask_page) is not a run that finishes or not: its tokens count, its outcome does not.
+    const stopped = isUserStopped(r) || r.reason === 'reader';
     acc.runs++;
     if (!stopped) {
       acc.eligibleRuns++;

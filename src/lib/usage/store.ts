@@ -9,7 +9,8 @@ export const USAGE_STORAGE_KEY = 'usage';
 export const MAX_USAGE_RECORDS = 2000;
 
 export type RunSource = 'chat' | 'automation';
-export type RunReason = 'answer' | 'max-steps' | 'repeating' | 'aborted' | 'error' | 'declined' | 'replay';
+/** 'reader': one ask_page call's reader-model calls, recorded apart from the run that made it. */
+export type RunReason = 'answer' | 'max-steps' | 'repeating' | 'aborted' | 'error' | 'declined' | 'replay' | 'reader';
 export type RunRating = 'up' | 'down';
 export type RecordedThinking = Thinking | 'default';
 
@@ -35,7 +36,7 @@ export interface RunRecord {
 
 const VALID_KINDS = new Set(['ollama', 'openai', 'anthropic', 'replay']);
 const VALID_THINKING = new Set<string>([...THINKING, 'default']);
-const VALID_REASONS = new Set(['answer', 'max-steps', 'repeating', 'aborted', 'error', 'declined', 'replay']);
+const VALID_REASONS = new Set(['answer', 'max-steps', 'repeating', 'aborted', 'error', 'declined', 'replay', 'reader']);
 const MAX_TIMESTAMP_MS = 8.64e15;
 
 const nonNegNum = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);

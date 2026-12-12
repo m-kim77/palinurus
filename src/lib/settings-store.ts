@@ -146,6 +146,8 @@ export interface Settings {
   rawRequestSites?: string;
   /** How much a page snapshot shows the AI and MCP clients: compact, standard (default) or full. */
   pageDetail?: PageDetail;
+  /** The model ask_page's reader uses: 'same' (default: the chat's connection) or the id of another saved connection. */
+  readerModel?: string;
 }
 
 const lines = (v: string | undefined) =>
@@ -393,6 +395,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     saveRequests: oneOf(v.saveRequests, SAVE_REQUESTS_MODES),
     rawRequestSites: str(v.rawRequestSites),
     pageDetail: oneOf(v.pageDetail, PAGE_DETAILS),
+    readerModel: str(v.readerModel),
   });
 }
 
@@ -407,4 +410,25 @@ export async function saveSettings(s: Settings) {
 
 export function activeProvider(s: Settings): ProviderConfig | undefined {
   return s.providers.find((p) => p.id === s.activeProviderId) ?? s.providers[0];
+}
+
+export const READER_SAME = 'same';
+
+/** The reader's connection, or why there is none to use; undefined when no connection exists (ask_page is not offered). */
+export interface ReaderChoice {
+  provider?: ProviderConfig;
+  /** The chosen connection is gone: said in the tool result rather than reading with another one. */
+  missing?: string;
+}
+
+/** ask_page's reader: the chat's connection (`chat`, as the run uses it, else the active one) or the chosen one. */
+export function readerChoice(s: Settings, chat?: ProviderConfig): ReaderChoice | undefined {
+  if (!s.providers.length) return undefined;
+  const choice = s.readerModel?.trim();
+  if (!choice || choice === READER_SAME) {
+    const provider = chat ?? activeProvider(s);
+    return provider ? { provider } : undefined;
+  }
+  const chosen = s.providers.find((p) => p.id === choice);
+  return chosen ? { provider: chosen } : { missing: 'The model connection chosen for ask_page in Settings → Model no longer exists. Ask the user to choose another one there (or "Same as the chat").' };
 }

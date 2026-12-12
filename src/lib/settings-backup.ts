@@ -18,7 +18,7 @@ function normalizeProviderTargetUrl(raw: string): string {
 }
 
 export interface BackupSecurityChange {
-  kind: 'confirmRisky' | 'alwaysAskPay' | 'allowedRiskySites' | 'siteLimit' | 'devTools' | 'bridge' | 'provider' | 'activeProviderId';
+  kind: 'confirmRisky' | 'alwaysAskPay' | 'allowedRiskySites' | 'siteLimit' | 'devTools' | 'bridge' | 'provider' | 'activeProviderId' | 'readerModel';
   summary: string;
 }
 
@@ -243,6 +243,15 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     });
   }
 
+  // The reader gets the page text: which connection reads it is reviewed like the chat's own.
+  if ((current.readerModel ?? 'same') !== (merged.readerModel ?? 'same')) {
+    const name = (id?: string) => (!id || id === 'same' ? t('채팅과 같음', 'same as the chat') : (merged.providers.find((p) => p.id === id)?.name ?? id));
+    securityChanges.push({
+      kind: 'readerModel',
+      summary: t(`페이지 읽기(ask_page) 모델 변경: ${name(current.readerModel)} → ${name(merged.readerModel)}`, `Page reader (ask_page) model changed: ${name(current.readerModel)} → ${name(merged.readerModel)}`),
+    });
+  }
+
   const safeToolGroups =
     merged.toolGroups || current.toolGroups
       ? {
@@ -255,6 +264,7 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     ...merged,
     providers: safeProviders,
     activeProviderId: current.activeProviderId,
+    readerModel: current.readerModel,
     confirmRisky: current.confirmRisky,
     alwaysAskPay: current.alwaysAskPay,
     allowedRiskySites: current.allowedRiskySites,

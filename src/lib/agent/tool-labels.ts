@@ -41,6 +41,8 @@ function describeAction(name: string, args: Record<string, unknown>): string {
       const refs = (Array.isArray(args.refs) ? args.refs : [args.refs ?? '']).slice(0, 8).join(', ');
       return `${t('HTML 보기', 'Read HTML')} ${refs}${args.up ? ` ↑${args.up}` : ''}`.trim();
     }
+    case 'ask_page':
+      return `${t('페이지에 묻기', 'Ask page')} "${String(args.question ?? '').slice(0, 40)}"`;
     case 'search_text':
       return `${t('텍스트 검색', 'Search text')} "${String(args.query ?? '').slice(0, 30)}"`;
     case 'list_images':

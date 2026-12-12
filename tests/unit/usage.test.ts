@@ -219,3 +219,15 @@ describe('usage aggregation & CSV export', () => {
     expect(row.avgEstimatedTokPerSec).toBe(999);
   });
 });
+
+describe('reader records (ask_page)', () => {
+  it('keeps the reader reason and counts its tokens but not its outcome', async () => {
+    const { sanitizeRecord } = await import('../../src/lib/usage/store');
+    const { aggregateUsage } = await import('../../src/lib/usage/aggregate');
+    const rec = sanitizeRecord({ id: 'r1', at: 1, source: 'chat', providerKind: 'ollama', model: 'qwen3', thinking: 'default', llmCalls: 2, toolCalls: 0, promptTokens: 900, outputTokens: 80, totalMs: 3000, reason: 'reader' });
+    expect(rec?.reason).toBe('reader');
+    const sum = aggregateUsage([rec!]);
+    expect(sum.totalPromptTokens).toBe(900);
+    expect(sum.overallCompletionRate).toBeNull();
+  });
+});
