@@ -30,7 +30,13 @@ const NOTE_MAX = 300;
 const MIN_SCRUB_LENGTH = 4;
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 /** Words auto-allow reads the kind of action from (see autoallow/rules categoryOf). */
-const METHOD_WORDS: Record<string, string> = { POST: 'send', PUT: 'update', PATCH: 'update', DELETE: 'delete' };
+const METHOD_WORDS: Record<string, string> = { POST: 'send', PUT: 'send', PATCH: 'send', DELETE: 'delete' };
+/** A GET can still change data through these. */
+const METHOD_OVERRIDE_HEADER = /^x-(?:http-)?method(?:-override)?$/i;
+const METHOD_OVERRIDE_PARAM = /^_?method$/i;
+/** How much of the address and body the approval question shows. */
+const QUESTION_URL_CHARS = 160;
+const QUESTION_BODY_CHARS = 300;
 /** The count of callers that have no conversation object of their own. */
 const SHARED_KEY = {};
 
@@ -72,7 +78,7 @@ function toBase64(v: string): string {
   }
 }
 
-function scrubber(values: readonly string[]): (s: string) => string {
+export function scrubber(values: readonly string[]): (s: string) => string {
   return (s) => values.reduce((acc, v) => acc.split(v).join('(hidden)'), s);
 }
 
@@ -85,9 +91,29 @@ function addressLabel(url: string): string {
   }
 }
 
+function hasMethodOverride(req: RequestShape): boolean {
+  if (Object.keys(req.headers).some((h) => METHOD_OVERRIDE_HEADER.test(h))) return true;
+  try {
+    return [...new URL(req.url).searchParams.keys()].some((k) => METHOD_OVERRIDE_PARAM.test(k));
+  } catch {
+    return false;
+  }
+}
+
 function needsApproval(req: RequestShape): boolean {
-  if (!SAFE_METHODS.has(req.method)) return true;
+  if (!SAFE_METHODS.has(req.method) || hasMethodOverride(req)) return true;
+  // GET and HEAD go without a body; an OPTIONS body is asked about.
+  if (req.method === 'OPTIONS' && req.body) return true;
   return isRiskyUrl(req.url) || (!!req.body && isRiskyLabel(req.body));
+}
+
+/** The address and body as the question shows them: secrets masked, cut to a readable length. */
+function questionDetail(p: Prepared): string {
+  const url = redactUrl(p.plan.url);
+  const shownUrl = url.length > QUESTION_URL_CHARS ? `${url.slice(0, QUESTION_URL_CHARS)}…` : url;
+  const body = p.plan.body ? redactBody(p.plan.body) : '';
+  const shownBody = body.length > QUESTION_BODY_CHARS ? `${body.slice(0, QUESTION_BODY_CHARS)}…` : body;
+  return `${shownUrl}${shownBody ? ` · body: ${shownBody}` : ''}`;
 }
 
 function headerRecord(pairs: readonly [string, string][]): Record<string, string> {
@@ -163,10 +189,11 @@ async function approve(p: Prepared, ctx: ToolContext): Promise<{ note: string } 
   // Nobody to ask: a request that can change data is not sent unasked.
   if (!confirm) return { text: `Not sent: resending ${p.plan.method} ${addressLabel(p.plan.url)} needs the user's approval, and nobody can be asked in this run. GET, HEAD and OPTIONS resends still work.`, error: true };
   const tab = await ctx.browser.tab().catch(() => undefined);
-  const what = `Resend ${p.plan.method} ${addressLabel(p.plan.url)} — ${p.changes.join('; ')}`;
+  const scrub = scrubber(hiddenValues(p.entry.requestHeaders));
+  const what = scrub(`Resend ${p.plan.method} ${addressLabel(p.plan.url)} — ${p.changes.join('; ')} — ${questionDetail(p)}`);
   const context = `${METHOD_WORDS[p.plan.method] ?? ''} ${addressLabel(p.plan.url)}`.trim();
   const sensitive = bodyFieldNames(p.request.body).some((k) => isSecretName(k));
-  const answer = answerOf(await confirm(what, 'click', originOfUrl(tab?.url), { url: tab?.url, tabId: ctx.browser.tabId, tabTitle: tab?.title, context, sensitive }));
+  const answer = answerOf(await confirm(what, 'request', originOfUrl(tab?.url), { url: tab?.url, tabId: ctx.browser.tabId, tabTitle: tab?.title, context, sensitive }));
   if (answer.ok) return { note: answer.note };
   return {
     text: `The user declined resending ${p.plan.method} ${addressLabel(p.plan.url)}. Nothing was sent.${answer.note ? ` ${answer.note}` : ''} Do not retry it or look for another way to do it; tell the user.`,
@@ -246,7 +273,8 @@ export async function resendRequestTool(args: Record<string, unknown>, ctx: Tool
     return { text: scrub(`The resend [${rec.key}] failed: ${message} It may or may not have reached the server.`), error: true };
   }
   const rec = recordResend(prepared.entry, prepared.plan, startedAt, { result }, note);
-  const text = resultText(prepared, rec, result, { raw, scrub, max: maxBody(args.max_body_chars), approval: approval.note, waitedMs: turn.waitedMs });
+  // Every line is scrubbed, not just the body: a redirect, a status text or a note can echo a value too.
+  const text = scrub(resultText(prepared, rec, result, { raw, scrub, max: maxBody(args.max_body_chars), approval: approval.note, waitedMs: turn.waitedMs }));
   const mask = makeMaskFn(ctx);
   return { text: mask ? mask(text) : text };
 }

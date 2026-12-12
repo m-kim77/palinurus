@@ -114,7 +114,7 @@ describe('resend_request', () => {
     const out = await tools.executeTool('resend_request', { id: '7:p', set_json: { qty: 5 } }, ctx({ confirm }));
     expect(confirm).toHaveBeenCalledTimes(1);
     const [what, kind] = confirm.mock.calls[0] as unknown as [string, string];
-    expect(kind).toBe('click');
+    expect(kind).toBe('request');
     expect(what).toMatch(/^Resend POST shop\.test\/api\/orders/);
     expect(what).toContain('json qty = 5');
     expect(out.declined).toBe(true);
@@ -169,6 +169,39 @@ describe('resend_request', () => {
     const out = await tools.executeTool('resend_request', { id: '7:a' }, ctx());
     expect(out.text).not.toContain(btoa('COOKIESECRET'));
     expect(out.text).not.toContain('COOKIESECRET');
+  });
+
+  it('get_request hides a hidden value the recorded resend\'s answer echoed back', async () => {
+    answer = () => ({ status: 200, statusText: 'OK', headers: [['content-type', 'text/plain']], body: 'you sent session=COOKIESECRET', bytes: 30, ms: 3 });
+    await tools.executeTool('resend_request', { id: '7:a' }, ctx());
+    const rec = net.networkLog.entries.find((e) => e.resentFrom === '7:a')!;
+    const out = await tools.executeTool('get_request', { id: rec.key }, ctx({ toolGroups: { recon: true, qa: true } }));
+    expect(out.text).toContain('you sent');
+    expect(out.text).not.toContain('COOKIESECRET');
+  });
+
+  it('asks about a GET that overrides its method by header or query, and an OPTIONS with a body', async () => {
+    const confirm = vi.fn(async () => true);
+    await tools.executeTool('resend_request', { id: '7:a', set_headers: { 'X-HTTP-Method-Override': 'DELETE' } }, ctx({ confirm }));
+    await tools.executeTool('resend_request', { id: '7:a', set_query: { _method: 'delete' } }, ctx({ confirm }));
+    await tools.executeTool('resend_request', { id: '7:a', method: 'OPTIONS', body: 'x' }, ctx({ confirm }));
+    expect(confirm).toHaveBeenCalledTimes(3);
+  });
+
+  it('shows the masked address and body in the question', async () => {
+    const confirm = vi.fn(async () => true);
+    await tools.executeTool('resend_request', { id: '7:p', set_query: { token: 'QTOKENSECRET', page: '2' }, set_json: { password: 'PWSECRET' } }, ctx({ confirm }));
+    const [what] = confirm.mock.calls[0] as unknown as [string];
+    expect(what).toContain('page=2');
+    expect(what).toContain('body:');
+    expect(what).not.toContain('QTOKENSECRET');
+    expect(what).not.toContain('PWSECRET');
+  });
+
+  it('refuses moving an https request to plain http', async () => {
+    const out = await tools.executeTool('resend_request', { id: '7:a', url: 'http://shop.test/api/users/2' }, ctx());
+    expect(out.error).toBe(true);
+    expect(sent).toHaveLength(0);
   });
 
   it('shows where a redirect points without following it', async () => {

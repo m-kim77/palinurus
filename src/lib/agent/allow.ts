@@ -206,8 +206,8 @@ export function allowingConfirm(
       if (session.clicksAllowed) return true;
       if (siteAllowed(host, await siteListOrEmpty(deps))) return true;
     }
-    // Clicks only: JavaScript is always the user's to answer, and uploads have their own confirmer (allowingUpload).
-    const decision = auto && click ? await autoDecision(auto, what, detail) : undefined;
+    // Clicks and resends only: JavaScript is always the user's to answer, and uploads have their own confirmer (allowingUpload).
+    const decision = auto && (click || kind === 'request') ? await autoDecision(auto, what, detail) : undefined;
     if (decision?.allow) return { ok: true, note: autoNote(decision) };
     // The question names the step of a batch; the rules above judged the control's own name.
     const choice = await ask(detail?.step ? `${what} (${detail.step})` : what, asked, host);

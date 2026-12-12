@@ -360,3 +360,22 @@ describe('allowingUpload', () => {
     expect((allowed as { note: string }).note).toMatch(/waited for the user/i);
   });
 });
+
+describe('resend approvals (kind request)', () => {
+  it('ignore session and site grants, never remember an answer, and still let auto-allow judge them', async () => {
+    const session = newSessionAllowance();
+    session.clicksAllowed = true;
+    const ask = vi.fn(async (): Promise<ConfirmChoice> => 'session');
+    const deps = makeDeps(['https://a.com']);
+    const confirm = allowingConfirm(ask, session, deps);
+    expect(await confirm('Resend DELETE a.com/x', 'request', 'https://a.com')).toBe(true);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(deps.saved).toEqual([]);
+    expect(canAllowBeyondOnce('request')).toBe(false);
+    const auto = { by: 'chat', check: vi.fn(async () => ({ allow: true as const, level: 'high' as const, category: 'send' as const })) };
+    const autoAsk = vi.fn(async (): Promise<ConfirmChoice> => 'deny');
+    const answer = await allowingConfirm(autoAsk, newSessionAllowance(), makeDeps(), auto)('Resend POST a.com/x', 'request', 'https://a.com', { context: 'send' });
+    expect(answer).toMatchObject({ ok: true });
+    expect(autoAsk).not.toHaveBeenCalled();
+  });
+});

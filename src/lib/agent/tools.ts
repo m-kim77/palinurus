@@ -28,7 +28,7 @@ import { fillFormTool, runStepsTool } from './run-steps-tool';
 import { checkCaptcha, type CaptchaNotice, type CaptchaNoticeHandle } from './captcha-check';
 import { askPageTool, type ReaderSetup } from './ask-tool';
 import { devToolsEnabled, qaToolsEnabled, READ_ONLY, reconToolsEnabled, type ToolGroupFlags } from './tool-defs';
-import { resendRequestTool } from './resend-tool';
+import { hiddenValues, resendRequestTool, scrubber } from './resend-tool';
 import { endpointMapTool, securityHeadersTool } from './recon-tools';
 import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
@@ -42,7 +42,8 @@ export { getToolDefs } from './tool-defs';
 export { describeCall } from './tool-labels';
 
 /** What a confirmation asks about: a risky click (or Enter), a local file going to a page, or JS evaluation. */
-export type ConfirmKind = 'click' | 'upload' | 'eval';
+/** 'request': a resend that can change data; allowed once at a time, never for the session or the site. */
+export type ConfirmKind = 'click' | 'upload' | 'eval' | 'request';
 export type UserActionReason = 'login' | 'captcha' | '2fa' | 'confirm' | 'other';
 export interface UserActionResult {
   resumed: boolean;
@@ -226,7 +227,10 @@ async function getRequest(args: Record<string, unknown>, ctx: ToolContext): Prom
   const id = String(args.id ?? '').replace(/^\[|\]$/g, '');
   const entry = entries.find((e) => e.key === id);
   if (!entry) return { text: `No request with the id "${id}". Use an id in brackets from list_requests.`, error: true };
-  return { text: requestDetailText(entry, { raw: isRawSite(entry.url, ctx.rawRequestSites ?? []), mask: makeMaskFn(ctx), maxBody: Number(args.max_body) || undefined }) };
+  const raw = isRawSite(entry.url, ctx.rawRequestSites ?? []);
+  const text = requestDetailText(entry, { raw, mask: makeMaskFn(ctx), maxBody: Number(args.max_body) || undefined });
+  // A response (a resent one above all) can echo a hidden header value under another name.
+  return { text: raw ? text : scrubber(hiddenValues(entry.requestHeaders))(text) };
 }
 
 /** Runs a recon read over the tab's requests, or a saved run's. */

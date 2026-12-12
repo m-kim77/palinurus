@@ -126,7 +126,9 @@ export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
           ? t(`${p.client}가 내 파일을 이 사이트에 올리려고 합니다`, `${p.client} is about to upload your file to this site`)
           : p.kind === 'eval'
             ? t(`${p.client}가 페이지에서 JavaScript를 실행하려고 합니다`, `${p.client} wants to run JavaScript on this page`)
-            : t(`${p.client}가 누르려고 합니다`, `${p.client} is about to click`)}
+            : p.kind === 'request'
+              ? t(`${p.client}가 기록된 요청을 바꿔 다시 보내려고 합니다`, `${p.client} wants to send a recorded request again`)
+              : t(`${p.client}가 누르려고 합니다`, `${p.client} is about to click`)}
         : {p.kind === 'eval' ? <pre className="eval-code">{p.what}</pre> : <b>{p.what}</b>}
       </span>
       <ConfirmButtons kind={p.kind} host={p.host} answer={p.answer} testPrefix="bridge-confirm" />

@@ -569,7 +569,9 @@ export function Chat({
               ? t('AI가 내 파일을 이 사이트에 올리려고 합니다', 'The AI is about to upload your file to this site')
               : chat.pending.kind === 'eval'
                 ? t('AI가 페이지에서 JavaScript를 실행하려고 합니다', 'The AI wants to run JavaScript on this page')
-                : t('AI가 누르려고 합니다', 'The AI is about to click')}
+                : chat.pending.kind === 'request'
+                  ? t('AI가 기록된 요청을 바꿔 다시 보내려고 합니다', 'The AI wants to send a recorded request again')
+                  : t('AI가 누르려고 합니다', 'The AI is about to click')}
             : {chat.pending.kind === 'eval' ? <pre className="eval-code">{chat.pending.what}</pre> : <b>{chat.pending.what}</b>}
           </span>
           <ConfirmButtons kind={chat.pending.kind} host={chat.pending.host} answer={(c) => chat.pending?.answer(c)} testPrefix="confirm" />
