@@ -31,6 +31,7 @@ export function shownSnapshot(s: PageSnapshot, ctx: MaskContext): PageSnapshot {
   return {
     ...base,
     url: shown('url', s.url, policy),
+    title: shown('text', s.title, policy),
     elements: base.elements.map((e) => element(e, s.url, ctx)),
     ...(base.forms ? { forms: base.forms.map((f) => form(f, s.url, ctx)) } : {}),
   };

@@ -55,8 +55,9 @@ function stripOrigin(url?: string) {
  * One entry as the model may see it: masked under the policy of the script it came from (no script
  * address: masked), a text cut at capture with its end treated as secret, then nothing else changed.
  */
-export function shownConsoleLine(e: ConsoleEntry, ctx: MaskContext): { text: Masked; place: Masked } {
-  const policy = policyFor(e.url, ctx);
+export function shownConsoleLine(e: ConsoleEntry, ctx: MaskContext, pageUrl?: string): { text: Masked; place: Masked } {
+  // The line belongs to the page too: raw only when the tab's site is opened up as well as the script's.
+  const policy = policyFor(e.url, ctx, { alsoFrom: pageUrl ? [pageUrl] : [] });
   const text = shown('text', e.text, policy, { truncated: e.truncated });
   const place = (e.url ? ` (${stripOrigin(shown('url', e.url, policy))}${e.line ? `:${e.line}` : ''})` : '') as Masked;
   return { text: (e.truncated ? `${text}…` : text) as Masked, place };
@@ -95,18 +96,18 @@ export class ConsoleLog {
   }
 
   /** Masked entries of a tab with optional level, substring (searched in the masked text) and count cap. */
-  query(tabId: number, opts: { level?: 'all' | 'error' | 'warning'; query?: string; limit?: number }, ctx: MaskContext): { entries: (ConsoleEntry & { shown: { text: Masked; place: Masked } })[]; total: number } {
+  query(tabId: number, opts: { level?: 'all' | 'error' | 'warning'; query?: string; limit?: number; pageUrl?: string }, ctx: MaskContext): { entries: (ConsoleEntry & { shown: { text: Masked; place: Masked } })[]; total: number } {
     const level = opts.level ?? 'all';
     const limit = Math.min(100, Math.max(1, opts.limit ?? 30));
     const matched = this.entries
       .filter((e) => e.tabId === tabId && (level === 'all' || e.level === level))
-      .map((e) => ({ ...e, shown: shownConsoleLine(e, ctx) }))
+      .map((e) => ({ ...e, shown: shownConsoleLine(e, ctx, opts.pageUrl) }))
       .filter((e) => find(e.shown.text, opts.query ?? '') || find(e.shown.place, opts.query ?? ''));
     return { entries: matched.slice(-limit), total: matched.length };
   }
 
   /** Formats queried entries for the model with a total character cap. */
-  formatQuery(tabId: number, opts: { level?: 'all' | 'error' | 'warning'; query?: string; limit?: number }, ctx: MaskContext, maxChars = 6000): string {
+  formatQuery(tabId: number, opts: { level?: 'all' | 'error' | 'warning'; query?: string; limit?: number; pageUrl?: string }, ctx: MaskContext, maxChars = 6000): string {
     const { entries, total } = this.query(tabId, opts, ctx);
     if (!entries.length) return 'No matching console entries recorded for this tab.';
     const lines: string[] = [];
@@ -128,14 +129,14 @@ export class ConsoleLog {
    * Short text for the model about errors during an action. Identical
    * messages are collapsed; warnings are only mentioned when there are no errors.
    */
-  summarize(tabId: number, since: number, ctx: MaskContext, limit = 4): string {
+  summarize(tabId: number, since: number, ctx: MaskContext, limit = 4, pageUrl?: string): string {
     const list = this.since(tabId, since);
     const errors = list.filter((e) => e.level === 'error');
     const pick = errors.length ? errors : list;
     if (!pick.length) return '';
     const counts = new Map<string, number>();
     for (const e of pick) {
-      const line = shownConsoleLine(e, ctx);
+      const line = shownConsoleLine(e, ctx, pageUrl);
       const key = `${line.text}${line.place}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }

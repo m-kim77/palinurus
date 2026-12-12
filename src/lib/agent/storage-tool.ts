@@ -7,6 +7,7 @@
 import { debuggerManager } from '../browser/debugger';
 import { readStorageArgs, storageText, type CookieInfo, type StorageItem } from '../recon/storage';
 import { policyFor } from '../mask';
+import { typedSecretMask } from '../mask/context';
 import { siteRefusal } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
 
@@ -177,7 +178,7 @@ export async function getStorageTool(args: Record<string, unknown>, ctx: ToolCon
     const cookies = wantCookies ? ((await debuggerManager.send<{ cookies: CdpCookie[] }>(tabId, 'Network.getCookies', { urls: origins.allowed.map((o) => o.url) })).cookies ?? []).map(toCookie) : [];
     const read = parsed.kind === 'cookies' ? { items: [], notes: [] } : await readItems(tabId, origins.allowed, ctx);
     const raw = ctx.rawRequestSites ?? [];
-    const text = storageText({ cookies, items: read.items, notes: [...origins.notes, ...read.notes] }, parsed, { rawFor: (url) => policyFor(url, { rawSites: raw }).raw, now: Date.now(), https: tabUrl.startsWith('https:') });
+    const text = storageText({ cookies, items: read.items, notes: [...origins.notes, ...read.notes] }, parsed, { rawFor: (url) => policyFor(url, { rawSites: raw }).raw, mask: typedSecretMask(ctx), now: Date.now(), https: tabUrl.startsWith('https:') });
     return { text };
   } catch (e) {
     return { text: `The tab's storage could not be read: ${e instanceof Error ? e.message : String(e)}. Reload the page and try again.`, error: true };

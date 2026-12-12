@@ -1,7 +1,6 @@
 /** Values a request carried in credential headers, to hide wherever they show up again (a response echoing them). */
+import { MIN_ECHO } from './body';
 import { maskHeaderValue } from './header';
-
-const MIN_ECHO = 4;
 
 function toBase64(v: string): string {
   try {

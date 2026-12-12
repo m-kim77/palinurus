@@ -307,7 +307,8 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
       const name = nameOf(el);
       const { hint, hintAttr } = hintOf(el);
       // Credential-named query and fragment values are not searched: hits would spell them out.
-      const href = (el.getAttribute('href') ?? '').replace(CREDENTIAL_PARAM, '$1');
+      // A credential in the address (user-info or a credential-named parameter) is never searched.
+      const href = (el.getAttribute('href') ?? '').replace(/^([a-z][\w+.-]*:\/\/)[^/?#@]*@/i, '$1').replace(CREDENTIAL_PARAM, '$1');
       // A field filled from the vault, or a password field (also one switched to text), is never searched by value.
       const hidden = isPasswordLike(el) || !!(window as any).__bpSecretEls?.has(el);
       const val = isInput(el) && !hidden ? ((el as HTMLInputElement).value ?? '') : '';

@@ -50,7 +50,7 @@ const KEY_SHAPES: { kind: string; re: RegExp }[] = [
  */
 const NAMED_VALUE = /(["']?)(?<![\w$-])([A-Za-z_$][\w$-]{0,63})\1\s*[:=]\s*(["'\x60])([^"'\x60\n]{4,})\3/g;
 /** The same written as JSON inside a string: `\"name\":\"value\"`. */
-const ESCAPED_NAMED_VALUE = /\\+(["'])([A-Za-z_$][\w$-]{0,63})\\+\1\s*:\s*\\+(["'])((?:[^"'\\\n]|\\(?!["']))+)\\+\3/g;
+const ESCAPED_NAMED_VALUE = /(?<!\\)\\+(["'])([A-Za-z_$][\w$-]{0,63})\\+\1\s*:\s*\\+(["'])((?:[^"'\\\n]|\\(?!["']))+)\\+\3/g;
 /** A value stored or sent under a name: `setItem('access_token', 'value')`, `setRequestHeader('X-Api-Key', 'value')`. */
 const NAMED_CALL = /\.(?:setItem|setRequestHeader|set|append)\(\s*(["'\x60])([A-Za-z_$][\w$.-]{0,63})\1\s*,\s*(["'\x60])([^"'\x60\n]{4,})\3/g;
 /** `name=value` in an address's query or fragment. */

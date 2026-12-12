@@ -7,7 +7,8 @@ import { isSecretName, redactBody, secretValuesInJson } from '../browser/redact'
 
 export const REDACTED = '(redacted)';
 /** Shortest held value worth hiding elsewhere: shorter ones would blank ordinary words. */
-const MIN_ECHO = 4;
+/** A value shorter than this is not hidden where it appears again: it would hide ordinary words. */
+export const MIN_ECHO = 4;
 /** Base64 shorter than this is too short to carry a credential worth decoding for. */
 const MIN_BASE64 = 16;
 /** Share of printable characters a decoded base64 body needs to count as text. */
@@ -71,7 +72,7 @@ function safeDecode(s: string): string {
 }
 
 /** `\"name\":\"value\"` of JSON written inside another string. */
-const ESCAPED_PAIR = /(\\+")([\w$.-]+)\\+"(\s*:\s*)\\+"((?:[^"\\]|\\(?!"))*)\\+"/g;
+const ESCAPED_PAIR = /(?<!\\)(\\+")([\w$.-]{1,64})\\+"(\s*:\s*)\\+"((?:[^"\\]|\\(?!"))*)\\+"/g;
 
 function maskEscapedJson(text: string): string {
   return text.replace(ESCAPED_PAIR, (whole, q: string, name: string, sep: string) => (isSecretName(name) ? `${q}${name}${q}${sep}${q}${REDACTED}${q}` : whole));

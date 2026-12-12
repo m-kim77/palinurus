@@ -24,8 +24,16 @@ export interface ShownExtra {
   readonly secrets?: readonly string[];
 }
 
-/** A run of token characters at the very end of text cut at capture. */
-const CUT_TOKEN = /[\w\-+/=.~%]{3,}$/;
+/** Characters of a token; a run of at least CUT_TOKEN_MIN of them touching the end of text cut at capture is hidden. */
+const TOKEN_CHAR = /[\w\-+/=.~%]/;
+const CUT_TOKEN_MIN = 3;
+
+/** Scanned back from the end (a regular expression anchored at the end rescans a long run from every start). */
+function hideCutToken(text: string): string {
+  let start = text.length;
+  while (start > 0 && TOKEN_CHAR.test(text[start - 1])) start--;
+  return text.length - start >= CUT_TOKEN_MIN ? `${text.slice(0, start)}${REDACTED}` : text;
+}
 
 function structural(kind: ShownKind, text: string, extra: ShownExtra): string {
   switch (kind) {
@@ -45,7 +53,7 @@ function masked(kind: ShownKind, text: string, extra: ShownExtra): string {
   const held = kind === 'body' || kind === 'storage-value' ? heldSecrets(text) : [];
   const out = maskCredentialText(maskFreeText(structural(kind, text, extra)));
   const hidden = hideValues(out, [...held, ...(extra.secrets ?? [])]);
-  return extra.truncated ? hidden.replace(CUT_TOKEN, REDACTED) : hidden;
+  return extra.truncated ? hideCutToken(hidden) : hidden;
 }
 
 /** The text as it may be shown: every masking helper that can apply, applied; typed and vault secrets always. */
@@ -77,7 +85,6 @@ const defaultNote: CutNote = (n) => `… (${n} chars)`;
 export function cut(text: Masked, max: number, note: CutNote = defaultNote): Masked {
   return (text.length > max ? `${text.slice(0, Math.max(0, max))}${note(text.length, max)}` : text) as Masked;
 }
-
 
 const NO_RAW: MaskPolicy = { raw: false, mask: (s) => s };
 

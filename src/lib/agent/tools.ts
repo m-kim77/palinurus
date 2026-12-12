@@ -24,8 +24,7 @@ import { runWebTool } from '../web/tool';
 import { siteRefusal, type SitePolicy } from './sites';
 import { ACTIONS, answerOf, extrasText, performAction } from './action';
 import { offSite, siteLimitRefusal, siteLimitStop } from './site-guard';
-import { typedSecretMask } from '../mask/context';
-import { maskContextOf } from '../mask/context';
+import { maskContextOf, typedSecretMask } from '../mask/context';
 import { inspectRequestText } from './inspect-request';
 import { fillFormTool, runStepsTool } from './run-steps-tool';
 import { checkCaptcha, type CaptchaNotice, type CaptchaNoticeHandle } from './captcha-check';
@@ -310,7 +309,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const query = String(args.query ?? '');
       const limit = Number(args.limit) || 30;
       if (args.run) return savedConsole(String(args.run), level, query, limit, ctx);
-      return { text: consoleLog.formatQuery(b.tabId, { level, query, limit }, maskContextOf(ctx)) };
+      const pageUrl = (await Promise.resolve().then(() => b.tab()).catch(() => undefined))?.url;
+      return { text: consoleLog.formatQuery(b.tabId, { level, query, limit, pageUrl }, maskContextOf(ctx)) };
     }
     if (name === 'list_requests') return await listRequests(args, ctx);
     if (name === 'get_request') return await getRequest(args, ctx);

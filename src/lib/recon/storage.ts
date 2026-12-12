@@ -79,10 +79,11 @@ function hidden(value: string): string {
 }
 
 /** A value as the model may see it: hidden with its shape, partly masked, or as it is (a site the user opened up). */
-export function shownValue(v: { name: string; value: string; cookie: boolean }, opts: { raw: boolean; maxChars: number }): string {
-  if (opts.raw) return cut(v.value, opts.maxChars);
+export function shownValue(v: { name: string; value: string; cookie: boolean }, opts: { raw: boolean; maxChars: number; mask?: (s: string) => string }): string {
+  const typed = opts.mask ?? ((s: string) => s);
+  if (opts.raw) return cut(typed(v.value), opts.maxChars);
   if (v.cookie || credentialName(v.name) || isJwt(v.value)) return hidden(v.value);
-  const masked: string = maskedText(v.value, 'storage-value');
+  const masked = typed(maskedText(v.value, 'storage-value'));
   return masked === v.value ? cut(v.value, opts.maxChars) : `${cut(masked, opts.maxChars)} (credential-like parts hidden)`;
 }
 
@@ -121,6 +122,8 @@ export interface StorageInput {
 export interface StorageTextOptions {
   /** Whether values at this address may be shown unmasked (rawRequestSites). */
   rawFor: (url: string) => boolean;
+  /** Typed and vault secrets: hidden in values and names, raw sites included. */
+  mask?: (s: string) => string;
   now: number;
   https: boolean;
 }
@@ -137,13 +140,19 @@ function cookieFlags(c: CookieInfo): string {
 function cookieRow(c: CookieInfo, args: StorageArgs, opts: StorageTextOptions): Row {
   const expiry = c.expires > 0 ? `expires ${new Date(c.expires * 1000).toISOString()}` : 'session (no expiry)';
   const url = `${c.secure ? 'https' : 'http'}://${c.domain.replace(/^\./, '')}${c.path}`;
-  const value = shownValue({ name: c.name, value: c.value, cookie: true }, { raw: opts.rawFor(url), maxChars: args.maxValueChars });
+  const value = shownValue({ name: c.name, value: c.value, cookie: true }, { raw: opts.rawFor(url), maxChars: args.maxValueChars, mask: opts.mask });
   return { group: '--- Cookies (sent to this page and its frames) ---', line: `${c.name} · ${c.domain} ${c.path} · ${expiry} · ${c.size} B · ${cookieFlags(c)} · ${value}` };
 }
 
+/** A storage key as the model may see it: a key can hold a credential too (firebase:authUser:<apiKey>). */
+function shownKey(i: StorageItem, opts: StorageTextOptions): string {
+  const typed = opts.mask ?? ((s: string) => s);
+  return typed(opts.rawFor(i.origin) ? i.key : maskedText(i.key));
+}
+
 function itemRow(i: StorageItem, args: StorageArgs, opts: StorageTextOptions): Row {
-  const value = shownValue({ name: i.key, value: i.value, cookie: false }, { raw: opts.rawFor(i.origin), maxChars: args.maxValueChars });
-  return { group: `--- ${i.area === 'local' ? 'localStorage' : 'sessionStorage'} of ${i.origin} ---`, line: `${i.key} · ${i.key.length + i.value.length} chars · ${value}` };
+  const value = shownValue({ name: i.key, value: i.value, cookie: false }, { raw: opts.rawFor(i.origin), maxChars: args.maxValueChars, mask: opts.mask });
+  return { group: `--- ${i.area === 'local' ? 'localStorage' : 'sessionStorage'} of ${i.origin} ---`, line: `${shownKey(i, opts)} · ${i.key.length + i.value.length} chars · ${value}` };
 }
 
 const wants = (args: StorageArgs, kind: StorageKind) => args.kind === 'all' || args.kind === kind;
@@ -155,14 +164,15 @@ function pageLines(rows: readonly Row[]): string[] {
 
 export function storageText(input: StorageInput, args: StorageArgs, opts: StorageTextOptions): string {
   const cookies = wants(args, 'cookies') ? input.cookies.filter((c) => named(args, c.name)) : [];
-  const items = input.items.filter((i) => wants(args, i.area) && named(args, i.key));
+  // Names are searched as shown: a filter must not tell whether a hidden part of a key is there.
+  const items = input.items.filter((i) => wants(args, i.area) && named(args, shownKey(i, opts)));
   const rows = [...cookies.map((c) => cookieRow(c, args, opts)), ...items.map((i) => itemRow(i, args, opts))];
   const notes = input.notes.length ? ['', ...input.notes] : [];
   if (!rows.length) return [`No cookies or storage entries match (kind ${args.kind}${args.filter ? ', names containing the filter' : ''}).`, ...notes].join('\n');
   if (args.offset >= rows.length) return `There are only ${rows.length} matching entries; offset ${args.offset} is past the end.`;
   const page = rows.slice(args.offset, args.offset + args.limit);
   const end = args.offset + page.length;
-  const observations = storageObservations(cookies, items, opts);
+  const observations = storageObservations(cookies, items.map((i) => ({ ...i, key: shownKey(i, opts) })), opts);
   return [
     `Cookies and storage of this tab, ${args.offset + 1}-${end} of ${rows.length}.${end < rows.length ? ` Next page: offset=${end}.` : ''} Read only: nothing was sent to the site.`,
     'Cookie values and credential-like storage values are hidden unless the user opened the site up; hidden values say what they look like.',

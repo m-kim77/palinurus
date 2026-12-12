@@ -8,7 +8,7 @@ import { sourceExcerpt } from '../recon/source-format';
 import { runSourceSearch } from '../recon/source-search-run';
 import { inlineScripts, readSourceSearchArgs, SOURCE_LIMITS, sourceSearchText, type Source } from '../recon/sources';
 import { policyFor, shown, type MaskContext } from '../mask';
-import { maskContextOf } from '../mask/context';
+import { maskContextOf, typedSecretMask } from '../mask/context';
 import { siteRefusal } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
 
@@ -160,7 +160,9 @@ export async function searchSourcesTool(args: Record<string, unknown>, ctx: Tool
     const got = await gather(tabId, refs, docs, wanted, maskContextOf(ctx));
     const result = await runSourceSearch(got.sources, parsed, false);
     if ('error' in result) return { text: result.error, error: true };
-    return { text: sourceSearchText(result, { unavailable: [...got.unavailable, ...notes], cappedAt: got.cappedAt, skipped: got.skipped, scripts: got.sources.length }) };
+    const typed = typedSecretMask(ctx) ?? ((s: string) => s);
+    // Typed and vault secrets are hidden in every result, scripts of opened-up sites included.
+    return { text: typed(sourceSearchText(result, { unavailable: [...got.unavailable, ...notes], cappedAt: got.cappedAt, skipped: got.skipped, scripts: got.sources.length })) };
   } catch (e) {
     return { text: `The page's scripts could not be read: ${e instanceof Error ? e.message : String(e)}. Reload the page and try again.`, error: true };
   }
@@ -175,10 +177,11 @@ async function findRef(args: Record<string, unknown>, ctx: ToolContext): Promise
   if (!id && !url) return 'get_source needs script (an id like s3 from search_sources) or url.';
   const remembered = lastScripts.get(callerKey(ctx));
   if (id) return remembered?.find((r) => r.id === id) ?? `No script "${id}" from the latest search_sources in this tab. Call search_sources again, then use an id from its result.`;
-  const fromSearch = remembered?.find((r) => r.shownUrl === url || r.url === url);
+  // Matched on the address as shown only: a guessed full address must not confirm a hidden part of it.
+  const fromSearch = remembered?.find((r) => r.shownUrl === url);
   if (fromSearch) return fromSearch;
   const { refs } = await scriptRefs(ctx.browser.tabId, ctx);
-  return refs.find((r) => r.shownUrl === url || r.url === url) ?? `The page has no loaded script at that address. Use an address or id from search_sources.`;
+  return refs.find((r) => r.shownUrl === url) ?? `The page has no loaded script at that address. Use an address or id from search_sources.`;
 }
 
 export async function getSourceTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
@@ -190,7 +193,8 @@ export async function getSourceTool(args: Record<string, unknown>, ctx: ToolCont
     const text = await textOf(ctx.browser.tabId, ref);
     const raw = policyFor(ref.url, maskContextOf(ctx)).raw;
     const stretch = sourceExcerpt(text, { line: lineArg(args.line, 1), column: lineArg(args.column, 1), before: spanArg(args.before), after: spanArg(args.after) }, raw);
-    return { text: `[${ref.id}] ${ref.shownUrl}\n${stretch}` };
+    const typed = typedSecretMask(ctx) ?? ((s: string) => s);
+    return { text: typed(`[${ref.id}] ${ref.shownUrl}\n${stretch}`) };
   } catch (e) {
     return { text: `The script could not be read: ${e instanceof Error ? e.message : String(e)}. Call search_sources again; the page may have navigated.`, error: true };
   }

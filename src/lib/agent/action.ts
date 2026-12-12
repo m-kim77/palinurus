@@ -155,10 +155,11 @@ async function gatherExtras(ctx: ToolContext, actionId: number, startedAt: numbe
   const b = ctx.browser;
   const mctx = maskContextOf(ctx);
   // Text from the page belongs to the page: masked under the policy of the tab's own address.
-  const pagePolicy = policyFor((await b.tab().catch(() => undefined))?.url, mctx);
+  const pageUrl = (await b.tab().catch(() => undefined))?.url;
+  const pagePolicy = policyFor(pageUrl, mctx);
   const dialogNotes = dialogs.takeNotes(b.tabId, pagePolicy);
   const net = networkLog.summarizeAction(actionId, b.tabId);
-  const js = consoleLog.summarize(b.tabId, startedAt, mctx);
+  const js = consoleLog.summarize(b.tabId, startedAt, mctx, undefined, pageUrl);
   const opened = (await ctx.tabs?.takeOpened(mctx)) ?? [];
   const tabs = opened.length
     ? `The page opened ${opened.length === 1 ? 'a new tab' : 'new tabs'}, now among your tabs: ${opened.join('; ')}. You are still in ${ctx.tabs!.alias(b.tabId)}; use switch_tab to work in ${opened.length === 1 ? 'it' : 'one'}.`

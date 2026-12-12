@@ -251,7 +251,7 @@ export function framesText(conn: SocketConn, args: FrameArgs, opts: FrameTextOpt
   const end = args.offset + page.length;
   const lines = page.map(({ f, payload }) => {
     const arrow = f.direction === 'sent' ? '→ sent' : '← received';
-    const kind = f.event ? `event ${f.event}` : OPCODE_NAMES[f.opcode] ?? `opcode ${f.opcode}`;
+    const kind = f.event ? `event ${shown('text', f.event, policy)}` : OPCODE_NAMES[f.opcode] ?? `opcode ${f.opcode}`;
     return `#${f.seq} ${arrow} ${time(f.at)} ${kind}: ${cut(payload, args.maxChars)}`;
   });
   return [

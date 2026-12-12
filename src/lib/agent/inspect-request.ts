@@ -11,7 +11,7 @@ const RESPONSE_HEADERS = ['content-type', 'location', 'set-cookie', 'cache-contr
 
 function matches(e: ShownEntry, q: string): boolean {
   if (!q) return true;
-  return find(e.url as Masked, q) || e.method.toLowerCase() === q || String(e.status) === q || (q === 'error' && (!!e.failed || (e.status ?? 0) >= 400));
+  return find(e.url, q) || e.method.toLowerCase() === q || String(e.status) === q || (q === 'error' && (!!e.failed || (e.status ?? 0) >= 400));
 }
 
 function pick(h: Record<string, string> | undefined, names: readonly string[]): string {
@@ -21,13 +21,13 @@ function pick(h: Record<string, string> | undefined, names: readonly string[]): 
     .join('\n');
 }
 
-function bodyText(text: string | undefined, b64?: boolean): string {
+function bodyText(text: Masked | undefined, b64?: boolean): string {
   if (text == null) return '';
   if (b64) return `(binary, ${text.length} base64 chars)`;
-  return cut(text as Masked, BODY_CHARS);
+  return cut(text, BODY_CHARS);
 }
 
-function describe(e: NetEntry): string {
+function describe(e: ShownEntry): string {
   const lines = [
     `${e.method} ${e.url}`,
     `Status: ${e.failed ? `FAILED ${e.errorText ?? ''}` : `${e.status ?? 'pending'} ${e.statusText ?? ''}`.trim()}${e.actionLabel ? ` (during: ${e.actionLabel})` : ''}`,

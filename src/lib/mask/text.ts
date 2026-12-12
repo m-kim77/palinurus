@@ -3,7 +3,7 @@ import { secretSpans } from '../recon/sources';
 import { redactUrlsInText } from './url';
 
 const BEARER_IN_TEXT = /\b(bearer\s+[\w.~+/=-]+|basic\s+[A-Za-z0-9+/=]{8,})/gi;
-const PAIR_IN_TEXT = /\b([\w-]*(?:password|passwd|secret|token|api[-_]?key|authorization)[\w-]*)(["']?\s*[:=]\s*["']?)(?!\(redacted|%28redacted|••••|bearer\b|basic\b)[^\s"',;&]+/gi;
+const PAIR_IN_TEXT = /(?<![\w-])([\w-]{0,64}?(?:password|passwd|secret|token|api[-_]?key|authorization)[\w-]{0,64})(["']?\s*[:=]\s*["']?)(?!\(redacted|%28redacted|••••|bearer\b|basic\b)[^\s"',;&]+/gi;
 
 /** An <input> tag that holds a password or a code: its value attribute is a secret. */
 const INPUT_TAG = /<input\b[^>]*>/gi;

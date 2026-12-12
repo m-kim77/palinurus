@@ -6,7 +6,13 @@ import { shown, type Masked } from './shown';
 
 declare const SHOWN_ENTRY: unique symbol;
 /** A NetEntry whose text fields have all been masked under one policy. */
-export type ShownEntry = NetEntry & { readonly [SHOWN_ENTRY]: true };
+/** A recorded request with every text field masked; its texts are typed as masked so they can be searched and cut. */
+export type ShownEntry = NetEntry & {
+  readonly [SHOWN_ENTRY]: true;
+  readonly url: Masked;
+  readonly postData?: Masked;
+  readonly responseBody?: Masked;
+};
 
 /**
  * Raw-ness of a recorded request: its own address, and for a resend the address it was resent from
@@ -47,6 +53,6 @@ export function shownEntry(e: NetEntry, policy: MaskPolicy): ShownEntry {
 }
 
 /** Text built only from a shown entry's fields (and fixed words) is masked text. */
-export function entryText(e: ShownEntry, build: (e: NetEntry) => string): Masked {
+export function entryText(e: ShownEntry, build: (e: ShownEntry) => string): Masked {
   return build(e) as Masked;
 }
