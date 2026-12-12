@@ -75,7 +75,7 @@ test('the levels start at asking every time, take effect when picked, and the lo
   await expect(page.getByTestId('autonomy-high')).toBeChecked();
   await expect.poll(stored).toBe('high');
   await expect(page.getByTestId('autonomy-unasked')).toContainText('삭제');
-  await expect(page.getByTestId('autonomy-asked')).toHaveText('결제·구매');
+  await expect(page.getByTestId('autonomy-asked')).toHaveText('결제·구매계정·본인인증');
   await page.getByTestId('settings-back').click();
   await expect(page.getByTestId('settings-group-safety')).toContainText('결제·계정만 묻기');
 });
@@ -117,12 +117,12 @@ test('at the highest level sending and deleting go through unasked on any site, 
   await expect(page.getByTestId('msg-assistant').last()).toContainText('Auto-allowed');
   await expect(target.locator('#deleted')).toHaveText('1');
 
-  // Paying is never covered.
+  // Paying is not covered at this level.
   await press(page, 'Pay now');
   await expect(page.getByTestId('confirm-bar')).toContainText('Pay now');
   await page.getByTestId('confirm-allow').click();
   await expect(page.getByTestId('msg-assistant').last()).toContainText('waited for the user');
-  await expect(page.getByTestId('msg-assistant').last()).toContainText('never auto-allowed');
+  await expect(page.getByTestId('msg-assistant').last()).toContainText('permission level asks before this kind of action');
   await expect(target.locator('#paid')).toHaveText('1');
 
   // A form with a password field is asked about, whatever its button is called.
@@ -225,7 +225,7 @@ test('an MCP client reads in the result whether it was auto-allowed or waited, a
     await expect.poll(async () => (await client.listTools()).tools.length, { timeout: 10_000 }).toBeGreaterThan(5);
     const tools = (await client.listTools()).tools;
     expect(tools.filter((t) => /auto.?allow|always.?allow|allow.?rule/i.test(t.name + JSON.stringify(t.inputSchema))).map((t) => t.name)).toEqual([]);
-    expect(client.getInstructions()).toContain('Only the user can change that level');
+    expect(client.getInstructions()).toContain('Only the user can change the level and the rules');
 
     await pickLevel(page, 'high');
     const snap = textOf(await client.callTool({ name: 'get_page', arguments: {} }));
@@ -241,10 +241,12 @@ test('an MCP client reads in the result whether it was auto-allowed or waited, a
     const paying = client.callTool({ name: 'click', arguments: { ref: ref('Pay now') } });
     await expect(page.getByTestId('bridge-confirm-bar')).toContainText('Pay now');
     await expect(target.locator('#paid')).toHaveText('0');
+    // A short button name: the MCP bar offers a rule for it too.
+    await expect(page.getByTestId('bridge-confirm-allow-rule')).toBeVisible();
     await page.getByTestId('bridge-confirm-allow').click();
     const paid = await paying;
     expect(textOf(paid)).toContain("waited for the user's confirmation");
-    expect(textOf(paid)).toContain('never auto-allowed');
+    expect(textOf(paid)).toContain('permission level asks before this kind of action');
 
     // The record names the client that pressed.
     await openLog(page);

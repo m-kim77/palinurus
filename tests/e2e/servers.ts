@@ -65,6 +65,7 @@ export async function startSite() {
         <button onclick="bump('approved')">Approve comment</button> <span id="approved">0</span>
         <button onclick="bump('deleted')">Delete post</button> <span id="deleted">0</span>
         <button onclick="bump('paid')">Pay now</button> <span id="paid">0</span>
+        <button onclick="bump('subscribed')">Subscribe</button> <span id="subscribed">0</span>
         <form onsubmit="bump('logged');return false"><label>Password <input type="password" name="pw"></label><button type="submit">Send login</button></form> <span id="logged">0</span>
         <script>function bump(id){var e=document.getElementById(id);e.textContent=String(Number(e.textContent)+1)}</script>
         </body></html>`);
