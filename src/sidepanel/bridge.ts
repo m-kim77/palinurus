@@ -8,6 +8,7 @@ import { MASK } from '../lib/agent/steps';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
 import { bridgeToolDefs, IMAGE_TOOLS } from '../lib/bridge/tools';
 import type { SnapshotMemo } from '../lib/browser/delta';
+import { forgetClient } from '../lib/read/store';
 import { TabScope } from '../lib/browser/tabscope';
 import { isFolderPermissionError, type FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
@@ -39,6 +40,9 @@ export type { BridgePending } from './bridge-ask';
 
 const MAX_RECORDS = 300;
 let uid = 1;
+
+/** The read tools' client id of a bridge session (see ToolContext.clientId). */
+const readClient = (session: string) => `mcp:${session}`;
 
 const BUSY =
   'Palinurus is busy: a chat or automation run is using the browser in the side panel. Wait until it has finished and call the tool again, or ask the user.';
@@ -179,6 +183,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         vision: IMAGE_TOOLS.has(call.name),
         signal,
         memo: own.memo,
+        clientId: readClient(call.session),
         sites,
         toolGroups: settings.toolGroups,
         rawRequestSites: rawRequestSites(settings),
@@ -229,7 +234,21 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       return;
     }
     sessions.current = new Map();
-    const l = new BridgeLink({ port, token, onStatus: setStatus, run: (c, s) => runRef.current(c, s) });
+    const l = new BridgeLink({
+      port,
+      token,
+      onStatus: setStatus,
+      run: (c, s) => runRef.current(c, s),
+      // A client that left takes its read state (collected text, image ids) and its session with it.
+      onSessionEnd: (session) => {
+        forgetClient(readClient(session));
+        sessions.current.delete(session);
+      },
+      // The bridge itself went away, and with it every client behind it.
+      onDisconnect: () => {
+        for (const session of sessions.current.keys()) forgetClient(readClient(session));
+      },
+    });
     link.current = l;
     l.setTools(JSON.parse(toolsKey));
     setStatus({ state: 'waiting' });

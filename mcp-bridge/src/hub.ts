@@ -209,6 +209,9 @@ export class Hub implements Route {
         this.pending.delete(id);
         if (this.panel) send(this.panel, { type: 'cancel', id });
       }
+      // And let the panel drop what it kept for that client (collected text, image ids, its tab).
+      const session = this.sessions.get(ws);
+      if (session && this.panel) send(this.panel, { type: 'session-end', session });
     });
   }
 

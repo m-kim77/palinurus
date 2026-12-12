@@ -28,6 +28,10 @@ export interface LinkOptions {
   token: string;
   onStatus: (s: LinkStatus) => void;
   run: (call: BridgeCall, signal: AbortSignal) => Promise<CallResult>;
+  /** The client of this session disconnected from the bridge. */
+  onSessionEnd?: (session: string) => void;
+  /** The connection to the bridge closed: every client's session is unreachable until it reconnects. */
+  onDisconnect?: () => void;
 }
 
 const RETRY_MS: Record<string, number> = { waiting: 2000, auth: 10000, 'hub-auth': 10000, busy: 5000, version: 15000 };
@@ -110,11 +114,14 @@ export class BridgeLink {
         this.enqueue(ws, { id: msg.id, name: msg.name, args, client: typeof msg.client === 'string' ? msg.client : undefined, session: typeof msg.session === 'string' ? msg.session : '' });
       } else if (msg.type === 'cancel' && typeof msg.id === 'string') {
         this.running.get(msg.id)?.abort();
+      } else if (msg.type === 'session-end' && typeof msg.session === 'string') {
+        this.opts.onSessionEnd?.(msg.session);
       }
     };
     ws.onclose = (ev) => {
       if (this.ws === ws) this.ws = null;
       this.abortAll();
+      if (this.readyFlags.has(ws)) this.opts.onDisconnect?.();
       if (this.stopped) return;
       const reason = refused ?? (ev.code === CLOSE.auth ? 'auth' : ev.code === CLOSE.busy ? 'busy' : ev.code === CLOSE.version ? 'version' : null);
       this.opts.onStatus(reason ? { state: 'refused', reason } : { state: 'waiting' });

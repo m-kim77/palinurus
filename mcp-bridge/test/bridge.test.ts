@@ -51,6 +51,7 @@ interface Call {
 function fakePanel(port: number, opts: { token?: string; answer?: (c: Call) => CallResult | Promise<CallResult>; origin?: string } = {}) {
   const calls: Call[] = [];
   const cancels: string[] = [];
+  const ends: string[] = [];
   const ws = new WebSocket(`ws://127.0.0.1:${port}/`, opts.origin ? { origin: opts.origin } : {});
   let expected = '';
   const state = { ready: false, closeCode: 0, unexpected: 0 };
@@ -75,9 +76,10 @@ function fakePanel(port: number, opts: { token?: string; answer?: (c: Call) => C
       const r = await (opts.answer ?? (() => ({ text: `did ${msg.name}` })))(msg);
       ws.send(JSON.stringify({ type: 'result', id: msg.id, ...r }));
     } else if (msg.type === 'cancel') cancels.push(msg.id);
+    else if (msg.type === 'session-end') ends.push(msg.session);
   });
   cleanups.push(() => ws.terminate());
-  return { ws, calls, cancels, state };
+  return { ws, calls, cancels, ends, state };
 }
 
 function startBridge(port: number, token = TOKEN) {
@@ -209,6 +211,24 @@ describe('several clients on one port', () => {
     await until('panel on the new hub', () => again.state.ready && codex.tools != null);
     const c = await viaCodex.client.callTool({ name: 'get_page', arguments: {} });
     assert.equal((c.content as { text: string }[])[0].text, 'did get_page');
+  });
+
+  it('tells the panel when a relayed client leaves, so the state kept for it can go', async () => {
+    const port = await freePort();
+    const claude = startBridge(port);
+    await until('hub', () => claude.role === 'hub');
+    const codex = startBridge(port);
+    await until('relay', () => codex.role === 'relay');
+    const panel = fakePanel(port);
+    await until('tools reach the relay', () => codex.tools != null);
+    const viaCodex = await mcpClient(codex, 'codex-mcp-client');
+    await viaCodex.client.callTool({ name: 'get_page', arguments: {} });
+    const session = panel.calls[0].session;
+    assert.ok(session);
+    codex.close();
+    await until('session-end', () => panel.ends.length > 0);
+    assert.deepEqual(panel.ends, [session]);
+    assert.equal(claude.role, 'hub', 'the hub and its own client stay');
   });
 
   it('a bridge with another token cannot join, and says why', async () => {

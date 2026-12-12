@@ -62,6 +62,11 @@ export type HubMessage =
    */
   | { type: 'call'; id: string; name: string; args: Record<string, unknown>; client?: string; session?: string }
   | { type: 'cancel'; id: string }
+  /**
+   * To the panel: the client of this session disconnected (its relay closed); what the panel kept
+   * for it can be dropped. The hub's own client ends with the hub, which closes the panel's socket.
+   */
+  | { type: 'session-end'; session: string }
   /** To a relay: the answer to its call. */
   | ({ type: 'result'; id: string } & CallResult)
   /** To a relay: the panel's tool list changed (null: no panel). */
