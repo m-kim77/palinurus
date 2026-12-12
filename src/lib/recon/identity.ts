@@ -253,6 +253,8 @@ export interface AccessRow {
   /** Why it was not sent. */
   skipped?: string;
   error?: string;
+  /** How the bodies were compared when one of them was cut. */
+  note?: string;
 }
 
 const cell = (s?: { status?: number; length?: number }) => (s ? `${s.status ?? '—'}, ${s.length ?? 0} B` : '—');
@@ -260,13 +262,13 @@ const cell = (s?: { status?: number; length?: number }) => (s ? `${s.status ?? '
 export function accessText(rows: readonly AccessRow[], as: string): string {
   const lines = rows.map((r) => {
     if (r.skipped) return `[${r.id}] ${r.method} ${r.url} | skipped: ${r.skipped}. Resend it on its own with resend_request with as: "${as}" (it is asked about first when it can change data).`;
-    const main = `[${r.id}] ${r.method} ${r.url} | ${cell(r.before)} | ${cell(r.after)} | ${r.verdict ?? 'error'}${r.error ? ` (${r.error})` : ''}`;
+    const main = `[${r.id}] ${r.method} ${r.url} | ${cell(r.before)} | ${cell(r.after)} | ${r.verdict ?? 'error'}${r.error ? ` (${r.error})` : ''}${r.note ? ` (${r.note})` : ''}`;
     return r.keyDiff ? `${main}\n    JSON keys: ${r.keyDiff}` : main;
   });
   const counts = rows.reduce<Record<string, number>>((acc, r) => ({ ...acc, [r.skipped ? 'skipped' : r.verdict ?? 'error']: (acc[r.skipped ? 'skipped' : r.verdict ?? 'error'] ?? 0) + 1 }), {});
   return [
     `Access compared as ${as}: ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ')}.`,
-    'request | original status, length | new status, length | verdict',
+    'request | original status, length in bytes | new status, length in bytes | verdict (whole bodies compared)',
     ...lines,
     '"same data came back" for another account can mean missing access control; verify it before reporting. Each resend is recorded (see list_requests).',
   ].join('\n');

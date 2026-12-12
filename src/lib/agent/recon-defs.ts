@@ -129,7 +129,7 @@ export const RECON_TOOLS: ToolDef[] = [
       properties: {
         ids: { type: 'array', items: { type: 'string' }, description: '1 to 20 request ids from list_requests' },
         as: { type: 'string', description: 'An identity name the user saved for this site, or "anonymous"' },
-        max_body_chars: { type: 'integer', description: 'Characters of each answer body compared (default 40000, max 40000); bodies are never shown in the table' },
+        max_body_chars: { type: 'integer', description: 'Characters of each JSON key diff shown (default 40000, max 40000). Bodies are always compared whole and never shown in the table; lengths are in bytes.' },
       },
       required: ['ids', 'as'],
     },

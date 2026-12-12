@@ -3,7 +3,8 @@
  * resend_request's own path (target check, approval, rate limit, recording), and a table of how
  * each answer compares with the original. Anything else is listed as skipped.
  */
-import { networkLog, redactUrl } from '../browser/network';
+import { networkLog, redactUrl, type NetEntry } from '../browser/network';
+import type { ResendResult } from '../resend/send';
 import { compareResponses } from '../recon/compare';
 import { accessText, ANONYMOUS, classifyAccess, resolveAs, type AccessRow } from '../recon/identity';
 import { listIdentities } from '../recon/identity-store';
@@ -26,27 +27,53 @@ function keyDiffWords(beforeBody: string, afterBody: string): string | undefined
   return parts.length ? parts.join('; ') : undefined;
 }
 
-async function compareOne(id: string, as: string, ctx: ToolContext, diffsLeft: number, maxBody: number): Promise<AccessRow> {
+const byteLength = (text: string) => new TextEncoder().encode(text).length;
+
+/** The bodies as compared: whole, or the part both have when either one was cut, with a note saying so. */
+function comparable(entry: NetEntry, result: ResendResult): { before: string; after: string; note?: string } {
+  const before = entry.responseBody ?? '';
+  const after = result.body;
+  const afterCut = byteLength(after) < result.bytes && !!after;
+  if (!entry.bodyTruncated && !afterCut) return { before, after };
+  const n = Math.min(before.length, after.length);
+  const which = [entry.bodyTruncated ? 'original body was recorded truncated' : '', afterCut ? 'new body was cut at the resend limit' : ''].filter(Boolean).join(' and ');
+  return { before: before.slice(0, n), after: after.slice(0, n), note: `${which}: only the first ${n} chars of each were compared` };
+}
+
+const cutTo = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+type Compared = AccessRow | { declined: ToolOutput };
+
+async function compareOne(id: string, as: string, ctx: ToolContext, diffsLeft: number, maxShown: number): Promise<Compared> {
   const entry = networkLog.entries.find((e) => e.key === id && e.tabId === ctx.browser.tabId);
   if (!entry) return { id, method: '?', url: '(not found)', skipped: 'no request with this id in this tab; use an id from list_requests' };
   const method = entry.method.toUpperCase();
   if (!SENDABLE.has(method)) return { id, method, url: redactUrl(entry.url), skipped: `${method} is not GET or HEAD` };
+  const beforeLength = { status: entry.status, length: entry.responseBody != null && !entry.responseBodyBase64 ? byteLength(entry.responseBody) : entry.encodedSize };
   const done = await resendOnce({ id, as, note: `compare_access as ${as}` }, ctx);
-  if ('text' in done) return { id, method, url: redactUrl(entry.url), before: { status: entry.status, length: entry.responseBody?.length ?? entry.encodedSize }, verdict: 'error', error: done.text.split('\n')[0] };
+  if ('text' in done) return done.declined ? { declined: done } : { id, method, url: redactUrl(entry.url), before: beforeLength, verdict: 'error', error: done.text.split('\n')[0] };
   const { result, scrub } = done;
-  const before = (entry.responseBody ?? '').slice(0, maxBody);
-  const after = result.body.slice(0, maxBody);
-  const verdict = classifyAccess({ status: entry.status, body: before }, { status: result.status, body: after, location: result.redirectTo });
-  const keyDiff = verdict === 'different' && diffsLeft > 0 ? keyDiffWords(scrub(before), scrub(after)) : undefined;
+  const bodies = comparable(entry, result);
+  const verdict = classifyAccess({ status: entry.status, body: bodies.before }, { status: result.status, body: bodies.after, location: result.redirectTo });
+  const keyDiff = verdict === 'different' && diffsLeft > 0 ? keyDiffWords(scrub(bodies.before), scrub(bodies.after)) : undefined;
   return {
     id,
     method,
     url: done.raw ? entry.url : scrub(redactUrl(entry.url)),
-    before: { status: entry.status, length: entry.responseBody?.length ?? entry.encodedSize },
+    before: beforeLength,
     after: { status: result.status, length: result.bytes },
     verdict,
-    ...(keyDiff ? { keyDiff } : {}),
+    ...(keyDiff ? { keyDiff: cutTo(keyDiff, maxShown) } : {}),
+    ...(bodies.note ? { note: bodies.note } : {}),
   };
+}
+
+/** The usual declined result, with the rows compared before the decline. */
+function declinedRun(declined: ToolOutput, rows: readonly AccessRow[], as: string, ctx: ToolContext): ToolOutput {
+  const before = rows.length ? `\n\nCompared before the decline:\n${accessText(rows, as)}` : '';
+  const mask = makeMaskFn(ctx);
+  const text = `${declined.text} compare_access stopped here; the remaining ids were not sent.${before}`;
+  return { ...declined, text: mask ? mask(text) : text };
 }
 
 export async function compareAccessTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
@@ -57,15 +84,15 @@ export async function compareAccessTool(args: Record<string, unknown>, ctx: Tool
   const target = resolveAs(as, await listIdentities());
   if (typeof target === 'object' && 'error' in target) return { text: target.error, error: true };
   const name = target === ANONYMOUS ? ANONYMOUS : target.name;
-  const maxBody = Math.min(COMPARE_ACCESS.bodyMax, Math.max(COMPARE_ACCESS.bodyMin, Math.floor(Number(args.max_body_chars) || COMPARE_ACCESS.bodyDefault)));
+  const maxShown = Math.min(COMPARE_ACCESS.bodyMax, Math.max(COMPARE_ACCESS.bodyMin, Math.floor(Number(args.max_body_chars) || COMPARE_ACCESS.bodyDefault)));
   const rows: AccessRow[] = [];
   for (const id of list) {
     if (ctx.signal?.aborted) break;
     const diffsLeft = COMPARE_ACCESS.keyDiffRows - rows.filter((r) => r.keyDiff).length;
-    const row = await compareOne(id, name, ctx, diffsLeft, maxBody);
-    rows.push(row);
+    const row = await compareOne(id, name, ctx, diffsLeft, maxShown);
     // A decline ends the run: the user said no to this kind of resend.
-    if (row.error && /declined/.test(row.error)) break;
+    if ('declined' in row) return declinedRun(row.declined, rows, name, ctx);
+    rows.push(row);
   }
   const text = accessText(rows, name);
   const mask = makeMaskFn(ctx);
