@@ -6,7 +6,7 @@ vi.stubGlobal('chrome', {
 });
 
 const { executeTool, describeCall } = await import('../../src/lib/agent/tools');
-const { currentReadState, forgetTab, rememberCollected, rememberImages } = await import('../../src/lib/read/store');
+const { currentReadState, forgetClient, forgetTab, rememberCollected, rememberImages } = await import('../../src/lib/read/store');
 const { loadAll } = await import('../../src/lib/read/load-all');
 const { stepToCode } = await import('../../src/lib/agent/steps');
 type ScrollState = import('../../src/lib/read/injected-read').ScrollState;
@@ -59,6 +59,35 @@ describe('read tool state', () => {
     rememberCollected(7, { url: URL_A, token: 't1' }, 'kept');
     rememberImages(7, { url: `${URL_A}?p=2`, token: 't9' }, []);
     expect(await currentReadState(fakeBrowser({ url: `${URL_A}?p=2`, token: 't9', text: '' }))).toEqual({ mark: { url: `${URL_A}?p=2`, token: 't9' }, images: [] });
+  });
+});
+
+describe('read state per client', () => {
+  it('keeps each client\'s collected text and image ids apart on one tab, with no client being the chat', async () => {
+    const page = { url: URL_A, token: 't1', text: 'Row 40\nRow 41', images: [{ url: 'https://cdn.test/a.jpg', kind: 'img' as const, w: 300, h: 200, inView: true }] };
+    const b = fakeBrowser(page);
+    rememberCollected(7, { url: URL_A, token: 't1' }, 'Row 1\nRow 2\nRow 3\nRow 40\nRow 41', 'mcp:a');
+    const mine = await executeTool('get_page_text', {}, { ...ctxFor(b), clientId: 'mcp:a' });
+    const other = await executeTool('get_page_text', {}, { ...ctxFor(b), clientId: 'mcp:b' });
+    const chat = await executeTool('get_page_text', {}, ctxFor(b));
+    expect(mine.text).toContain('Row 1');
+    expect(other.text).not.toContain('Row 1');
+    expect(chat.text).not.toContain('Row 1');
+    await executeTool('list_images', {}, { ...ctxFor(b), clientId: 'mcp:a' });
+    expect((await executeTool('view_images', { ids: ['i1'] }, { ...ctxFor(b), clientId: 'mcp:b' })).text).toMatch(/call list_images first/i);
+  });
+
+  it('drops a client\'s state when it disconnects, and every client\'s when the tab closes', async () => {
+    const b = fakeBrowser({ url: URL_A, token: 't1', text: '' });
+    rememberCollected(7, { url: URL_A, token: 't1' }, 'a', 'mcp:a');
+    rememberCollected(7, { url: URL_A, token: 't1' }, 'b', 'mcp:b');
+    rememberCollected(7, { url: URL_A, token: 't1' }, 'chat');
+    forgetClient('mcp:a');
+    expect(await currentReadState(b, 'mcp:a')).toBeUndefined();
+    expect((await currentReadState(b, 'mcp:b'))?.collected).toBe('b');
+    forgetTab(7);
+    expect(await currentReadState(b, 'mcp:b')).toBeUndefined();
+    expect(await currentReadState(b)).toBeUndefined();
   });
 });
 

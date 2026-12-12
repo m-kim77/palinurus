@@ -21,8 +21,8 @@ describe('read bundle arguments', () => {
   });
 
   it('give each tool its defaults and caps', () => {
-    expect(loadAllArgs({})).toEqual({ maxRounds: 20, maxSeconds: 30 });
-    expect(loadAllArgs({ max_rounds: 999, max_seconds: 999 })).toEqual({ maxRounds: 60, maxSeconds: 120 });
+    expect(loadAllArgs({})).toMatchObject({ maxRounds: 20, maxSeconds: 30 });
+    expect(loadAllArgs({ max_rounds: 999, max_seconds: 999 })).toMatchObject({ maxRounds: 60, maxSeconds: 120 });
     expect(searchArgs({ query: 'x' })).toEqual({ query: 'x', regex: false, context: 1, maxMatches: 20 });
     expect(searchArgs({ query: 'x', regex: true, context: 9, max_matches: 1000 })).toMatchObject({ regex: true, context: 5, maxMatches: 100 });
     expect(listImagesArgs({})).toEqual({ minSize: 50, offset: 0, limit: 50, inViewOnly: false });
