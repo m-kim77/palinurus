@@ -177,12 +177,12 @@ interface Prepared {
 const asWords = (as?: string) => (!as ? '' : as === ANONYMOUS ? ' as anonymous (no login)' : ` as identity "${as}"`);
 
 /** The request wearing the identity `as` names, or why not. */
-async function wearIdentity(request: RequestShape, as: string): Promise<{ request: RequestShape; name: string; secrets: string[] } | ToolOutput> {
+async function wearIdentity(request: RequestShape, as: string): Promise<{ request: RequestShape; name: string; secrets: string[]; removed: string[] } | ToolOutput> {
   const target = resolveAs(as, await listIdentities());
   if (typeof target === 'object' && 'error' in target) return { text: `Not sent: ${target.error}`, error: true };
   const worn = substituteIdentity(request, target);
   if (!worn.ok) return { text: worn.error, error: true };
-  return { request: worn.request, name: target === ANONYMOUS ? ANONYMOUS : target.name, secrets: worn.secrets };
+  return { request: worn.request, name: target === ANONYMOUS ? ANONYMOUS : target.name, secrets: worn.secrets, removed: worn.removed };
 }
 
 async function prepare(args: Record<string, unknown>, ctx: ToolContext): Promise<Prepared | ToolOutput> {
@@ -196,12 +196,13 @@ async function prepare(args: Record<string, unknown>, ctx: ToolContext): Promise
   const refused = resendTargetRefusal(entry.url, applied.request.url, ctx.sites);
   if (refused) return { text: refused, error: true };
   const as = typeof args.as === 'string' && args.as.trim() ? args.as.trim() : undefined;
-  const worn = as ? await wearIdentity(applied.request, as) : { request: applied.request, name: entry.asIdentity, secrets: [] };
+  const worn = as ? await wearIdentity(applied.request, as) : { request: applied.request, name: entry.asIdentity, secrets: [], removed: [] };
   if ('text' in worn) return worn;
   const request = worn.request;
   const planned = planResend({ method: request.method, url: request.url, headers: headerLines(Object.entries(request.headers).map(([name, value]) => ({ name, value }))), body: request.body ?? '' });
   if (!planned.ok) return { text: `Not sent: ${planned.error}`, error: true };
-  const changes = [...describeChanges(read.changes), ...(as ? [`sent${asWords(worn.name)}`] : [])];
+  const dropped = worn.removed.length ? [`removed the recorded account's ${worn.removed.join(', ')}`] : [];
+  const changes = [...describeChanges(read.changes), ...(as ? [`sent${asWords(worn.name)}`] : []), ...dropped];
   return { entry, request, plan: planned.plan, changes, ...(worn.name ? { as: worn.name } : {}), identitySecrets: worn.secrets };
 }
 

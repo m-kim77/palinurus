@@ -66,6 +66,36 @@ describe('identity substitution', () => {
   });
 });
 
+describe('identity substitution of other credentials', () => {
+  const withKeys = (url = 'https://shop.test/api/users/1') =>
+    req({ url, headers: { Cookie: 'sid=alice-session', 'X-Auth-Token': 'alice-x', 'X-CSRF-Token': 'alice-csrf', 'Proxy-Authorization': 'Basic a', Accept: 'application/json' } });
+
+  it("drops the recorded account's other credential headers too, and names them", () => {
+    for (const who of ['anonymous' as const, B]) {
+      const r = substituteIdentity(withKeys(), who);
+      expect(r.ok).toBe(true);
+      if (!r.ok) continue;
+      expect(Object.keys(r.request.headers).map((k) => k.toLowerCase())).not.toEqual(expect.arrayContaining(['x-auth-token']));
+      expect(JSON.stringify(r.request.headers)).not.toMatch(/alice/);
+      expect(r.removed).toEqual(expect.arrayContaining(['X-Auth-Token', 'X-CSRF-Token', 'Proxy-Authorization']));
+    }
+  });
+
+  it('keeps short cookie values out of the values to hide, so ordinary text is not blanked', () => {
+    const r = substituteIdentity(req(), { ...B, cookies: [...B.cookies, { name: 'theme', value: '1', domain: 'shop.test', path: '/', secure: false }] });
+    expect(r.ok && r.secrets).not.toContain('1');
+    expect(r.ok && r.secrets.some((v) => v.includes('theme=1'))).toBe(true);
+  });
+
+  it('does not send an Authorization captured over https to a plain http address', () => {
+    const secure = { ...B, secureOnly: true };
+    const plain = substituteIdentity(req(), secure);
+    expect(plain.ok && plain.request.headers.Authorization).toBeUndefined();
+    const tls = substituteIdentity(req({ url: 'https://shop.test/api/users/1' }), secure);
+    expect(tls.ok && tls.request.headers.Authorization).toBe('Bearer bob-token');
+  });
+});
+
 describe('the latest credentialed request', () => {
   it('is the newest request of the site that carried an Authorization header', () => {
     const entries: { url: string; startedAt: number; requestHeaders: Record<string, string> }[] = [
@@ -76,6 +106,15 @@ describe('the latest credentialed request', () => {
     ];
     expect(latestAuthorization(entries, 'shop.test')).toBe('Bearer new');
     expect(latestAuthorization([], 'shop.test')).toBeUndefined();
+  });
+
+  it('skips requests Palinurus resent, which may carry another identity', () => {
+    const entries = [
+      { url: 'http://shop.test/a', startedAt: 1, requestHeaders: { Authorization: 'Bearer page' } },
+      { url: 'http://shop.test/b', startedAt: 5, requestHeaders: { Authorization: 'Bearer worn-b' }, resentFrom: '7:a', asIdentity: 'B' },
+      { url: 'http://shop.test/c', startedAt: 6, requestHeaders: { Authorization: 'Bearer resent' }, resentFrom: '7:a' },
+    ];
+    expect(latestAuthorization(entries, 'shop.test')).toBe('Bearer page');
   });
 });
 

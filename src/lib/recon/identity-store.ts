@@ -17,7 +17,7 @@ function validCookie(v: unknown): v is IdentityCookie {
 
 function validIdentity(v: unknown): v is Identity {
   const i = v as Identity;
-  return !!i && isText(i.name) && isText(i.site) && typeof i.capturedAt === 'number' && Array.isArray(i.cookies) && i.cookies.every(validCookie) && (i.authorization === undefined || isText(i.authorization));
+  return !!i && isText(i.name) && isText(i.site) && typeof i.capturedAt === 'number' && Array.isArray(i.cookies) && i.cookies.every(validCookie) && (i.authorization === undefined || isText(i.authorization)) && (i.secureOnly === undefined || typeof i.secureOnly === 'boolean');
 }
 
 export async function listIdentities(): Promise<Identity[]> {

@@ -127,7 +127,7 @@ export function buildResendRule(plan: ResendPlan, extensionId: string): ResendRu
 }
 
 /** Headers that carry a login or a key. */
-const CREDENTIAL_HEADER = /^(?:cookie|authorization|proxy-authorization|[\w-]*(?:token|api-?key|secret|session|csrf|xsrf|auth)[\w-]*)$/i;
+export const CREDENTIAL_HEADER = /^(?:cookie|authorization|proxy-authorization|[\w-]*(?:token|api-?key|secret|session|csrf|xsrf|auth)[\w-]*)$/i;
 
 function originOf(url: string): string {
   try {
