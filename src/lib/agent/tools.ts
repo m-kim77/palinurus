@@ -26,6 +26,7 @@ import { ACTIONS, answerOf, extrasText, performAction } from './action';
 import { offSite, siteLimitRefusal, siteLimitStop } from './site-guard';
 import { makeMaskFn } from './tool-mask';
 import { maskContextOf } from '../mask/context';
+import { inspectRequestText } from './inspect-request';
 import { fillFormTool, runStepsTool } from './run-steps-tool';
 import { checkCaptcha, type CaptchaNotice, type CaptchaNoticeHandle } from './captcha-check';
 import { askPageTool, type ReaderSetup } from './ask-tool';
@@ -345,10 +346,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       };
     }
     if (name === 'inspect_request') {
-      const found = networkLog.find(b.tabId, String(args.query ?? ''));
-      if (!found.length) return { text: 'No matching requests recorded for this tab (the network log only covers actions made while this panel was open).' };
-      const maskFn = makeMaskFn(ctx);
-      return { text: found.map((e) => networkLog.describe(e, 1500, maskFn)).join('\n\n---\n\n') };
+      return { text: inspectRequestText(networkLog.entries, b.tabId, String(args.query ?? ''), maskContextOf(ctx)) };
     }
     if (name === 'list_files') {
       const entries = await listFiles(ctx.folders, String(args.path ?? ''));

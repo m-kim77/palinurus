@@ -1,6 +1,6 @@
 import { debuggerManager } from './debugger';
 import { t } from '../i18n';
-import { redactBody, redactHeader, redactUrl } from './redact';
+import { redactUrl } from './redact';
 import { FrameStore } from '../recon/frames';
 
 export interface NetEntry {
@@ -335,46 +335,6 @@ export class NetworkLog {
         break;
       }
     }
-  }
-
-  /** Newest entries of a tab whose URL (or method/status) matches `query`, for the model to inspect. */
-  find(tabId: number, query: string, limit = 3): NetEntry[] {
-    const q = query.trim().toLowerCase();
-    const out: NetEntry[] = [];
-    for (let i = this.entries.length - 1; i >= 0 && out.length < limit; i--) {
-      const e = this.entries[i];
-      if (e.tabId !== tabId || ['Image', 'Font', 'Stylesheet', 'Media', 'Script'].includes(e.resourceType)) continue;
-      if (!q || e.url.toLowerCase().includes(q) || e.method.toLowerCase() === q || String(e.status) === q || (q === 'error' && (e.failed || (e.status ?? 0) >= 400))) out.push(e);
-    }
-    return out;
-  }
-
-  /** One request with headers and body excerpts, as text for the model. Secrets are left out (the Developer tools tab shows them in full). */
-  describe(e: NetEntry, maxBody = 1500, mask?: (s: string) => string): string {
-    const applyMask = (s: string) => (mask ? mask(s) : s);
-    const pick = (h: Record<string, string> | undefined, names: string[]) =>
-      Object.entries(h ?? {})
-        .filter(([k]) => names.includes(k.toLowerCase()))
-        .map(([k, v]) => `${k}: ${applyMask(redactHeader(k, String(v))).slice(0, 200)}`)
-        .join('\n');
-    const body = (raw?: string, b64?: boolean) => {
-      if (raw == null) return '';
-      if (b64) return `(binary, ${raw.length} base64 chars)`;
-      const b = applyMask(redactBody(raw));
-      return b.length > maxBody ? b.slice(0, maxBody) + `… (${b.length} chars)` : b;
-    };
-    const lines = [
-      `${e.method} ${applyMask(redactUrl(e.url))}`,
-      `Status: ${e.failed ? `FAILED ${e.errorText ?? ''}` : `${e.status ?? 'pending'} ${e.statusText ?? ''}`.trim()}${e.actionLabel ? ` (during: ${e.actionLabel})` : ''}`,
-    ];
-    const reqH = pick(e.requestHeaders, ['content-type', 'authorization', 'cookie', 'referer']);
-    if (reqH) lines.push('Request headers:', reqH);
-    if (e.postData) lines.push('Request body:', body(e.postData));
-    const resH = pick(e.responseHeaders, ['content-type', 'location', 'set-cookie', 'cache-control']);
-    if (resH) lines.push('Response headers:', resH);
-    if (e.responseBody != null) lines.push('Response body:', body(e.responseBody, e.responseBodyBase64) || '(empty)');
-    else if (e.bodyNote) lines.push(`Response body: ${e.bodyNote}`);
-    return lines.join('\n');
   }
 
   /** Short text summary of requests made during an action, given to the model. */
