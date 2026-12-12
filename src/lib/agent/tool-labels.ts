@@ -89,6 +89,16 @@ function describeAction(name: string, args: Record<string, unknown>): string {
       return `${t('사용자 작업 요청', 'User action needed')} (${args.reason ?? 'other'})`;
     case 'fill_identity':
       return `${t('본인정보 입력', 'Fill identity')} ${args.profile ?? ''}`.trim();
+    case 'run_steps': {
+      const steps = Array.isArray(args.steps) ? args.steps : [];
+      const tools = steps.slice(0, 5).map((x) => String((x as { tool?: unknown } | null)?.tool ?? '?'));
+      return `${t('여러 단계', 'Steps')} (${steps.length}): ${tools.join(', ')}${steps.length > 5 ? '…' : ''}`;
+    }
+    case 'fill_form': {
+      // Never the values: a field can be a password.
+      const n = Array.isArray(args.fields) ? args.fields.length : 0;
+      return t(`폼 채우기 (${n}칸)`, `Fill form (${n} field${n === 1 ? '' : 's'})`);
+    }
     case 'fill_saved':
       return `${t('보관함 입력', 'Fill saved')} [${args.ref}] ${args.key ?? ''}`;
     default:

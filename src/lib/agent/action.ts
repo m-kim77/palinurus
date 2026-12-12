@@ -60,6 +60,8 @@ export interface ActionOptions {
   logLabel?: string;
   /** Tell whether the tab moved to another document (run_steps stops there). */
   trackDocument?: boolean;
+  /** Which step of a batch this is, shown with the risky-action question ("step 2 of 3 of run_steps"). */
+  stepNote?: string;
 }
 
 interface Ran {
@@ -93,21 +95,21 @@ async function preflight(name: string, args: Record<string, unknown>, ctx: ToolC
 }
 
 /** The user's answer (or the auto-allow rule's) when the action is risky; ok with no note when it is not. */
-async function askIfRisky(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<{ ok: true; note: string } | { ok: false; what: string; note: string }> {
+async function askIfRisky(name: string, args: Record<string, unknown>, ctx: ToolContext, stepNote?: string): Promise<{ ok: true; note: string } | { ok: false; what: string; note: string }> {
   const confirm = confirmerFor(name, ctx);
   if (!confirm) return { ok: true, note: '' };
   const b = ctx.browser;
   const risky = await riskyAction(name, args, b, !!ctx.unattended);
   if (!risky) return { ok: true, note: '' };
   const tab = await b.tab().catch(() => undefined);
-  const answer = answerOf(await confirm(risky.what, risky.kind, originOfUrl(tab?.url), { url: tab?.url, tabId: b.tabId, tabTitle: tab?.title, sensitive: risky.sensitive, context: risky.context ?? '' }));
+  const answer = answerOf(await confirm(risky.what, risky.kind, originOfUrl(tab?.url), { url: tab?.url, tabId: b.tabId, tabTitle: tab?.title, sensitive: risky.sensitive, context: risky.context ?? '', ...(stepNote ? { step: stepNote } : {}) }));
   return answer.ok ? { ok: true, note: answer.note } : { ok: false, what: risky.what, note: answer.note };
 }
 
 async function performChecked(name: string, args: Record<string, unknown>, ctx: ToolContext, opts: ActionOptions): Promise<ActionResult> {
   const refused = await preflight(name, args, ctx);
   if (refused) return { status: 'refused', msg: refused };
-  const asked = await askIfRisky(name, args, ctx);
+  const asked = await askIfRisky(name, args, ctx, opts.stepNote);
   if (!asked.ok) return { status: 'declined', what: asked.what, msg: `The user declined "${asked.what}". The run was stopped; nothing was done.${asked.note ? ` ${asked.note}` : ''}` };
   const b = ctx.browser;
   const docBefore = opts.trackDocument ? await documentMark(b) : '';

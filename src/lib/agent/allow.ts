@@ -209,7 +209,8 @@ export function allowingConfirm(
     // Clicks only: JavaScript is always the user's to answer, and uploads have their own confirmer (allowingUpload).
     const decision = auto && click ? await autoDecision(auto, what, detail) : undefined;
     if (decision?.allow) return { ok: true, note: autoNote(decision) };
-    const choice = await ask(what, asked, host);
+    // The question names the step of a batch; the rules above judged the control's own name.
+    const choice = await ask(detail?.step ? `${what} (${detail.step})` : what, asked, host);
     const why = decision ? NOT_COVERED[decision.reason] : '';
     if (choice === 'deny') return auto ? { ok: false, note: `${WAITED_NO}${why}` } : false;
     if (beyondOnce && choice === 'session') session.clicksAllowed = true;

@@ -7,6 +7,7 @@ import {
   fillSavedDirect,
   findElements,
   formSubmitLabel,
+  fieldState,
   hasText,
   keepInTab,
   locateRef,
@@ -33,6 +34,7 @@ import { startBriefWatch, stopBriefWatch } from '../read/injected-brief';
 import { BRIEF_SAFETY_MS, type BriefRaw } from '../read/brief';
 import { stitchFrameTexts } from '../read/frames';
 import { siteRefusal, type SitePolicy } from '../agent/sites';
+import type { FieldMeta } from '../agent/fill-form';
 import type { HtmlItem } from '../read/html-tree';
 import type { RawImage } from '../read/images';
 import type { IdentityAdapter } from '../identity/adapters';
@@ -447,6 +449,11 @@ export class BrowserController {
     await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
     await sleep(300);
     return `Hovered over [${ref}] <${p.tag}>`;
+  }
+
+  /** The kind of the element behind a ref and whether it is ticked (fill_form). */
+  async fieldState(ref: number): Promise<FieldMeta> {
+    return (await exec(this.tabId, fieldState, [ref])) ?? { found: false };
   }
 
   /** Polls until the page text contains `text`. Returns the seconds waited, or null on timeout. */

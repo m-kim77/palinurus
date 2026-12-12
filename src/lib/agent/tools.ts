@@ -24,6 +24,7 @@ import { siteRefusal, type SitePolicy } from './sites';
 import { ACTIONS, answerOf, extrasText, performAction } from './action';
 import { offSite, siteLimitRefusal, siteLimitStop } from './site-guard';
 import { makeMaskFn } from './tool-mask';
+import { fillFormTool, runStepsTool } from './run-steps-tool';
 import { devToolsEnabled, qaToolsEnabled, READ_ONLY, type ToolGroupFlags } from './tool-defs';
 import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
@@ -53,6 +54,8 @@ export interface ConfirmDetail {
   context?: string;
   /** The press must be asked about whatever rule is on: a password or payment field is involved, or it is not a press of a named button. */
   sensitive?: boolean;
+  /** The press is a step of a batch (run_steps, fill_form): which one, shown with the question. */
+  step?: string;
 }
 
 /** Yes or no; or yes or no with a line for the tool result saying how the answer came about (auto-allowed, waited for the user). */
@@ -144,6 +147,10 @@ export interface ToolOutput {
   label?: string;
   /** The value typed into a password-like field: kept in memory only, to mask it in what is exported. */
   secretValue?: string;
+  /** A batch (run_steps, fill_form): the actions performed, in order, recorded for replay like separate calls (also when a later step failed). */
+  steps?: Step[];
+  /** A batch: every value typed into a password-like field. */
+  secretValues?: string[];
 }
 
 const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console', 'list_requests', 'get_request']);
@@ -334,6 +341,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
         return { text: `${prefix}\n\n(Could not read page snapshot: ${(e as Error).message})` };
       }
     }
+    if (name === 'run_steps') return await runStepsTool(args, ctx, withPage);
+    if (name === 'fill_form') return await fillFormTool(args, ctx, withPage);
     if (!ACTIONS.has(name)) return { text: `Unknown tool "${name}".`, error: true };
     return await singleAction(name, args, ctx);
   } catch (e) {
