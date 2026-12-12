@@ -1,58 +1,18 @@
 /** Where a resend may go: an address the site limit allows, on the same registrable site as the request it came from. */
 import { siteRefusal, type SitePolicy } from '../agent/sites';
+import { registrableDomain } from '../browser/public-suffix';
 
-/** Second-level labels under a country code that are registries, not sites ("co.uk", "go.kr"). */
-const REGISTRY_SECOND_LEVEL = new Set(['co', 'com', 'net', 'org', 'gov', 'gouv', 'edu', 'ac', 'ne', 'or', 'go', 're', 'mil', 'nic', 'ltd', 'plc', 'gob', 'gen', 'idv', 'nhs', 'police', 'sch', 'info', 'biz']);
-/** Shared hosts where each subdomain is someone else's site. */
-const SHARED_SUFFIXES = [
-  'github.io',
-  'gitlab.io',
-  'vercel.app',
-  'netlify.app',
-  'pages.dev',
-  'workers.dev',
-  'herokuapp.com',
-  'appspot.com',
-  'web.app',
-  'firebaseapp.com',
-  'cloudfront.net',
-  'azurewebsites.net',
-  'blogspot.com',
-  'onrender.com',
-  'fly.dev',
-  'ngrok.io',
-  'ngrok-free.app',
-  'repl.co',
-  'myshopify.com',
-  'wordpress.com',
-  'run.app',
-  'azureedge.net',
-  'blob.core.windows.net',
-  'firebaseio.com',
-  'surge.sh',
-  'glitch.me',
-  'deno.dev',
-];
-/** Hosts under these belong to many unrelated tenants at any depth: each whole host is its own site. */
+/** Hosts under these belong to many unrelated tenants at any depth: each whole host is its own site, stricter than the list. */
 const HOST_IS_SITE = ['amazonaws.com', 'cloudapp.net', 'azure-api.net', 'r2.dev'];
 
-const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
-
 /**
- * The registrable part of a host name (eTLD+1), from a short built-in list instead of the full
- * Public Suffix List: IP addresses, localhost and single labels stand for themselves.
+ * The registrable part of a host name (eTLD+1) by the Public Suffix List, ICANN and PRIVATE
+ * sections: IP addresses, localhost and single labels stand for themselves.
  */
 export function registrableSite(hostname: string): string {
   const host = hostname.toLowerCase().replace(/\.$/, '');
-  if (!host.includes('.') || IPV4.test(host) || host.startsWith('[')) return host;
   if (HOST_IS_SITE.some((s) => host.endsWith(`.${s}`))) return host;
-  const labels = host.split('.');
-  const shared = SHARED_SUFFIXES.find((s) => host.endsWith(`.${s}`));
-  if (shared) return labels.slice(-(shared.split('.').length + 1)).join('.');
-  const tld = labels[labels.length - 1];
-  const second = labels[labels.length - 2];
-  const take = labels.length > 2 && tld.length === 2 && REGISTRY_SECOND_LEVEL.has(second) ? 3 : 2;
-  return labels.slice(-take).join('.');
+  return registrableDomain(host);
 }
 
 function httpUrl(raw: string): URL | string {

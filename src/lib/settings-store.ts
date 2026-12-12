@@ -11,6 +11,7 @@ import type { ToolGroupFlags } from './agent/tool-defs';
 import { DEFAULT_PORT, MIN_TOKEN_LENGTH, randomHex } from '../../mcp-bridge/src/protocol';
 import { PAGE_DETAILS, type PageDetail } from './read/detail';
 import { clampCap, clampPerSecond } from './recon/limiter';
+import { isPublicSuffixEntry } from './browser/public-suffix';
 
 export interface WebSettings {
   /** Give the chat's AI the web_search tool (default on). */
@@ -161,9 +162,14 @@ const lines = (v: string | undefined) =>
     .map((l) => l.trim())
     .filter(Boolean);
 
-/** The sites the user opened up for unmasked request details. */
+/** The sites the user opened up for unmasked request details; an entry that is a public suffix ("co.uk", "github.io") is refused. */
 export function rawRequestSites(s: Settings): string[] {
-  return lines(s.rawRequestSites);
+  return lines(s.rawRequestSites).filter((l) => !isPublicSuffixEntry(l));
+}
+
+/** Entries of the unmasked-sites list refused because each names a public suffix, for the settings to show. */
+export function publicSuffixRawSites(s: Settings): string[] {
+  return lines(s.rawRequestSites).filter(isPublicSuffixEntry);
 }
 
 export function webEnabled(s: Settings): boolean {

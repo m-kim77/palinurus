@@ -1,6 +1,6 @@
 import { scopeHost } from '../../../lib/browser/fixed-headers';
 import { t } from '../../../lib/i18n';
-import { rawRequestSites } from '../../../lib/settings';
+import { publicSuffixRawSites, rawRequestSites } from '../../../lib/settings';
 import type { Settings } from '../../../lib/settings';
 import { clampCap, clampPerSecond, RESEND_CAP_MAX, RESEND_CAP_MIN, RESEND_PER_SECOND_MAX, RESEND_PER_SECOND_MIN } from '../../../lib/recon/limiter';
 import { Check, CommitText, NumberField } from './fields';
@@ -13,6 +13,7 @@ interface DeveloperSectionProps {
 /** Switches most people never need: the Developer tools tab and the optional tool groups. */
 export function DeveloperSection({ settings, save }: DeveloperSectionProps) {
   const ignoredSites = rawRequestSites(settings).filter((s) => !scopeHost(s));
+  const suffixSites = publicSuffixRawSites(settings);
   return (
     <section id="set-dev" data-testid="developer-settings">
       <h3>{t('개발자 기능', 'Developer features')}</h3>
@@ -69,6 +70,14 @@ export function DeveloperSection({ settings, save }: DeveloperSectionProps) {
       {ignoredSites.length > 0 && (
         <div className="status bad" data-testid="raw-request-ignored">
           {t(`사이트 하나로 읽을 수 없어 무시됩니다: ${ignoredSites.join(', ')}`, `Not one site, so ignored: ${ignoredSites.join(', ')}`)}
+        </div>
+      )}
+      {suffixSites.length > 0 && (
+        <div className="status bad" data-testid="raw-request-public-suffix">
+          {t(
+            `여러 사이트가 함께 쓰는 공개 접미사라 무시됩니다: ${suffixSites.join(', ')}. 사이트 하나를 적으세요(예: staging.example.co.uk, alice.github.io).`,
+            `A public suffix that many unrelated sites share, so ignored: ${suffixSites.join(', ')}. Write one site instead (e.g. staging.example.co.uk, alice.github.io).`,
+          )}
         </div>
       )}
       <p className={`hint small${settings.rawRequestSites ? ' warn' : ''}`} data-testid="raw-request-warning">
