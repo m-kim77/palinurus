@@ -540,7 +540,7 @@
   },
   {
     "name": "fill_saved",
-    "description": "Fill an input with a value from the user's saved vault by key name (the secret value itself is never shown to you). Only works when the element's frame origin matches the entry's allowed origins; secrets can only be filled into password fields.",
+    "description": "Fill an input with a value from the user's saved vault (the secret value itself is never shown to you). This is how you log in: call it on the id field and on the password field. `key` may be left out: what is saved for this site is used, the password for a password field and the id for any other. If the vault is locked, the user is asked for its password in the side panel and the call goes on once it is open. Only works when the element's frame origin matches the entry's allowed origins; secrets can only be filled into password fields.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -550,7 +550,7 @@
         },
         "key": {
           "type": "string",
-          "description": "Saved entry key name listed for this site"
+          "description": "Saved entry key name listed for this site; leave out to use what is saved for this site"
         },
         "submit": {
           "type": "boolean",
@@ -562,8 +562,7 @@
         }
       },
       "required": [
-        "ref",
-        "key"
+        "ref"
       ]
     }
   },

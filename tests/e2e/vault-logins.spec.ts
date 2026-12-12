@@ -134,3 +134,43 @@ test('identity profiles are a Korean-only section with no site to type', async (
 
   await expect(page.getByTestId('identity-profile')).toContainText('홍*동');
 });
+
+test('the AI logs in with a saved login: a locked vault is opened in the chat, and the password never reaches the model', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await openSettings(page, 'vault');
+  await page.getByTestId('vault-passphrase').fill('correct horse battery');
+  await page.getByTestId('vault-unlock-btn').click();
+  await page.getByTestId('login-name').fill('연습 사이트');
+  await page.getByTestId('login-id').fill('saved@example.com');
+  await page.getByTestId('login-password').fill('pw-saved-789');
+  await page.getByTestId('login-origins').fill(new URL(site.url).origin);
+  await page.getByTestId('login-save-btn').click();
+  await expect(page.getByTestId('login-entry')).toContainText('연습 사이트');
+  await page.getByTestId('vault-lock-btn').click();
+  await page.getByTestId('tab-chat').click();
+
+  const before = llm.requests.length;
+  await page.getByTestId('chat-input').fill('로그인해줘 scenario:savedlogin');
+  await page.getByTestId('send').click();
+  // Locked: the chat asks for the vault password, saying what it is for, and nothing is filled yet.
+  await expect(page.getByTestId('vault-unlock-bar')).toContainText('저장된 로그인');
+  await expect(page.getByTestId('vault-unlock-bar')).toContainText(new URL(site.url).origin);
+  await expect(target.locator('input[type=password]')).toHaveValue('');
+  await page.getByTestId('vault-unlock-password').fill('correct horse battery');
+  await page.getByTestId('vault-unlock-submit').click();
+  await expect(page.getByTestId('vault-unlock-bar')).toHaveCount(0);
+
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('저장된 로그인: 성공');
+  await expect(target.locator('body')).toContainText('Welcome saved@example.com');
+  // The password went from the vault to the page only.
+  expect(JSON.stringify(llm.requests.slice(before))).not.toContain('pw-saved-789');
+  await expect(page.locator('body')).not.toContainText('pw-saved-789');
+
+  // Open now: the next login needs no question.
+  await page.getByTestId('new-chat').click();
+  await target.goto(site.url + '/');
+  await page.getByTestId('chat-input').fill('다시 로그인해줘 scenario:savedlogin');
+  await page.getByTestId('send').click();
+  await expect(page.getByTestId('msg-assistant').last()).toHaveText('저장된 로그인: 성공');
+  expect(await page.getByTestId('vault-unlock-bar').count()).toBe(0);
+});

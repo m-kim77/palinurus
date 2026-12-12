@@ -18,9 +18,10 @@ import { isSecretField, MASK, maskSecrets, type Step } from './steps';
 import { identityHintForUrl, isIdentitySubmit } from '../identity/hints';
 import { defaultIdentityDeps, runIdentityFill, type IdentityConfirm } from '../identity/fill';
 import type { IdentityHint } from '../identity/profile';
-import { collectMaskSecrets, isAllowedSecretOrigin, loadVaultEntries, originMatches, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
+import { collectMaskSecrets, isAllowedSecretOrigin, sessionActiveSecrets, touchVaultActivity, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 import { originOfUrl } from './allow';
 import { riskyAction } from './risky-action';
+import { openVaultEntries, pickSavedEntry, type VaultUnlock } from './saved-fill';
 import { bringTabToFront } from '../browser/focus';
 import type { WebOptions } from '../web/search';
 import { runWebTool } from '../web/tool';
@@ -110,8 +111,10 @@ export interface ToolContext {
   identity?: IdentityHint[];
   /** Asks the user before fill_identity writes a profile into a form; absent in unattended runs, which fill only pre-approved sites. */
   confirmIdentity?: IdentityConfirm;
-  /** Asks the user for the vault password when fill_identity finds the vault locked; absent in unattended runs. */
-  unlockVault?: () => Promise<boolean>;
+  /** Asks the user for the vault password when fill_identity or fill_saved finds the vault locked; absent in unattended runs. */
+  unlockVault?: VaultUnlock;
+  /** A vault exists but is locked: fill_saved is offered all the same, and opens it through `unlockVault`. */
+  vaultLocked?: boolean;
   /** Secret values injected in this session; masked out of all subsequent tool outputs and screenshots. */
   activeSecrets?: Set<string>;
   /**
@@ -409,17 +412,15 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           break;
         }
         case 'fill_saved': {
-          const key = String(args.key ?? '').trim();
           const ref = parseRef(args.ref);
           const submit = parseBool(args.submit, false);
           // Always resolve from live vault state so locking or idle-expiry stops in-flight fills.
-          const liveVault = await loadVaultEntries();
-          if (!liveVault) throw new Error('The vault is locked or empty. Ask the user to unlock it in Settings.');
+          // The field first: the user is asked for the vault password only for a field that exists, with its site named.
           const info = await b.refOriginInfo(ref);
           if (!info?.ok) throw new Error(info?.error ?? `ref ${ref} not found.`);
-          const entry = liveVault.find((e) => e.key === key && originMatches(info.origin, e.origins));
-          // Uniform error prevents cross-origin key existence probing.
-          if (!entry) throw new Error(`Saved key "${key}" is not available for origin "${info.origin || '(unknown)'}".`);
+          const liveVault = await openVaultEntries(ctx.unattended ? undefined : ctx.unlockVault, info);
+          const entry = pickSavedEntry(liveVault, String(args.key ?? '').trim(), info);
+          const key = entry.key;
           if (entry.kind === 'secret' && (!info.origin || !isAllowedSecretOrigin(info.origin))) {
             throw new Error(`Saved secret "${key}" requires HTTPS (http:// is only allowed for localhost, 127.0.0.1, or [::1]); refused on "${info.origin || '(unknown)'}".`);
           }

@@ -141,6 +141,7 @@ In the chat, a click on a control whose name or test id says pay, buy, place ord
 - **Falling back**: when the same button is let through more than 10 times within a minute (or more than 30 presses of any buttons), counted across all open panels, the level goes back to **Ask every time** and a bar across the panel says why.
 - **What the agent is told**: the tool result says "Auto-allowed without asking the user (rule: …)", or that the action waited for the user's confirmation and why the level did not cover it.
 - Only the person at the panel can change the level; no model or MCP tool does. Autopilot and site tests do not use it.
+- **Logging in with a saved login**: a login saved in Settings → Secret vault (name, id, password, site) is what the AI logs in with when asked to; it fills the id and the password fields with `fill_saved` and presses the button. The model sees entry names only, the password goes from the vault into a password field of the saved site (https, or localhost) and nowhere else, and `key` may be left out, in which case what is saved for that site is used. If the vault is locked, a vault-password box appears above the chat (in the side panel for an MCP client too) and the login goes on once it is open; closing it fills nothing. Runs nobody watches (site tests, autopilot) are not asked and need the vault open beforehand. With nothing saved for the site, or at an SMS code or CAPTCHA, the AI hands over to you.
 
 </details>
 

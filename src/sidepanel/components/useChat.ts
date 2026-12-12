@@ -16,7 +16,7 @@ import { appendUsageRecord, rateUsageRecord } from '../../lib/usage/store';
 import { servedNote, syncServedModel } from '../../lib/providers/served';
 import { t } from '../../lib/i18n';
 import { ChatSessionDeletedError, deleteChatSession, listChatSessions, loadChatSession, saveChatSession, truncateChatAtUserItem, type ChatSessionMeta } from '../../lib/chats/store';
-import { loadVaultEntries } from '../../lib/vault/store';
+import { getVaultStatus, loadVaultEntries } from '../../lib/vault/store';
 import { loadIdentityHints } from '../../lib/identity/store';
 import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from '../identity-ask';
 import { activeProvider, rawRequestSites, sitePolicy, webToolOptions, type Settings } from '../../lib/settings';
@@ -334,7 +334,13 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       return;
     }
     if (served.switched) push({ kind: 'info', text: servedNote(provider.name, served.switched.from, served.switched.to) });
+    const vaultForTurn = async () => {
+      const entries = (await loadVaultEntries().catch(() => null)) ?? undefined;
+      return { vault: entries, vaultLocked: !entries && (await getVaultStatus().catch(() => 'empty')) === 'locked' };
+    };
     const vault = (await loadVaultEntries().catch(() => null)) ?? undefined;
+    // Locked, not absent: the AI may still log in with what is saved, once the user opens the vault in the chat.
+    const vaultLocked = !vault && (await getVaultStatus().catch(() => 'empty')) === 'locked';
     // Labels and sites only: the profile values never enter the run's context.
     const identity = await loadIdentityHints();
     const scope = new TabScope(ids, startId, aliases.current, {
@@ -375,6 +381,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       toolGroups: settings.toolGroups,
       rawRequestSites: rawRequestSites(settings),
       vault,
+      vaultLocked,
       identity,
       confirmIdentity: identityAsker(ctrl.signal, setIdentityPending),
       unlockVault: vaultUnlocker(ctrl.signal, setUnlockPending),
@@ -401,7 +408,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         attachments,
         text: request,
         memo: memo.current,
-        vault,
+        // Read for each turn: the vault may have been opened in the chat, or have locked itself, since the run began.
+        ...(await vaultForTurn()),
         activeSecrets: secrets.current,
       });
       return { role: 'user', content, images: images.length ? images : undefined, keepImages };

@@ -12,7 +12,7 @@ import { TabScope } from '../lib/browser/tabscope';
 import { isFolderPermissionError, type FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
 import { rawRequestSites, sitePolicy, type Settings } from '../lib/settings';
-import { loadVaultEntries, VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
+import { getVaultStatus, loadVaultEntries, VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
 import type { IdentityHint } from '../lib/identity/profile';
 import { loadIdentityHints } from '../lib/identity/store';
 import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from './identity-ask';
@@ -60,8 +60,9 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const link = useRef<BridgeLink | null>(null);
   useEffect(() => {
     const refresh = () => {
+      // Offered while the vault is locked too: the call gets the user to open it in the panel.
       loadVaultEntries()
-        .then((list) => setHasVault(!!list?.length))
+        .then(async (list) => setHasVault(list ? list.length > 0 : (await getVaultStatus()) === 'locked'))
         .catch(() => setHasVault(false));
       loadIdentityHints()
         .then(setIdentity)

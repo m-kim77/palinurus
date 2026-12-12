@@ -2,7 +2,7 @@ import { isControllableUrl, type BrowserController } from '../browser/actions';
 import type { SnapshotMemo } from '../browser/delta';
 import { TabScope } from '../browser/tabscope';
 import { maskSecrets } from './steps';
-import { collectMaskSecrets, vaultHintsForUrl, type VaultEntry } from '../vault/store';
+import { collectMaskSecrets, lockedVaultHint, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 
 export interface Attachment {
   name: string;
@@ -31,6 +31,8 @@ export async function buildUserTurn(opts: {
   tabs?: TabScope;
   /** Unlocked vault entries (only metadata for the current site origin is disclosed to the model). */
   vault?: VaultEntry[];
+  /** A vault exists but is locked: the model is told that fill_saved gets the user to open it. */
+  vaultLocked?: boolean;
   /** Active secret values to mask out of snapshots and screenshots. */
   activeSecrets?: Set<string>;
 }): Promise<{ content: string; images: string[] }> {
@@ -41,6 +43,7 @@ export async function buildUserTurn(opts: {
   }
   const vaultHint = vaultHintsForUrl(opts.vault, opts.tabUrl);
   if (vaultHint) parts.push(vaultHint);
+  else if (opts.vaultLocked) parts.push(lockedVaultHint());
   if (opts.attachPage) {
     if (isControllableUrl(opts.tabUrl)) {
       try {

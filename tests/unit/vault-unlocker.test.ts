@@ -18,6 +18,22 @@ describe('vaultUnlocker', () => {
     expect(shown.at(-1)).toBeNull();
   });
 
+  it('tells the card what the vault is needed for: identity details unless said otherwise', async () => {
+    const shown: Pending[] = [];
+    const unlock = vaultUnlocker(new AbortController().signal, (p) => void shown.push(p), undefined, undefined, async () => true);
+    const first = unlock();
+    await vi.waitFor(() => expect(shown[0]).not.toBeNull());
+    expect(shown[0]!.why).toBe('identity');
+    shown[0]!.answer(false);
+    await first;
+    const second = unlock('login', 'https://app.example.com');
+    await vi.waitFor(() => expect(shown.at(-1)).not.toBeNull());
+    expect(shown.at(-1)!.why).toBe('login');
+    expect(shown.at(-1)!.site).toBe('https://app.example.com');
+    shown.at(-1)!.answer(false);
+    await second;
+  });
+
   it('shows nothing when there is no locked vault', async () => {
     const setPending = vi.fn();
     expect(await vaultUnlocker(new AbortController().signal, setPending, undefined, undefined, async () => false)()).toBe(false);
