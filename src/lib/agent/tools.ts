@@ -132,6 +132,11 @@ export interface ToolContext {
   captchaWaitMs?: number;
   /** How often the page is looked at while waiting (tests). */
   captchaPollMs?: number;
+  /**
+   * Who is calling, for state the read tools keep per caller (load_all's collected text, list_images'
+   * ids): "mcp:<session>" for each MCP client; absent for the side panel's chat and automation runs.
+   */
+  clientId?: string;
   /** ask_page's reader model; present = a model connection exists and ask_page is offered. */
   reader?: ReaderSetup;
 }
@@ -254,11 +259,11 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   const b = ctx.browser;
   try {
     if (name === 'get_page') return getPage(ctx, args.detail);
-    if (name === 'get_page_text') return await pageTextTool(b, args, makeMaskFn(ctx), ctx.sites);
-    if (name === 'search_text') return await searchTextTool(b, args, makeMaskFn(ctx), ctx.sites);
+    if (name === 'get_page_text') return await pageTextTool(b, args, makeMaskFn(ctx), ctx.sites, ctx.clientId);
+    if (name === 'search_text') return await searchTextTool(b, args, makeMaskFn(ctx), ctx.sites, ctx.clientId);
     if (name === 'get_html') return await getHtmlTool(b, args, { detail: resolveDetail(undefined, ctx.pageDetail), rawSites: ctx.rawRequestSites ?? [], mask: makeMaskFn(ctx) });
-    if (name === 'list_images') return await listImagesTool(b, args, makeMaskFn(ctx));
-    if (name === 'view_images') return await viewImagesTool(b, args, { vision: ctx.vision, sites: ctx.sites, mask: makeMaskFn(ctx), signal: ctx.signal });
+    if (name === 'list_images') return await listImagesTool(b, args, makeMaskFn(ctx), ctx.clientId);
+    if (name === 'view_images') return await viewImagesTool(b, args, { vision: ctx.vision, sites: ctx.sites, mask: makeMaskFn(ctx), signal: ctx.signal, client: ctx.clientId });
     if (name === 'ask_page') return await askPageTool(args, ctx);
     if (name === 'find') {
       const query = String(args.query ?? '').trim();

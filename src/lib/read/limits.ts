@@ -15,15 +15,27 @@ export function clampInt(value: unknown, fallback: number, min: number, max: num
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+export type LoadDirection = 'down' | 'up';
+
 export interface LoadAllArgs {
   maxRounds: number;
   maxSeconds: number;
+  /** Jump to the top before loading downward; by default it starts where the page is scrolled. */
+  fromTop: boolean;
+  /** 'up' loads pages that grow upward (chat histories), joining older text in front. */
+  direction: LoadDirection;
 }
 
+const isTrue = (v: unknown) => v === true || v === 'true';
+
 export function loadAllArgs(args: Record<string, unknown>): LoadAllArgs {
+  const direction: LoadDirection = String(args.direction ?? '').trim().toLowerCase() === 'up' ? 'up' : 'down';
   return {
     maxRounds: clampInt(args.max_rounds, LOAD_ALL.roundsDefault, 1, LOAD_ALL.roundsMax),
     maxSeconds: clampInt(args.max_seconds, LOAD_ALL.secondsDefault, 1, LOAD_ALL.secondsMax),
+    // Going up starts where the page is: from_top has no meaning there.
+    fromTop: direction === 'down' && isTrue(args.from_top),
+    direction,
   };
 }
 
@@ -37,7 +49,7 @@ export interface SearchArgs {
 export function searchArgs(args: Record<string, unknown>): SearchArgs {
   return {
     query: String(args.query ?? ''),
-    regex: args.regex === true || args.regex === 'true',
+    regex: isTrue(args.regex),
     context: clampInt(args.context, SEARCH.contextDefault, 0, SEARCH.contextMax),
     maxMatches: clampInt(args.max_matches, SEARCH.matchesDefault, 1, SEARCH.matchesMax),
   };
@@ -55,7 +67,7 @@ export function listImagesArgs(args: Record<string, unknown>): ListImagesArgs {
     minSize: clampInt(args.min_size, LIST_IMAGES.minSizeDefault, 0, 10_000),
     offset: clampInt(args.offset, 0, 0, Number.MAX_SAFE_INTEGER),
     limit: clampInt(args.limit, LIST_IMAGES.limitDefault, 1, LIST_IMAGES.limitMax),
-    inViewOnly: args.in_view_only === true || args.in_view_only === 'true',
+    inViewOnly: isTrue(args.in_view_only),
   };
 }
 

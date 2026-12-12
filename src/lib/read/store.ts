@@ -1,5 +1,5 @@
 /**
- * What the read tools keep per tab until the next navigation: the text load_all collected and
+ * What the read tools keep per tab and client until the next navigation: the text load_all collected and
  * list_images' id → URL table. Kept on the extension side; the page cannot read or change it.
  */
 import type { ImageItem } from './images';
@@ -20,45 +20,73 @@ export interface TabReadState {
   images?: readonly ImageItem[];
 }
 
-/** Tabs remembered at most; the oldest is forgotten first. */
-const MAX_TABS = 20;
+/**
+ * Who the state belongs to: each MCP client ("mcp:<session>") keeps its own, so two clients on one
+ * tab never read each other's collected text or image ids. No id is the side panel's chat (and any
+ * caller that names none), which keeps the behaviour from before clients were told apart.
+ */
+export type ReadClient = string | undefined;
 
-let states = new Map<number, TabReadState>();
+/** Entries (client and tab) remembered at most; the oldest is forgotten first. */
+const MAX_ENTRIES = 40;
 
-function put(tabId: number, state: TabReadState): void {
+interface Entry {
+  tabId: number;
+  client: ReadClient;
+  state: TabReadState;
+}
+
+let states = new Map<string, Entry>();
+
+const keyOf = (tabId: number, client: ReadClient) => `${client ?? ''}\u0000${tabId}`;
+
+function put(tabId: number, client: ReadClient, state: TabReadState): void {
+  const key = keyOf(tabId, client);
   const next = new Map(states);
-  next.delete(tabId);
-  next.set(tabId, state);
-  while (next.size > MAX_TABS) next.delete(next.keys().next().value!);
+  next.delete(key);
+  next.set(key, { tabId, client, state });
+  while (next.size > MAX_ENTRIES) next.delete(next.keys().next().value!);
   states = next;
 }
 
-/** The state of this tab, when it was recorded on the same document. */
-function sameDocument(tabId: number, mark: PageMark): TabReadState | undefined {
-  const s = states.get(tabId);
+function dropWhere(pred: (e: Entry) => boolean): void {
+  if (![...states.values()].some(pred)) return;
+  states = new Map([...states].filter(([, e]) => !pred(e)));
+}
+
+/** The state of this tab for this client, when it was recorded on the same document. */
+function sameDocument(tabId: number, client: ReadClient, mark: PageMark): TabReadState | undefined {
+  const s = states.get(keyOf(tabId, client))?.state;
   return s && s.mark.token === mark.token ? s : undefined;
 }
 
-export function rememberCollected(tabId: number, mark: PageMark, collected: string): void {
-  put(tabId, { ...sameDocument(tabId, mark), mark, collected });
+export function rememberCollected(tabId: number, mark: PageMark, collected: string, client?: ReadClient): void {
+  put(tabId, client, { ...sameDocument(tabId, client, mark), mark, collected });
 }
 
-export function rememberImages(tabId: number, mark: PageMark, images: readonly ImageItem[]): void {
-  put(tabId, { ...sameDocument(tabId, mark), mark, images });
+export function rememberImages(tabId: number, mark: PageMark, images: readonly ImageItem[], client?: ReadClient): void {
+  put(tabId, client, { ...sameDocument(tabId, client, mark), mark, images });
 }
 
+/** Forgets what every client kept for this tab (closed). */
 export function forgetTab(tabId: number): void {
-  if (!states.has(tabId)) return;
-  const next = new Map(states);
-  next.delete(tabId);
-  states = next;
+  dropWhere((e) => e.tabId === tabId);
+}
+
+/** Forgets what this client kept on every tab (it disconnected). */
+export function forgetClient(client: string): void {
+  dropWhere((e) => e.client === client);
+}
+
+function forgetEntry(tabId: number, client: ReadClient): void {
+  dropWhere((e) => e.tabId === tabId && e.client === client);
 }
 
 // A closed tab's text is not kept until it would be evicted.
 if (typeof chrome !== 'undefined') chrome.tabs?.onRemoved?.addListener((tabId) => forgetTab(tabId));
 
-export function hasReadState(tabId: number): boolean {
-  return states.has(tabId);
+export function hasReadState(tabId: number, client?: ReadClient): boolean {
+  return states.has(keyOf(tabId, client));
 }
 
 /** What the page reports about itself now; reading it may fail (tab closed, page not scriptable). */
@@ -68,17 +96,17 @@ export interface CurrentPage {
 }
 
 /**
- * The tab's state if the tab still shows the document it was recorded on. A navigation or a
- * reload drops it.
+ * The client's state for the tab if the tab still shows the document it was recorded on. A
+ * navigation or a reload drops it.
  */
-export async function currentReadState(page: CurrentPage): Promise<TabReadState | undefined> {
-  const s = states.get(page.tabId);
+export async function currentReadState(page: CurrentPage, client?: ReadClient): Promise<TabReadState | undefined> {
+  const s = states.get(keyOf(page.tabId, client))?.state;
   if (!s) return undefined;
   try {
     if ((await page.readToken()) === s.mark.token) return s;
   } catch {
     // The page can no longer be read: whatever was kept is of no use.
   }
-  forgetTab(page.tabId);
+  forgetEntry(page.tabId, client);
   return undefined;
 }

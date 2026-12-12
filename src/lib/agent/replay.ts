@@ -151,7 +151,7 @@ function describeStep(s: Step): string {
     case 'scroll':
       return `scroll ${s.value ?? 'down'}`;
     case 'load_all':
-      return 'load all';
+      return s.value === 'up' ? 'load all (upward)' : s.fromTop ? 'load all (from the top)' : 'load all';
     case 'wait':
       return s.value ? `wait "${s.value}"` : `wait ${s.seconds ?? 1}s`;
     default:
@@ -309,7 +309,7 @@ export async function replaySteps(opts: {
         }
         case 'load_all': {
           // Saved or imported steps are clamped like a model's arguments.
-          const run = await loadAll(browser, loadAllArgs({ max_rounds: s.amount, max_seconds: s.seconds }), signal);
+          const run = await loadAll(browser, loadAllArgs({ max_rounds: s.amount, max_seconds: s.seconds, direction: s.value, from_top: s.fromTop }), signal);
           if (signal.aborted) return { ok: false, aborted: true, completedSteps: i, tools, secrets };
           if (run.reason === 'page navigated') return { ok: false, fallbackReason: 'The page navigated away while loading it to its end.', completedSteps: i, tools, secrets };
           break;

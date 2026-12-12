@@ -75,9 +75,8 @@ function made(lines: readonly string[]): Collected {
   return { lines, chars: charsOf(lines) };
 }
 
-/** The collection with the new text merged in after its overlap. The collection passed in is left as it was. */
-export function mergeText(c: Collected, text: string): Collected {
-  const next = linesOf(text);
+/** The lines merged in after their overlap with the end of the collection (see mergeText). */
+function mergeLines(c: Collected, next: readonly string[]): Collected {
   if (!next.length) return c;
   if (!c.lines.length) return made(next);
   const o = longestOverlap(c.lines, next);
@@ -89,6 +88,35 @@ export function mergeText(c: Collected, text: string): Collected {
   // What followed the overlap before (a footer, a "Load more") comes again in the new text: the new text replaces it.
   if (!restOld.length || containsRun(restNew, restOld)) return made([...c.lines.slice(0, o.i + o.k), ...restNew]);
   return made([...c.lines, ...restNew]);
+}
+
+/** The collection with the new text merged in after its overlap. The collection passed in is left as it was. */
+export function mergeText(c: Collected, text: string): Collected {
+  return mergeLines(c, linesOf(text));
+}
+
+const reversed = (lines: readonly string[]) => [...lines].reverse();
+
+/**
+ * The counterpart of mergeText for pages that grow upward: the new text comes before the
+ * collection, and what precedes the overlap with its start is put in front. The same rule read
+ * from the other end, so repeated values and a "Load older" line behave as they do at the bottom.
+ */
+export function mergeTextFront(c: Collected, text: string): Collected {
+  const merged = mergeLines(made(reversed(c.lines)), reversed(linesOf(text)));
+  return merged.lines.length === c.lines.length && merged.chars === c.chars ? c : made(reversed(merged.lines));
+}
+
+/** Lines of the starting text that must be missing before rows count as dropped: one changed line ("3 min ago") is not enough. */
+const MIN_DROPPED_LINES = 2;
+
+/**
+ * Whether the page no longer shows rows it showed at the start (a virtualized list removes rows
+ * once they scroll away). Used to tell a run that started mid-page that rows above it were never seen.
+ */
+export function startRowsDropped(before: string, live: string): boolean {
+  const now = new Set(linesOf(live));
+  return linesOf(before).filter((l) => !now.has(l)).length >= MIN_DROPPED_LINES;
 }
 
 export function collectedText(c: Collected): string {
@@ -142,10 +170,20 @@ export interface LoadSummary {
   added: string;
   /** What was scrolled: "window" or a short description of the container. */
   scroller: string;
+  /** Which way it loaded; down when absent. */
+  direction?: 'down' | 'up';
+  /** How far below the top the run started (px), for the from_top hint. */
+  startTop?: number;
+  /** Rows the page showed at the start were gone by the end (see startRowsDropped). */
+  startRowsDropped?: boolean;
 }
 
+/** Below this many px from the top a run counts as having started at the top. */
+const AT_TOP_PX = 2;
+
 export function loadAllSummary(s: LoadSummary): string {
-  const where = s.reason === 'page navigated' ? 'The page navigated away while loading; the collected text was not kept.' : 'The page is now scrolled to the bottom.';
+  const end = s.direction === 'up' ? 'top' : 'bottom';
+  const where = s.reason === 'page navigated' ? 'The page navigated away while loading; the collected text was not kept.' : `The page is now scrolled to the ${end}.`;
   const lines = [
     `load_all: ${s.rounds} round${s.rounds === 1 ? '' : 's'}, stopped: ${s.reason}. ${where}`,
     `Scrolled: ${s.scroller}. Height ${s.heightBefore} → ${s.heightAfter} px. Page text ${s.charsBefore} → ${s.charsAfter} chars; collected text ${s.collectedChars} chars (the text seen while scrolling, joined where each step overlapped the last).`,
@@ -153,6 +191,11 @@ export function loadAllSummary(s: LoadSummary): string {
   ];
   if (s.reason !== 'page navigated' && s.collectedChars > s.charsAfter) {
     lines.push('get_page_text and search_text now read the collected text, which keeps rows the page removed while scrolling.');
+  }
+  if (s.reason !== 'page navigated' && s.direction !== 'up' && (s.startTop ?? 0) > AT_TOP_PX && s.startRowsDropped) {
+    lines.push(
+      `It started ${s.startTop} px below the top (where the page was scrolled), and the page removes rows once they scroll out of view: rows above the starting point were probably never seen. Call load_all with from_top: true to collect them too.`,
+    );
   }
   lines.push(s.added ? `First text added:\n${s.added}` : 'No new text was added.');
   return lines.join('\n');

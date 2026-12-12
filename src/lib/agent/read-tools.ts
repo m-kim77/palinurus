@@ -9,13 +9,13 @@ import { networkLog } from '../browser/network';
 import type { SitePolicy } from './sites';
 import { addedPreview, collectedText, emptyCollected, loadAllSummary, mergeText } from '../read/collect';
 import { buildImageList, displayUrl, formatImageList } from '../read/images';
-import { listImagesArgs, loadAllArgs, searchArgs, VIEW_IMAGES, viewImageIds } from '../read/limits';
+import { listImagesArgs, loadAllArgs, searchArgs, VIEW_IMAGES, viewImageIds, type LoadAllArgs } from '../read/limits';
 import { loadAll } from '../read/load-all';
 import { formatSearch } from '../read/search';
 import { runSearch } from '../read/search-run';
 import { loadImageBytes, type ImageSourceDeps } from '../read/image-source';
 import { renderSheet } from '../read/sheet-render';
-import { currentReadState, hasReadState, rememberCollected, rememberImages } from '../read/store';
+import { currentReadState, hasReadState, rememberCollected, rememberImages, type ReadClient } from '../read/store';
 import type { Step } from './steps';
 import type { ToolOutput } from './tools';
 
@@ -32,9 +32,9 @@ export interface ReadableText {
 }
 
 /** The text get_page_text and search_text read: the live page text, or load_all's collection when that is longer. Masked. */
-export async function readableText(b: BrowserController, mask: Mask = same, sites?: SitePolicy): Promise<ReadableText> {
+export async function readableText(b: BrowserController, mask: Mask = same, sites?: SitePolicy, client?: ReadClient): Promise<ReadableText> {
   const live = (await b.fullText(0, -1, mask, sites)).text;
-  const kept = (await currentReadState(b))?.collected;
+  const kept = (await currentReadState(b, client))?.collected;
   if (!kept) return { text: live, collected: false };
   const collected = mask(kept);
   return collected.length > live.length ? { text: collected, collected: true } : { text: live, collected: false };
@@ -42,14 +42,14 @@ export async function readableText(b: BrowserController, mask: Mask = same, site
 
 const COLLECTED_NOTE = 'Note: this is the text load_all collected while scrolling (it keeps rows the page removed since), joined where each scroll step overlapped the last; repeated lines on the page are kept.';
 
-export async function pageTextTool(b: BrowserController, args: Record<string, unknown>, mask?: Mask, sites?: SitePolicy): Promise<ToolOutput> {
+export async function pageTextTool(b: BrowserController, args: Record<string, unknown>, mask?: Mask, sites?: SitePolicy, client?: ReadClient): Promise<ToolOutput> {
   const offset = Number(args.offset) || 0;
-  // Without a load_all on this tab, the page text is read as it always was.
-  if (!hasReadState(b.tabId)) {
+  // Without a load_all by this client on this tab, the page text is read as it always was.
+  if (!hasReadState(b.tabId, client)) {
     const r = await b.fullText(offset, PAGE_TEXT_CHARS, mask, sites);
     return { text: pageTextResult(offset, r.text, r.total, false) };
   }
-  const src = await readableText(b, mask, sites);
+  const src = await readableText(b, mask, sites, client);
   return { text: pageTextResult(offset, src.text.slice(offset, offset + PAGE_TEXT_CHARS), src.text.length, src.collected) };
 }
 
@@ -58,22 +58,37 @@ function pageTextResult(offset: number, text: string, total: number, collected: 
   return `Page text (${offset}-${end} of ${total} chars${end < total ? `; call again with offset=${end} for more` : ''}):${collected ? `\n${COLLECTED_NOTE}` : ''}\n${text}`;
 }
 
-export async function searchTextTool(b: BrowserController, args: Record<string, unknown>, mask?: Mask, sites?: SitePolicy): Promise<ToolOutput> {
+export async function searchTextTool(b: BrowserController, args: Record<string, unknown>, mask?: Mask, sites?: SitePolicy, client?: ReadClient): Promise<ToolOutput> {
   const a = searchArgs(args);
   if (!a.query.trim()) return { text: 'search_text needs a non-empty query.', error: true };
-  const src = await readableText(b, mask, sites);
+  const src = await readableText(b, mask, sites, client);
   const r = await runSearch(src.text, a);
   if ('error' in r) return { text: r.error, error: true };
   return { text: formatSearch(r, a, { collected: src.collected, chars: src.text.length }) };
 }
 
 /** load_all inside executeTool's action flow: the message for the result and the step to record. */
-export async function loadAllAction(b: BrowserController, args: Record<string, unknown>, actionId: number, mask: Mask = same, signal?: AbortSignal, sites?: SitePolicy): Promise<{ msg: string; step: Step }> {
+export interface LoadAllActionContext {
+  actionId: number;
+  mask?: Mask;
+  signal?: AbortSignal;
+  sites?: SitePolicy;
+  /** Whose read state the collected text goes to (see ReadClient). */
+  client?: ReadClient;
+}
+
+/** The recorded step of a load_all run: only arguments that differ from the defaults are kept. */
+export function loadAllStep(a: LoadAllArgs): Step {
+  return { action: 'load_all', amount: a.maxRounds, seconds: a.maxSeconds, ...(a.direction === 'up' ? { value: 'up' } : {}), ...(a.fromTop ? { fromTop: true } : {}) };
+}
+
+export async function loadAllAction(b: BrowserController, args: Record<string, unknown>, ctx: LoadAllActionContext): Promise<{ msg: string; step: Step }> {
+  const { actionId, mask = same, signal, sites, client } = ctx;
   const a = loadAllArgs(args);
   const run = await loadAll(b, a, signal, sites);
   const navigated = run.reason === 'page navigated';
   const text = collectedText(run.collected);
-  if (!navigated) rememberCollected(b.tabId, run.mark, text);
+  if (!navigated) rememberCollected(b.tabId, run.mark, text, client);
   const msg = loadAllSummary({
     rounds: run.rounds,
     reason: run.reason,
@@ -86,15 +101,18 @@ export async function loadAllAction(b: BrowserController, args: Record<string, u
     // Masked line by line before the preview is cut, so no part of a secret is left at the cut.
     added: addedPreview(mask(run.textBefore), mergeText(emptyCollected(), mask(text))),
     scroller: run.scroller,
+    direction: run.direction,
+    startTop: run.startTop,
+    startRowsDropped: run.startRowsDropped,
   });
-  return { msg, step: { action: 'load_all', amount: a.maxRounds, seconds: a.maxSeconds } };
+  return { msg, step: loadAllStep(a) };
 }
 
-export async function listImagesTool(b: BrowserController, args: Record<string, unknown>, mask: Mask = same): Promise<ToolOutput> {
+export async function listImagesTool(b: BrowserController, args: Record<string, unknown>, mask: Mask = same, client?: ReadClient): Promise<ToolOutput> {
   const a = listImagesArgs(args);
   const found = await b.collectImages(a.minSize);
   const list = buildImageList(found.images, a);
-  rememberImages(b.tabId, { url: found.url, token: found.token }, list.items);
+  rememberImages(b.tabId, { url: found.url, token: found.token }, list.items, client);
   return { text: formatImageList(list, a, mask) };
 }
 
@@ -105,6 +123,8 @@ export interface ViewImagesContext {
   signal?: AbortSignal;
   /** Where the bytes come from; the tab's recorded responses, its frames' resources, and fetch by default. */
   deps?: ImageSourceDeps;
+  /** Whose image ids to read (see ReadClient). */
+  client?: ReadClient;
 }
 
 function defaultImageDeps(): ImageSourceDeps {
@@ -117,7 +137,7 @@ export async function viewImagesTool(b: BrowserController, args: Record<string, 
   const asked = viewImageIds(args.ids);
   if (!asked.length) return { text: 'view_images needs ids from the latest list_images, e.g. ["i1", "i2"].', error: true };
   const ids = asked.slice(0, VIEW_IMAGES.idsMax);
-  const table = (await currentReadState(b))?.images;
+  const table = (await currentReadState(b, ctx.client))?.images;
   if (!table) return { text: 'No image list for this page: call list_images first (its ids last until the next list_images call or navigation).', error: true };
   const byId = new Map(table.map((i) => [i.id, i]));
   const known = ids.filter((id) => byId.has(id));

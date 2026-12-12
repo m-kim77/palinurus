@@ -205,7 +205,7 @@ async function runAction(name: string, args: Record<string, unknown>, ctx: ToolC
       return { msg, step: { action: 'scroll', value: dir, amount: Number(/(\d+)px/.exec(msg)?.[1]) || undefined } };
     }
     case 'load_all':
-      return loadAllAction(b, args, actionId, makeMaskFn(ctx), ctx.signal, ctx.sites);
+      return loadAllAction(b, args, { actionId, mask: makeMaskFn(ctx), signal: ctx.signal, sites: ctx.sites, client: ctx.clientId });
     case 'navigate': {
       const msg = await b.navigate(String(args.url ?? ''));
       return { msg, step: { action: 'goto', value: msg.replace(/^Navigated to /, '') } };

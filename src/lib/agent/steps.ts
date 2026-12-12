@@ -12,7 +12,8 @@ import { loadAllArgs } from '../read/limits';
 export interface Step {
   /**
    * identity: fill_identity ran with the profile named in value; never replayed without a model, never holds the values.
-   * load_all: the page was scrolled to its end until it stopped growing (amount: round limit, seconds: time limit).
+   * load_all: the page was scrolled to its end until it stopped growing (amount: round limit, seconds: time limit,
+   * value 'up': toward the top for a page that grows upward, fromTop: it jumped to the top first).
    */
   action: 'click' | 'type' | 'select' | 'hover' | 'upload' | 'press' | 'scroll' | 'load_all' | 'goto' | 'back' | 'forward' | 'reload' | 'wait' | 'tab' | 'close_tab' | 'drag' | 'identity';
   target?: ElementMeta;
@@ -31,6 +32,8 @@ export interface Step {
   dialog?: boolean;
   amount?: number;
   seconds?: number;
+  /** load_all: jumped to the top before loading downward. */
+  fromTop?: boolean;
   /** tab: the AI opened this URL in a new tab (opened) or switched to the tab named in value (T2), which showed this URL. */
   url?: string;
   opened?: boolean;
@@ -258,17 +261,22 @@ export function stepToCode(s: Step): string {
       }
       break;
     }
-    case 'load_all':
+    case 'load_all': {
       // Scroll to the end until the height stops growing, like load_all (which also stops after two quiet rounds).
+      const up = s.value === 'up';
+      if (up) lines.push('// load_all upward: older content loads at the top (a chat history).');
+      // Jumping straight to the bottom passes the top anyway: from_top needs nothing more here.
+      else if (s.fromTop) lines.push('// load_all from the top of the page.');
       lines.push(
         `for (let round = 0, last = -1, quiet = 0; round < ${loadAllArgs({ max_rounds: s.amount }).maxRounds} && quiet < 2; round++) {`,
-        `  const height = await page.evaluate(() => { const el = document.scrollingElement ?? document.documentElement; el.scrollTo(0, el.scrollHeight); return el.scrollHeight; });`,
+        `  const height = await page.evaluate(() => { const el = document.scrollingElement ?? document.documentElement; el.scrollTo(0, ${up ? '0' : 'el.scrollHeight'}); return el.scrollHeight; });`,
         `  await page.waitForLoadState('networkidle').catch(() => {});`,
         `  quiet = height === last ? quiet + 1 : 0;`,
         `  last = height;`,
         `}`,
       );
       break;
+    }
     case 'identity':
       lines.push(`// Identity details (profile ${q(s.value ?? '')}) were filled here from the vault; they are not exported. Fill the form in this step yourself.`);
       break;

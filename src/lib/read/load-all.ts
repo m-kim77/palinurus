@@ -1,11 +1,14 @@
 /**
- * load_all's loop: scroll the page to its end step by step, let the network settle, repeat
- * until neither the height nor the collected text grows for two rounds, or a limit is hit.
+ * load_all's loop: scroll the page toward its end (the bottom, or the top for pages that grow
+ * upward) step by step, let the network settle, repeat until neither the height nor the collected
+ * text grows for two rounds, or a limit is hit. The time limit is hard: every wait is cut to the
+ * time left.
  */
 import type { BrowserController } from '../browser/actions';
-import type { ScrollState } from './injected-read';
-import { emptyCollected, MAX_COLLECTED_CHARS, mergeText, stopReason, type Collected, type StopReason } from './collect';
-import type { LoadAllArgs } from './limits';
+import type { ScrollMode, ScrollState } from './injected-read';
+import { emptyCollected, MAX_COLLECTED_CHARS, mergeText, mergeTextFront, startRowsDropped, stopReason, type Collected, type StopReason } from './collect';
+import { remainingMs, within } from './deadline';
+import type { LoadAllArgs, LoadDirection } from './limits';
 import type { PageMark } from './store';
 import { sleep } from '../timers';
 import type { SitePolicy } from '../agent/sites';
@@ -16,12 +19,19 @@ const STEP_PAUSE_MS = 150;
 const MAX_STEPS_PER_ROUND = 60;
 /** Longest wait for the network to settle in one round. */
 const SETTLE_MAX_MS = 10_000;
+/** Longest wait for the closing text read, which runs after the time limit too. */
+const END_READ_MS = 800;
 
 export interface LoadAllRun {
   rounds: number;
   reason: StopReason;
+  direction: LoadDirection;
   heightBefore: number;
   heightAfter: number;
+  /** Where the page was scrolled when loading began (after from_top's jump). */
+  startTop: number;
+  /** Rows the page showed at the start were gone by the end (see startRowsDropped). */
+  startRowsDropped: boolean;
   textBefore: string;
   textAfter: string;
   collected: Collected;
@@ -31,21 +41,37 @@ export interface LoadAllRun {
 
 class Navigated extends Error {}
 
+/** The parts of the loop that depend on which way it loads. */
+interface Way {
+  step: ScrollMode;
+  end: ScrollMode;
+  atEnd: (s: ScrollState) => boolean;
+  merge: (c: Collected, text: string) => Collected;
+}
+
+const WAYS: Record<LoadDirection, Way> = {
+  down: { step: 'step', end: 'bottom', atEnd: (s) => s.atBottom, merge: mergeText },
+  up: { step: 'stepUp', end: 'top', atEnd: (s) => s.atTop, merge: mergeTextFront },
+};
+
 interface Ctx {
   b: BrowserController;
   mark: PageMark;
   deadline: number;
+  way: Way;
   signal?: AbortSignal;
   /** The site limit: text of frames it refuses is not collected. */
   sites?: SitePolicy;
 }
+
+const left = (c: Ctx, cap?: number) => remainingMs(c.deadline, Date.now(), cap);
 
 /**
  * One scroll step that throws Navigated when the tab shows another document than the one loading
  * began on. The document's mark decides, not its address: feeds change their address with
  * pushState while you scroll and are still the same page.
  */
-async function step(c: Ctx, mode: Parameters<BrowserController['scrollStep']>[0]): Promise<ScrollState> {
+async function step(c: Ctx, mode: ScrollMode): Promise<ScrollState> {
   let s: ScrollState;
   try {
     s = await c.b.scrollStep(mode);
@@ -59,30 +85,48 @@ async function step(c: Ctx, mode: Parameters<BrowserController['scrollStep']>[0]
   return s;
 }
 
-async function pageText(b: BrowserController, sites?: SitePolicy): Promise<string> {
-  return (await b.fullText(0, -1, undefined, sites)).text;
+function pageText(b: BrowserController, sites?: SitePolicy): Promise<string> {
+  return b.fullText(0, -1, undefined, sites).then((r) => r.text);
 }
 
-/** Scrolls down a screen at a time to the current bottom, collecting the text at each step. */
-async function scrollToEnd(c: Ctx, collected: Collected): Promise<Collected> {
-  let out = collected;
+/** The page text, waited for at most `ms`; `fallback` (the last text read) when the time ran out. */
+async function readText(c: Ctx, ms: number, fallback: string): Promise<string> {
+  if (ms <= 0) return fallback;
+  const r = await within(pageText(c.b, c.sites), ms, c.signal);
+  return r.done ? r.value : fallback;
+}
+
+/** Scrolls a screen at a time to the current end, collecting the text at each step. */
+async function scrollToEnd(c: Ctx, start: { collected: Collected; live: string }): Promise<{ collected: Collected; live: string }> {
+  let { collected, live } = start;
   let pos = await step(c, 'none');
-  for (let i = 0; !pos.atBottom && i < MAX_STEPS_PER_ROUND && Date.now() < c.deadline && out.chars < MAX_COLLECTED_CHARS && !c.signal?.aborted; i++) {
-    pos = await step(c, 'step');
-    await sleep(STEP_PAUSE_MS, c.signal);
-    out = mergeText(out, await pageText(c.b, c.sites));
+  for (let i = 0; !c.way.atEnd(pos) && i < MAX_STEPS_PER_ROUND && left(c) > 0 && collected.chars < MAX_COLLECTED_CHARS && !c.signal?.aborted; i++) {
+    pos = await step(c, c.way.step);
+    await sleep(left(c, STEP_PAUSE_MS), c.signal);
+    live = await readText(c, left(c), live);
+    collected = c.way.merge(collected, live);
   }
-  return out;
+  return { collected, live };
+}
+
+/** Lets the network settle, for no longer than the time left. Not started at all when none is left. */
+async function settle(c: Ctx): Promise<void> {
+  const ms = left(c, SETTLE_MAX_MS);
+  if (ms > 0) await within(c.b.settle(ms), ms, c.signal);
 }
 
 export async function loadAll(b: BrowserController, args: LoadAllArgs, signal?: AbortSignal, sites?: SitePolicy): Promise<LoadAllRun> {
   const started = Date.now();
   const maxMs = args.maxSeconds * 1000;
-  const first = await b.scrollStep('top');
-  const c: Ctx = { b, mark: { url: first.url, token: first.token }, deadline: started + maxMs, signal, sites };
-  await sleep(STEP_PAUSE_MS, signal);
-  const textBefore = await pageText(b, sites);
-  let collected = mergeText(emptyCollected(), textBefore);
+  const way = WAYS[args.direction];
+  // By default the user's view does not jump: loading starts where the page is scrolled.
+  const first = await b.scrollStep(args.fromTop ? 'top' : 'none');
+  const c: Ctx = { b, mark: { url: first.url, token: first.token }, deadline: started + maxMs, way, signal, sites };
+  if (args.fromTop) await sleep(left(c, STEP_PAUSE_MS), signal);
+  const textBefore = await readText(c, left(c), '');
+  let live = textBefore;
+  let collected = way.merge(emptyCollected(), textBefore);
+  let maxHeight = first.height;
   let height = first.height;
   let chars = collected.chars;
   let rounds = 0;
@@ -93,23 +137,45 @@ export async function loadAll(b: BrowserController, args: LoadAllArgs, signal?: 
     for (;;) {
       reason = signal?.aborted ? 'stopped' : stopReason({ rounds, maxRounds: args.maxRounds, elapsedMs: Date.now() - started, maxMs, stable, chars });
       if (reason) break;
-      collected = await scrollToEnd(c, collected);
-      await b.settle(Math.max(0, Math.min(SETTLE_MAX_MS, c.deadline - Date.now())));
+      ({ collected, live } = await scrollToEnd(c, { collected, live }));
+      await settle(c);
       const after = await step(c, 'none');
-      collected = mergeText(collected, await pageText(b, sites));
+      live = await readText(c, left(c), live);
+      collected = way.merge(collected, live);
       rounds++;
       scroller = after.scroller;
-      const nextChars = collected.chars;
-      stable = after.height > height || nextChars > chars ? 0 : stable + 1;
       height = after.height;
-      chars = nextChars;
+      // A round the time limit cut short says nothing about whether the page is done.
+      if (left(c) === 0 && !signal?.aborted) {
+        reason = 'time limit';
+        break;
+      }
+      // A smaller height is not growth, and growing back to an earlier height is not either.
+      const grew = after.height > maxHeight || collected.chars > chars;
+      stable = grew ? 0 : stable + 1;
+      maxHeight = Math.max(maxHeight, after.height);
+      chars = collected.chars;
     }
-    // A limit can stop it with more page below: the result promises the page is at its bottom.
-    const end = await step(c, 'bottom');
-    return { rounds, reason: reason ?? 'end reached', heightBefore: first.height, heightAfter: end.height, textBefore, textAfter: await pageText(b, sites), collected, mark: c.mark, scroller };
+    // A limit can stop it short of the end: the result promises the page is at the end it was heading for.
+    const end = await step(c, way.end);
+    const textAfter = await readText(c, END_READ_MS, live);
+    return {
+      rounds,
+      reason: reason ?? 'end reached',
+      direction: args.direction,
+      heightBefore: first.height,
+      heightAfter: end.height,
+      startTop: first.top,
+      startRowsDropped: startRowsDropped(textBefore, textAfter),
+      textBefore,
+      textAfter,
+      collected,
+      mark: c.mark,
+      scroller,
+    };
   } catch (e) {
     if (!(e instanceof Navigated)) throw e;
     // Text read after the navigation may belong to the next document: none of it is reported or kept.
-    return { rounds, reason: 'page navigated', heightBefore: first.height, heightAfter: height, textBefore, textAfter: '', collected: emptyCollected(), mark: c.mark, scroller };
+    return { rounds, reason: 'page navigated', direction: args.direction, heightBefore: first.height, heightAfter: height, startTop: first.top, startRowsDropped: false, textBefore, textAfter: '', collected: emptyCollected(), mark: c.mark, scroller };
   }
 }

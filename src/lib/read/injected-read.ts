@@ -4,7 +4,8 @@
  */
 import type { RawImage } from './images';
 
-export type ScrollMode = 'none' | 'top' | 'step' | 'bottom';
+/** 'to' scrolls to the position given as the second argument (screenshot parts). */
+export type ScrollMode = 'none' | 'top' | 'step' | 'stepUp' | 'bottom' | 'to';
 
 export interface ScrollState {
   /** A random mark of this document, kept in the extension's isolated world: a new document has another one. */
@@ -15,16 +16,17 @@ export interface ScrollState {
   top: number;
   client: number;
   atBottom: boolean;
+  atTop: boolean;
   /** "window" or the container scrolled, like "div#feed". */
   scroller: string;
 }
 
 /**
  * Scrolls the element that actually scrolls: the largest scrollable list inside an open dialog,
- * else the window, or the largest scrollable container when the document itself does not scroll. 'step' moves down most of a screen, 'top' and
- * 'bottom' jump, 'none' only measures. The choice of container is kept for the next calls.
+ * else the window, or the largest scrollable container when the document itself does not scroll. 'step' moves down most of a screen,
+ * 'stepUp' up as much, 'top' and 'bottom' jump, 'to' goes to `y`, 'none' only measures. The choice of container is kept for the next calls.
  */
-export function scrollStep(mode: ScrollMode): ScrollState {
+export function scrollStep(mode: ScrollMode, y = 0): ScrollState {
   const W = window as unknown as { __bpReadToken?: string; __bpScroller?: WeakRef<Element> };
   if (!W.__bpReadToken) W.__bpReadToken = `${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
   const root = (document.scrollingElement ?? document.documentElement) as HTMLElement;
@@ -78,12 +80,13 @@ export function scrollStep(mode: ScrollMode): ScrollState {
   const setTop = (y: number) => (target === root ? window.scrollTo(0, y) : (target.scrollTop = y));
   if (mode === 'top') setTop(0);
   else if (mode === 'bottom') setTop(target.scrollHeight);
-  else if (mode === 'step') setTop((target === root ? window.scrollY : target.scrollTop) + Math.round(client * 0.85));
+  else if (mode === 'to') setTop(Math.max(0, y));
+  else if (mode === 'step' || mode === 'stepUp') setTop((target === root ? window.scrollY : target.scrollTop) + (mode === 'step' ? 1 : -1) * Math.round(client * 0.85));
   const top = target === root ? window.scrollY : target.scrollTop;
   // The id and class are the page's words: only a short, plain name goes into the result.
   const raw = target === root ? 'window' : `${target.tagName.toLowerCase()}${target.id ? `#${target.id}` : target.classList[0] ? `.${target.classList[0]}` : ''}`;
   const name = raw.replace(/[^\w#.-]/g, '').slice(0, 40);
-  return { token: W.__bpReadToken, url: location.href, height: target.scrollHeight, top: Math.round(top), client, atBottom: top + client >= target.scrollHeight - 2, scroller: name };
+  return { token: W.__bpReadToken, url: location.href, height: target.scrollHeight, top: Math.round(top), client, atBottom: top + client >= target.scrollHeight - 2, atTop: top <= 2, scroller: name };
 }
 
 /** This document's mark (see ScrollState.token), or '' when none was set. */

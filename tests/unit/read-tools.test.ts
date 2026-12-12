@@ -171,7 +171,7 @@ describe('load_all loop', () => {
     let token = 'tok';
     let url = URL_A;
     const height = () => rows * rowPx;
-    const state = (): ScrollState => ({ token, url, height: height(), top, client, atBottom: top + client >= height() - 2, scroller: 'div#feed' });
+    const state = (): ScrollState => ({ token, url, height: height(), top, client, atBottom: top + client >= height() - 2, atTop: top <= 2, scroller: 'div#feed' });
     const b = {
       tabId: 7,
       tab: async () => ({ url }),
@@ -198,7 +198,7 @@ describe('load_all loop', () => {
 
   it('stops after two rounds without growth and keeps rows a virtualized list dropped', async () => {
     const { b } = growingPage({ growths: 2, window: 5 });
-    const run = await loadAll(b, { maxRounds: 20, maxSeconds: 30 });
+    const run = await loadAll(b, { maxRounds: 20, maxSeconds: 30, fromTop: false, direction: 'down' as const });
     expect(run.reason).toBe('end reached');
     expect(run.heightBefore).toBe(500);
     expect(run.heightAfter).toBe(1500);
@@ -210,7 +210,7 @@ describe('load_all loop', () => {
 
   it('stops at the round limit', async () => {
     const { b } = growingPage({ growths: 100, window: 5 });
-    const run = await loadAll(b, { maxRounds: 2, maxSeconds: 30 });
+    const run = await loadAll(b, { maxRounds: 2, maxSeconds: 30, fromTop: false, direction: 'down' as const });
     expect(run.reason).toBe('round limit');
     expect(run.rounds).toBe(2);
   });
@@ -222,7 +222,7 @@ describe('load_all loop', () => {
       await settle();
       page.navigate();
     };
-    const run = await loadAll(page.b, { maxRounds: 20, maxSeconds: 30 });
+    const run = await loadAll(page.b, { maxRounds: 20, maxSeconds: 30, fromTop: false, direction: 'down' as const });
     expect(run.reason).toBe('page navigated');
   });
 });
@@ -240,5 +240,17 @@ describe('load_all labels and export', () => {
     expect(code).toContain('round < 7');
     expect(code).toContain('scrollTo(0, el.scrollHeight)');
     expect(code).toContain('networkidle');
+  });
+
+  it('records and exports the new arguments of load_all', async () => {
+    const { loadAllStep } = await import('../../src/lib/agent/read-tools');
+    const { loadAllArgs } = await import('../../src/lib/read/limits');
+    expect(loadAllStep(loadAllArgs({}))).toEqual({ action: 'load_all', amount: 20, seconds: 30 });
+    expect(loadAllStep(loadAllArgs({ from_top: true }))).toMatchObject({ fromTop: true });
+    const up = loadAllStep(loadAllArgs({ direction: 'up', max_rounds: 4 }));
+    expect(up).toMatchObject({ value: 'up', amount: 4 });
+    const code = stepToCode(up);
+    expect(code).toContain('scrollTo(0, 0)');
+    expect(code).toMatch(/upward/);
   });
 });

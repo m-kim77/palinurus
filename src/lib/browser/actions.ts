@@ -196,8 +196,8 @@ export class BrowserController {
   }
 
   /** Scrolls the page's scroller (see scrollStep) and measures it. */
-  async scrollStep(mode: ScrollMode): Promise<ScrollState> {
-    return exec(this.tabId, scrollStep, [mode]);
+  async scrollStep(mode: ScrollMode, y = 0): Promise<ScrollState> {
+    return exec(this.tabId, scrollStep, [mode, y]);
   }
 
   /** The mark load_all and list_images left in this document, or '' (a new document since). */
