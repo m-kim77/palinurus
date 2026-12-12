@@ -154,4 +154,28 @@ describe('load_all time limit', () => {
     expect(Date.now() - started).toBeLessThanOrEqual(6000);
     expect(page.modes.at(-1)).toBe('bottom');
   });
+
+  it('ends at the limit when a scroll step hangs (a page stuck in a script)', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const b = {
+      tabId: 7,
+      tab: async () => ({ url: URL_A, status: 'complete' }),
+      scrollStep: (): Promise<ScrollState> => {
+        calls++;
+        // The first answers; every later one hangs.
+        if (calls > 1) return new Promise(() => {});
+        return Promise.resolve({ token: 'tok', url: URL_A, height: 5000, top: 0, client: CLIENT, atBottom: false, atTop: true, scroller: 'window' });
+      },
+      fullText: async () => ({ text: 'Row 1', total: 5 }),
+      settle: async () => {},
+    } as unknown as BrowserController;
+    const started = Date.now();
+    let done = false;
+    const running = loadAll(b, loadAllArgs({ max_seconds: 3 })).finally(() => (done = true));
+    for (let i = 0; i < 400 && !done; i++) await vi.advanceTimersByTimeAsync(50);
+    const run = await running;
+    expect(run.reason).toBe('time limit');
+    expect(Date.now() - started).toBeLessThanOrEqual(4500);
+  });
 });

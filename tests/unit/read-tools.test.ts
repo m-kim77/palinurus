@@ -6,7 +6,7 @@ vi.stubGlobal('chrome', {
 });
 
 const { executeTool, describeCall } = await import('../../src/lib/agent/tools');
-const { currentReadState, forgetClient, forgetTab, rememberCollected, rememberImages } = await import('../../src/lib/read/store');
+const { currentReadState, endClient, forgetClient, forgetTab, rememberCollected, rememberImages } = await import('../../src/lib/read/store');
 const { loadAll } = await import('../../src/lib/read/load-all');
 const { stepToCode } = await import('../../src/lib/agent/steps');
 type ScrollState = import('../../src/lib/read/injected-read').ScrollState;
@@ -88,6 +88,34 @@ describe('read state per client', () => {
     forgetTab(7);
     expect(await currentReadState(b, 'mcp:b')).toBeUndefined();
     expect(await currentReadState(b)).toBeUndefined();
+  });
+});
+
+describe('read state housekeeping', () => {
+  it('keeps nothing for a client that has disconnected, even from a call still finishing', async () => {
+    const b = fakeBrowser({ url: URL_A, token: 't1', text: '' });
+    endClient('mcp:gone');
+    rememberCollected(7, { url: URL_A, token: 't1' }, 'late', 'mcp:gone');
+    expect(await currentReadState(b, 'mcp:gone')).toBeUndefined();
+  });
+
+  it('lets one busy client forget its own oldest tabs, not another client\'s', async () => {
+    rememberCollected(7, { url: URL_A, token: 't1' }, 'chat text');
+    for (let tab = 100; tab < 160; tab++) rememberCollected(tab, { url: URL_A, token: 't1' }, 'x', 'mcp:busy');
+    expect((await currentReadState(fakeBrowser({ url: URL_A, token: 't1', text: '' })))?.collected).toBe('chat text');
+    expect(await currentReadState(fakeBrowser({ url: URL_A, token: 't1', text: '' }, 100), 'mcp:busy')).toBeUndefined();
+    expect((await currentReadState(fakeBrowser({ url: URL_A, token: 't1', text: '' }, 159), 'mcp:busy'))?.collected).toBe('x');
+  });
+
+  it('does not drop text a load_all stored while an older entry was being checked', async () => {
+    let release!: () => void;
+    const slow = { tabId: 7, readToken: () => new Promise<string>((r) => (release = () => r('t2'))) };
+    rememberCollected(7, { url: URL_A, token: 't1' }, 'old');
+    const checking = currentReadState(slow);
+    rememberCollected(7, { url: URL_A, token: 't2' }, 'fresh');
+    release();
+    await checking;
+    expect((await currentReadState(fakeBrowser({ url: URL_A, token: 't2', text: '' })))?.collected).toBe('fresh');
   });
 });
 
