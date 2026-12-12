@@ -189,7 +189,8 @@ test('search_sources finds endpoints, a shortened key and sinks in external and 
     expect(source).toMatch(/> 1 \| function show/);
     const inlineId = /\[(s\d+)\] [^\n]*inline-1/.exec(endpoints)![1];
     const inline = await text(client, 'get_source', { script: inlineId, line: 1, before: 0, after: 5 });
-    expect(inline).toContain('AIza…pq');
+    // Shortened in place, so lines and columns stay where search_sources said they are.
+    expect(inline).toContain(`AIza${'•'.repeat(GOOGLE_KEY.length - 6)}pq`);
     expect(inline).not.toContain(GOOGLE_KEY);
   } finally {
     await client.close();
