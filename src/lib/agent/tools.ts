@@ -29,6 +29,7 @@ import { siteRefusal, type SitePolicy } from './sites';
 import { devToolsEnabled, qaToolsEnabled, READ_ONLY, type ToolGroupFlags } from './tool-defs';
 import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
+import { getHtmlTool } from './html-tool';
 import { listImagesTool, loadAllAction, pageTextTool, searchTextTool, viewImagesTool } from './read-tools';
 import { readFinishArgs, type FinishCall } from '../autopilot/judge';
 import type { ResultColumn } from '../autopilot/types';
@@ -247,6 +248,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'get_page') return withPage(ctx, '', false, resolveDetail(args.detail, ctx.pageDetail));
     if (name === 'get_page_text') return await pageTextTool(b, args, makeMaskFn(ctx));
     if (name === 'search_text') return await searchTextTool(b, args, makeMaskFn(ctx));
+    if (name === 'get_html') return await getHtmlTool(b, args, { detail: resolveDetail(undefined, ctx.pageDetail), rawSites: ctx.rawRequestSites ?? [], mask: makeMaskFn(ctx) });
     if (name === 'list_images') return await listImagesTool(b, args, makeMaskFn(ctx));
     if (name === 'view_images') return await viewImagesTool(b, args, { vision: ctx.vision, sites: ctx.sites, mask: makeMaskFn(ctx), signal: ctx.signal });
     if (name === 'find') {

@@ -28,6 +28,8 @@ import {
 } from './injected';
 import { sleep } from '../timers';
 import { collectImages, readToken, scrollStep, type ScrollMode, type ScrollState } from '../read/injected-read';
+import { collectHtml } from '../read/injected-html';
+import type { HtmlItem } from '../read/html-tree';
 import type { RawImage } from '../read/images';
 import type { IdentityAdapter } from '../identity/adapters';
 import { identityFill, identityProbe, type IdentityFillPlan, type IdentityFillResult, type IdentityProbe } from '../identity/injected';
@@ -189,6 +191,11 @@ export class BrowserController {
 
   async collectImages(minSize: number): Promise<{ token: string; url: string; images: RawImage[] }> {
     return exec(this.tabId, collectImages, [minSize]);
+  }
+
+  /** The elements behind refs (or their n-th ancestors) as trees, read to `depth` levels; for get_html. */
+  async collectHtml(refs: number[], up: number, depth: number): Promise<HtmlItem[]> {
+    return (await exec(this.tabId, collectHtml, [refs, up, depth])) ?? [];
   }
 
   async screenshot(secrets?: Iterable<string>): Promise<string> {

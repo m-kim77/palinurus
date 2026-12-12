@@ -65,3 +65,34 @@ export function viewImageIds(raw: unknown): string[] {
   const ids = list.map((v) => String(v).trim().toLowerCase().replace(/^i?/, 'i')).filter((v) => /^i\d+$/.test(v));
   return [...new Set(ids)];
 }
+
+/** get_html: refs per call, how far up, how deep, and the smallest max_chars honoured. The total per call comes from the detail level. */
+export const GET_HTML = { refsMax: 30, upMax: 5, depthDefault: 2, depthMax: 10, minChars: 500 } as const;
+
+export interface GetHtmlArgs {
+  refs: number[];
+  up: number;
+  depth: number;
+  maxChars: number;
+  /** Refs given beyond refsMax, left out. */
+  extraRefs: number;
+}
+
+/** The refs of a call ([3, "4", "[5]"] or "3, 4"), without repeats and in the order given. */
+function htmlRefs(raw: unknown): number[] {
+  const list = Array.isArray(raw) ? raw : typeof raw === 'string' || typeof raw === 'number' ? String(raw).split(/[\s,]+/) : [];
+  const refs = list.map((v) => /(\d+)/.exec(String(v))?.[1]).filter((v): v is string => !!v).map(Number).filter((n) => n > 0);
+  return [...new Set(refs)];
+}
+
+/** get_html's arguments, clamped; `budget` is the detail level's total, which max_chars cannot raise. */
+export function getHtmlArgs(args: Record<string, unknown>, budget: number): GetHtmlArgs {
+  const all = htmlRefs(args.refs);
+  return {
+    refs: all.slice(0, GET_HTML.refsMax),
+    up: clampInt(args.up, 0, 0, GET_HTML.upMax),
+    depth: clampInt(args.depth, GET_HTML.depthDefault, 0, GET_HTML.depthMax),
+    maxChars: clampInt(args.max_chars, budget, Math.min(GET_HTML.minChars, budget), budget),
+    extraRefs: Math.max(0, all.length - GET_HTML.refsMax),
+  };
+}

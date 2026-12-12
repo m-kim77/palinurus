@@ -7,7 +7,7 @@ import type { PageSnapshot } from '../browser/injected';
 
 export const CREDENTIAL_MASK = '••••';
 
-const CREDENTIAL_WORDS = new Set(['token', 'csrf', 'xsrf', 'auth', 'authorization', 'secret', 'password', 'passwd', 'pwd', 'session', 'nonce', 'key', 'apikey', 'jwt', 'bearer', 'otp']);
+const CREDENTIAL_WORDS = new Set(['cookie', 'token', 'csrf', 'xsrf', 'auth', 'authorization', 'secret', 'password', 'passwd', 'pwd', 'session', 'nonce', 'key', 'apikey', 'jwt', 'bearer', 'otp']);
 const CREDENTIAL_PREFIXES = ['csrf', 'xsrf', 'session', 'passw', 'secret'];
 const CREDENTIAL_PARTS = ['sessid', 'token'];
 

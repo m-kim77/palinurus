@@ -32,7 +32,7 @@
   },
   {
     "name": "find",
-    "description": "Search the whole page (including elements beyond the 150-element snapshot cap) by visible text, label, test id, id or href, and return usable [ref] numbers. Use it to get an element to click or type into; to find where words occur in the text, use search_text.",
+    "description": "Search the whole page (including elements beyond the snapshot limit) by visible text, label, test id, id or href, and return usable [ref] numbers. Use it to get an element to click or type into; to find where words occur in the text, use search_text.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -47,6 +47,37 @@
       },
       "required": [
         "query"
+      ]
+    }
+  },
+  {
+    "name": "get_html",
+    "description": "Read the HTML of chosen elements, several at once: tags, all attributes (ids, data-*, aria-*, hidden inputs, form actions) and text, shortened by structure to fit the budget of the user's page detail setting. Use up to read the <form> or container around an element. Read-only; sends no request.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "refs": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Element numbers from the latest get_page or find (1–30)"
+        },
+        "up": {
+          "type": "integer",
+          "description": "Return the n-th ancestor of each ref instead (0–5, default 0), e.g. 1 for the element around it"
+        },
+        "depth": {
+          "type": "integer",
+          "description": "Levels of children to expand (0–10, default 2); deeper ones are summarized as a count and size"
+        },
+        "max_chars": {
+          "type": "integer",
+          "description": "Total characters for this call; at most the budget of the detail level (compact 4000, standard 12000, full 40000)"
+        }
+      },
+      "required": [
+        "refs"
       ]
     }
   },

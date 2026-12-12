@@ -37,6 +37,10 @@ function describeAction(name: string, args: Record<string, unknown>): string {
         : t(`드래그 [${args.from_ref}] (${args.dx ?? 0}, ${args.dy ?? 0})`, `Drag [${args.from_ref}] (${args.dx ?? 0}, ${args.dy ?? 0})`);
     case 'find':
       return `${t('요소 찾기', 'Find')} "${String(args.query ?? '').slice(0, 30)}"`;
+    case 'get_html': {
+      const refs = (Array.isArray(args.refs) ? args.refs : [args.refs ?? '']).slice(0, 8).join(', ');
+      return `${t('HTML 보기', 'Read HTML')} ${refs}${args.up ? ` ↑${args.up}` : ''}`.trim();
+    }
     case 'search_text':
       return `${t('텍스트 검색', 'Search text')} "${String(args.query ?? '').slice(0, 30)}"`;
     case 'list_images':

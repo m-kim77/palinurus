@@ -83,8 +83,9 @@ describe('tool groups and linkCheck migration', () => {
     expect(defaultChat).not.toContain('check_accessibility');
     expect(defaultChat).not.toContain('get_console');
     expect(defaultChat).not.toContain('evaluate_js');
-    // 17 before the read bundle, which added load_all, search_text and list_images (view_images needs vision).
-    expect(defaultChat.length).toBeLessThanOrEqual(20);
+    // 17 before the read bundle, which added load_all, search_text and list_images (view_images needs vision); get_html made 21.
+    expect(defaultChat.length).toBeLessThanOrEqual(21);
+    expect(defaultChat).toContain('get_html');
 
     const withQa = getToolDefs({ folders: [], vision: false, toolGroups: { qa: true } }).map((d) => d.name);
     expect(withQa).toEqual(expect.arrayContaining(['check_links', 'check_accessibility', 'get_console']));
@@ -98,6 +99,7 @@ describe('tool groups and linkCheck migration', () => {
     expect(READ_ONLY.has('go_forward')).toBe(true);
     expect(READ_ONLY.has('reload')).toBe(true);
     expect(READ_ONLY.has('get_console')).toBe(true);
+    expect(READ_ONLY.has('get_html')).toBe(true);
     expect(READ_ONLY.has('drag')).toBe(false);
     expect(READ_ONLY.has('evaluate_js')).toBe(false);
     expect(READ_ONLY.has('close_tab')).toBe(false);
