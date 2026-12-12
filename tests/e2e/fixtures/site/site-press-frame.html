@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Partner frame</title></head>
+<body>
+  <form id="f" method="get"><label>Code <input name="code"></label></form>
+  <script>document.getElementById('f').setAttribute('action', location.protocol + '//other.test:' + location.port + '/collect');</script>
+</body>
+</html>

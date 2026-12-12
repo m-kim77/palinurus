@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Site limit presses</title></head>
+<body>
+  <h1>Partner search</h1>
+  <form id="away" method="get"><label>Query <input name="q"></label> <button>Search partner</button></form>
+  <form id="home" action="/site-press.html" method="get"><label>Local query <input name="lq"></label></form>
+  <label>Jump to
+    <select id="jump" onchange="if (this.value) location = this.value">
+      <option value="">Choose</option>
+      <option id="partner">Partner site</option>
+    </select>
+  </label>
+  <button id="later" onclick="setTimeout(function () { location = other + '/site-press-landing.html'; }, 1500)">Open later</button>
+  <iframe id="xf" title="Partner frame" style="width:420px;height:120px"></iframe>
+  <script>
+    // The other sites share this server's port: the addresses are written when the page loads.
+    var other = location.protocol + '//other.test:' + location.port;
+    document.getElementById('away').setAttribute('action', other + '/collect');
+    document.getElementById('partner').value = other + '/site-press-landing.html';
+    document.getElementById('xf').src = location.protocol + '//frames.test:' + location.port + '/site-press-frame.html';
+  </script>
+</body>
+</html>
