@@ -12,6 +12,11 @@ describe('loginKeyBase', () => {
     ['https://www.gov.kr', 'gov'],
     ['https://www.hometax.go.kr', 'hometax'],
     ['https://shop.example.co.uk', 'example'],
+    // Suffixes a short hand-made list misses: the Public Suffix List knows them.
+    ['https://www.example.seoul.kr', 'example'],
+    ['https://minwon.busan.kr', 'minwon'],
+    ['https://shop.example.com.au', 'example'],
+    ['https://alice.github.io', 'alice'],
     ['http://localhost:3000', 'localhost'],
     ['https://192.168.0.10', '192-168-0-10'],
   ])('names the keys of %s after the site: %s', (origin, base) => {

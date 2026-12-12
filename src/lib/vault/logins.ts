@@ -2,6 +2,7 @@
  * A login (id + password) kept as two ordinary vault entries, `<site>_id` and `<site>_pw`, so
  * fill_saved and {{vault:key}} keep working on them one field at a time.
  */
+import { registrableDomain } from '../browser/public-suffix';
 import { isAllowedSecretOrigin, MIN_SECRET_LENGTH, type VaultEntry } from './store';
 
 export interface SavedLogin {
@@ -18,9 +19,8 @@ const ID_KEY = '_id';
 const PW_KEY = '_pw';
 const ID_LABEL = ' 아이디';
 const PW_LABEL = ' 비밀번호';
-/** Second-level labels that are not a site's own name: example.co.kr, hometax.go.kr. */
-const GENERIC_SECOND_LEVEL = new Set(['co', 'go', 'or', 'ne', 'ac', 're', 'pe', 'com', 'net', 'org', 'gov', 'edu']);
 
+/** The site's own name: the first label of its registrable domain (hometax.go.kr, example.seoul.kr), by the Public Suffix List. */
 function siteName(origin: string): string {
   let host = '';
   try {
@@ -29,9 +29,7 @@ function siteName(origin: string): string {
     return 'site';
   }
   if (/^[\d.]+$/.test(host) || host.includes(':')) return host.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'site';
-  const parts = host.replace(/^www\./, '').split('.').filter(Boolean);
-  if (parts.length <= 1) return parts[0] ?? 'site';
-  const named = parts.length >= 3 && GENERIC_SECOND_LEVEL.has(parts[parts.length - 2]) ? parts[parts.length - 3] : parts[parts.length - 2];
+  const named = registrableDomain(host).split('.')[0] ?? '';
   return named.replace(/[^a-z0-9-]/g, '') || 'site';
 }
 
