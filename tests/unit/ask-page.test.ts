@@ -8,6 +8,7 @@ vi.stubGlobal('chrome', {
   scripting: { executeScript: async () => [{ result: undefined }] },
 });
 const { executeTool, getToolDefs } = await import('../../src/lib/agent/tools');
+const { rememberCollected } = await import('../../src/lib/read/store');
 
 setLang('en');
 
@@ -158,6 +159,21 @@ describe('ask_page', () => {
     expect(r.error).toBe(true);
     expect(r.text).toMatch(/stopped/i);
     expect(client.chat).not.toHaveBeenCalled();
+  });
+
+  it("reads the collected text of the calling MCP client only, never another client's or the panel's", async () => {
+    const tabId = 31;
+    const b = { ...fakeBrowser(), tabId, readToken: async () => 'doc-1' };
+    const mark = { url: 'https://shop.example/kettle', token: 'doc-1' };
+    rememberCollected(tabId, mark, `${PAGE}\nRow kept by client A after scrolling`, 'mcp:a');
+    rememberCollected(tabId, mark, `${PAGE}\nRow kept by the side panel's chat`);
+    const asA = fakeClient([reply({ found: false, answer: '' })]);
+    await executeTool('ask_page', { question: 'rows?' }, ctxFor(b, { provider: claude, client: asA.client, recordUsage: () => {} }, { clientId: 'mcp:a' }));
+    expect(asA.seen[0].messages[1].content).toContain('Row kept by client A');
+    expect(asA.seen[0].messages[1].content).not.toContain("side panel's chat");
+    const asB = fakeClient([reply({ found: false, answer: '' })]);
+    await executeTool('ask_page', { question: 'rows?' }, ctxFor(b, { provider: claude, client: asB.client, recordUsage: () => {} }, { clientId: 'mcp:b' }));
+    expect(asB.seen[0].messages[1].content).not.toContain('Row kept by');
   });
 
   it('records what was used even when a later chunk fails', async () => {

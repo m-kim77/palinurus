@@ -57,7 +57,8 @@ async function sourceText(b: BrowserController, scope: AskScope, ctx: ToolContex
     if (html.error) return { error: html.text };
     return { text: html.text, base: 0, offsetsIn: 'the HTML of those refs (get_html shows it), not the page text' };
   }
-  const all = (await readableText(b, mask, ctx.sites)).text;
+  // The caller's own read state (load_all's collection): two MCP clients never read each other's.
+  const all = (await readableText(b, mask, ctx.sites, ctx.clientId)).text;
   if (scope.kind === 'page') return { text: all, base: 0 };
   if (scope.offset >= all.length) return { error: `ask_page: offset ${scope.offset} is past the end of the page text (${all.length} chars).` };
   return { text: all.slice(scope.offset, scope.length ? scope.offset + scope.length : undefined), base: scope.offset };
