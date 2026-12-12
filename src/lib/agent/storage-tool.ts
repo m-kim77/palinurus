@@ -1,7 +1,8 @@
 /**
  * get_storage: the tab's cookies (over the debugger, so HttpOnly ones are listed too) and the
- * local and session storage of the page and of its frames whose origin the site limit allows.
- * Reads only; nothing is sent to the site.
+ * local and session storage of the page and of its frames whose origin the site limit allows, read
+ * in an isolated world (the DOMStorage domain is not open to extensions; page scripts never run in
+ * that world). Reads only; nothing is sent to the site.
  */
 import { debuggerManager } from '../browser/debugger';
 import { readStorageArgs, storageText, type CookieInfo, type StorageItem } from '../recon/storage';
@@ -10,7 +11,7 @@ import { siteRefusal } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
 
 interface CdpFrame {
-  frame: { url: string; securityOrigin?: string };
+  frame: { id: string; url: string };
   childFrames?: CdpFrame[];
 }
 
@@ -40,9 +41,34 @@ function originOf(url: string): string | undefined {
   }
 }
 
-function frameUrls(tree: CdpFrame): string[] {
-  return [tree.frame.url, ...(tree.childFrames ?? []).flatMap(frameUrls)];
+interface PageFrame {
+  frameId?: string;
+  url: string;
 }
+
+function framesOf(tree: CdpFrame): PageFrame[] {
+  return [{ frameId: tree.frame.id, url: tree.frame.url }, ...(tree.childFrames ?? []).flatMap(framesOf)];
+}
+
+/** Name of the isolated world storage is read in: page scripts never run there. */
+const WORLD_NAME = 'palinurus-storage';
+
+/** Both storage areas as [key, value] pairs, or the error text when an area cannot be opened. */
+const READ_STORAGE = `(() => {
+  const read = (get) => {
+    try {
+      const s = get();
+      const out = [];
+      for (let i = 0; i < s.length; i++) { const k = s.key(i); out.push([k, s.getItem(k) ?? '']); }
+      return out;
+    } catch (e) { return String(e && e.message ? e.name + ': ' + e.message : e); }
+  };
+  return { local: read(() => localStorage), session: read(() => sessionStorage) };
+})()`;
+
+type AreaRead = [string, string][] | string;
+
+const AREA_NAME = { local: 'localStorage', session: 'sessionStorage' } as const;
 
 function toCookie(c: CdpCookie): CookieInfo {
   return {
@@ -59,26 +85,34 @@ function toCookie(c: CdpCookie): CookieInfo {
   };
 }
 
-async function readArea(tabId: number, origin: string, area: StorageItem['area']): Promise<StorageItem[]> {
-  const r = await debuggerManager.send<{ entries: [string, string][] }>(tabId, 'DOMStorage.getDOMStorageItems', { storageId: { securityOrigin: origin, isLocalStorage: area === 'local' } });
-  return (r.entries ?? []).map(([key, value]) => ({ origin, area, key, value }));
+async function readFrameStorage(tabId: number, frameId: string): Promise<{ local: AreaRead; session: AreaRead }> {
+  const world = await debuggerManager.send<{ executionContextId: number }>(tabId, 'Page.createIsolatedWorld', { frameId, worldName: WORLD_NAME });
+  const r = await debuggerManager.send<{ result?: { value?: { local: AreaRead; session: AreaRead } }; exceptionDetails?: { text?: string } }>(tabId, 'Runtime.evaluate', {
+    expression: READ_STORAGE,
+    contextId: world.executionContextId,
+    returnByValue: true,
+    silent: true,
+  });
+  if (!r.result?.value) throw new Error(r.exceptionDetails?.text ?? 'the frame returned nothing');
+  return r.result.value;
 }
 
 interface Origins {
-  allowed: { origin: string; url: string }[];
+  allowed: { origin: string; url: string; frameId?: string }[];
   notes: string[];
 }
 
 /** The page's origin and its frames', those the site limit refuses named in a note. */
 async function pageOrigins(tabId: number, tabUrl: string, ctx: ToolContext): Promise<Origins> {
   const tree = await debuggerManager.send<{ frameTree: CdpFrame }>(tabId, 'Page.getFrameTree').catch(() => undefined);
-  const urls = tree ? frameUrls(tree.frameTree) : [tabUrl];
-  const seen = new Map<string, string>();
-  for (const url of [tabUrl, ...urls]) {
-    const origin = originOf(url);
-    if (origin && !seen.has(origin)) seen.set(origin, url);
+  const frames = tree ? framesOf(tree.frameTree) : [{ url: tabUrl }];
+  const seen = new Map<string, PageFrame>();
+  for (const f of frames) {
+    const origin = originOf(f.url);
+    if (origin && !seen.has(origin)) seen.set(origin, f);
   }
-  const all = [...seen.entries()].map(([origin, url]) => ({ origin, url }));
+  if (!seen.size && originOf(tabUrl)) seen.set(originOf(tabUrl)!, { url: tabUrl });
+  const all = [...seen.entries()].map(([origin, f]) => ({ origin, url: f.url, frameId: f.frameId }));
   const refused = ctx.sites ? all.filter((o) => siteRefusal(o.url, ctx.sites!)) : [];
   const allowed = all.filter((o) => !refused.includes(o)).slice(0, MAX_ORIGINS);
   const notes = [
@@ -88,24 +122,26 @@ async function pageOrigins(tabId: number, tabUrl: string, ctx: ToolContext): Pro
   return { allowed, notes };
 }
 
+function areaItems(origin: string, area: StorageItem['area'], read: AreaRead): { items: StorageItem[]; notes: string[] } {
+  if (typeof read === 'string') return { items: [], notes: [`${AREA_NAME[area]} of ${origin} could not be read: ${read}`] };
+  return { items: read.map(([key, value]) => ({ origin, area, key: String(key), value: String(value) })), notes: [] };
+}
+
 async function readItems(tabId: number, origins: Origins['allowed']): Promise<{ items: StorageItem[]; notes: string[] }> {
-  await debuggerManager.send(tabId, 'DOMStorage.enable').catch(() => undefined);
-  const items: StorageItem[] = [];
-  const notes: string[] = [];
-  try {
-    for (const { origin } of origins) {
-      for (const area of ['local', 'session'] as const) {
-        try {
-          items.push(...(await readArea(tabId, origin, area)));
-        } catch (e) {
-          notes.push(`${area === 'local' ? 'localStorage' : 'sessionStorage'} of ${origin} could not be read: ${e instanceof Error ? e.message : String(e)}`);
-        }
+  const parts = await Promise.all(
+    origins.map(async ({ origin, frameId }) => {
+      if (!frameId) return { items: [], notes: [`Storage of ${origin} could not be read: the page's frames were not available. Reload the page and try again.`] };
+      try {
+        const read = await readFrameStorage(tabId, frameId);
+        const local = areaItems(origin, 'local', read.local);
+        const session = areaItems(origin, 'session', read.session);
+        return { items: [...local.items, ...session.items], notes: [...local.notes, ...session.notes] };
+      } catch (e) {
+        return { items: [], notes: [`Storage of ${origin} could not be read: ${e instanceof Error ? e.message : String(e)}`] };
       }
-    }
-  } finally {
-    await debuggerManager.send(tabId, 'DOMStorage.disable').catch(() => undefined);
-  }
-  return { items, notes };
+    }),
+  );
+  return { items: parts.flatMap((p) => p.items), notes: parts.flatMap((p) => p.notes) };
 }
 
 export async function getStorageTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
