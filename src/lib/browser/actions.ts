@@ -41,7 +41,7 @@ import { startBriefWatch, stopBriefWatch } from '../read/injected-brief';
 import { BRIEF_SAFETY_MS, type BriefRaw } from '../read/brief';
 import { stitchFrameTexts } from '../read/frames';
 import { sliceChars } from '../read/text-range';
-import { failedFrameLoads, framesLeftOut } from './shot-frames';
+import { failedFrameLoads, framesLeftOut, layoutsOfHidden, type FrameAnswer } from './shot-frames';
 import { frameLayout } from './injected-shot-frames';
 import { siteRefusal, type SitePolicy } from '../agent/sites';
 import type { FieldMeta } from '../agent/fill-form';
@@ -276,7 +276,7 @@ export class BrowserController {
     if (!results.length || results.some((r) => typeof r?.result !== 'number')) throw new ShotRefused('a frame did not run it');
     const masked = results.reduce((sum, r) => sum + (r.result ?? 0), 0);
     try {
-      await this.assertNoFrameLeftOut();
+      await this.assertNoFrameLeftOut(results);
       return await fn();
     } finally {
       if (masked > 0) await execAllFrames(this.tabId, restoreDomSecrets, []).catch(() => {});
@@ -284,15 +284,17 @@ export class BrowserController {
   }
 
   /** Throws ShotRefused when a shown frame was left out of the hiding script (Chrome skips some frames without an error). */
-  private async assertNoFrameLeftOut(): Promise<void> {
+  private async assertNoFrameLeftOut(hidden: readonly FrameAnswer<unknown>[]): Promise<void> {
     const refuse = (e: unknown) => new ShotRefused(e instanceof Error ? e.message : String(e));
-    const results = await chrome.scripting.executeScript({ target: { tabId: this.tabId, allFrames: true }, func: frameLayout, world: 'ISOLATED' }).catch((e: unknown) => {
+    const answers = await chrome.scripting.executeScript({ target: { tabId: this.tabId, allFrames: true }, func: frameLayout, world: 'ISOLATED' }).catch((e: unknown) => {
       throw refuse(e);
     });
+    const layouts = layoutsOfHidden(hidden, answers);
+    if (!layouts) throw new ShotRefused(t('그사이 페이지가 바뀌었습니다', 'the page changed meanwhile'));
     const failed = await failedFrameLoads((method, params) => debuggerManager.send(this.tabId, method, params));
     let leftOut: string[];
     try {
-      leftOut = framesLeftOut(results.map((r) => r?.result ?? { path: null, shown: [] }), failed);
+      leftOut = framesLeftOut(layouts, failed);
     } catch (e) {
       throw refuse(e);
     }

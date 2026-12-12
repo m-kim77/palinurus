@@ -6,6 +6,8 @@ let scriptingWorks = true;
 type Layout = import('../../src/lib/browser/injected-shot-frames').FrameLayout;
 let layouts: Layout[] = [{ path: [], shown: [] }];
 let errorFrames: { frame: { url: string; unreachableUrl?: string } }[] = [];
+/** The frames (by index in `layouts`) whose document the hiding script ran in; all when unset. */
+let hiddenIn: number[] | undefined;
 vi.stubGlobal('chrome', {
   debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} }, attach: async () => {}, sendCommand: async (_t: unknown, method: string) => (captured.push(method), { data: 'AAAA' }), getTargets: async () => [] },
   scripting: {
@@ -14,7 +16,7 @@ vi.stubGlobal('chrome', {
       // The CAPTCHA probe that runs before every picture: none shown.
       if (func.name === 'captchaProbe') return [{ frameId: 0, result: { url: 'https://shop.test/', title: '', frames: [], widgets: [], cfMarkers: [], plain: [] } }];
       if (func.name === 'frameLayout') return layouts.map((result, i) => ({ frameId: i, result }));
-      return layouts.map((_, i) => ({ frameId: i, result: 0 }));
+      return layouts.map((_, i) => ({ frameId: i, result: 0 })).filter((r) => !hiddenIn || hiddenIn.includes(r.frameId));
     },
   },
   tabs: { get: async () => ({ id: 3, url: 'https://shop.test/' }), onCreated: { addListener: () => {} }, onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} } },
@@ -26,7 +28,8 @@ vi.spyOn(debuggerManager, 'send').mockImplementation(async (_tab: number, method
   // As Chrome answers: the in-process frame tree, then the picture.
   if (method === 'Page.getFrameTree') return { frameTree: { frame: { url: 'https://shop.test/' }, childFrames: errorFrames } } as never;
   return { data: 'AAAA' } as never;
-});const { BrowserController } = await import('../../src/lib/browser/actions');
+});
+const { BrowserController } = await import('../../src/lib/browser/actions');
 const { screenshotTool } = await import('../../src/lib/agent/screenshot-tool');
 
 describe('screenshot fails closed', () => {
@@ -67,6 +70,19 @@ describe('screenshot fails closed', () => {
     // A frame the top page does not show (hidden, or too small for a field) is not listed there and does not stop it.
     layouts = [{ path: [], shown: [{ index: 0, src: 'https://shop.test/own' }] }, { path: [0], shown: [] }];
     expect((await screenshotTool(new BrowserController(3), {}, [])).images?.length).toBe(1);
+
+    // A frame that loaded after the hiding script ran answers the layout script, but was not hidden.
+    layouts = [
+      { path: [], shown: [{ index: 0, src: 'https://login.other.test/form' }] },
+      { path: [0], shown: [] },
+    ];
+    hiddenIn = [0];
+    expect((await screenshotTool(new BrowserController(3), {}, [])).text).toMatch(/frame shown on the page \(from https:\/\/login\.other\.test\)/);
+    hiddenIn = undefined;
+    // The top page itself moved on to another document after it ran.
+    const { layoutsOfHidden } = await import('../../src/lib/browser/shot-frames');
+    expect(layoutsOfHidden([{ frameId: 0, documentId: 'A', result: 0 }], [{ frameId: 0, documentId: 'B', result: { path: [], shown: [] } }])).toBeNull();
+    expect(layoutsOfHidden([{ frameId: 0, documentId: 'A', result: 0 }], [{ frameId: 0, documentId: 'A', result: { path: [], shown: [] } }])).toEqual([{ path: [], shown: [] }]);
 
     // A frame that cannot tell where it sits stops it.
     layouts = [{ path: [], shown: [] }, { path: null, shown: [] }];

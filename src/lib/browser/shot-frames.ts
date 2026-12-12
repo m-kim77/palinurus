@@ -18,6 +18,27 @@ interface CdpFrameNode {
 /** A DevTools-protocol command for the tab. */
 export type CdpSend = (method: string, params?: object) => Promise<unknown>;
 
+/** One frame's answer to an injected script. */
+export interface FrameAnswer<T> {
+  frameId: number;
+  documentId?: string;
+  result?: T;
+}
+
+const documentOf = (a: FrameAnswer<unknown>) => a.documentId ?? `frame ${a.frameId}`;
+
+/**
+ * The layouts of the documents the hiding script ran in. A frame that loaded, or moved on to another
+ * document, after it ran answers the layout script too, but its fields were not hidden: its layout is
+ * left out, so the frame counts as not run. Null when the top page is not among them (it changed).
+ */
+export function layoutsOfHidden(hidden: readonly FrameAnswer<unknown>[], answers: readonly (FrameAnswer<FrameLayout> | undefined)[]): FrameLayout[] | null {
+  const ran = new Set(hidden.map(documentOf));
+  const kept = answers.filter((a): a is FrameAnswer<FrameLayout> => !!a && ran.has(documentOf(a)));
+  if (!kept.some((a) => a.frameId === 0)) return null;
+  return kept.map((a) => a.result ?? { path: null, shown: [] });
+}
+
 const key = (path: readonly number[]) => path.join('.');
 
 /**
