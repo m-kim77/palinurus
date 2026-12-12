@@ -87,3 +87,28 @@ describe('buildHar', () => {
     expect(har.log.entries[0]._palinurusNote).toBe('id 2');
   });
 });
+
+describe('HAR masking goes through the one path', () => {
+  const CANARY = 'cnryP0oI9uY8tR7e';
+  const json = (har: unknown) => JSON.stringify(har);
+
+  it('masks a resend record whose source request was not on a raw site', () => {
+    const rec = entry({ url: `https://www.shop.test/x?token=${CANARY}`, resentFrom: 'a', resentFromUrl: 'https://other.test/x' });
+    expect(json(m.buildHar([rec], { rawSites: ['shop.test'] }))).not.toContain(CANARY);
+  });
+
+  it('does not name an identity-sent request\'s site as kept in the log comment', () => {
+    const har = m.buildHar([entry({ asIdentity: 'B', identityRef: { name: 'B', site: 'shop.test', capturedAt: 1 } })], { rawSites: ['shop.test'] });
+    expect(har.log.comment).not.toContain('kept as recorded');
+  });
+
+  it('masks credentials in non-JSON, nested JSON and base64 bodies', () => {
+    const bodies = [`<script>var apiKey = "${CANARY}"</script>`, JSON.stringify({ d: JSON.stringify({ secret: CANARY }) }), btoa(JSON.stringify({ password: CANARY }))];
+    for (const responseBody of bodies) expect(json(m.buildHar([entry({ mimeType: 'text/plain', responseBody })], { rawSites: [] }))).not.toContain(CANARY);
+  });
+
+  it('masks the end of a body cut at capture', () => {
+    const har = m.buildHar([entry({ responseBody: `{"ok":1,"access_token":"${CANARY.slice(0, 12)}`, bodyTruncated: true })], { rawSites: [] });
+    expect(json(har)).not.toContain(CANARY.slice(0, 7));
+  });
+});

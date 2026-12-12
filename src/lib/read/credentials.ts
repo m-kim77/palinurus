@@ -37,6 +37,9 @@ export function looksLikeCredential(name: string): boolean {
 // text in a frame or a script.
 const ASSIGNMENT = /(?<![\w$.-])(["']?)([-.]*[A-Za-z_$][\w$.-]*)\1(\s*[:=]\s*)(?:"([^"\n]*)"|'([^'\n]*)'|([^\s"'`,;&{}()[\]<>:?=#]+))/g;
 
+/** A value another masking step already replaced: left as it is, so one marker shows. */
+const ALREADY_MASKED = /^(?:\(redacted\)|%28redacted%29|••••)$/;
+
 /** Strings shaped like well-known tokens, whatever they are called: JWTs, OpenAI, GitHub, AWS, Slack and Google keys. */
 const TOKEN_SHAPES = [
   /\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]{6,}/g,
@@ -54,7 +57,7 @@ const TOKEN_SHAPES = [
 export function maskCredentialText(text: string): string {
   const named = text.replace(ASSIGNMENT, (whole, q: string, name: string, sep: string, dq?: string, sq?: string, bare?: string) => {
     const value = dq ?? sq ?? bare ?? '';
-    if (!value || !looksLikeCredential(name)) return whole;
+    if (!value || ALREADY_MASKED.test(value) || !looksLikeCredential(name)) return whole;
     const quote = dq !== undefined ? '"' : sq !== undefined ? "'" : '';
     return `${q}${name}${q}${sep}${quote}${CREDENTIAL_MASK}${quote}`;
   });

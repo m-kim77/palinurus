@@ -3,57 +3,28 @@
  * Developer tools tab. Copies hide credentials unless the user switches that off.
  */
 import type { ConsoleEntry } from './console';
-import { isSecretName, redactBody, redactHeader, redactUrl, type NetEntry } from './network';
+import type { NetEntry } from './network';
+import { maskedPolicy, shown, shownEntry, USER_UNMASKED } from '../mask';
+import { maskHeaderValue } from '../mask/header';
 import { buildHar } from '../recon/har';
 
 export type CopyFormat = 'summary' | 'curl' | 'raw' | 'har';
 
 const RAW_SEPARATOR = '\n\n==========\n\n';
 
-/** Headers whose value is an address, which can carry a token in its query or fragment. */
-const URL_HEADER = /^(referer|location|origin|content-location)$/i;
-/** Header names outside the well-known list that still say "credential" (x-amz-security-token, x-session-id…). */
-const SECRET_HEADER = /token|secret|api[-_]?key|password|credential|signature|session|(^|-)auth(-|$)/i;
-
 /** One header value as copies and the model see it: credentials hidden, addresses with their secrets replaced. */
-export function maskHeader(name: string, value: string): string {
-  if (URL_HEADER.test(name)) return redactUrl(value);
-  const known = redactHeader(name, value);
-  if (known !== value) return known;
-  return SECRET_HEADER.test(name) || isSecretName(name) ? `(redacted, ${value.length} chars)` : value;
-}
+export const maskHeader = maskHeaderValue;
 
-function maskHeaders(h?: Record<string, string>): Record<string, string> | undefined {
-  if (!h) return h;
-  return Object.fromEntries(Object.entries(h).map(([k, v]) => [k, maskHeader(k, String(v))]));
-}
+const MASKED = maskedPolicy({});
 
-/**
- * A copy of the entry with credentials hidden: credential headers, secrets in URLs (query, fragment,
- * user:password@) and credential fields of JSON and form bodies. Free text in a body is left as it is.
- */
+/** A copy of the entry with credentials hidden, through the one masking path (src/lib/mask). */
 export function maskEntry(e: NetEntry): NetEntry {
-  return {
-    ...e,
-    url: redactUrl(e.url),
-    redirectedTo: e.redirectedTo == null ? e.redirectedTo : redactUrl(e.redirectedTo),
-    requestHeaders: maskHeaders(e.requestHeaders) ?? {},
-    responseHeaders: maskHeaders(e.responseHeaders),
-    postData: e.postData == null ? e.postData : redactBody(e.postData),
-    responseBody: e.responseBody == null || e.responseBodyBase64 ? e.responseBody : redactBody(e.responseBody),
-  };
+  return shownEntry(e, MASKED);
 }
-
-const URL_IN_TEXT = /https?:\/\/[^\s"'<>)]+/g;
-const BEARER_IN_TEXT = /\b(bearer\s+[\w.~+/=-]+|basic\s+[A-Za-z0-9+/=]{8,})/gi;
-const PAIR_IN_TEXT = /\b([\w-]*(?:password|passwd|secret|token|api[-_]?key|authorization)[\w-]*)(["']?\s*[:=]\s*["']?)(?!\(redacted|bearer\b|basic\b)[^\s"',;&]+/gi;
 
 /** Free text (a console message) with the credentials that can be recognised in it hidden. */
 export function maskText(text: string): string {
-  return text
-    .replace(URL_IN_TEXT, (u) => redactUrl(u))
-    .replace(BEARER_IN_TEXT, (m: string) => `${m.split(/\s+/)[0]} (redacted)`)
-    .replace(PAIR_IN_TEXT, (_m, name: string, sep: string) => `${name}${sep}(redacted)`);
+  return shown('text', text, MASKED);
 }
 
 export function headerText(h?: Record<string, string>): string {
@@ -164,7 +135,7 @@ export function formatConsole(rows: ConsoleEntry[], opts: { mask: boolean }): st
   const text = (v: string) => (opts.mask ? maskText(v) : v);
   return rows
     .map((r) => {
-      const place = r.url ? ` (${opts.mask ? redactUrl(r.url) : r.url}${r.line ? `:${r.line}` : ''})` : '';
+      const place = r.url ? ` (${shown('url', r.url, opts.mask ? MASKED : USER_UNMASKED)}${r.line ? `:${r.line}` : ''})` : '';
       return `[${r.level}] ${text(r.text)}${place}${r.actionLabel ? ` · ${r.actionLabel}` : ''}`;
     })
     .join('\n');

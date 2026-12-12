@@ -108,7 +108,7 @@ describe('frame text', () => {
 
   it('lists connections with frame counts and last activity, the address masked', () => {
     const text = socketsText(chat().list(1), 0, opts);
-    expect(text).toMatch(/\[ws1\] WebSocket wss:\/\/chat\.test\/socket\?token=(?:%28redacted%29|••••) · 101 · open/);
+    expect(text).toMatch(/\[ws1\] WebSocket wss:\/\/chat\.test\/socket\?token=%28redacted%29 · 101 · open/);
     expect(text).toMatch(/1 sent, 2 received/);
     expect(text).not.toContain('abc123secret');
     expect(text).toMatch(/Sending frames is not possible/);

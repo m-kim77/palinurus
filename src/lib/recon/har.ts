@@ -2,9 +2,8 @@
  * HAR 1.2 from recorded requests. Credential values are masked unless the request's site is one the
  * user opened up (rawRequestSites) or masking is switched off; the file says which in its comments.
  */
-import { maskEntry } from '../browser/net-copy';
 import type { NetEntry } from '../browser/network';
-import { isRawSite } from '../agent/request-tools';
+import { USER_UNMASKED, entryPolicy, shownEntry, type MaskPolicy } from '../mask';
 
 export interface HarOptions {
   /** Sites whose values stay as recorded (Settings → rawRequestSites). */
@@ -80,8 +79,9 @@ function headerValue(h: Record<string, string>, name: string): string {
   return Object.entries(h).find(([k]) => k.toLowerCase() === name)?.[1] ?? '';
 }
 
-function harEntry(recorded: NetEntry, masked: boolean): HarEntry {
-  const e = masked ? maskEntry(recorded) : recorded;
+function harEntry(recorded: NetEntry, policy: MaskPolicy): HarEntry {
+  const e = shownEntry(recorded, policy);
+  const masked = !policy.raw;
   const elapsed = Math.max(0, (e.endedAt ?? e.startedAt) - e.startedAt);
   const truncated = e.bodyTruncated ? { comment: 'truncated: the body was cut at the recording limit (256 KB)' } : {};
   const content = {
@@ -136,10 +136,13 @@ function hostOf(url: string): string {
 
 function logComment(entries: readonly NetEntry[], opts: HarOptions): string {
   if (opts.mask === false) return 'Exported by Palinurus. Values are not masked: this file may hold cookies, tokens and passwords.';
-  const raw = [...new Set(entries.filter((e) => isRawSite(e.url, [...opts.rawSites])).map((e) => hostOf(e.url)))].filter(Boolean);
+  const raw = [...new Set(entries.filter((e) => policyOf(e, opts).raw).map((e) => hostOf(e.url)))].filter(Boolean);
   const kept = raw.length ? ` Values were kept as recorded for ${raw.join(', ')} (sites the user opened up in Settings).` : '';
-  return `Exported by Palinurus. Credential values (cookies, authorization and token headers, secret fields in addresses and bodies) were masked.${kept} Free text inside bodies is not masked.`;
+  return `Exported by Palinurus. Credential values (cookies, authorization and token headers, secret fields in addresses and bodies) were masked.${kept} Recognisable credentials in free text are masked too.`;
 }
+
+/** One request's policy: its own address, its resend source, and never raw when sent as an identity. */
+const policyOf = (e: NetEntry, opts: HarOptions): MaskPolicy => entryPolicy(e, { rawSites: opts.rawSites });
 
 /** The requests as a HAR 1.2 document. */
 export function buildHar(entries: readonly NetEntry[], opts: HarOptions): Har {
@@ -149,7 +152,7 @@ export function buildHar(entries: readonly NetEntry[], opts: HarOptions): Har {
       version: '1.2',
       creator: { name: 'Palinurus', version: CREATOR_VERSION },
       pages: [],
-      entries: entries.map((e) => harEntry(e, masking && (!!e.asIdentity || !isRawSite(e.url, [...opts.rawSites])))),
+      entries: entries.map((e) => harEntry(e, masking ? policyOf(e, opts) : USER_UNMASKED)),
       comment: logComment(entries, opts),
     },
   };
