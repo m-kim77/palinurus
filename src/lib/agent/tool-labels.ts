@@ -2,17 +2,20 @@ import { t } from '../i18n';
 import { parseBool } from './history';
 import { describeWebCall } from '../web/tool';
 
-export function describeCall(name: string, args: Record<string, unknown>): string {
-  const label = describeAction(name, args);
+/** `mask` hides typed secrets and saved login IDs in what the call typed, before the label cuts it. */
+export function describeCall(name: string, args: Record<string, unknown>, mask: (s: string) => string = (s) => s): string {
+  const label = describeAction(name, args, mask);
   return parseBool(args.accept_dialog, false) ? `${label} · ${t('확인창 OK', 'dialog OK')}` : label;
 }
 
-function describeAction(name: string, args: Record<string, unknown>): string {
+const LABEL_TEXT_CHARS = 40;
+
+function describeAction(name: string, args: Record<string, unknown>, mask: (s: string) => string): string {
   switch (name) {
     case 'click':
       return t(`클릭 [${args.ref}]`, `Click [${args.ref}]`);
     case 'type':
-      return `${t('입력', 'Type')} [${args.ref}] "${String(args.text ?? '').slice(0, 40)}"${parseBool(args.submit, false) ? ' ⏎' : ''}`;
+      return `${t('입력', 'Type')} [${args.ref}] "${mask(String(args.text ?? '')).slice(0, LABEL_TEXT_CHARS)}"${parseBool(args.submit, false) ? ' ⏎' : ''}`;
     case 'select_option':
       return `${t('선택', 'Select')} [${args.ref}] "${args.option}"`;
     case 'hover':

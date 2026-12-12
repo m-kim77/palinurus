@@ -84,3 +84,15 @@ export function loginError(login: SavedLogin): LoginError | undefined {
   if (name.toLowerCase().includes(login.id.trim().toLowerCase())) return 'name-shows-id';
   return undefined;
 }
+
+/** Whether `key` is the ID half of a saved login (an `_id` entry whose `_pw` partner is stored). */
+export function isLoginId(key: string, entries: readonly Pick<VaultEntry, 'key'>[]): boolean {
+  if (!key.endsWith(ID_KEY)) return false;
+  const partner = key.slice(0, -ID_KEY.length) + PW_KEY;
+  return entries.some((e) => e.key === partner);
+}
+
+/** The IDs of the saved logins among `entries`. */
+export function loginIdValues(entries: readonly VaultEntry[]): string[] {
+  return entries.filter((e) => isLoginId(e.key, entries) && e.value).map((e) => e.value);
+}

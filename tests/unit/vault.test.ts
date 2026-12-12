@@ -963,3 +963,35 @@ describe('what the model is told about saved logins', () => {
     expect(locked).toMatch(/the user is asked for the vault password/i);
   });
 });
+
+describe('a saved login ID stays out of run records and labels', () => {
+  const vault: VaultEntry[] = [
+    { key: 'app_id', label: 'App 아이디', value: 'alice.longname@example.com', kind: 'snippet', origins: ['https://app.example.com'] },
+    { key: 'app_pw', label: 'App 비밀번호', value: 'MyUltraSecret77', kind: 'secret', origins: ['https://app.example.com'] },
+  ];
+  const b = {
+    tabId: 5,
+    lastTarget: { role: 'textbox', name: 'ID', tag: 'input', inputType: 'text' },
+    tab: async () => ({ id: 5, url: 'https://app.example.com/login' }),
+    refOriginInfo: async () => ({ ok: true, origin: 'https://app.example.com', inputType: 'text', tag: 'input' }),
+    type: async () => 'Typed',
+    settle: async () => {},
+    submitLabel: async () => '',
+    snapshot: async () => ({ url: 'https://app.example.com/login', title: 'Login', scrollY: 0, scrollHeight: 600, viewportHeight: 600, viewportWidth: 800, elements: [], omitted: 0, text: 'Login', textTruncated: false }),
+  } as any;
+
+  it('fill_saved of a login ID records the key, not the value', async () => {
+    await setupVault('my-strong-passphrase');
+    await saveVaultEntries(vault);
+    const out = await executeTool('fill_saved', { ref: 1, key: 'app_id' }, { browser: b, folders: [], vision: false, vault });
+    expect(JSON.stringify(out.step ?? {})).not.toContain('alice.longname');
+    expect(out.step?.secretKey).toBe('app_id');
+  });
+
+  it('the label of type hides typed secrets before it is cut', async () => {
+    const { describeCall } = await import('../../src/lib/agent/tool-labels');
+    const secret = 'S'.repeat(30) + 'TAILSECRET-0123456789';
+    const label = describeCall('type', { ref: 1, text: secret }, (s) => s.split(secret).join('••••'));
+    expect(label).not.toContain('SSSSSSS');
+  });
+});

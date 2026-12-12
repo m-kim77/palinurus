@@ -4,7 +4,8 @@
  * handling, the step recorded for replay, and network/console attribution all happen here, so a
  * batch cannot take a shorter path than a single call. The page snapshot is the caller's.
  */
-import { maskContextOf } from '../mask/context';
+import { labelMask, maskContextOf } from '../mask/context';
+import { isLoginId } from '../vault/logins';
 import { policyFor } from '../mask';
 import { FatalPageError, type BrowserController } from '../browser/actions';
 import { consoleLog } from '../browser/console';
@@ -120,7 +121,8 @@ async function performChecked(name: string, args: Record<string, unknown>, ctx: 
   if (!asked.ok) return { status: 'declined', what: asked.what, msg: `The user declined "${asked.what}". The run was stopped; nothing was done.${asked.note ? ` ${asked.note}` : ''}` };
   const b = ctx.browser;
   const docBefore = opts.trackDocument ? await documentMark(b) : '';
-  const label = describeCall(name, args);
+  // Typed secrets and saved login IDs are hidden before the label cuts the text.
+  const label = describeCall(name, args, labelMask(ctx));
   const actionId = networkLog.beginAction(opts.logLabel ?? label, b.tabId);
   const startedAt = Date.now();
   consoleLog.setAction(opts.logLabel ?? label);
@@ -295,6 +297,10 @@ async function fillSaved(ctx: ToolContext, args: Record<string, unknown>, dialog
       step: { action: 'type', target: b.lastTarget, submit, dialog, secret: true, secretKey: entry.key },
       secretValue: entry.value,
     };
+  }
+  // A login's ID is kept out of run records like its password: the step names the key, replay and export look it up.
+  if (isLoginId(entry.key, liveVault ?? [])) {
+    return { msg: `Filled saved login ID "${entry.key}" into [${ref}]${submit ? ' and pressed Enter' : ''}`, step: { action: 'type', target: b.lastTarget, submit, dialog, secret: true, secretKey: entry.key } };
   }
   return { msg: `Filled saved snippet "${entry.key}" into [${ref}]${submit ? ' and pressed Enter' : ''}`, step: { action: 'type', target: b.lastTarget, value: entry.value, submit, dialog } };
 }
