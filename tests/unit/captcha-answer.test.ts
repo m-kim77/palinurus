@@ -38,8 +38,14 @@ function fakeBrowser() {
     navTarget: async () => '',
     click: vi.fn(async (ref: number) => `Clicked [${ref}]`),
     captchaProbe: vi.fn(async () => ({ ...(answered ? empty : plainKind), documentId: 'doc-1' })),
-    captchaImage: vi.fn(async () => 'data:image/png;base64,IMG'),
-    captchaAnswer: vi.fn(async () => (answered = true)),
+    // As the real controller: only the field the probe reported, in the document it read.
+    captchaImage: vi.fn(async (token: string, documentId: string | undefined) => (token === 'tok-0' && documentId === 'doc-1' ? 'data:image/png;base64,IMG' : undefined)),
+    captchaAnswer: vi.fn(async (token: string, _text: string, documentId: string | undefined) => {
+      // Once answered, the field is gone with the challenge.
+      const reaches = !answered && token === 'tok-0' && documentId === 'doc-1';
+      if (reaches) answered = true;
+      return reaches;
+    }),
     // The page says back what was typed: the answer must not reach the model through it.
     snapshotText: vi.fn(async () => `<page_snapshot>\nURL: https://example.com/\nYou typed ${ANSWER}\n</page_snapshot>`),
     screenshot: async () => '',
