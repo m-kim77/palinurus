@@ -52,3 +52,22 @@ describe('recon lines', () => {
     expect(INSTRUCTIONS).toMatch(/rate-limited/);
   });
 });
+
+describe("the user's permission level and rules", () => {
+  const ALLOWED = /What the user's permission level or rules allow is done without asking the user again in chat/;
+  const FINAL = /allowed by (the )?level or (a )?rule is final/i;
+
+  it('the chat system prompt says not to ask again in chat for what the level or a rule allows, and that such a result is final', () => {
+    const prompt = buildSystemPrompt({ folders: [], vision: false });
+    expect(prompt).toMatch(ALLOWED);
+    expect(prompt).toMatch(FINAL);
+    expect(prompt).toMatch(/declined.*do not retry/i);
+  });
+
+  it('the MCP server instructions say the same and keep the declined rule', () => {
+    expect(INSTRUCTIONS).toMatch(ALLOWED);
+    expect(INSTRUCTIONS).toMatch(FINAL);
+    expect(INSTRUCTIONS).toMatch(/If the user declines, the action was not done: do not retry it/);
+    expect(INSTRUCTIONS).toMatch(/the user's rule refuses this/);
+  });
+});
