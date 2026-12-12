@@ -30,6 +30,7 @@ import { devToolsEnabled, qaToolsEnabled, READ_ONLY, type ToolGroupFlags } from 
 import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
 import { getHtmlTool } from './html-tool';
+import { briefSection, type BriefRaw } from '../read/brief';
 import { listImagesTool, loadAllAction, pageTextTool, searchTextTool, viewImagesTool } from './read-tools';
 import { readFinishArgs, type FinishCall } from '../autopilot/judge';
 import type { ResultColumn } from '../autopilot/types';
@@ -381,7 +382,9 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     let msg: string;
     let step: Step | undefined;
     let secretValue: string | undefined;
+    let brief: BriefRaw[] | null = null;
     b.lastTarget = undefined;
+    const watching = await startBrief(b);
     try {
       switch (name) {
         case 'click': {
@@ -553,6 +556,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       }
       await b.settle();
     } finally {
+      if (watching) brief = await stopBrief(b);
       networkLog.endAction(actionId);
       consoleLog.setAction(undefined);
       dialogs.setAccept(b.tabId, false);
@@ -566,7 +570,12 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     const tabs = opened.length
       ? `\nThe page opened ${opened.length === 1 ? 'a new tab' : 'new tabs'}, now among your tabs: ${opened.join('; ')}. You are still in ${ctx.tabs!.alias(b.tabId)}; use switch_tab to work in ${opened.length === 1 ? 'it' : 'one'}.`
       : '';
-    const out = await withPage(ctx, msg + (confirmNote ? `\n${confirmNote}` : '') + (notes.length ? `\n${notes.join('\n')}` : '') + tabs + (net ? `\n${net}` : '') + (js ? `\n${js}` : ''), true);
+    const shownBriefly = brief ? briefSection(brief, makeMaskFn(ctx)) : '';
+    const out = await withPage(
+      ctx,
+      msg + (confirmNote ? `\n${confirmNote}` : '') + (notes.length ? `\n${notes.join('\n')}` : '') + (shownBriefly ? `\n${shownBriefly}` : '') + tabs + (net ? `\n${net}` : '') + (js ? `\n${js}` : ''),
+      true,
+    );
     return {
       ...out,
       step,
@@ -580,6 +589,20 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   } catch (e) {
     return { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
   }
+}
+
+/** Starts the brief-text watch for an action; false when the page (or a test double) cannot run it. */
+async function startBrief(b: BrowserController): Promise<boolean> {
+  if (typeof b.startBrief !== 'function') return false;
+  return b.startBrief().then(
+    () => true,
+    () => false,
+  );
+}
+
+/** What came and went during the action; null when the document changed (a navigation) or the page cannot be read. */
+async function stopBrief(b: BrowserController): Promise<BriefRaw[] | null> {
+  return b.stopBrief().catch(() => null);
 }
 
 /** Who asks the user before this action: an upload has its own question, asked even with risky-click confirmation off. */

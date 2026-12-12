@@ -29,6 +29,8 @@ import { sleep } from '../timers';
 import { collectImages, readToken, scrollStep, type ScrollMode, type ScrollState } from '../read/injected-read';
 import { collectHtml } from '../read/injected-html';
 import { frameTextReport } from '../read/injected-frames';
+import { startBriefWatch, stopBriefWatch } from '../read/injected-brief';
+import { BRIEF_SAFETY_MS, type BriefRaw } from '../read/brief';
 import { stitchFrameTexts } from '../read/frames';
 import { siteRefusal, type SitePolicy } from '../agent/sites';
 import type { HtmlItem } from '../read/html-tree';
@@ -201,6 +203,16 @@ export class BrowserController {
 
   async collectImages(minSize: number): Promise<{ token: string; url: string; images: RawImage[] }> {
     return exec(this.tabId, collectImages, [minSize]);
+  }
+
+  /** Starts noting text that appears and goes again while an action runs (see injected-brief.ts). */
+  async startBrief(): Promise<void> {
+    await exec(this.tabId, startBriefWatch, [BRIEF_SAFETY_MS]);
+  }
+
+  /** Ends the watch and returns what came and went; null when the document changed since it started. */
+  async stopBrief(): Promise<BriefRaw[] | null> {
+    return (await exec(this.tabId, stopBriefWatch, [])) ?? null;
   }
 
   /** The elements behind refs (or their n-th ancestors) as trees, read to `depth` levels; for get_html. */
