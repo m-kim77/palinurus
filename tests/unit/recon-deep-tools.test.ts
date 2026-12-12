@@ -191,13 +191,17 @@ describe('list_sockets and get_frames', () => {
 });
 
 describe('list_sockets and get_frames under a site limit', () => {
-  it('refuse a tab outside the allowed sites', async () => {
+  it('leave out and refuse a connection whose own address is outside the allowed sites', async () => {
     const { makeSitePolicy } = await import('../../src/lib/agent/sites');
-    for (const n of ['list_sockets', 'get_frames']) {
-      const out = await tools.executeTool(n, { id: 'ws1' }, ctx({ sites: makeSitePolicy('other.test', undefined) }));
-      expect(out.error).toBe(true);
-      expect(out.text).toMatch(/not one of the allowed sites/);
-    }
+    net.networkLog.frames.open(7, 'w1', 'wss://shop.test/live', 'websocket');
+    const id = /\[(ws\d+)\]/.exec((await tools.executeTool('list_sockets', {}, ctx())).text)![1];
+    const sites = makeSitePolicy('other.test', undefined);
+    const list = await tools.executeTool('list_sockets', {}, ctx({ sites }));
+    expect(list.text).not.toContain('shop.test/live');
+    expect(list.text).toMatch(/left out/);
+    const frames = await tools.executeTool('get_frames', { id }, ctx({ sites }));
+    expect(frames.error).toBe(true);
+    expect(frames.text).toMatch(/not one of the allowed sites/);
   });
 });
 
