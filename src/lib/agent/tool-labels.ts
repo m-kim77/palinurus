@@ -22,7 +22,8 @@ function describeAction(name: string, args: Record<string, unknown>): string {
     case 'scroll':
       return `${t('스크롤', 'Scroll')} ${args.direction ?? 'down'}`;
     case 'load_all':
-      return t('끝까지 불러오기', 'Load to the end');
+      if (String(args.direction ?? '').toLowerCase() === 'up') return t('위쪽 끝까지 불러오기', 'Load up to the start');
+      return parseBool(args.from_top, false) ? t('맨 위부터 끝까지 불러오기', 'Load to the end from the top') : t('끝까지 불러오기', 'Load to the end');
     case 'navigate':
       return `${t('이동', 'Go to')} ${args.url}`;
     case 'go_back':
@@ -67,8 +68,11 @@ function describeAction(name: string, args: Record<string, unknown>): string {
       return t('링크 점검', 'Check links');
     case 'check_accessibility':
       return t('접근성 점검', 'Accessibility check');
-    case 'screenshot':
-      return t('스크린샷', 'Screenshot');
+    case 'screenshot': {
+      if (parseBool(args.overview, false)) return t('스크린샷 (페이지 전체 개요)', 'Screenshot (whole-page overview)');
+      const parts = [...(args.part != null ? [args.part] : []), ...(Array.isArray(args.parts) ? args.parts : [])].slice(0, 6).join(', ');
+      return parts ? t(`스크린샷 (부분 ${parts})`, `Screenshot (part ${parts})`) : t('스크린샷', 'Screenshot');
+    }
     case 'wait':
       return args.until_text
         ? t(`대기 "${String(args.until_text).slice(0, 30)}" 나올 때까지 (최대 ${args.seconds ?? 10}초)`, `Wait for "${String(args.until_text).slice(0, 30)}" (up to ${args.seconds ?? 10}s)`)

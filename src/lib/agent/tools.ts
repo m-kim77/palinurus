@@ -32,6 +32,7 @@ import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
 import { getHtmlTool } from './html-tool';
 import { listImagesTool, pageTextTool, searchTextTool, viewImagesTool } from './read-tools';
+import { screenshotTool } from './screenshot-tool';
 import { readFinishArgs, type FinishCall } from '../autopilot/judge';
 import type { ResultColumn } from '../autopilot/types';
 
@@ -285,7 +286,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'list_requests') return await listRequests(args, ctx);
     if (name === 'get_request') return await getRequest(args, ctx);
     if (name === 'evaluate_js') return await evaluateJs(args, ctx);
-    if (name === 'screenshot') return { text: 'Screenshot attached.', images: [await b.screenshot(collectMaskSecrets(ctx))] };
+    if (name === 'screenshot') return await screenshotTool(b, args, collectMaskSecrets(ctx));
     if (name === 'present_table') {
       const table = normalizeTable(args);
       if (!table.rows.length) return { text: 'present_table needs at least one row (rows: array of arrays of cell texts, columns: array of headers).', error: true };

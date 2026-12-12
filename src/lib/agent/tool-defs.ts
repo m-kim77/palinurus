@@ -194,12 +194,14 @@ const CORE_TOOLS: ToolDef[] = [
   {
     name: 'load_all',
     description:
-      'Load a page that adds content as you scroll (infinite scroll, lazy lists) to its end in one call: scrolls down, waits for the network to settle, and repeats until the page stops growing or a limit is hit. The text seen along the way, including rows a virtualized list removes again, is kept for get_page_text and search_text. Returns a short summary, not the text; the page is left scrolled to the bottom. Only scrolls: it never clicks "load more" buttons.',
+      'Load a page that adds content as you scroll (infinite scroll, lazy lists) to its end in one call: scrolls down from where the page is now, waits for the network to settle, and repeats until the page stops growing or a limit is hit. The text seen along the way, including rows a virtualized list removes again, is kept for get_page_text and search_text. Returns a short summary, not the text; the page is left scrolled to the bottom (to the top with direction "up"). For a chat history that loads older messages at the top, use direction "up". If the summary says rows above the starting point were never seen, call it again with from_top: true. Only scrolls: it never clicks "load more" buttons.',
     parameters: {
       type: 'object',
       properties: {
         max_rounds: { type: 'integer', description: 'Scroll-and-wait rounds at most (default 20, max 60)' },
-        max_seconds: { type: 'integer', description: 'Seconds at most (default 30, max 120)' },
+        max_seconds: { type: 'integer', description: 'Seconds at most, held strictly (default 30, max 120)' },
+        direction: { type: 'string', enum: ['down', 'up'], description: '"down" (default) loads toward the bottom; "up" loads older content at the top (chat histories)' },
+        from_top: { type: 'boolean', description: 'Jump to the top first instead of starting where the page is scrolled (default false; not used with direction "up")' },
       },
     },
   },
@@ -328,8 +330,16 @@ const DEV_TOOLS: ToolDef[] = [
 
 const SCREENSHOT_TOOL: ToolDef = {
   name: 'screenshot',
-  description: 'Take a screenshot of the visible part of the page. Use when the text snapshot is not enough (images, charts, layout).',
-  parameters: { type: 'object', properties: {} },
+  description:
+    'Take a screenshot of the visible part of the page. Use when the text snapshot is not enough (images, charts, layout). For a long page: overview: true returns one scaled-down image of the whole page with numbered bands, one per screen-height part, and the number of parts; then part: n (or parts: [n, …], at most 3) returns those parts at readable scale. The user\'s view does not move unless the page must be scrolled to capture, and is put back after. At most 30 screens are captured.',
+  parameters: {
+    type: 'object',
+    properties: {
+      overview: { type: 'boolean', description: 'One image of the whole page scaled to fit, with numbered bands (one per screen-height part)' },
+      part: { type: 'integer', description: 'One screen-height part to return at readable scale, 1-based (see overview for the count)' },
+      parts: { type: 'array', items: { type: 'integer' }, description: 'Up to 3 parts to return at readable scale, 1-based' },
+    },
+  },
 };
 
 const VIEW_IMAGES_TOOL: ToolDef = {

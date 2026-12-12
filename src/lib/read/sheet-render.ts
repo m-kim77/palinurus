@@ -47,11 +47,12 @@ async function decode(blob: Blob): Promise<CanvasImageSource & { width: number; 
   }
 }
 
-function drawLabel(g: OffscreenCanvasRenderingContext2D, text: string, x: number, y: number): void {
-  g.font = `bold ${LABEL_FONT_PX}px sans-serif`;
+/** A white label on a dark box at (x, y); also used for the screenshot overview's band numbers. */
+export function drawLabel(g: OffscreenCanvasRenderingContext2D, text: string, x: number, y: number, fontPx = LABEL_FONT_PX): void {
+  g.font = `bold ${fontPx}px sans-serif`;
   const w = g.measureText(text).width + 10;
   g.fillStyle = 'rgba(0,0,0,0.75)';
-  g.fillRect(x + 2, y + 2, w, LABEL_FONT_PX + 8);
+  g.fillRect(x + 2, y + 2, w, fontPx + 8);
   g.fillStyle = '#fff';
   g.textBaseline = 'top';
   g.fillText(text, x + 7, y + 6);
@@ -73,7 +74,7 @@ function drawPlaceholder(g: OffscreenCanvasRenderingContext2D, x: number, y: num
   g.fillText('not loaded', x + cell / 2 - 45, y + cell / 2);
 }
 
-async function toDataUrl(canvas: OffscreenCanvas): Promise<string> {
+export async function toDataUrl(canvas: OffscreenCanvas): Promise<string> {
   const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: JPEG_QUALITY });
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let bin = '';

@@ -1,5 +1,9 @@
 import { normalizeOrigin } from '../vault/store';
 import { CommandTimeoutError, debuggerManager } from './debugger';
+import { hideTopFixed, shotMetrics } from './injected-shot';
+import { renderOverview } from './overview-render';
+import { pageShots, type PageShots, type ShotPort } from './page-shots';
+import { bandLabels, type ShotRequest } from './shot-plan';
 import { formatSnapshot } from './format';
 import {
   type ElementMeta,
@@ -229,7 +233,8 @@ export class BrowserController {
     return (await exec(this.tabId, collectHtml, [refs, up, depth])) ?? [];
   }
 
-  async screenshot(secrets?: Iterable<string>): Promise<string> {
+  /** Runs `fn` with the given secret values hidden in every frame's DOM, and shows them again after. */
+  private async withSecretsHidden<T>(secrets: Iterable<string> | undefined, fn: () => Promise<T>): Promise<T> {
     const secretList = secrets ? [...secrets].filter((s) => s.length >= 3) : [];
     let masked = 0;
     if (secretList.length) {
@@ -237,15 +242,41 @@ export class BrowserController {
       masked = (await execAllFrames(this.tabId, maskDomSecrets, [secretList]).catch(() => [])).reduce((sum, r) => sum + r.result, 0);
     }
     try {
+      return await fn();
+    } finally {
+      if (masked > 0) await execAllFrames(this.tabId, restoreDomSecrets, []).catch(() => {});
+    }
+  }
+
+  async screenshot(secrets?: Iterable<string>): Promise<string> {
+    return this.withSecretsHidden(secrets, async () => {
       const res = await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', {
         format: 'jpeg',
         quality: 60,
         captureBeyondViewport: false,
       });
       return `data:image/jpeg;base64,${res.data}`;
-    } finally {
-      if (masked > 0) await execAllFrames(this.tabId, restoreDomSecrets, []).catch(() => {});
-    }
+    });
+  }
+
+  /**
+   * screenshot's overview or screen-height parts (see page-shots.ts), with secret values hidden for
+   * every piece as in screenshot().
+   */
+  async pageScreenshots(req: Extract<ShotRequest, { kind: 'overview' | 'parts' }>, secrets?: Iterable<string>): Promise<PageShots> {
+    const port: ShotPort = {
+      measure: async () => {
+        const state = await this.scrollStep('none');
+        return { state, metrics: await exec(this.tabId, shotMetrics, []) };
+      },
+      capture: async (clip, beyond) =>
+        (await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', { format: 'jpeg', quality: 60, clip, captureBeyondViewport: beyond })).data,
+      scrollTo: (y) => this.scrollStep('to', y),
+      hideTopFixed: async (hide) => void (await exec(this.tabId, hideTopFixed, [hide])),
+      pause: (ms) => sleep(ms, this.signal),
+      renderOverview: (pieces, size, plan, scale) => renderOverview(pieces, size, bandLabels(plan, scale)),
+    };
+    return this.withSecretsHidden(secrets, () => pageShots(port, req));
   }
 
   /** The page's structure as CAPTCHA detection reads it (frames, site-key widgets, Cloudflare marks, image-and-text fields). */
