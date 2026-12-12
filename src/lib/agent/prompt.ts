@@ -50,8 +50,9 @@ export async function buildUserTurn(opts: {
     if (isControllableUrl(opts.tabUrl)) {
       try {
         const detail = opts.detail ?? DEFAULT_PAGE_DETAIL;
-        const snap = await opts.browser.snapshotText(detail, opts.rawSites);
         const maskList = collectMaskSecrets(opts);
+        const maskFn = maskList.length ? (s: string) => maskSecrets(s, maskList) : undefined;
+        const snap = await opts.browser.snapshotText(detail, opts.rawSites, maskFn);
         const shown = maskList.length ? maskSecrets(snap, maskList) : snap;
         parts.push(`Current page:\n${shown}`);
         // Store raw unmasked snapshot in memo so future diff baselines stay accurate; mask only what goes to the model.

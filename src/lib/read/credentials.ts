@@ -74,7 +74,7 @@ function cut(value: string, max: number): string {
 
 /** A `data-*=value` pair of a full-level hint whose name reads like a credential gets its value hidden. */
 function maskHint(hint: string, m: CredentialMasking): string {
-  const masked = m.reveal ? hint : hint.replace(/(^|\s)(data-[\w-]+)=(\S+)/g, (whole, sp: string, name: string) => (looksLikeCredential(name) ? `${sp}${name}=${CREDENTIAL_MASK}` : whole));
+  const masked = m.reveal ? hint : hint.replace(/(^|\s)(data-[\w-]+)=("[^"]*"|\S+)/g, (whole, sp: string, name: string) => (looksLikeCredential(name) ? `${sp}${name}=${CREDENTIAL_MASK}` : whole));
   return m.mask ? m.mask(masked) : masked;
 }
 
@@ -87,10 +87,11 @@ export function maskSnapshotCredentials(s: PageSnapshot, m: CredentialMasking): 
   const mask = m.mask ?? ((v: string) => v);
   const forms = s.forms?.map((f) => ({
     ...f,
+    action: m.reveal ? f.action : maskCredentialText(f.action),
     hidden: f.hidden.map((h) => ({ name: h.name, value: !h.value ? '' : m.reveal ? cut(mask(h.value), HIDDEN_VALUE_CHARS) : CREDENTIAL_MASK })),
   }));
   const elements = s.elements.map((e) => (e.hint && e.hint.includes('=') ? { ...e, hint: maskHint(e.hint, m) } : e));
-  const formsSame = !forms || forms.every((f, i) => f.hidden.every((h, j) => h.value === s.forms![i].hidden[j].value));
+  const formsSame = !forms || forms.every((f, i) => f.action === s.forms![i].action && f.hidden.every((h, j) => h.value === s.forms![i].hidden[j].value));
   const elementsSame = elements.every((e, i) => e.hint === s.elements[i].hint);
   if (formsSame && elementsSame) return s;
   return { ...s, elements, ...(forms ? { forms } : {}) };

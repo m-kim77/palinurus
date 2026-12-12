@@ -129,6 +129,17 @@ describe('credential masking', () => {
     expect(maskSnapshotCredentials(s, { reveal: false }).elements[0].hint).toBe('id=go data-csrf=•••• data-row=4');
     expect(maskSnapshotCredentials(s, { reveal: true })).toBe(s);
   });
+
+  it('hides the whole of a quoted hint value with spaces, not only its first word', () => {
+    const s: PageSnapshot = { ...base, elements: [{ ref: 1, role: 'button', name: 'Go', hint: 'data-token="Bearer abc.def" data-row=4', inView: true }] };
+    expect(maskSnapshotCredentials(s, { reveal: false }).elements[0].hint).toBe('data-token=•••• data-row=4');
+  });
+
+  it('hides credential values in a form action address unless the site is opened up', () => {
+    const s: PageSnapshot = { ...base, forms: [{ action: 'https://shop.test/pay?user=ann&token=abc123', method: 'POST', hidden: [] }] };
+    expect(maskSnapshotCredentials(s, { reveal: false }).forms![0].action).toBe('https://shop.test/pay?user=ann&token=••••');
+    expect(maskSnapshotCredentials(s, { reveal: true })).toBe(s);
+  });
 });
 
 describe('get_page detail and the changed-lines baseline', () => {
@@ -154,6 +165,20 @@ describe('get_page detail and the changed-lines baseline', () => {
     expect(out.text).toContain('Headings:\nh1 Cart');
     await executeTool('get_page', {}, { browser: b, folders: [], vision: false, pageDetail: 'compact' });
     expect(asked[1]).toMatchObject({ maxElements: 80, maxText: 1000 });
+  });
+
+  it('says which levels there are when get_page is given one it does not know', async () => {
+    const { b, asked } = pageBrowser();
+    const out = await executeTool('get_page', { detail: 'high' }, { browser: b, folders: [], vision: false });
+    expect(asked[0]).toMatchObject({ maxElements: 150 });
+    expect(out.text).toMatch(/detail must be compact, standard or full/);
+  });
+
+  it('masks secrets before cutting values when the browser has only snapshotText', async () => {
+    const seen: unknown[][] = [];
+    const b = { tabId: 3, tab: async () => ({ id: 3, url: base.url }), snapshotText: async (...args: unknown[]) => (seen.push(args), 'URL: https://shop.test/') } as unknown as BrowserController;
+    await executeTool('get_page', {}, { browser: b, folders: [], vision: false, activeSecrets: new Set(['s3cret-value']) });
+    expect(typeof seen[0][2]).toBe('function');
   });
 
   it('sends a whole snapshot after an action when a get_page of another level came in between', async () => {

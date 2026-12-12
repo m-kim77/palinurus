@@ -163,9 +163,9 @@ export class BrowserController {
     return opts.extras ? maskSnapshotCredentials(snap, { reveal: isRawSite(snap.url, rawSites ?? []), mask }) : snap;
   }
 
-  /** The snapshot as text, at a detail level (standard by default). */
-  async snapshotText(detail: PageDetail = DEFAULT_PAGE_DETAIL, rawSites?: string[]) {
-    return formatSnapshot(await this.snapshot({ ...snapshotOptions(detail), rawSites }));
+  /** The snapshot as text, at a detail level (standard by default); `mask` masks vault secrets before a revealed value is cut. */
+  async snapshotText(detail: PageDetail = DEFAULT_PAGE_DETAIL, rawSites?: string[], mask?: (s: string) => string) {
+    return formatSnapshot(await this.snapshot({ ...snapshotOptions(detail), rawSites, mask }));
   }
 
   async links(): Promise<{ origin: string; links: PageLink[] }> {

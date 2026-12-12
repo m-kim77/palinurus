@@ -232,16 +232,21 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
   };
   const hintOf = (el: Element): string | undefined => hintPair(el)?.value;
   // Full detail: the attributes a tester or a test script would address the element by, on every line.
+  /** A hint value: whitespace collapsed, in quotes when it has spaces so it reads (and is masked) as one value. */
+  const quote = (v: string): string => {
+    const one = v.replace(/\s+/g, ' ').trim();
+    return one.includes(' ') ? `"${one.replace(/"/g, "'")}"` : one;
+  };
   const attrHint = (el: Element): string | undefined => {
     const parts: string[] = [];
     for (const a of ['id', 'name']) {
       const v = el.getAttribute(a);
-      if (v && v.length <= 60) parts.push(`${a}=${v.replace(/\s+/g, ' ')}`);
+      if (v && v.length <= 60) parts.push(`${a}=${quote(v)}`);
     }
     let data = 0;
     for (const at of Array.from(el.attributes)) {
       if (!at.name.startsWith('data-') || !at.value || at.value.length > 40 || data >= 4) continue;
-      parts.push(`${at.name}=${at.value.replace(/\s+/g, ' ')}`);
+      parts.push(`${at.name}=${quote(at.value)}`);
       data++;
     }
     return parts.length ? parts.join(' ') : undefined;
@@ -497,7 +502,7 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
           .filter((tb) => shown(tb) && tb.rows.length > 0)
           .slice(0, 25)
           .map((tb) => {
-            const cols = Math.max(0, ...Array.from(tb.rows).map((r) => Array.from(r.cells).reduce((n, c) => n + (c.colSpan || 1), 0)));
+            const cols = Array.from(tb.rows).reduce((most, r) => Math.max(most, Array.from(r.cells).reduce((n, c) => n + (c.colSpan || 1), 0)), 0);
             const head = tb.tHead?.rows[0] ?? Array.from(tb.rows).find((r) => r.cells.length && Array.from(r.cells).every((c) => c.tagName === 'TH'));
             const caption = clean(tb.caption?.innerText, 60);
             return { rows: tb.rows.length, cols, headers: head ? Array.from(head.cells).slice(0, 15).map((c) => clean(c.innerText || c.textContent, 30)) : [], ...(caption ? { caption } : {}) };

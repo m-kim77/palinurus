@@ -7,7 +7,7 @@ import { TabScope } from '../browser/tabscope';
 import { t } from '../i18n';
 import { debuggerManager } from '../browser/debugger';
 import { canDiff, diffSnapshot, forgetSnapshot, rememberSnapshot, type SnapshotMemo } from '../browser/delta';
-import { resolveDetail, snapshotOptions, type PageDetail } from '../read/detail';
+import { parsePageDetail, resolveDetail, snapshotOptions, type PageDetail } from '../read/detail';
 import { consoleLog } from '../browser/console';
 import { dialogs } from '../browser/dialogs';
 import { networkLog, type NetEntry } from '../browser/network';
@@ -246,7 +246,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab' || name === 'close_tab') return tabTool(name, args, ctx);
   const b = ctx.browser;
   try {
-    if (name === 'get_page') return withPage(ctx, '', false, resolveDetail(args.detail, ctx.pageDetail));
+    if (name === 'get_page') return getPage(ctx, args.detail);
     if (name === 'get_page_text') return await pageTextTool(b, args, makeMaskFn(ctx), ctx.sites);
     if (name === 'search_text') return await searchTextTool(b, args, makeMaskFn(ctx), ctx.sites);
     if (name === 'get_html') return await getHtmlTool(b, args, { detail: resolveDetail(undefined, ctx.pageDetail), rawSites: ctx.rawRequestSites ?? [], mask: makeMaskFn(ctx) });
@@ -771,6 +771,14 @@ async function closeOffSiteTab(ctx: ToolContext, scope: TabScope, id: number, be
 }
 
 /** The page after a tool call: a full snapshot, or (after an action, when allowed) only the lines that changed since the last full one. */
+/** get_page: the snapshot at its `detail` (else the setting); an unknown level is named, and the setting used. */
+function getPage(ctx: ToolContext, detailArg: unknown): Promise<ToolOutput> {
+  const detail = resolveDetail(detailArg, ctx.pageDetail);
+  const wrong = detailArg != null && detailArg !== '' && !parsePageDetail(detailArg);
+  const note = wrong ? `(detail must be compact, standard or full; "${String(detailArg).slice(0, 20)}" is not one, so this is ${detail}.)` : '';
+  return withPage(ctx, note, false, detail);
+}
+
 async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean, detail: PageDetail = resolveDetail(undefined, ctx.pageDetail)): Promise<ToolOutput> {
   let snap: string;
   let captcha = false;
@@ -781,7 +789,7 @@ async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean, d
     captcha = !!raw.captcha;
     pageUrl = raw.url ?? '';
   } else {
-    snap = await ctx.browser.snapshotText(detail, ctx.rawRequestSites);
+    snap = await ctx.browser.snapshotText(detail, ctx.rawRequestSites, makeMaskFn(ctx));
     pageUrl = /^URL:\s*(.+)$/m.exec(snap)?.[1]?.trim() ?? '';
   }
   const maskList = collectMaskSecrets(ctx);

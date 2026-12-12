@@ -295,7 +295,7 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
           let snap = '';
           try {
             const detail = resolveDetail(undefined, ctx.pageDetail);
-            const rawSnap = await ctx.browser.snapshotText(detail, ctx.rawRequestSites);
+            const rawSnap = await ctx.browser.snapshotText(detail, ctx.rawRequestSites, maskList.length ? (s: string) => maskSecrets(s, maskList) : undefined);
             // Store raw unmasked snapshot in memo so future diff baselines do not drift.
             if (ctx.memo) rememberSnapshot(ctx.memo, ctx.browser.tabId, rawSnap, detail);
             snap = maskList.length ? maskSecrets(rawSnap, maskList) : rawSnap;

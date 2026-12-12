@@ -629,10 +629,10 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
                 r.replayed = true;
                 r.script = savedScript;
                 reason = 'answer';
-                const rawSnap = await browser.snapshotText(opts.pageDetail, opts.rawRequestSites).catch(() => '');
                 const maskSet = new Set<string>(secrets);
                 if (opts.vault) for (const e of opts.vault) if (e.kind === 'secret' && e.value) maskSet.add(e.value);
                 const maskList = expandSecretVariants(maskSet);
+                const rawSnap = await browser.snapshotText(opts.pageDetail, opts.rawRequestSites, maskList.length ? (s: string) => maskSecrets(s, maskList) : undefined).catch(() => '');
                 const safeSnap = maskList.length ? maskSecrets(rawSnap, maskList) : rawSnap;
                 const verifyPrompt = hasKorean(c.text)
                   ? `다음 테스트 케이스의 저장된 단계를 재실행했습니다. 현재 페이지 상태를 보고 케이스가 통과했는지 판정하세요.\n\n테스트 케이스:\n${safeText}\n\n현재 페이지:\n${safeSnap}\n\n마지막 줄에 "결과: PASS" 또는 "결과: FAIL - 이유" 형식으로 적어줘.`
