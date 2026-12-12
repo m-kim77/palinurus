@@ -32,7 +32,10 @@ export function looksLikeCredential(name: string): boolean {
  * `name = value`, `name: "value"` and `name=value` in a URL query, as written in scripts, JSON and
  * addresses; the value is replaced when the name reads like a credential.
  */
-const ASSIGNMENT = /(["']?)([A-Za-z_$][\w$.-]*)\1(\s*[:=]\s*)(?:"([^"\n]*)"|'([^'\n]*)'|([^\s"'`,;&{}()[\]<>:?=#]+))/g;
+// The name may only begin where a word begins (the lookbehind): tried from every position inside a
+// long word, the pattern takes time that grows with the square of the text, and a page can put any
+// text in a frame or a script.
+const ASSIGNMENT = /(?<![\w$.-])(["']?)([-.]*[A-Za-z_$][\w$.-]*)\1(\s*[:=]\s*)(?:"([^"\n]*)"|'([^'\n]*)'|([^\s"'`,;&{}()[\]<>:?=#]+))/g;
 
 /** Strings shaped like well-known tokens, whatever they are called: JWTs, OpenAI, GitHub, AWS, Slack and Google keys. */
 const TOKEN_SHAPES = [
