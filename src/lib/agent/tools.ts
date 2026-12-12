@@ -18,6 +18,7 @@ import { identityHintForUrl } from '../identity/hints';
 import type { IdentityConfirm } from '../identity/fill';
 import type { IdentityHint } from '../identity/profile';
 import { collectMaskSecrets, vaultHintsForUrl, type VaultEntry } from '../vault/store';
+import type { VaultUnlock } from './saved-fill';
 import type { WebOptions } from '../web/search';
 import { runWebTool } from '../web/tool';
 import { siteRefusal, type SitePolicy } from './sites';
@@ -115,8 +116,10 @@ export interface ToolContext {
   identity?: IdentityHint[];
   /** Asks the user before fill_identity writes a profile into a form; absent in unattended runs, which fill only pre-approved sites. */
   confirmIdentity?: IdentityConfirm;
-  /** Asks the user for the vault password when fill_identity finds the vault locked; absent in unattended runs. */
-  unlockVault?: () => Promise<boolean>;
+  /** Asks the user for the vault password when fill_identity or fill_saved finds the vault locked; absent in unattended runs. */
+  unlockVault?: VaultUnlock;
+  /** A vault exists but is locked: fill_saved is offered all the same, and opens it through `unlockVault`. */
+  vaultLocked?: boolean;
   /** Secret values injected in this session; masked out of all subsequent tool outputs and screenshots. */
   activeSecrets?: Set<string>;
   /**

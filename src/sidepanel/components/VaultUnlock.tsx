@@ -64,13 +64,18 @@ export function VaultUnlockForm({ testPrefix, onUnlocked, onCancel }: VaultUnloc
   );
 }
 
-/** Shown when the AI went to fill identity details and found the vault locked. */
+/** Shown when the AI went to fill identity details or a saved login and found the vault locked. */
 export function VaultUnlockCard({ pending, testPrefix }: { pending: UnlockPending; testPrefix: string }) {
   const who = pending.client ?? 'AI';
+  const where = pending.site ? ` (${pending.site})` : '';
   return (
     <div className="confirm-bar identity-confirm" data-testid={`${testPrefix}-bar`} role="alertdialog">
       <div className="identity-confirm-body">
-        <div>{t(`${who}가 본인정보를 입력하려는데 보관함이 잠겨 있습니다. 암호를 넣으면 바로 이어서 진행합니다.`, `${who} wants to fill your identity details, but the vault is locked. Enter its password to go on.`)}</div>
+        <div>
+          {pending.why === 'login'
+            ? t(`${who}가 이 사이트${where}에 저장된 로그인을 쓰려는데 보관함이 잠겨 있습니다. 암호를 넣으면 바로 이어서 진행합니다.`, `${who} wants to use a saved login on this site${where}, but the vault is locked. Enter its password to go on.`)
+            : t(`${who}가 본인정보를 입력하려는데 보관함이 잠겨 있습니다. 암호를 넣으면 바로 이어서 진행합니다.`, `${who} wants to fill your identity details, but the vault is locked. Enter its password to go on.`)}
+        </div>
         <small className="muted">{t('암호는 보관함을 여는 데만 쓰이고 AI에게는 보이지 않습니다.', 'The password only opens the vault; the AI never sees it.')}</small>
       </div>
       <VaultUnlockForm testPrefix={testPrefix} onUnlocked={() => pending.answer(true)} onCancel={() => pending.answer(false)} />

@@ -404,6 +404,13 @@ export async function startMockLLM() {
         }
         return reply(`mock: unexpected split turn: ${now.slice(0, 300)}`);
       }
+      if (firstUser.includes('scenario:savedlogin')) {
+        // Logs in with what the vault holds for this site, naming no key: vault-logins.spec.ts.
+        if (step === 0) return reply('', [call('fill_saved', { ref: refFor(snap, 'textbox', 'Email') })]);
+        if (step === 1) return reply('', [call('fill_saved', { ref: refFor(snap, 'textbox', 'Password') })]);
+        if (step === 2) return reply('', [call('click', { ref: refFor(snap, 'button', 'Log in') })]);
+        return reply(`저장된 로그인: ${snap.includes('Welcome saved@example.com') ? '성공' : '실패'}`);
+      }
       if (firstUser.includes('scenario:login')) {
         if (step === 0) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Email'), text: 'test@example.com' })]);
         if (step === 1) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Password'), text: 'hunter2' })]);

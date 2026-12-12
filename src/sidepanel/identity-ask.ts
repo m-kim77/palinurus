@@ -1,4 +1,5 @@
 import type { IdentityApprovalRequest, IdentityConfirm, IdentityDecision } from '../lib/identity/fill';
+import type { UnlockReason, VaultUnlock } from '../lib/agent/saved-fill';
 import { getVaultStatus } from '../lib/vault/store';
 
 /** An identity approval waiting for the user's answer. */
@@ -33,6 +34,10 @@ export function identityAsker(signal: AbortSignal, setPending: (p: IdentityPendi
 
 /** A request to open the locked vault, waiting for the user's password. */
 export interface UnlockPending {
+  /** What the vault is needed for: identity details, or a saved login. */
+  why: UnlockReason;
+  /** A saved login: the site it would be filled into. */
+  site?: string;
   /** MCP: the client that asked. */
   client?: string;
   /** true: the vault is open now. false: the user closed the card. */
@@ -40,11 +45,11 @@ export interface UnlockPending {
 }
 
 /**
- * fill_identity found the vault locked: shows the password card and waits. A vault that was never
+ * fill_identity or fill_saved found the vault locked: shows the password card and waits. A vault that was never
  * set up has nothing to open, so nothing is shown. Stopping the run closes the card.
  */
-export function vaultUnlocker(signal: AbortSignal, setPending: (p: UnlockPending | null) => void, client?: string, onShown?: () => () => void, isLocked: () => Promise<boolean> = vaultIsLocked): () => Promise<boolean> {
-  return async () => {
+export function vaultUnlocker(signal: AbortSignal, setPending: (p: UnlockPending | null) => void, client?: string, onShown?: () => () => void, isLocked: () => Promise<boolean> = vaultIsLocked): VaultUnlock {
+  return async (why = 'identity', site) => {
     if (signal.aborted || !(await isLocked())) return false;
     return new Promise<boolean>((resolve) => {
       // Stopped while the vault's state was being read: no card.
@@ -58,7 +63,7 @@ export function vaultUnlocker(signal: AbortSignal, setPending: (p: UnlockPending
       };
       const onAbort = () => done(false);
       signal.addEventListener('abort', onAbort);
-      setPending({ client, answer: done });
+      setPending({ why, site, client, answer: done });
       hide = onShown?.();
     });
   };
