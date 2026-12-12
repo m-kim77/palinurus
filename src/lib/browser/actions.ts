@@ -183,7 +183,7 @@ export class BrowserController {
    */
   async fullText(offset = 0, maxChars = 12000, mask?: (s: string) => string, sites?: SitePolicy) {
     const reports = await execAllFrames(this.tabId, frameTextReport, []);
-    const refusal = sites ? (url: string) => (/^https?:/i.test(url) ? siteRefusal(url, sites) : undefined) : undefined;
+    const refusal = sites ? (url: string) => siteRefusal(url, sites) : undefined;
     const full = stitchFrameTexts(
       reports.map((r) => r.result),
       { mask, refusal },

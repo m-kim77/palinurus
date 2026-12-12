@@ -49,6 +49,32 @@ describe('stitching the text of every frame', () => {
     expect(text).toBe('Top\n[frame: https://evil.test — not read: outside the site limit]\n[frame: about:srcdoc]\nInline');
   });
 
+  it('judges a frame with no web address by the nearest frame above it that has one, and refuses all frames inside a refused one', () => {
+    const refusal = (url: string) => (url.includes('evil.test') ? 'evil.test is not an allowed site.' : undefined);
+    const text = stitchFrameTexts(
+      [top('Top'), frame([0], 'https://evil.test/ad', 'Ad'), frame([0, 0], 'about:srcdoc', 'Srcdoc in ad'), frame([0, 1], 'https://fine.test/', 'Fine in ad'), frame([1], 'blob:https://shop.test/1', 'Blob on shop')],
+      { refusal },
+    );
+    expect(text).not.toContain('Srcdoc in ad');
+    expect(text).not.toContain('Fine in ad');
+    expect(text).toContain('[frame: about:srcdoc — not read: outside the site limit]');
+    expect(text).toContain('Blob on shop');
+  });
+
+  it('refuses a frame with no web address when no frame above it can be checked', () => {
+    const refusal = () => undefined;
+    const text = stitchFrameTexts([top('Top'), frame([0, 0], 'about:blank', 'Orphan')], { refusal });
+    expect(text).not.toContain('Orphan');
+    expect(text).toContain('[frame: about:blank — not read: its site could not be checked]');
+  });
+
+  it('does not spend frame slots on frames with no text', () => {
+    const empty = Array.from({ length: FRAME_TEXT.maxFrames + 2 }, (_, i) => frame([i], `https://e${i}.test/`, ''));
+    const text = stitchFrameTexts([top('Top'), ...empty, frame([FRAME_TEXT.maxFrames + 5], 'https://real.test/', 'Real words')]);
+    expect(text).toContain('Real words');
+    expect(text).not.toContain('more frames not read');
+  });
+
   it('masks each frame before cutting it, and leaves out frames with no text', () => {
     const secret = 'S3CRET-TOKEN';
     const body = 'y'.repeat(FRAME_TEXT.charsPerFrame - 4) + secret;

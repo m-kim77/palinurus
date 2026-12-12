@@ -8,6 +8,9 @@ import type { FrameEntry, FrameReport } from './frames';
 
 export function frameTextReport(): FrameReport {
   const MAX_DEPTH = 3;
+  /** Kept in step with FRAME_SEND in frames.ts (no imports here). */
+  const SEND_CHARS = 20_000;
+  const SEND_ENTRIES = 60;
   const norm = (s: string) => s.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
   /** Where `win` sits among the frames, from the top page down; null when a parent cannot be walked. */
   const pathOf = (win: Window): number[] | null => {
@@ -40,7 +43,16 @@ export function frameTextReport(): FrameReport {
   const entries: FrameEntry[] = [];
   const hidden: string[] = [];
   const visit = (win: Window, doc: Document, path: number[], isTop: boolean) => {
-    entries.push({ path, url: doc.location?.href ?? '', text: ownText(doc, isTop), ...(!isTop && (win.innerWidth < 1 || win.innerHeight < 1) ? { zero: true } : {}) });
+    if (entries.length >= SEND_ENTRIES) return;
+    const text = ownText(doc, isTop);
+    const cut = !isTop && text.length > SEND_CHARS;
+    entries.push({
+      path,
+      url: doc.location?.href ?? '',
+      text: cut ? text.slice(0, SEND_CHARS) : text,
+      ...(cut ? { total: text.length } : {}),
+      ...(!isTop && (win.innerWidth < 1 || win.innerHeight < 1) ? { zero: true } : {}),
+    });
     if (path.length >= MAX_DEPTH) return;
     doc.querySelectorAll('iframe,frame').forEach((f) => {
       const cw = (f as HTMLIFrameElement).contentWindow;
