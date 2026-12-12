@@ -35,6 +35,8 @@ interface FakeOpts {
   /** submitLabel(ref, focusedOnly): what the form submit / focused control would press. */
   formLabel?: string;
   focusedLabel?: string;
+  /** pressInfo(ref): what the press would land on. */
+  press?: Record<number, { kind: 'field' | 'control' | 'other'; coveredLabel?: string }>;
 }
 
 /** A tab with a few elements; records every action that reaches the page. */
@@ -55,6 +57,15 @@ function fakeBrowser(opts: FakeOpts = {}) {
     screenshot: async () => '',
     settle: async () => {},
     navTarget: async () => '',
+    pressInfo: async (ref: number) => opts.press?.[ref] ?? { kind: 'field' },
+    type: vi.fn(async (ref: number) => {
+      calls.push(`type ${ref}`);
+      return `Typed into [${ref}]`;
+    }),
+    select: vi.fn(async (ref: number, option: string) => {
+      calls.push(`select ${ref} ${option}`);
+      return `Selected "${option}" in [${ref}]`;
+    }),
     describe: async (ref: number) => (opts.names?.[ref] != null ? { role: 'button', name: opts.names[ref], tag: 'button', hint: opts.hints?.[ref] } : undefined),
     submitLabel: async (_ref: number, focusedOnly?: boolean) => (focusedOnly ? (opts.focusedLabel ?? '') : (opts.formLabel ?? '')),
     drag: vi.fn(async (from: number) => {
@@ -336,5 +347,52 @@ describe('the confirmer is told what auto-allow needs, and its note reaches the 
     const r = await executeTool('evaluate_js', { expression: '1+1' }, ctxFor(b, { toolGroups: { dev: true }, confirm: async () => ({ ok: false }) }));
     expect(calls).toEqual([]);
     expect(r.declined).toBe(true);
+  });
+});
+
+describe('a press that lands on something else than a text field (A1, A2, A3)', () => {
+  it('asks before type clicks a risky control that is not a field, and does nothing when declined', async () => {
+    const { b, calls } = fakeBrowser({ names: { 1: 'Delete project' }, press: { 1: { kind: 'other' } } });
+    const confirm = vi.fn(async () => false);
+    const r = await executeTool('type', { ref: 1, text: 'x' }, ctxFor(b, { confirm }));
+    expect(confirm).toHaveBeenCalledWith('Delete project', 'click', 'https://example.com', expect.anything());
+    expect(r.declined).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('asks before a click that would land on a risky element covering the target', async () => {
+    const { b, calls } = fakeBrowser({ names: { 1: 'Next' }, press: { 1: { kind: 'control', coveredLabel: 'Delete everything' } } });
+    const confirm = vi.fn(async () => false);
+    const r = await executeTool('click', { ref: 1 }, ctxFor(b, { confirm }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Delete everything'), 'click', 'https://example.com', expect.anything());
+    expect(r.declined).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('asks before typing into a field a risky element covers', async () => {
+    const { b, calls } = fakeBrowser({ names: { 1: 'Name' }, press: { 1: { kind: 'field', coveredLabel: 'Pay now' } } });
+    const confirm = vi.fn(async () => false);
+    const r = await executeTool('type', { ref: 1, text: 'x' }, ctxFor(b, { confirm }));
+    expect(confirm).toHaveBeenCalled();
+    expect(r.declined).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('asks before choosing a risky option', async () => {
+    const { b, calls } = fakeBrowser({ names: { 1: 'Bulk action' } });
+    const confirm = vi.fn(async () => false);
+    const r = await executeTool('select_option', { ref: 1, option: 'Delete selected' }, ctxFor(b, { confirm }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Delete selected'), 'click', 'https://example.com', expect.anything());
+    expect(r.declined).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('types into an ordinary field and picks an ordinary option without asking', async () => {
+    const { b, calls } = fakeBrowser({ names: { 1: 'Name', 2: 'Country' } });
+    const confirm = vi.fn(async () => false);
+    await executeTool('type', { ref: 1, text: 'x' }, ctxFor(b, { confirm }));
+    await executeTool('select_option', { ref: 2, option: 'Korea' }, ctxFor(b, { confirm }));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(calls).toEqual(['type 1', 'select 2 Korea']);
   });
 });

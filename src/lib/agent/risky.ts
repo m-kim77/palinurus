@@ -5,15 +5,21 @@
  * (and its test id), so it is a safety net, not a complete list.
  */
 const RISKY =
-  /결제|구매|주문\s*(완료|하기)|지불|송금|이체|삭제|지우기|탈퇴|전송|보내기|발송|구독|해지|환불|승인|인증\s*요청|본인\s*인증|pay\b|payment|purchase|buy\b|buy now|place (the )?order|checkout|confirm order|delete|remove|erase|destroy|send\b|submit order|transfer|unsubscribe|subscribe|cancel (my )?(account|subscription|order)|deactivate|refund|approve|wipe/i;
-const SAFE = /삭제 취소|undo|취소하기$|cancel$|닫기|close|검색|search|필터|filter|정렬|sort|^remove filter|remove from cart|장바구니에서/i;
+  /결제|구매|주문\s*(완료|하기)|지불|송금|이체|출금|삭제|지우기|탈퇴|전송|보내기|발송|게시|등록|제출|구독|해지|환불|승인|인증\s*요청|본인\s*인증|pay\b|payment|purchase|buy\b|buy now|\bsell\b|withdraw|place (the )?order|checkout|confirm order|delete|remove|erase|destroy|send\b|\bpost\b|publish|submit order|transfer|unsubscribe|subscribe|cancel (my )?(account|subscription|order)|close (my )?account|deactivate|refund|approve|wipe/i;
+/**
+ * Phrases that are harmless as a whole. They are taken out of the label before it is judged, so a
+ * safe word excuses only itself: "Close" is safe, "Close account" and "Delete search history" are not.
+ */
+const SAFE = /삭제 취소|장바구니에서\s*(삭제|제거|빼기)?|undo(\s+\S+)?|취소하기$|\bcancel$|닫기|\bclose\b|검색|search|필터|filter|정렬|sort|^remove filter|remove from cart/gi;
+/** Judged before the safe phrases are taken out: the phrase holds a safe word itself. */
+const RISKY_WHOLE = /close (my )?account|cancel (my )?(account|subscription|order)/i;
 
 /** True when a button/link with this name (or test id) should be confirmed by the user first. */
 export function isRiskyLabel(name: string, hint?: string): boolean {
   const text = `${name ?? ''} ${hint ?? ''}`.trim();
   if (!text) return false;
-  if (SAFE.test(text)) return false;
-  return RISKY.test(text);
+  if (RISKY_WHOLE.test(text)) return true;
+  return RISKY.test(text.replace(SAFE, ' '));
 }
 
 /** Words in an address that read like an action, each as a whole word of the path or query. */

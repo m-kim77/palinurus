@@ -35,6 +35,10 @@ export interface ElementPoint {
   y?: number;
   tag?: string;
   covered?: string;
+  /** The visible name of what covers the point (its nearest button or link), for the risky-action check. */
+  coveredLabel?: string;
+  /** What a press on the element is: a text field takes typing, a control acts when pressed. */
+  kind?: 'field' | 'control' | 'other';
   draggable?: boolean;
   inView?: boolean;
   /** The top window's viewport size, to tell whether a point computed from x/y is on the screen. */
@@ -117,6 +121,7 @@ export function locateRef(ref: number, highlight: boolean, scroll = true): Eleme
   const x = Math.round(r.left + dx + r.width / 2);
   const y = Math.round(r.top + dy + Math.min(r.height / 2, 20));
   let covered: string | undefined;
+  let coveredLabel: string | undefined;
   // Walk from the top document down through shadow roots and frames to the element at the point.
   let top: Element | null = document.elementFromPoint(x, y);
   let px = x;
@@ -148,7 +153,23 @@ export function locateRef(ref: number, highlight: boolean, scroll = true): Eleme
   }
   if (top && top !== el && !el.contains(top) && !top.contains(el)) {
     covered = `${top.tagName.toLowerCase()}${top.id ? '#' + top.id : ''}`;
+    // A press at the point acts on what covers it: name the control it would press.
+    const press = top.closest('button, a[href], input, select, summary, [role=button], [role=link], [role=menuitem], [onclick]') ?? top;
+    coveredLabel = [press.getAttribute('aria-label'), (press as HTMLInputElement).value, press.textContent, press.getAttribute('title'), press.getAttribute('data-testid'), press.id]
+      .map((x) => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim() : ''))
+      .filter(Boolean)
+      .join(' · ')
+      .slice(0, 200);
   }
+  const TEXT_INPUT = /^(text|search|email|tel|url|password|number|date|time|datetime-local|month|week|color|range|)$/;
+  const isFieldEl = (n: Element): boolean =>
+    n.tagName === 'TEXTAREA' || (n.tagName === 'INPUT' && TEXT_INPUT.test(((n as HTMLInputElement).getAttribute('type') ?? '').toLowerCase())) || (n as HTMLElement).isContentEditable || /^(textbox|searchbox|combobox|spinbutton)$/.test(n.getAttribute('role') ?? '');
+  const kind: 'field' | 'control' | 'other' =
+    isFieldEl(el) || !!el.querySelector('input:not([type=button]):not([type=submit]):not([type=reset]):not([type=image]):not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]), textarea, [contenteditable=true], [contenteditable=""]')
+      ? 'field'
+      : el.matches('button, a[href], input, select, summary, [role=button], [role=link], [role=menuitem], [role=menuitemcheckbox], [role=checkbox], [role=switch], [role=tab], [role=option]') || !!el.closest('button, a[href], [role=button], [role=link], [role=menuitem]')
+        ? 'control'
+        : 'other';
   if (highlight) {
     const box = document.createElement('div');
     box.setAttribute('data-palinurus', 'highlight');
@@ -163,7 +184,7 @@ export function locateRef(ref: number, highlight: boolean, scroll = true): Eleme
   }
   const draggable = (el as HTMLElement).draggable === true || el.getAttribute('draggable') === 'true';
   const inView = x >= 0 && y >= 0 && x <= window.innerWidth && y <= window.innerHeight;
-  return { ok: true, x, y, tag: el.tagName.toLowerCase(), covered, draggable, inView, viewport: { w: window.innerWidth, h: window.innerHeight }, target: W.__bp?.meta?.[ref - 1] };
+  return { ok: true, x, y, tag: el.tagName.toLowerCase(), covered, coveredLabel, kind, draggable, inView, viewport: { w: window.innerWidth, h: window.innerHeight }, target: W.__bp?.meta?.[ref - 1] };
 }
 
 /**
@@ -714,7 +735,22 @@ export function formSubmitLabel(ref: number, focusedOnly = false): string {
   }
   if (focusedOnly) return '';
   const form: HTMLFormElement | null = (el as HTMLInputElement).form ?? el.closest('form');
-  if (!form) return '';
+  if (!form) {
+    // A message box without a form: Enter does what the button next to it does ("Send").
+    const field = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || (el as HTMLElement).isContentEditable || /^(textbox|searchbox|combobox)$/.test(el.getAttribute('role') ?? '');
+    if (!field) return '';
+    const BUTTONS = 'button, input[type=submit], input[type=button], [role=button]';
+    let box: Element | null = el.parentElement;
+    for (let i = 0; box && i < 6 && !box.querySelector(BUTTONS); i++) box = box.parentElement;
+    const near = box ? Array.from(box.querySelectorAll(BUTTONS)) : [];
+    // A whole page of buttons says nothing about this field.
+    if (!near.length || near.length > 6) return '';
+    return near
+      .map((n) => (n.getAttribute('aria-label') || (n as HTMLInputElement).value || n.textContent || n.getAttribute('title') || '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .join(' · ')
+      .slice(0, 200);
+  }
   const btn = form.querySelector('button[type=submit], input[type=submit], input[type=image], button:not([type])') as HTMLElement | null;
   const name = btn ? btn.getAttribute('aria-label') || (btn as HTMLInputElement).value || btn.textContent || btn.getAttribute('alt') || '' : '';
   // getAttribute('id'), not form.id: a login form with <input name="id"> (Naver's) returns that input for `form.id`.

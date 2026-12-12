@@ -114,5 +114,5 @@ export function formatFillHead(outcomes: readonly FieldOutcome[]): string {
   const failed = outcomes.filter((o) => o.status === 'failed').length;
   const declined = outcomes.some((o) => o.status === 'declined');
   const parts = [`fill_form: ${set} of ${outcomes.length} fields as asked`, failed ? `${failed} failed` : '', declined ? 'stopped where the user declined' : ''].filter(Boolean);
-  return `${parts.join('; ')}. Nothing was submitted.`;
+  return `${parts.join('; ')}. fill_form pressed no submit button (a field's own change handler may still have acted: check the page).`;
 }

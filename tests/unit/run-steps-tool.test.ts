@@ -253,7 +253,7 @@ describe('fill_form', () => {
     const r = await executeTool('fill_form', { fields: [{ ref: 1, value: 'Kim' }, { ref: 2, value: 'Seoul' }, { ref: 3, value: true }] }, ctxFor(b));
     expect(calls).toEqual(['type 1 Kim', 'select 2 Seoul', 'click 3']);
     expect(b.type.mock.calls[0][2]).toMatchObject({ submit: false });
-    expect(r.text).toMatch(/^fill_form: 3 of 3 fields as asked\. Nothing was submitted\./);
+    expect(r.text).toMatch(/^fill_form: 3 of 3 fields as asked\. fill_form pressed no submit button/);
     expect(r.text).toMatch(/\[1\] set — Typed "Kim"/);
     expect(b.snapshotText).toHaveBeenCalledTimes(1);
     expect(r.steps?.map((s) => s.action)).toEqual(['type', 'select', 'click']);

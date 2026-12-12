@@ -19,11 +19,30 @@ export interface RiskyAction {
  * submitting a form whose button or action is one (Enter, type with submit). Also every upload.
  * `sensitive`: no standing rule may answer for the user (see ConfirmDetail).
  */
+/** What a press on [ref] lands on; nothing known from a browser that cannot say (older fakes). */
+async function pressInfoOf(b: BrowserController, ref: number): Promise<{ kind?: 'field' | 'control' | 'other'; coveredLabel?: string }> {
+  return typeof b.pressInfo === 'function' ? b.pressInfo(ref) : {};
+}
+
+/** The press lands on whatever covers the point: a risky cover is asked about, whatever the ref itself is. */
+async function riskyCover(b: BrowserController, ref: number, covered?: string): Promise<RiskyAction | undefined> {
+  if (!covered || !isRiskyLabel(covered)) return undefined;
+  return { what: `${covered.split(' · ')[0]} (covers [${ref}])`, kind: 'click', sensitive: await b.secretFieldNear(ref), context: covered };
+}
+
+/** A click on [ref]: the element itself, then what covers it. */
+async function riskyPress(b: BrowserController, ref: number, covered?: string): Promise<RiskyAction | undefined> {
+  const el = await b.describe(ref);
+  if (el && isRiskyLabel(el.name, el.hint)) return { what: el.name || el.hint || `[${ref}]`, kind: 'click', sensitive: await b.secretFieldNear(ref), context: el.hint };
+  return riskyCover(b, ref, covered);
+}
+
 export async function riskyAction(name: string, args: Record<string, unknown>, b: BrowserController, unattended = false): Promise<RiskyAction | undefined> {
   if (name === 'click') {
     const ref = parseRef(args.ref);
     const el = await b.describe(ref);
-    if (el && isRiskyLabel(el.name, el.hint)) return { what: el.name || el.hint || `[${args.ref}]`, kind: 'click', sensitive: await b.secretFieldNear(ref), context: el.hint };
+    const pressed = await riskyPress(b, ref, (await pressInfoOf(b, ref)).coveredLabel);
+    if (pressed) return pressed;
     // A link named "Continue" can still lead to /account/delete.
     const to = unattended ? await b.navTarget(ref) : '';
     return to && isRiskyUrl(to) ? { what: `${el?.name || `[${args.ref}]`} → ${addressLabel(to)}`, kind: 'click', sensitive: true } : undefined;
@@ -40,6 +59,24 @@ export async function riskyAction(name: string, args: Record<string, unknown>, b
       const el = await b.describe(parseRef(ref));
       if (el && isRiskyLabel(el.name, el.hint)) return { what: el.name || el.hint || `[${ref}]`, kind: 'click', sensitive: true };
     }
+    return undefined;
+  }
+  if (name === 'type' || name === 'fill_saved') {
+    // Typing begins with a click: on anything but a text field that is a press like any other,
+    // and on a covered field the click lands on the cover.
+    const ref = parseRef(args.ref);
+    const info = await pressInfoOf(b, ref);
+    // A button or link is refused by type itself before anything is clicked: no question to ask.
+    if (info.kind === 'control' && name === 'type') return undefined;
+    const pressed = info.kind === 'other' ? await riskyPress(b, ref, info.coveredLabel) : await riskyCover(b, ref, info.coveredLabel);
+    if (pressed) return pressed;
+  }
+  if (name === 'select_option') {
+    // Choosing can act at once (a "bulk action" menu with an onchange handler).
+    const ref = parseRef(args.ref);
+    const option = String(args.option ?? '').trim();
+    const el = await b.describe(ref);
+    if (option && isRiskyLabel(option)) return { what: `${option}${el?.name ? ` (${el.name})` : ''}`, kind: 'click', sensitive: await b.secretFieldNear(ref), context: el?.hint };
     return undefined;
   }
   // press_key without a key presses Enter (see executeToolInner).

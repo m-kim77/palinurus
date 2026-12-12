@@ -13,6 +13,21 @@ describe('isRiskyLabel', () => {
   });
 });
 
+describe('isRiskyLabel: a safe word does not excuse the rest of the label (A5)', () => {
+  it('flags a risky label that also holds a safe word', () => {
+    for (const s of ['Close account', 'Delete search history', 'Close and delete', '검색 기록 삭제', 'Cancel · Send message', 'Clear filter and delete all'])
+      expect(isRiskyLabel(s), s).toBe(true);
+  });
+  it('flags selling, withdrawing, posting and submitting', () => {
+    for (const s of ['Sell', 'Sell all', 'Withdraw', 'Withdraw funds', 'Post', 'Post reply', '등록', '글 등록', '제출', '제출하기', '출금', '게시', 'Publish'])
+      expect(isRiskyLabel(s), s).toBe(true);
+  });
+  it('still leaves the safe phrases themselves alone', () => {
+    for (const s of ['Undo delete', '삭제 취소', 'Remove filter', 'Remove from cart', '장바구니에서 삭제', 'Close', 'Search', 'Postal code', 'Poster', 'Cancel', 'Upsell banner'])
+      expect(isRiskyLabel(s), s).toBe(false);
+  });
+});
+
 describe('isRiskyUrl', () => {
   it('flags an address that reads like deleting, paying, sending or leaving', () => {
     for (const u of ['https://a.test/account/delete?confirm=1', 'https://a.test/logout', 'https://a.test/orders/7/cancel', 'https://a.test/api?action=remove&id=3', 'https://a.test/pay', 'https://a.test/%EC%82%AD%EC%A0%9C/3', 'https://a.test/unsubscribe/abc'])

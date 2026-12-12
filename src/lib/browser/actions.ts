@@ -401,6 +401,12 @@ export class BrowserController {
     return p?.ok ? p.target : undefined;
   }
 
+  /** What a press on [ref] lands on: the kind of element, and the name of what covers it (if anything). Unknown when the page cannot be read. */
+  async pressInfo(ref: number): Promise<{ kind?: 'field' | 'control' | 'other'; coveredLabel?: string }> {
+    const p = await exec(this.tabId, locateRef, [ref, false]).catch(() => null);
+    return p?.ok ? { kind: p.kind, coveredLabel: p.coveredLabel } : {};
+  }
+
   /** The address a click on [ref] would open (link or submit button), for the site limit; '' when unknown. */
   async navTarget(ref: number): Promise<string> {
     return (await exec(this.tabId, navTargetOf, [ref]).catch(() => '')) ?? '';
@@ -461,6 +467,8 @@ export class BrowserController {
 
   async type(ref: number, text: string, opts: { clear?: boolean; submit?: boolean } = {}): Promise<string> {
     const p = await this.locate(ref);
+    // Typing starts with a click on the element: on a button or link that click would press it.
+    if (p.kind === 'control') throw new Error(`[${ref}] is not a text field (it is <${p.tag}>): nothing was typed or clicked. Pick an input/textbox ref, or use click to press it.`);
     await this.mouseClick(p.x, p.y);
     await sleep(50);
     if (opts.clear !== false) {

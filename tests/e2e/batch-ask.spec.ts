@@ -138,7 +138,7 @@ test('fill_form fills text, a select and a checkbox without submitting', async (
     });
     expect(out.isError).toBeUndefined();
     expect(textOf(out)).toContain('fill_form: 4 of 4 fields as asked');
-    expect(textOf(out)).toContain('Nothing was submitted.');
+    expect(textOf(out)).toContain('pressed no submit button');
     await expect(panel.target.locator('[name=name]')).toHaveValue('Park');
     await expect(panel.target.locator('[name=email]')).toHaveValue('park@example.test');
     await expect(panel.target.locator('[name=size]')).toHaveValue('l');
