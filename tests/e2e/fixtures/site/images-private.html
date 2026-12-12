@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Images from many hosts</title></head>
+<body style="font: 16px sans-serif">
+  <h1>Images from many hosts</h1>
+  <!-- In view, so the page loads it itself: an image of another site. -->
+  <img id="shown" width="64" height="64" alt="Shown from another site">
+  <div style="height: 9000px"></div>
+  <!-- Far below the fold: the page never loads these, so view_images would have to fetch them. -->
+  <div id="below"></div>
+  <script>
+    var port = location.port;
+    document.getElementById('shown').src = 'http://cdn.test:' + port + '/img/64x64.png';
+    var images = [
+      ['Same host', '/img/93x93.png'],
+      ['Loopback', 'http://127.0.0.1:' + port + '/img/94x94.png'],
+      ['Localhost with a dot', 'http://localhost.:' + port + '/img/95x95.png'],
+      ['Decimal loopback', 'http://2130706433:' + port + '/img/96x96.png'],
+      ['Public name, private address', 'http://img.rebind.example.com:' + port + '/img/98x98.png'],
+      ['Redirect to loopback', '/redirect?to=' + encodeURIComponent('http://127.0.0.1:' + port + '/img/99x99.png')],
+      ['Redirect on the same host', '/redirect?to=' + encodeURIComponent('/img/100x100.png')]
+    ];
+    images.forEach(function (it) {
+      var img = document.createElement('img');
+      img.loading = 'lazy';
+      img.width = 90;
+      img.height = 90;
+      img.alt = it[0];
+      img.src = it[1];
+      document.getElementById('below').appendChild(img);
+    });
+  </script>
+</body>
+</html>
