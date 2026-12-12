@@ -7,7 +7,7 @@ import type { Settings } from '../../../lib/settings';
 import { AllowedSitesList } from '../settings/AllowedSitesList';
 import { AllowLog } from './AllowLog';
 import { LevelChips } from './LevelChips';
-import { LevelWarning, alwaysAsked } from './LevelWarning';
+import { ChipWarning, LevelWarning, WEIGHTY_KINDS, alwaysAsked } from './LevelWarning';
 import { UserRulesList } from './UserRulesList';
 
 const subscribe = (l: () => void) => autoAllow.subscribe(l);
@@ -93,19 +93,27 @@ export function AutonomySection({ settings, save }: AutonomySectionProps) {
   const { level, kinds } = useAutoAllow();
   const rules = useRules();
   const [warning, setWarning] = useState<'high' | 'full' | null>(null);
+  const [chipWarning, setChipWarning] = useState<AllowKind | null>(null);
+  /** A change is being saved: the chips and the confirm buttons wait, so two quick presses cannot undo each other. */
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** "Ask before risky actions" was switched off in an older version: nothing is asked at all then. */
   const notAsking = settings.confirmRisky === false;
 
   const run = async (job: () => Promise<void>) => {
+    if (busy) return;
     setWarning(null);
+    setChipWarning(null);
     setError(null);
+    setBusy(true);
     try {
       await job();
       // A level means asking as it says: the older switches that asked less are put back.
       if (notAsking || settings.alwaysAskPay === false) await save({ ...settings, confirmRisky: true, alwaysAskPay: undefined });
     } catch (e) {
       setError(t(`바꾸지 못했습니다: ${(e as Error).message}`, `Could not change it: ${(e as Error).message}`));
+    } finally {
+      setBusy(false);
     }
   };
   const pick = (next: Autonomy) => {
@@ -113,7 +121,11 @@ export function AutonomySection({ settings, save }: AutonomySectionProps) {
     if (needsWarning(next)) return setWarning(next);
     void run(() => autoAllow.setLevel(next));
   };
-  const toggle = (kind: AllowKind) => void run(() => autoAllow.toggleKind(kind));
+  const toggle = (kind: AllowKind) => {
+    // Moving a hard-to-undo kind to "Runs right away" takes a second press; moving one back is one press.
+    if (!kinds.includes(kind) && WEIGHTY_KINDS.includes(kind)) return setChipWarning(kind);
+    void run(() => autoAllow.toggleKind(kind));
+  };
   const shown: readonly Autonomy[] = level === 'custom' ? [...NAMED_LEVELS, 'custom'] : NAMED_LEVELS;
 
   return (
@@ -137,7 +149,8 @@ export function AutonomySection({ settings, save }: AutonomySectionProps) {
           </div>
         </div>
       )}
-      <LevelChips kinds={kinds} onToggle={toggle} />
+      <LevelChips kinds={kinds} onToggle={toggle} disabled={busy} />
+      {chipWarning && <ChipWarning kind={chipWarning} onKeep={() => setChipWarning(null)} onConfirm={() => void run(() => autoAllow.toggleKind(chipWarning))} />}
       <p className="hint small">{t('항목을 누르면 반대쪽으로 옮겨지고 "직접 설정"이 됩니다.', 'Press an item to move it to the other side; the level becomes "Custom".')}</p>
       {error && (
         <p className="hint small warn" role="alert" data-testid="autonomy-error">

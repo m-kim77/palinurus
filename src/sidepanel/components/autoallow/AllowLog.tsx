@@ -39,17 +39,27 @@ function reasonOf(entry: AutoAllowEntry): string {
 /** What went through without asking, newest first. */
 export function AllowLog() {
   const log = useAllowLog();
+  const [error, setError] = useState('');
+  const clear = () => {
+    setError('');
+    clearAllowLog().catch((e: unknown) => setError(t(`지우지 못했습니다: ${(e as Error).message}`, `Could not clear it: ${(e as Error).message}`)));
+  };
   return (
     <div className="aa-log" data-testid="auto-allow-log">
       <div className="card-head">
         <small className="muted">{t(`묻지 않고 한 동작 ${log.length}건`, `Done without asking · ${log.length}`)}</small>
         <span className="spacer" />
         {log.length > 0 && (
-          <button className="ghost small-btn" data-testid="auto-allow-log-clear" onClick={() => void clearAllowLog()}>
+          <button className="ghost small-btn" data-testid="auto-allow-log-clear" onClick={clear}>
             {t('기록 지우기', 'Clear')}
           </button>
         )}
       </div>
+      {error && (
+        <p className="hint small warn" role="alert">
+          {error}
+        </p>
+      )}
       {!log.length && <p className="hint small">{t('아직 묻지 않고 한 동작이 없습니다.', 'Nothing has been done without asking yet.')}</p>}
       {log.slice(0, LOG_SHOWN).map((entry, i) => (
         <div key={`${entry.at}-${i}`} className="aa-row" data-testid="auto-allow-log-row">

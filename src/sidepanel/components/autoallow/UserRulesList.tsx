@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { SaveRuleResult } from '../../../lib/autoallow/rule-store';
-import { RULE_EFFECTS, effectName, type RuleEffect, type UserRule } from '../../../lib/autoallow/user-rules';
+import { MAX_RULE_TEXT, RULE_EFFECTS, effectName, shownText, type RuleEffect, type UserRule } from '../../../lib/autoallow/user-rules';
 import { t } from '../../../lib/i18n';
 
 type Draft = Omit<UserRule, 'id'> & { id?: string };
@@ -16,7 +16,10 @@ function RuleForm({ initial, onSave, onCancel }: RuleFormProps) {
   const [draft, setDraft] = useState<Draft>(initial);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const submit = async () => {
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setError('');
     setBusy(true);
     try {
       const saved = await onSave(draft);
@@ -29,14 +32,14 @@ function RuleForm({ initial, onSave, onCancel }: RuleFormProps) {
     }
   };
   return (
-    <div className="rule-form" data-testid="rule-form">
+    <form className="rule-form" data-testid="rule-form" onSubmit={(e) => void submit(e)}>
       <label className="small">
         {t('사이트', 'Site')}
-        <input data-testid="rule-site" value={draft.site} placeholder="https://example.com · *.example.com" onChange={(e) => setDraft({ ...draft, site: e.target.value })} />
+        <input data-testid="rule-site" name="site" maxLength={300} value={draft.site} placeholder="https://example.com · *.example.com" onChange={(e) => setDraft({ ...draft, site: e.target.value })} />
       </label>
       <label className="small">
         {t('버튼 이름에 들어 있는 글자', "Text in the button's name")}
-        <input data-testid="rule-text" value={draft.text} placeholder={t('예: 구독', 'e.g. Subscribe')} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
+        <input data-testid="rule-text" name="text" maxLength={MAX_RULE_TEXT} value={draft.text} placeholder={t('예: 구독', 'e.g. Subscribe')} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
       </label>
       <label className="small">
         {t('할 일', 'Effect')}
@@ -57,11 +60,11 @@ function RuleForm({ initial, onSave, onCancel }: RuleFormProps) {
         <button type="button" className="ghost small-btn" data-testid="rule-cancel" onClick={onCancel}>
           {t('취소', 'Cancel')}
         </button>
-        <button type="button" className="small-btn" data-testid="rule-save" disabled={busy} onClick={() => void submit()}>
+        <button type="submit" className="small-btn" data-testid="rule-save" disabled={busy}>
           {t('저장', 'Save')}
         </button>
       </div>
-    </div>
+    </form>
   );
 }
 
@@ -97,8 +100,8 @@ export function UserRulesList({ rules, onSave, onRemove }: UserRulesListProps) {
       </div>
       <p className="hint small">
         {t(
-          '확인이 필요한 버튼에 단계보다 먼저 적용됩니다. "항상 거절"이 가장 앞서고, 비밀번호·카드 양식과 데이터를 바꾸는 재전송은 규칙으로도 바로 실행되지 않습니다.',
-          'Applied to buttons that need a confirmation, before the level. "Always refuse" comes first; password and card forms and resends that change data never run right away by a rule.',
+          '확인이 필요한 버튼(결제·삭제·보내기 등)에만, 단계보다 먼저 적용됩니다. 그중 "항상 거절"이 가장 앞섭니다. "바로 실행" 규칙은 그 글자가 뜻하는 것보다 무거운 버튼(예: "확인" 규칙으로 결제 버튼)은 통과시키지 않고, 비밀번호·카드 양식과 데이터를 바꾸는 재전송은 규칙으로도 바로 실행되지 않습니다. 버튼 이름은 페이지가 정하므로 이름 맞추기는 완벽하지 않습니다.',
+          'Applied only to buttons that need a confirmation (pay, delete, send…), before the level; "Always refuse" comes first among them. A run-right-away rule never lets through a button heavier than its text names (an "OK" rule does not release a pay button), and password and card forms and resends that change data never run right away by a rule. Button names come from the page, so name matching is best effort.',
         )}
       </p>
       {editing === '' && <RuleForm initial={EMPTY} onSave={onSave} onCancel={() => setEditing(null)} />}
@@ -108,13 +111,13 @@ export function UserRulesList({ rules, onSave, onRemove }: UserRulesListProps) {
         ) : (
           <div key={rule.id} className="card-head allowed-site" data-testid="rule-row">
             <span className="allowed-site-host">
-              {rule.site} · “{rule.text}” · <b>{effectName(rule.effect)}</b>
+              {rule.site} · “{shownText(rule.text)}”{rule.exact && <span className="pill plain">{t('이름 전체', 'whole name')}</span>} · <b>{effectName(rule.effect)}</b>
             </span>
             <span className="spacer" />
-            <button type="button" className="ghost small-btn" data-testid="rule-edit" onClick={() => setEditing(rule.id)}>
+            <button type="button" className="ghost small-btn" data-testid="rule-edit" aria-label={t(`규칙 수정: ${rule.site} "${shownText(rule.text)}"`, `Edit rule: ${rule.site} "${shownText(rule.text)}"`)} onClick={() => setEditing(rule.id)}>
               {t('수정', 'Edit')}
             </button>
-            <button type="button" className="ghost small-btn" data-testid="rule-delete" onClick={() => void remove(rule.id)}>
+            <button type="button" className="ghost small-btn" data-testid="rule-delete" aria-label={t(`규칙 삭제: ${rule.site} "${shownText(rule.text)}"`, `Delete rule: ${rule.site} "${shownText(rule.text)}"`)} onClick={() => void remove(rule.id)}>
               {t('삭제', 'Delete')}
             </button>
           </div>

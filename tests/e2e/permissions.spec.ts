@@ -65,12 +65,18 @@ test('a clicked chip moves its kind, shows the level as Custom, and changes what
   await openSettings(page, 'autoallow');
   const pay = page.getByTestId('autonomy-chip-pay');
   await expect(pay).toHaveAttribute('aria-pressed', 'false');
-  await expect(pay).toHaveAccessibleName(/결제·구매: 확인 후 실행/);
+  await expect(pay).toHaveAccessibleName('결제·구매');
   // Operated from the keyboard, as a button.
   await pay.focus();
   await page.keyboard.press('Space');
+  // Pay is hard to undo: a second press, and focus lands on the safe answer.
+  await expect(page.getByTestId('autonomy-chip-warning')).toContainText('결제·구매');
+  await expect(page.getByTestId('autonomy-chip-keep')).toBeFocused();
+  await page.getByTestId('autonomy-chip-confirm').click();
   await expect(page.getByTestId('autonomy-custom')).toBeChecked();
   await expect(page.getByTestId('autonomy-chip-pay')).toHaveAttribute('aria-pressed', 'true');
+  // Focus follows the moved chip.
+  await expect(page.getByTestId('autonomy-chip-pay')).toBeFocused();
   await expect(page.getByTestId('autonomy-unasked')).toContainText('결제·구매');
   await expect.poll(() => stored(page, 'autonomyKinds')).toEqual(['pay']);
 

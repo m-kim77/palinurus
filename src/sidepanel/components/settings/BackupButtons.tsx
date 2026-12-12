@@ -20,7 +20,9 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
   const [includeSecrets, setIncludeSecrets] = useState(false);
   const [pending, setPending] = useState<PendingBackupImport | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const exportAll = async () => {
+  const exportAll = () =>
+    exportFile().catch((e: unknown) => setStatus(`${t('내보내기 실패', 'Export failed')}: ${(e as Error).message}`));
+  const exportFile = async () => {
     const rawAuto = (await chrome.storage.local.get('automation')).automation;
     const autoStore = rawAuto ? migrateAutomationStore(rawAuto) : undefined;
     const exportedSettings = prepareBackupSettings(settings, includeSecrets);
@@ -52,8 +54,9 @@ export function BackupButtons({ settings, save }: { settings: Settings; save: (s
     try {
       const nextSettings = applySecurityChanges ? review.merged : review.safeMerged;
       const providerCount = applySecurityChanges ? review.importedProviders : review.safeImportedProviders;
-      await save(nextSettings);
+      // The permissions first: if they cannot be written, nothing of the file is half applied.
       if (applySecurityChanges && permissions) await applyPermissionsBackup(permissions);
+      await save(nextSettings);
       const autoObj = automationData && typeof automationData === 'object' ? (automationData as Record<string, unknown>) : undefined;
       const cases = typeof autoObj?.text === 'string' ? autoObj.text : '';
       const rawSuites = Array.isArray(autoObj?.suites) ? autoObj.suites : [];

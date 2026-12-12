@@ -42,7 +42,9 @@ describe('LevelChips', () => {
     render(['save']);
     expect(chip('save').getAttribute('aria-pressed')).toBe('true');
     expect(chip('pay').getAttribute('aria-pressed')).toBe('false');
-    expect(chip('pay').getAttribute('aria-label')).toMatch(/결제·구매.*확인 후 실행.*바로 실행/);
+    // A stable name; the state is in aria-pressed, the hint in the description.
+    expect(chip('pay').getAttribute('aria-label')).toBe('결제·구매');
+    expect(chip('pay').title).toMatch(/확인 후 실행.*바로 실행/);
     expect(chip('pay').type).toBe('button');
   });
 
@@ -52,6 +54,16 @@ describe('LevelChips', () => {
     expect(onToggle).toHaveBeenCalledWith('pay');
     chip('delete').focus();
     expect(document.activeElement).toBe(chip('delete'));
+  });
+
+  it('keeps focus on the moved chip, now on the other side', () => {
+    const onToggle = render([]);
+    chip('save').focus();
+    act(() => chip('save').click());
+    expect(onToggle).toHaveBeenCalledWith('save');
+    render(['save'], onToggle);
+    expect(document.activeElement).toBe(chip('save'));
+    expect(chip('save').getAttribute('aria-pressed')).toBe('true');
   });
 
   it('can be shown read-only, while the old "ask nothing" switch is on', () => {

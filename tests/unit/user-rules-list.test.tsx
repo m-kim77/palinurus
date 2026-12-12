@@ -81,3 +81,34 @@ describe('UserRulesList', () => {
     expect(onRemove).toHaveBeenCalledWith('r1');
   });
 });
+
+describe('UserRulesList, reviewed', () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  beforeEach(() => {
+    setLang('ko');
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+
+  it('names the rule on its edit and delete buttons, marks whole-name rules and shows no control characters', () => {
+    act(() => root.render(<UserRulesList rules={[{ ...rule, text: 'Sub‮scribe', exact: true }]} onSave={vi.fn()} onRemove={vi.fn()} />));
+    expect(host.querySelector('[data-testid=rule-delete]')!.getAttribute('aria-label')).toContain('Subscribe');
+    expect(host.querySelector('[data-testid=rule-edit]')!.getAttribute('aria-label')).toContain('Subscribe');
+    expect(host.querySelector('[data-testid=rule-row]')!.textContent).toContain('이름 전체');
+    expect(host.querySelector('[data-testid=rule-row]')!.textContent).not.toContain('‮');
+  });
+
+  it('saves with Enter from a field', async () => {
+    const onSave = vi.fn(async () => ({ ok: true as const, rule }));
+    act(() => root.render(<UserRulesList rules={[rule]} onSave={onSave} onRemove={vi.fn()} />));
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid=rule-edit]')!.click());
+    await act(async () => host.querySelector('form[data-testid=rule-form]')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+});

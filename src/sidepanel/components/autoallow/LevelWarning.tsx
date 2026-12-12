@@ -1,4 +1,5 @@
-import { LEVEL_KINDS, kindName, type NamedLevel } from '../../../lib/autoallow/rules';
+import { useEffect, useRef } from 'react';
+import { LEVEL_KINDS, kindName, type AllowKind, type NamedLevel } from '../../../lib/autoallow/rules';
 import { t } from '../../../lib/i18n';
 
 type LooseLevel = Extract<NamedLevel, 'high' | 'full'>;
@@ -22,6 +23,7 @@ interface LevelWarningProps {
 
 /** The second, deliberate press before a loose level: what will no longer be asked, and what still is. */
 export function LevelWarning({ level, onKeep, onConfirm }: LevelWarningProps) {
+  const keep = useFocusOnMount();
   const full = level === 'full';
   const unasked = LEVEL_KINDS[level].map(kindName).join(', ');
   const asked = stillAsked(level).join(', ');
@@ -36,7 +38,7 @@ export function LevelWarning({ level, onKeep, onConfirm }: LevelWarningProps) {
       </p>
       <p data-testid={`autonomy-${level}-still-asked`}>{t(`그래도 묻는 것: ${asked}.`, `Still asked: ${asked}.`)}</p>
       <div className="row tight end">
-        <button className="ghost small-btn" data-testid={`autonomy-${level}-keep`} onClick={onKeep}>
+        <button ref={keep} className="ghost small-btn" data-testid={`autonomy-${level}-keep`} onClick={onKeep}>
           {t('그대로 두기', 'Keep as is')}
         </button>
         <button className="danger small-btn" data-testid={`autonomy-${level}-confirm`} onClick={onConfirm}>
@@ -45,4 +47,40 @@ export function LevelWarning({ level, onKeep, onConfirm }: LevelWarningProps) {
       </div>
     </div>
   );
+}
+
+/** Kinds that are hard to undo: moving one to "Runs right away" takes the same second press as a loose level. */
+export const WEIGHTY_KINDS: readonly AllowKind[] = ['send', 'delete', 'pay', 'account'];
+
+interface ChipWarningProps {
+  kind: AllowKind;
+  onKeep: () => void;
+  onConfirm: () => void;
+}
+
+/** The second press before a hard-to-undo kind runs without asking. */
+export function ChipWarning({ kind, onKeep, onConfirm }: ChipWarningProps) {
+  const keep = useFocusOnMount();
+  const name = kindName(kind);
+  return (
+    <div className="warn-box" role="alertdialog" aria-labelledby="chip-warn-title" data-testid="autonomy-chip-warning">
+      <b id="chip-warn-title">{t(`${name}을(를) 바로 실행할까요?`, `Run ${name} right away?`)}</b>
+      <p>{t(`AI가 ${name} 버튼을 묻지 않고 누릅니다. 되돌리기 어려운 일입니다. 그래도 묻는 것: ${alwaysAsked().join(', ')}.`, `The AI will press ${name} buttons without asking. That is hard to undo. Still asked: ${alwaysAsked().join(', ')}.`)}</p>
+      <div className="row tight end">
+        <button ref={keep} className="ghost small-btn" data-testid="autonomy-chip-keep" onClick={onKeep}>
+          {t('그대로 두기', 'Keep as is')}
+        </button>
+        <button className="danger small-btn" data-testid="autonomy-chip-confirm" onClick={onConfirm}>
+          {t('바로 실행으로 옮기기', 'Move to Runs right away')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** A ref that takes focus when the box appears, so a keyboard user lands on the safe answer. */
+function useFocusOnMount(): React.RefObject<HTMLButtonElement | null> {
+  const ref = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => ref.current?.focus(), []);
+  return ref;
 }
