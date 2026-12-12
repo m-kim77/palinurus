@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Security check</title></head>
+<body>
+  <h1>Sign up</h1>
+  <div id="check">
+    <img src="/img/160x60.png" width="160" height="60" alt="security code">
+    <label>Security code <input name="captcha_code" id="captcha_code" autocomplete="off"></label>
+    <button type="button" id="verify" onclick="if (document.getElementById('captcha_code').value === 'W7K2') { document.getElementById('check').remove(); document.getElementById('done').textContent = 'Welcome, you are verified'; }">Verify</button>
+  </div>
+  <p id="done"></p>
+</body>
+</html>

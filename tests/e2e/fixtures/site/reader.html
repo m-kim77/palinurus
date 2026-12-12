@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Annual report</title></head>
+<body>
+  <h1>Annual report</h1>
+  <main id="main"></main>
+  <script>
+    // Long enough to need several reader chunks; the one fact sits near the end.
+    const main = document.getElementById('main');
+    for (let i = 1; i <= 120; i++) {
+      const p = document.createElement('p');
+      p.textContent = `Paragraph ${i}. The committee reviewed routine matters, minutes of earlier meetings and the usual reports without any decision of note.`;
+      main.append(p);
+    }
+    const fact = document.createElement('p');
+    fact.textContent = 'The membership fee for next year is 42 euros per person.';
+    main.append(fact);
+    for (let i = 121; i <= 130; i++) {
+      const p = document.createElement('p');
+      p.textContent = `Paragraph ${i}. Closing remarks about the venue and the weather.`;
+      main.append(p);
+    }
+  </script>
+</body>
+</html>
