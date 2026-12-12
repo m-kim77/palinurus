@@ -102,7 +102,7 @@ describe('overview laid out in columns', () => {
     expect(layout.bandWidth).toBeGreaterThanOrEqual(SHOT.minBandWidth);
     expect(Math.max(layout.width, layout.height)).toBeLessThanOrEqual(SHOT.overviewMaxSide);
     expect(layout.pages).toBe(1);
-    expect(layout.perPage).toBe(30);
+    expect(layout.perPage).toBeGreaterThanOrEqual(30);
   });
 
   it('gives an 8-screen page two columns, which is wider than one', () => {

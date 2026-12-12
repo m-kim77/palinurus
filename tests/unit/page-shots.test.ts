@@ -34,8 +34,8 @@ function fakePort(o: FakeOptions) {
     },
     hideTopFixed: async (hide) => void log.push(hide ? 'hide' : 'show'),
     pause: async () => {},
-    renderOverview: async (pieces, size, plan) => {
-      log.push(`overview ${size.width}x${size.height} pieces ${pieces.length} parts ${plan.parts}`);
+    renderOverview: async (pieces, size, placed) => {
+      log.push(`overview ${size.width}x${size.height} pieces ${pieces.length} bands ${placed.map((p) => p.n).join(',')}`);
       return 'data:image/jpeg;base64,OVERVIEW';
     },
   };
@@ -90,18 +90,39 @@ describe('screenshot parts', () => {
 describe('screenshot overview', () => {
   it('is one capture of the whole page scaled down through the debugger', async () => {
     const f = fakePort({ height: 4000 });
-    const out = await pageShots(f.port, { kind: 'overview' });
+    const out = await pageShots(f.port, { kind: 'overview', page: 1 });
     expect(out.images).toEqual(['data:image/jpeg;base64,OVERVIEW']);
     expect(f.clips).toHaveLength(1);
     expect(f.clips[0].clip.scale).toBeCloseTo(1568 / 4000);
-    expect(f.log.at(-1)).toBe('overview 392x1568 pieces 1 parts 5');
+    expect(f.log.at(-1)).toBe('overview 392x1568 pieces 1 bands 1,2,3,4,5');
+  });
+
+  it('lays a long page out in columns from one capture, every band readable and the image within 1568 px', async () => {
+    const f = fakePort({ height: 24_000 });
+    const out = await pageShots(f.port, { kind: 'overview', page: 1 });
+    expect(f.clips).toHaveLength(1);
+    expect(f.clips[0].clip).toMatchObject({ y: 0, height: 24_000 });
+    expect(f.clips[0].clip.scale * 1000).toBeGreaterThanOrEqual(250);
+    const [w, h] = /overview (\d+)x(\d+)/.exec(f.log.at(-1)!)!.slice(1).map(Number);
+    expect(Math.max(w, h)).toBeLessThanOrEqual(1568);
+    expect(f.log.at(-1)).toMatch(/bands 1,2,3,.*,30$/);
+    expect(out.text).toMatch(/columns/);
   });
 
   it('is stitched from one small capture per part when the page must be scrolled, and caps the height', async () => {
     const f = fakePort({ height: 100_000, client: 800, windowScrolls: false });
-    const out = await pageShots(f.port, { kind: 'overview' });
+    const out = await pageShots(f.port, { kind: 'overview', page: 1 });
     expect(f.clips).toHaveLength(30);
-    expect(f.log.find((l) => l.startsWith('overview'))).toMatch(/pieces 30 parts 30/);
+    expect(f.log.find((l) => l.startsWith('overview'))).toMatch(/pieces 30 bands 1,.*,30$/);
     expect(out.text).toMatch(/first 24000 px/);
+  });
+
+  it('refuses an overview page past the last one without capturing', async () => {
+    const f = fakePort({ height: 4000 });
+    const out = await pageShots(f.port, { kind: 'overview', page: 2 });
+    expect(out.error).toBe(true);
+    expect(out.images).toEqual([]);
+    expect(f.clips).toHaveLength(0);
+    expect(out.text).toMatch(/no overview_page 2/);
   });
 });
