@@ -21,10 +21,13 @@ function squeeze(s: string): { text: string; from: number[] } {
   return { text, from };
 }
 
-/** Where the quote starts in the source, whitespace aside; -1 when it is not there. */
+/** Shorter quotes are found almost anywhere, so they show nothing about where an answer comes from. */
+export const MIN_QUOTE_CHARS = 5;
+
+/** Where the quote starts in the source, whitespace aside; -1 when it is not there or too short to count. */
 export function locateQuote(source: string, quote: string): number {
   const q = squeeze(quote).text.trim();
-  if (!q) return -1;
+  if (q.length < MIN_QUOTE_CHARS) return -1;
   const src = squeeze(source);
   const at = src.text.indexOf(q);
   return at < 0 ? -1 : src.from[at];
@@ -36,7 +39,7 @@ export interface KeptQuote {
   offset: number;
 }
 
-/** The quotes found in `source`, with their offset plus `base`, and how many were not found. */
+/** The quotes found in `source`, with their offset plus `base`, and how many were not found (or too short). */
 export function checkQuotes(source: string, quotes: readonly string[], base: number): { kept: KeptQuote[]; dropped: number } {
   const kept: KeptQuote[] = [];
   let dropped = 0;

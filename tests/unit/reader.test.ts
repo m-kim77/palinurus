@@ -191,3 +191,36 @@ describe('formatAskResult', () => {
     expect(text).not.toContain('a'.repeat(201));
   });
 });
+
+describe('ask_page: what the result claims', () => {
+  const part = (offset: number, length: number, found: boolean, answer: string, extra: Partial<ReadPart> = {}): ReadPart => ({ offset, length, found, answer, quotes: [], readFully: [], ...extra });
+
+  it('does not say every quote was found when the reader gave none', () => {
+    const text = formatAskResult({ parts: [part(0, 1000, true, 'It is fine.')], dropped: 0, readChars: 1000, total: 1000, maxAnswer: 1500 });
+    expect(text).not.toMatch(/Every quote was found/);
+    expect(text).toMatch(/no quotes/i);
+  });
+
+  it('does not call the quotes verbatim: they are matched with whitespace runs as one space, and long ones are cut', () => {
+    const long = 'x'.repeat(400);
+    const text = formatAskResult({ parts: [part(0, 1000, true, 'Yes.', { quotes: [{ text: 'Price: 12,000 won', offset: 40 }, { text: long, offset: 90 }] })], dropped: 0, readChars: 1000, total: 1000, maxAnswer: 1500 });
+    expect(text).not.toMatch(/verbatim/i);
+    expect(text).toMatch(/whitespace/i);
+    expect(text).toMatch(/cut/);
+  });
+
+  it('keeps the joined answers of several parts within max_answer_chars', () => {
+    const parts = Array.from({ length: 5 }, (_, i) => part(i * 1000, 1000, true, String(i).repeat(500)));
+    const text = formatAskResult({ parts, dropped: 0, readChars: 5000, total: 5000, maxAnswer: 300 });
+    const answerChars = parts.reduce((n, _, i) => n + (text.match(new RegExp(String(i), 'g'))?.length ?? 0), 0);
+    // Digits also appear in the "(chars a–b)" labels and the read line: allow for those.
+    expect(answerChars).toBeLessThanOrEqual(300 + 60);
+  });
+
+  it('does not take a quote of a character or two as evidence', () => {
+    const source = 'Delivery takes 3 to 5 days. Price: 12,000 won.';
+    expect(locateQuote(source, 'a')).toBe(-1);
+    expect(locateQuote(source, ' 3 ')).toBe(-1);
+    expect(checkQuotes(source, ['e', 'Price: 12,000 won'], 0)).toEqual({ kept: [{ text: 'Price: 12,000 won', offset: source.indexOf('Price') }], dropped: 1 });
+  });
+});
