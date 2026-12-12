@@ -179,6 +179,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         sites,
         toolGroups: settings.toolGroups,
         rawRequestSites: rawRequestSites(settings),
+        pageDetail: settings.pageDetail,
         vault,
         identity: identityNow,
         confirmIdentity: identityAsker(signal, setIdentityPending, client, () => notifyIdentity(client)),

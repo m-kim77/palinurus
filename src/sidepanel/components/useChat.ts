@@ -374,6 +374,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       sites: sitePolicy(settings),
       toolGroups: settings.toolGroups,
       rawRequestSites: rawRequestSites(settings),
+      pageDetail: settings.pageDetail,
       vault,
       identity,
       confirmIdentity: identityAsker(ctrl.signal, setIdentityPending),
@@ -403,6 +404,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         memo: memo.current,
         vault,
         activeSecrets: secrets.current,
+        detail: settings.pageDetail,
+        rawSites: rawRequestSites(settings),
       });
       return { role: 'user', content, images: images.length ? images : undefined, keepImages };
     };

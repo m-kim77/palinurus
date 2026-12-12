@@ -1,5 +1,6 @@
 import { isControllableUrl, type BrowserController } from '../browser/actions';
-import type { SnapshotMemo } from '../browser/delta';
+import { rememberSnapshot, type SnapshotMemo } from '../browser/delta';
+import { DEFAULT_PAGE_DETAIL, type PageDetail } from '../read/detail';
 import { TabScope } from '../browser/tabscope';
 import { maskSecrets } from './steps';
 import { collectMaskSecrets, vaultHintsForUrl, type VaultEntry } from '../vault/store';
@@ -33,6 +34,10 @@ export async function buildUserTurn(opts: {
   vault?: VaultEntry[];
   /** Active secret values to mask out of snapshots and screenshots. */
   activeSecrets?: Set<string>;
+  /** The page detail setting; absent: standard. */
+  detail?: PageDetail;
+  /** Sites opened up for raw values (full detail's hidden inputs). */
+  rawSites?: string[];
 }): Promise<{ content: string; images: string[] }> {
   const parts: string[] = [];
   const images: string[] = [];
@@ -44,15 +49,13 @@ export async function buildUserTurn(opts: {
   if (opts.attachPage) {
     if (isControllableUrl(opts.tabUrl)) {
       try {
-        const snap = await opts.browser.snapshotText();
+        const detail = opts.detail ?? DEFAULT_PAGE_DETAIL;
+        const snap = await opts.browser.snapshotText(detail, opts.rawSites);
         const maskList = collectMaskSecrets(opts);
         const shown = maskList.length ? maskSecrets(snap, maskList) : snap;
         parts.push(`Current page:\n${shown}`);
-        if (opts.memo) {
-          // Store raw unmasked snapshot in memo so future diff baselines stay accurate; mask only what goes to the model.
-          opts.memo.tabId = opts.browser.tabId;
-          opts.memo.text = snap;
-        }
+        // Store raw unmasked snapshot in memo so future diff baselines stay accurate; mask only what goes to the model.
+        if (opts.memo) rememberSnapshot(opts.memo, opts.browser.tabId, snap, detail);
         if (opts.vision) images.push(await opts.browser.screenshot(maskList));
       } catch (e) {
         parts.push(`(Could not read the current page: ${(e as Error).message})`);

@@ -34,6 +34,17 @@ import { identityFill, identityProbe, type IdentityFillPlan, type IdentityFillRe
 import { a11yAudit, collectLinks, type A11yReport, type PageLink } from './audit';
 import { parseKeyCombo } from './keys';
 import { networkLog } from './network';
+import { DEFAULT_PAGE_DETAIL, snapshotOptions, type PageDetail, type SnapshotOptions } from '../read/detail';
+import { maskSnapshotCredentials } from '../read/credentials';
+import { isRawSite } from '../agent/request-tools';
+
+/** What a snapshot is taken with: the page-side limits, plus how its credential-like values are masked. */
+export interface SnapshotRequest extends SnapshotOptions {
+  /** Sites the user opened up for raw requests: their hidden values are shown. */
+  rawSites?: string[];
+  /** Vault masking, applied to revealed values before they are cut. */
+  mask?: (s: string) => string;
+}
 import { t } from '../i18n';
 import { CASE_CHECK_TIMEOUT, matchesCaseCheck, type CaseCheck } from '../agent/case-checks';
 
@@ -132,16 +143,23 @@ export class BrowserController {
     }
   }
 
-  async snapshot(opts: { maxElements: number; maxOffscreen: number; maxText: number; includeMeta?: boolean } = { maxElements: 150, maxOffscreen: 40, maxText: 2500 }): Promise<PageSnapshot> {
+  /**
+   * The page as a snapshot at the given limits (standard by default). Credential-like values the full
+   * level reads (hidden inputs, data-* hints) are hidden unless the page's site is in `rawSites`.
+   */
+  async snapshot(request: SnapshotRequest = snapshotOptions(DEFAULT_PAGE_DETAIL)): Promise<PageSnapshot> {
     const tab = await this.tab();
     if (!isControllableUrl(tab.url)) {
       throw new Error(t(`현재 탭(${tab.url || '빈 탭'})은 제어할 수 없는 페이지입니다. 일반 웹페이지(http/https)로 이동하세요.`, `The current tab (${tab.url || 'empty tab'}) cannot be controlled. Go to a normal web page (http/https).`));
     }
-    return exec(this.tabId, domSnapshot, [opts]);
+    const { rawSites, mask, ...opts } = request;
+    const snap = await exec(this.tabId, domSnapshot, [opts]);
+    return opts.extras ? maskSnapshotCredentials(snap, { reveal: isRawSite(snap.url, rawSites ?? []), mask }) : snap;
   }
 
-  async snapshotText() {
-    return formatSnapshot(await this.snapshot());
+  /** The snapshot as text, at a detail level (standard by default). */
+  async snapshotText(detail: PageDetail = DEFAULT_PAGE_DETAIL, rawSites?: string[]) {
+    return formatSnapshot(await this.snapshot({ ...snapshotOptions(detail), rawSites }));
   }
 
   async links(): Promise<{ origin: string; links: PageLink[] }> {

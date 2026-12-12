@@ -6,7 +6,8 @@ import { formatSnapshot } from '../browser/format';
 import { TabScope } from '../browser/tabscope';
 import { t } from '../i18n';
 import { debuggerManager } from '../browser/debugger';
-import { diffSnapshot, type SnapshotMemo } from '../browser/delta';
+import { canDiff, diffSnapshot, forgetSnapshot, rememberSnapshot, type SnapshotMemo } from '../browser/delta';
+import { resolveDetail, snapshotOptions, type PageDetail } from '../read/detail';
 import { consoleLog } from '../browser/console';
 import { dialogs } from '../browser/dialogs';
 import { networkLog, type NetEntry } from '../browser/network';
@@ -99,8 +100,10 @@ export interface ToolContext {
   sites?: SitePolicy;
   /** Optional tool groups: qa (check_links, check_accessibility, get_console, list_requests, get_request) and dev (evaluate_js). */
   toolGroups?: ToolGroupFlags;
-  /** Sites whose requests get_request and list_requests show unmasked (the user's choice in Settings). */
+  /** Sites whose requests get_request and list_requests show unmasked (the user's choice in Settings); also get_html's and the full snapshot's credential-like values. */
   rawRequestSites?: string[];
+  /** How much a page snapshot shows (Settings → page detail); absent: standard. get_page's `detail` overrides it for one call. */
+  pageDetail?: PageDetail;
   /** Legacy flag migrated to toolGroups.qa; kept for backwards compatibility with older callers/tests. */
   linkCheck?: boolean;
   /** Unlocked vault entries available to fill_saved (metadata exposed per origin; values stay hidden). */
@@ -241,7 +244,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab' || name === 'close_tab') return tabTool(name, args, ctx);
   const b = ctx.browser;
   try {
-    if (name === 'get_page') return withPage(ctx, '', false);
+    if (name === 'get_page') return withPage(ctx, '', false, resolveDetail(args.detail, ctx.pageDetail));
     if (name === 'get_page_text') return await pageTextTool(b, args, makeMaskFn(ctx));
     if (name === 'search_text') return await searchTextTool(b, args, makeMaskFn(ctx));
     if (name === 'list_images') return await listImagesTool(b, args, makeMaskFn(ctx));
@@ -332,10 +335,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       if (!res.resumed || ctx.signal?.aborted) {
         return { text: 'Stopped by user while waiting for manual action.', aborted: true };
       }
-      if (ctx.memo) {
-        ctx.memo.tabId = undefined;
-        ctx.memo.text = undefined;
-      }
+      if (ctx.memo) forgetSnapshot(ctx.memo);
       const note = res.note?.trim();
       const prefix = `User resumed after manual action (${reason}).${note ? `\nUser note: ${note}` : ''}`;
       try {
@@ -746,28 +746,25 @@ async function closeOffSiteTab(ctx: ToolContext, scope: TabScope, id: number, be
 }
 
 /** The page after a tool call: a full snapshot, or (after an action, when allowed) only the lines that changed since the last full one. */
-async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean): Promise<ToolOutput> {
+async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean, detail: PageDetail = resolveDetail(undefined, ctx.pageDetail)): Promise<ToolOutput> {
   let snap: string;
   let captcha = false;
   let pageUrl = '';
   if (typeof ctx.browser.snapshot === 'function') {
-    const raw = await ctx.browser.snapshot();
+    const raw = await ctx.browser.snapshot({ ...snapshotOptions(detail), rawSites: ctx.rawRequestSites, mask: makeMaskFn(ctx) });
     snap = formatSnapshot(raw);
     captcha = !!raw.captcha;
     pageUrl = raw.url ?? '';
   } else {
-    snap = await ctx.browser.snapshotText();
+    snap = await ctx.browser.snapshotText(detail, ctx.rawRequestSites);
     pageUrl = /^URL:\s*(.+)$/m.exec(snap)?.[1]?.trim() ?? '';
   }
   const maskList = collectMaskSecrets(ctx);
   const images = ctx.vision ? [await ctx.browser.screenshot(maskList).catch(() => '')].filter(Boolean) : undefined;
   const memo = ctx.memo;
   // Store raw unmasked snapshot in memo so future diff baselines stay accurate; mask only what goes to the model.
-  const delta = allowDelta && memo?.text && memo.tabId === ctx.browser.tabId ? diffSnapshot(memo.text, snap) : null;
-  if (!delta && memo) {
-    memo.tabId = ctx.browser.tabId;
-    memo.text = snap;
-  }
+  const delta = allowDelta && canDiff(memo, ctx.browser.tabId, detail) ? diffSnapshot(memo.text, snap) : null;
+  if (!delta && memo) rememberSnapshot(memo, ctx.browser.tabId, snap, detail);
   const shown = maskList.length ? maskSecrets(delta ?? snap, maskList) : (delta ?? snap);
   const vaultHint = [vaultHintsForUrl(ctx.vault, pageUrl), identityHintForUrl(ctx.identity, pageUrl)].filter(Boolean).join('\n');
   const captchaHint =

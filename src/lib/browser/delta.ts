@@ -3,6 +3,8 @@
  * typed field, a ticked box). Re-sending the whole 3–4k-token snapshot costs a
  * full prompt re-read on the server; a short "what changed" block does not.
  */
+import type { PageDetail } from '../read/detail';
+
 export const CHANGES_OPEN = '<page_changes>';
 export const CHANGES_CLOSE = '</page_changes>';
 
@@ -10,6 +12,27 @@ export const CHANGES_CLOSE = '</page_changes>';
 export interface SnapshotMemo {
   tabId?: number;
   text?: string;
+  /** The detail level `text` was taken at: a diff against a snapshot of another level would name refs the model does not hold. Absent: standard. */
+  detail?: PageDetail;
+}
+
+/** Records the full snapshot the model now holds as the baseline of later diffs. */
+export function rememberSnapshot(memo: SnapshotMemo, tabId: number, text: string, detail: PageDetail = 'standard'): void {
+  memo.tabId = tabId;
+  memo.text = text;
+  memo.detail = detail;
+}
+
+/** Forgets the baseline: the next action result is a whole snapshot. */
+export function forgetSnapshot(memo: SnapshotMemo): void {
+  memo.tabId = undefined;
+  memo.text = undefined;
+  memo.detail = undefined;
+}
+
+/** Whether a new snapshot of `detail` on `tabId` may be sent as a diff against the memo. */
+export function canDiff(memo: SnapshotMemo | undefined, tabId: number, detail: PageDetail): memo is SnapshotMemo & { text: string } {
+  return !!memo?.text && memo.tabId === tabId && (memo.detail ?? 'standard') === detail;
 }
 
 const MAX_CHANGED = 15;

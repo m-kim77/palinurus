@@ -7,7 +7,7 @@ vi.stubGlobal('chrome', {
 
 const { DETAIL_LIMITS, parsePageDetail, resolveDetail, snapshotOptions } = await import('../../src/lib/read/detail');
 const { formatSnapshot } = await import('../../src/lib/browser/format');
-const { maskSnapshotForms, looksLikeCredential } = await import('../../src/lib/read/credentials');
+const { maskSnapshotCredentials, looksLikeCredential } = await import('../../src/lib/read/credentials');
 const { normalizeSettings } = await import('../../src/lib/settings-store');
 const { mergeImportedSettingsWithReview } = await import('../../src/lib/settings-backup');
 const { executeTool } = await import('../../src/lib/agent/tools');
@@ -106,14 +106,28 @@ describe('credential masking', () => {
 
   it('hides the values of hidden inputs in the forms section unless the site is opened up', () => {
     const s: PageSnapshot = { ...base, forms: [{ action: '/x', method: 'POST', hidden: [{ name: 'csrf', value: 'abc123' }, { name: 'step', value: '2' }] }] };
-    const masked = maskSnapshotForms(s, false);
+    const masked = maskSnapshotCredentials(s, { reveal: false });
     expect(masked.forms![0].hidden).toEqual([
       { name: 'csrf', value: '••••' },
       { name: 'step', value: '••••' },
     ]);
     expect(s.forms![0].hidden[0].value).toBe('abc123');
-    expect(maskSnapshotForms(s, true)).toBe(s);
-    expect(maskSnapshotForms(base, false)).toBe(base);
+    expect(maskSnapshotCredentials(s, { reveal: true })).toBe(s);
+    expect(maskSnapshotCredentials(base, { reveal: false })).toBe(base);
+  });
+
+  it('masks vault secrets in a revealed value before cutting it to 120 characters', () => {
+    const long = 'SECRETVALUE' + 'x'.repeat(300);
+    const s: PageSnapshot = { ...base, forms: [{ action: '/x', method: 'POST', hidden: [{ name: 'state', value: long }] }] };
+    const out = maskSnapshotCredentials(s, { reveal: true, mask: (v) => v.replaceAll('SECRETVALUE', '[hidden]') });
+    expect(out.forms![0].hidden[0].value).toMatch(/^\[hidden\]x+…\(\+\d+ chars\)$/);
+    expect(out.forms![0].hidden[0].value.startsWith('[hidden]' + 'x'.repeat(112) + '…')).toBe(true);
+  });
+
+  it('hides credential-like data-* values in full-level element hints', () => {
+    const s: PageSnapshot = { ...base, elements: [{ ref: 1, role: 'button', name: 'Go', hint: 'id=go data-csrf=abc123 data-row=4', inView: true }] };
+    expect(maskSnapshotCredentials(s, { reveal: false }).elements[0].hint).toBe('id=go data-csrf=•••• data-row=4');
+    expect(maskSnapshotCredentials(s, { reveal: true })).toBe(s);
   });
 });
 

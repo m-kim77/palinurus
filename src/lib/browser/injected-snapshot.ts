@@ -44,9 +44,36 @@ export interface PageSnapshot {
   captcha?: boolean;
   /** ElementMeta array parallel to refs (1-based ref = index + 1), included when requested for replay. */
   meta?: ElementMeta[];
+  /** Full detail only: h1–h6 in document order. */
+  outline?: SnapshotHeading[];
+  /** Full detail only: each table's size and header cells. */
+  tables?: SnapshotTable[];
+  /** Full detail only: each form's action, method and hidden inputs. */
+  forms?: SnapshotForm[];
 }
 
-export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; maxText: number; includeMeta?: boolean }): PageSnapshot {
+export interface SnapshotHeading {
+  level: number;
+  text: string;
+}
+
+export interface SnapshotTable {
+  rows: number;
+  cols: number;
+  headers: string[];
+  caption?: string;
+}
+
+export interface SnapshotForm {
+  action: string;
+  method: string;
+  /** Up to a page's worth of hidden inputs; values are masked on the extension side unless the site is opened up. */
+  hidden: { name: string; value: string }[];
+  /** Hidden inputs beyond the listed ones. */
+  moreHidden?: number;
+}
+
+export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; maxText: number; includeMeta?: boolean; extras?: boolean }): PageSnapshot {
   const W = window as any;
   const refs: WeakRef<Element>[] = [];
   const meta: ElementMeta[] = [];
@@ -204,6 +231,21 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     return c ? { attr: 'class', value: c } : undefined;
   };
   const hintOf = (el: Element): string | undefined => hintPair(el)?.value;
+  // Full detail: the attributes a tester or a test script would address the element by, on every line.
+  const attrHint = (el: Element): string | undefined => {
+    const parts: string[] = [];
+    for (const a of ['id', 'name']) {
+      const v = el.getAttribute(a);
+      if (v && v.length <= 60) parts.push(`${a}=${v.replace(/\s+/g, ' ')}`);
+    }
+    let data = 0;
+    for (const at of Array.from(el.attributes)) {
+      if (!at.name.startsWith('data-') || !at.value || at.value.length > 40 || data >= 4) continue;
+      parts.push(`${at.name}=${at.value.replace(/\s+/g, ' ')}`);
+      data++;
+    }
+    return parts.length ? parts.join(' ') : undefined;
+  };
 
   // Collect candidates in document order, descending into open shadow roots and same-origin frames.
   const found: Element[] = [];
@@ -332,7 +374,9 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
       const href = el.getAttribute('href') || '';
       if (href && !href.startsWith('javascript:') && !href.startsWith('#')) entry.href = clean(href, 50);
     }
-    if (!entry.name || entry.name.length <= 2 || /^\d+$/.test(entry.name)) {
+    const attrs = opts.extras ? attrHint(el) : undefined;
+    if (attrs) entry.hint = attrs;
+    else if (!entry.name || entry.name.length <= 2 || /^\d+$/.test(entry.name)) {
       const h = hintOf(el);
       if (h) entry.hint = h;
     }
@@ -436,7 +480,44 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     }
     if (captcha) break;
   }
+  // Full detail: the page's structure, read from the top document and its same-origin frames.
+  const docs = [document, ...frameDocs];
+  const all = (sel: string) => docs.flatMap((d) => Array.from(d.querySelectorAll(sel)));
+  const shown = (el: Element) => {
+    const st = styleOf(el);
+    return st.display !== 'none' && st.visibility !== 'hidden';
+  };
+  const extras = opts.extras
+    ? {
+        outline: all('h1,h2,h3,h4,h5,h6')
+          .filter((h) => shown(h) && clean((h as HTMLElement).innerText || h.textContent, 80))
+          .slice(0, 80)
+          .map((h) => ({ level: Number(h.tagName[1]), text: clean((h as HTMLElement).innerText || h.textContent, 80) })),
+        tables: (all('table') as HTMLTableElement[])
+          .filter((tb) => shown(tb) && tb.rows.length > 0)
+          .slice(0, 25)
+          .map((tb) => {
+            const cols = Math.max(0, ...Array.from(tb.rows).map((r) => Array.from(r.cells).reduce((n, c) => n + (c.colSpan || 1), 0)));
+            const head = tb.tHead?.rows[0] ?? Array.from(tb.rows).find((r) => r.cells.length && Array.from(r.cells).every((c) => c.tagName === 'TH'));
+            const caption = clean(tb.caption?.innerText, 60);
+            return { rows: tb.rows.length, cols, headers: head ? Array.from(head.cells).slice(0, 15).map((c) => clean(c.innerText || c.textContent, 30)) : [], ...(caption ? { caption } : {}) };
+          }),
+        forms: (all('form') as HTMLFormElement[]).slice(0, 15).map((f) => {
+          const raw = f.getAttribute('action');
+          let action = '';
+          try {
+            action = raw ? new URL(raw, f.ownerDocument.baseURI).href : '';
+          } catch {
+            action = raw ?? '';
+          }
+          const hiddenEls = Array.from(f.querySelectorAll('input[type=hidden]')) as HTMLInputElement[];
+          const hidden = hiddenEls.slice(0, 20).map((h) => ({ name: h.name || h.id || '(unnamed)', value: h.value.slice(0, 4000) }));
+          return { action, method: (f.getAttribute('method') || 'GET').toUpperCase(), hidden, ...(hiddenEls.length > hidden.length ? { moreHidden: hiddenEls.length - hidden.length } : {}) };
+        }),
+      }
+    : {};
   return {
+    ...extras,
     url: location.href,
     title: document.title,
     scrollY: Math.round(window.scrollY),

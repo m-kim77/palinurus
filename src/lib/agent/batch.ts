@@ -31,6 +31,7 @@ import { collectEvidence } from './evidence';
 import { caseRequests, saveRequests, shouldSaveRequests, type SaveRequestsMode } from '../netruns/store';
 import { replaySteps } from './replay';
 import type { ResetMode } from './suites';
+import type { PageDetail } from '../read/detail';
 
 export { shownText, statusLabel, summarize, toHTML, toJSON, toMarkdown } from './batch-report';
 
@@ -222,6 +223,8 @@ export interface BatchOptions {
   toolGroups?: ToolGroupFlags;
   /** Sites whose requests the request tools show unmasked. */
   rawRequestSites?: string[];
+  /** Page detail of the snapshots (Settings); absent: standard. */
+  pageDetail?: PageDetail;
   /** Legacy flag: false disables QA tools. */
   linkCheck?: boolean;
   /** Unlocked vault entries (available via fill_saved and {{vault:key}} references). */
@@ -353,6 +356,8 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
         memo: setupMemo,
         vault: opts.vault,
         activeSecrets: setupSecrets,
+        detail: opts.pageDetail,
+        rawSites: opts.rawRequestSites,
       }).catch((e) => {
         if (opts.signal.aborted) return null;
         throw e;
@@ -378,6 +383,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           sites: opts.sites,
           toolGroups: { qa: opts.toolGroups?.qa ?? (opts.linkCheck !== false), dev: false },
           rawRequestSites: opts.rawRequestSites,
+          pageDetail: opts.pageDetail,
           vault: opts.vault,
           identity: opts.identity,
           activeSecrets: setupSecrets,
@@ -623,7 +629,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
                 r.replayed = true;
                 r.script = savedScript;
                 reason = 'answer';
-                const rawSnap = await browser.snapshotText().catch(() => '');
+                const rawSnap = await browser.snapshotText(opts.pageDetail, opts.rawRequestSites).catch(() => '');
                 const maskSet = new Set<string>(secrets);
                 if (opts.vault) for (const e of opts.vault) if (e.kind === 'secret' && e.value) maskSet.add(e.value);
                 const maskList = expandSecretVariants(maskSet);
@@ -702,6 +708,8 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
             memo,
             vault: opts.vault,
             activeSecrets: secrets,
+            detail: opts.pageDetail,
+            rawSites: opts.rawRequestSites,
           });
           const history: ChatMessage[] = [{ role: 'user', content: turn.content, images: turn.images.length ? turn.images : undefined }];
           let finalText = '';
@@ -718,6 +726,7 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
               sites: opts.sites,
               toolGroups: { qa: opts.toolGroups?.qa ?? (opts.linkCheck !== false), dev: false },
           rawRequestSites: opts.rawRequestSites,
+          pageDetail: opts.pageDetail,
               vault: opts.vault,
               identity: opts.identity,
               activeSecrets: secrets,

@@ -1,4 +1,5 @@
 import type { PageSnapshot, SnapshotElement } from './injected';
+import type { SnapshotForm, SnapshotHeading, SnapshotTable } from './injected-snapshot';
 
 export const SNAPSHOT_OPEN = '<page_snapshot>';
 export const SNAPSHOT_CLOSE = '</page_snapshot>';
@@ -40,9 +41,34 @@ export function formatSnapshot(s: PageSnapshot): string {
     for (const e of off) lines.push(formatElement(e));
   }
   if (s.omitted > 0) lines.push(`(${s.omitted} more elements omitted — scroll to see them)`);
+  lines.push(...extraSections(s));
   lines.push('');
   lines.push(`Visible text${s.textTruncated ? ' (truncated)' : ''} — scroll for more, or call get_page_text for the full page:`);
   lines.push(s.text || '(empty)');
   lines.push(SNAPSHOT_CLOSE);
   return lines.join('\n');
+}
+
+/** A titled list, or "Title: (none)" when the page has none; nothing when the snapshot was not asked for it. */
+function section<T>(title: string, items: T[] | undefined, line: (item: T, i: number) => string): string[] {
+  if (!items) return [];
+  if (!items.length) return [`${title}: (none)`];
+  return [`${title}:`, ...items.map(line)];
+}
+
+const headingLine = (h: SnapshotHeading) => `${'  '.repeat(Math.max(0, h.level - 1))}h${h.level} ${h.text}`;
+
+const tableLine = (tb: SnapshotTable, i: number) =>
+  `table ${i + 1}: ${tb.rows} row${tb.rows === 1 ? '' : 's'} × ${tb.cols} column${tb.cols === 1 ? '' : 's'}${tb.caption ? ` "${tb.caption}"` : ''}${tb.headers.length ? `; headers: ${tb.headers.join(' | ')}` : ''}`;
+
+function formLine(f: SnapshotForm, i: number): string {
+  const hidden = f.hidden.map((h) => `${h.name}=${q(h.value)}`).join(', ');
+  const more = f.moreHidden ? ` (+${f.moreHidden} more)` : '';
+  return `form ${i + 1}: ${f.method} ${f.action || '(this page)'}${hidden ? `; hidden inputs: ${hidden}${more}` : ''}`;
+}
+
+/** The full level's extra sections: heading outline, tables, forms with their hidden inputs. */
+function extraSections(s: PageSnapshot): string[] {
+  const out = [...section('Headings', s.outline, headingLine), ...section('Tables', s.tables, tableLine), ...section('Forms', s.forms, formLine)];
+  return out.length ? ['', ...out] : [];
 }

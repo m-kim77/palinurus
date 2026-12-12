@@ -299,6 +299,7 @@ export function Automation({ tabVisible, settings, target, folders, onViewReques
         sites: sitePolicy(settings),
         toolGroups: { qa: true, dev: false },
         rawRequestSites: rawRequestSites(settings),
+        pageDetail: settings.pageDetail,
         vault,
         identity: identityHints((await loadIdentityProfiles().catch(() => null)) ?? []),
         // Skip suite-level setup-once when rerunning a single case.

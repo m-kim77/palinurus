@@ -9,6 +9,7 @@ import { parseSiteOrigin, siteKey } from './agent/allow';
 import { makeSitePolicy, type SitePolicy } from './agent/sites';
 import type { ToolGroupFlags } from './agent/tool-defs';
 import { DEFAULT_PORT, MIN_TOKEN_LENGTH, randomHex } from '../../mcp-bridge/src/protocol';
+import { PAGE_DETAILS, type PageDetail } from './read/detail';
 
 export interface WebSettings {
   /** Give the chat's AI the web_search tool (default on). */
@@ -143,6 +144,8 @@ export interface Settings {
   saveRequests?: SaveRequestsMode;
   /** Sites (one per line) whose requests the AI and MCP clients see unmasked through get_request and list_requests. Empty: always masked. */
   rawRequestSites?: string;
+  /** How much a page snapshot shows the AI and MCP clients: compact, standard (default) or full. */
+  pageDetail?: PageDetail;
 }
 
 const lines = (v: string | undefined) =>
@@ -389,6 +392,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     groupNetworkByAction: bool(v.groupNetworkByAction),
     saveRequests: oneOf(v.saveRequests, SAVE_REQUESTS_MODES),
     rawRequestSites: str(v.rawRequestSites),
+    pageDetail: oneOf(v.pageDetail, PAGE_DETAILS),
   });
 }
 

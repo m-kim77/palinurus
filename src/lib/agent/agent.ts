@@ -8,6 +8,8 @@ import { executeTool, getToolDefs, type ToolContext, type ToolOutput, type UserA
 import { maskSecrets } from './steps';
 import { expandSecretVariants, sessionActiveSecrets } from '../vault/store';
 import { sitePolicyLines } from './sites';
+import { forgetSnapshot, rememberSnapshot } from '../browser/delta';
+import { resolveDetail } from '../read/detail';
 
 /** Today's date in the user's time zone, so the model can tell "latest" from stale. */
 export function todayLine(now = new Date()) {
@@ -284,22 +286,17 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
       if (pausedResult) {
         if (!pausedResult.resumed || signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
         if (hasStepLeft(step + 1)) {
-          if (ctx.memo) {
-            ctx.memo.tabId = undefined;
-            ctx.memo.text = undefined;
-          }
+          if (ctx.memo) forgetSnapshot(ctx.memo);
           const allSecrets = new Set<string>(sessionActiveSecrets);
           if (ctx.activeSecrets) for (const s of ctx.activeSecrets) allSecrets.add(s);
           if (ctx.vault) for (const e of ctx.vault) if (e.kind === 'secret' && e.value) allSecrets.add(e.value);
           const maskList = expandSecretVariants(allSecrets);
           let snap = '';
           try {
-            const rawSnap = await ctx.browser.snapshotText();
+            const detail = resolveDetail(undefined, ctx.pageDetail);
+            const rawSnap = await ctx.browser.snapshotText(detail, ctx.rawRequestSites);
             // Store raw unmasked snapshot in memo so future diff baselines do not drift.
-            if (ctx.memo) {
-              ctx.memo.tabId = ctx.browser.tabId;
-              ctx.memo.text = rawSnap;
-            }
+            if (ctx.memo) rememberSnapshot(ctx.memo, ctx.browser.tabId, rawSnap, detail);
             snap = maskList.length ? maskSecrets(rawSnap, maskList) : rawSnap;
           } catch {
             /* keep going even if the current page is temporarily uncontrollable */
