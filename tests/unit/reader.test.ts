@@ -72,6 +72,17 @@ describe('context size per connection', () => {
 });
 
 describe('parseReaderReply', () => {
+  it('reads a whole-JSON reply whose answer holds a code fence', () => {
+    const reply = { found: true, answer: 'Use ```js\nfetch()\n``` there.', quotes: ['fetch()'], read_fully: [] };
+    expect(parseReaderReply(JSON.stringify(reply))).toEqual({ ok: true, reply });
+  });
+  it('keeps at most 5 quotes and 5 passages to read', () => {
+    const many = Array.from({ length: 12 }, (_, i) => `q${i}`);
+    const r = parseReaderReply(JSON.stringify({ found: true, answer: 'a', quotes: many, read_fully: many.map((p) => ({ passage: p, reason: 'r' })) }));
+    expect(r.ok && r.reply.quotes.length).toBe(5);
+    expect(r.ok && r.reply.read_fully.length).toBe(5);
+  });
+
   const good = { found: true, answer: 'It costs 12,000 won.', quotes: ['Price: 12,000 won'], read_fully: [{ passage: 'Refund policy', reason: 'conditions are long' }] };
 
   it('reads the fixed JSON shape', () => {

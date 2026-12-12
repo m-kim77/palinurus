@@ -32,9 +32,10 @@ const STOPPED = 'Stopped: the run was stopped while the reader model was reading
 function partOf(chunk: Chunk, base: number, reply: ReturnType<typeof parseReaderReply> & { ok: true }): { part: ReadPart; dropped: number } {
   const at = base + chunk.offset;
   const q = checkQuotes(chunk.text, reply.reply.quotes, at);
-  const readFully = reply.reply.read_fully.map((f) => {
+  // A passage that is not in the text is dropped like an invented quote: only located ones are passed on.
+  const readFully = reply.reply.read_fully.flatMap((f) => {
     const local = locateQuote(chunk.text, f.passage);
-    return { passage: f.passage, reason: f.reason, offset: local < 0 ? -1 : at + local };
+    return local < 0 ? [] : [{ passage: f.passage, reason: f.reason, offset: at + local }];
   });
   return { part: { offset: at, length: chunk.text.length, found: reply.reply.found, answer: reply.reply.answer, quotes: q.kept, readFully }, dropped: q.dropped };
 }

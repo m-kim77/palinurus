@@ -26,6 +26,8 @@ interface FakeOpts {
   gone?: number[];
   /** Clicking this ref loads another document. */
   navigatesOn?: number;
+  /** Clicking this ref brings up a reCAPTCHA frame. */
+  captchaOn?: number;
   url?: string;
   fields?: Record<number, { tag: string; inputType?: string; role?: string; checked?: boolean }>;
 }
@@ -33,6 +35,7 @@ interface FakeOpts {
 function fakeBrowser(opts: FakeOpts = {}) {
   const calls: string[] = [];
   let doc = 'doc-1';
+  let captcha = false;
   let snapshots = 0;
   const target = (ref: number) => ({ role: 'textbox', name: `field ${ref}`, tag: 'input', inputType: opts.secret?.includes(ref) ? 'password' : 'text' });
   const fail = (ref: number) => {
@@ -53,6 +56,7 @@ function fakeBrowser(opts: FakeOpts = {}) {
       calls.push(`click ${ref}`);
       b.lastTarget = { role: 'button', name: opts.names?.[ref] ?? `b${ref}`, tag: 'button' };
       if (opts.navigatesOn === ref) doc = 'doc-2';
+      if (opts.captchaOn === ref) captcha = true;
       return `Clicked [${ref}] <button>`;
     }),
     type: vi.fn(async (ref: number, text: string, _opts?: { clear?: boolean; submit?: boolean }) => {
@@ -78,6 +82,14 @@ function fakeBrowser(opts: FakeOpts = {}) {
     }),
     fieldState: async (ref: number) => (opts.fields?.[ref] ? { found: true, inputType: '', role: '', ...opts.fields[ref] } : opts.gone?.includes(ref) ? { found: false } : { found: true, tag: 'input', inputType: 'text', role: 'textbox' }),
     documentMark: async () => doc,
+    captchaProbe: async () => ({
+      url: 'https://example.com/form',
+      title: 'Form',
+      frames: captcha ? [{ src: 'https://www.google.com/recaptcha/api2/anchor?k=x', visible: true }] : [],
+      widgets: [],
+      cfMarkers: [],
+      plain: [],
+    }),
     snapshotText: vi.fn(async () => {
       snapshots += 1;
       return `<page_snapshot>\nURL: https://example.com/form\n${doc} snapshot ${snapshots}\n</page_snapshot>`;
@@ -202,6 +214,36 @@ describe('run_steps', () => {
     await executeTool('run_steps', { steps: [{ tool: 'hover', ref: 1 }, { tool: 'press_key', key: 'Tab' }] }, ctxFor(b));
     expect(begin.mock.calls.map((c) => c[0])).toEqual([expect.stringMatching(/run_steps 1\/2: .*Hover \[1\]/), expect.stringMatching(/run_steps 2\/2: .*Key Tab/)]);
     begin.mockRestore();
+  });
+});
+
+describe('run_steps and CAPTCHAs', () => {
+  it('stops after a step that brought up a CAPTCHA, and the steps after it are not run', async () => {
+    const { b, calls } = fakeBrowser({ captchaOn: 1 });
+    const r = await executeTool('run_steps', { steps: [{ tool: 'click', ref: 1 }, { tool: 'click', ref: 2 }] }, ctxFor(b));
+    expect(calls).toEqual(['click 1']);
+    expect(r.text).toMatch(/stopped after step 1 \(a CAPTCHA appeared\)/);
+    expect(r.text).toMatch(/2\. not run/);
+    expect(r.text).toMatch(/A CAPTCHA \(reCAPTCHA\) is shown on this page/);
+  });
+
+  it('does not wait for the user on a CAPTCHA after a declined step', async () => {
+    const { b } = fakeBrowser({ names: { 2: 'Pay now' }, captchaOn: 1 });
+    const captchaNotice = vi.fn(() => ({ skipped: new Promise<void>(() => {}), close: () => {} }));
+    const confirm = vi.fn(async () => false);
+    // The CAPTCHA appears at step 1 here, but the declined case is checked with a CAPTCHA already up:
+    const r = await executeTool('run_steps', { steps: [{ tool: 'click', ref: 2 }] }, ctxFor(b, { confirm, captchaNotice }));
+    expect(r.declined).toBe(true);
+    expect(captchaNotice).not.toHaveBeenCalled();
+  });
+});
+
+describe('fill_form stops', () => {
+  it('stops at a field that brought up a CAPTCHA', async () => {
+    const { b, calls } = fakeBrowser({ captchaOn: 3, fields: { 3: { tag: 'input', inputType: 'checkbox', role: 'checkbox', checked: false } } });
+    const r = await executeTool('fill_form', { fields: [{ ref: 3, value: true }, { ref: 4, value: 'x' }] }, ctxFor(b));
+    expect(calls).toEqual(['click 3']);
+    expect(r.text).toMatch(/A CAPTCHA appeared after \[3\]/);
   });
 });
 

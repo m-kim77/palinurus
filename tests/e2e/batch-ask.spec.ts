@@ -181,8 +181,21 @@ test('a plain CAPTCHA waits for the user, whose typed answer goes only into the 
   const { panel, client } = await connect(openPanel, '/steps.html');
   const { page, target } = panel;
   try {
-    const pending = call(client, 'navigate', { url: `${site.url}/captcha-plain.html` });
+    // A wrong answer stays in the field after Skip: neither the result nor a later snapshot shows it.
+    const first = call(client, 'navigate', { url: `${site.url}/captcha-plain.html` });
     const card = page.getByTestId('bridge-captcha-card');
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('bridge-captcha-answer').fill('ZZ9Q');
+    await page.getByTestId('bridge-captcha-type').click();
+    await expect(target.locator('#captcha_code')).toHaveValue('ZZ9Q');
+    await page.getByTestId('bridge-captcha-skip').click();
+    const skipped = textOf(await first);
+    expect(skipped).toContain('the user chose Skip');
+    expect(skipped).not.toContain('ZZ9Q');
+    expect(await text(client, 'get_page')).not.toContain('ZZ9Q');
+    await expect(card).toHaveCount(0);
+
+    const pending = call(client, 'reload');
     await expect(card).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('bridge-captcha-tab')).toHaveText('Security check');
     await expect(page.getByTestId('bridge-captcha-image')).toHaveAttribute('src', /^data:image\/png;base64,/);

@@ -11,10 +11,13 @@ export interface ReaderReply {
 
 export type ReplyParse = { ok: true; reply: ReaderReply } | { ok: false; error: string };
 
-const MAX_LIST = 20;
+/** As many as the prompt asks for: more would only lengthen the result. */
+const MAX_LIST = 5;
 
 /** The JSON object in a reply: the whole reply, a fenced block, or from the first { to the last }. */
 function jsonPart(raw: string): string {
+  const whole = raw.trim();
+  if (whole.startsWith('{') && whole.endsWith('}')) return whole;
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
   if (fenced) return fenced[1].trim();
   const start = raw.indexOf('{');

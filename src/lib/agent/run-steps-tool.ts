@@ -8,7 +8,7 @@ import { fieldCall, fieldLines, formatFillHead, validateFields, type FieldMeta, 
 import { formatRunHead, outcomeLines, stopsRun, tagPart, validateSteps, type PlannedStep, type StepOutcome } from './run-steps';
 import { MASK, type Step } from './steps';
 import { describeCall } from './tool-labels';
-import { checkCaptcha } from './captcha-check';
+import { captchaShown, checkCaptcha } from './captcha-check';
 import type { ToolContext, ToolOutput } from './tools';
 
 /** The page after a batch: changed lines against the snapshot before it, or the whole page (after a navigation). */
@@ -43,7 +43,8 @@ function labelOf(tool: string, args: Record<string, unknown>, secret: boolean): 
 const DECLINED_TAIL = 'The user declined it: it was not done, and the steps after it were not run. Do not retry it or look for another way to do it; tell the user.';
 
 function outcomeOf(n: number, step: PlannedStep, r: ActionResult): StepOutcome {
-  const label = labelOf(step.tool, step.args, r.status === 'done' && !!r.secretValue);
+  // Text of a step that did not go through is never shown: it may be a password not yet known as one.
+  const label = labelOf(step.tool, step.args, r.status !== 'done' || !!r.secretValue);
   if (r.status === 'done') return { n, label, status: 'done', detail: r.msg, ...(r.navigated ? { navigated: true } : {}), ...(r.extras.dialogNotes.length ? { dialog: true } : {}) };
   if (r.status === 'declined') return { n, label, status: 'declined', detail: r.msg };
   return { n, label, status: 'failed', detail: r.msg };
@@ -51,7 +52,8 @@ function outcomeOf(n: number, step: PlannedStep, r: ActionResult): StepOutcome {
 
 /** A batch result's page part and flags, shared by run_steps and fill_form. */
 async function finish(ctx: ToolContext, pageAfter: PageAfter, body: string, got: Collected, flags: { navigated: boolean; declined: boolean; failed: boolean; label: string }): Promise<ToolOutput> {
-  const captcha = await checkCaptcha(ctx);
+  // After Stop or a decline the run is over: nobody is waited for.
+  const captcha = ctx.signal?.aborted || flags.declined ? '' : await checkCaptcha(ctx);
   const prefix = [body, ...got.extras, captcha].filter(Boolean).join('\n');
   const page = await pageAfter(ctx, prefix, !flags.navigated);
   return {
@@ -74,14 +76,14 @@ export async function runStepsTool(args: Record<string, unknown>, ctx: ToolConte
   for (const [i, step] of check.steps.entries()) {
     const n = i + 1;
     if (ended || ctx.signal?.aborted) {
-      outcomes.push({ n, label: labelOf(step.tool, step.args, false), status: 'not_run', detail: '' });
+      outcomes.push({ n, label: labelOf(step.tool, step.args, true), status: 'not_run', detail: '' });
       continue;
     }
     const r = await performAction(step.tool, step.args, ctx, { logLabel: `run_steps ${n}/${total}: ${labelOf(step.tool, step.args, true)}`, trackDocument: true, stepNote: `step ${n} of ${total} of run_steps` });
     got = collect(got, n, r);
-    if (r.status === 'stopped') return { text: `${formatRunHead([...outcomes, { n, label: labelOf(step.tool, step.args, false), status: 'failed', detail: r.msg }])}\n${r.msg}`, error: true, fatal: true, ...(got.steps.length ? { steps: got.steps } : {}) };
+    if (r.status === 'stopped') return { text: `${formatRunHead([...outcomes, { n, label: labelOf(step.tool, step.args, true), status: 'failed', detail: r.msg }])}\n${r.msg}`, error: true, fatal: true, ...(got.steps.length ? { steps: got.steps } : {}) };
     if (r.status === 'failed' && r.fatal) return { text: `Error: ${r.msg}`, error: true, fatal: true, ...(got.steps.length ? { steps: got.steps } : {}) };
-    const outcome = outcomeOf(n, step, r);
+    const outcome = await withCaptchaStop(ctx, outcomeOf(n, step, r), n < total);
     outcomes.push(outcome);
     if (stopsRun(outcome)) ended = outcome;
   }
@@ -89,6 +91,12 @@ export async function runStepsTool(args: Record<string, unknown>, ctx: ToolConte
   const body = [formatRunHead(outcomes), outcomeLines(outcomes), declined ? `Step ${ended!.n}: ${DECLINED_TAIL}` : ''].filter(Boolean).join('\n');
   const label = `${describeCall('run_steps', args)}`;
   return finish(ctx, pageAfter, body, got, { navigated: outcomes.some((o) => o.navigated), declined, failed: ended?.status === 'failed', label });
+}
+
+/** A step that brought up a CAPTCHA ends the run: the later steps would act on the challenge page. */
+async function withCaptchaStop(ctx: ToolContext, o: StepOutcome, more: boolean): Promise<StepOutcome> {
+  if (!more || stopsRun(o) || o.status !== 'done') return o;
+  return (await captchaShown(ctx.browser)) ? { ...o, captcha: true } : o;
 }
 
 async function fieldMeta(ctx: ToolContext, ref: number): Promise<FieldMeta> {
@@ -130,6 +138,8 @@ export async function fillFormTool(args: Record<string, unknown>, ctx: ToolConte
     outcomes.push(outcome);
     if (outcome.status === 'declined') stopNote = `[${field.ref}]: ${DECLINED_TAIL.replace('the steps', 'the fields')}`;
     else if (result?.status === 'done' && result.navigated) stopNote = `The page moved to another document after [${field.ref}]; the fields after it were not tried.`;
+    else if (result?.status === 'done' && result.extras.dialogNotes.length) stopNote = `A dialog opened after [${field.ref}]; the fields after it were not tried.`;
+    else if (result?.status === 'done' && i + 1 < total && (await captchaShown(ctx.browser))) stopNote = `A CAPTCHA appeared after [${field.ref}]; the fields after it were not tried.`;
   }
   const declined = outcomes.some((o) => o.status === 'declined');
   const body = [formatFillHead(outcomes), fieldLines(outcomes), stopNote].filter(Boolean).join('\n');

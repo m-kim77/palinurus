@@ -37,13 +37,23 @@ async function findCaptcha(b: BrowserController): Promise<CaptchaFinding | null>
   return detectCaptcha(await b.captchaProbe());
 }
 
-async function noticeFor(b: BrowserController, f: CaptchaFinding): Promise<CaptchaNotice> {
+/** A challenge is shown on the tab now (a probe that fails counts as none). */
+export async function captchaShown(b: BrowserController): Promise<CaptchaFinding | null> {
+  return findCaptcha(b).catch(() => null);
+}
+
+async function noticeFor(b: BrowserController, f: CaptchaFinding, secrets?: Set<string>): Promise<CaptchaNotice> {
   const tab = await b.tab().catch(() => undefined);
   const base: CaptchaNotice = { tabId: b.tabId, tabTitle: tab?.title || tab?.url || `#${b.tabId}`, label: f.label };
   if (f.kind !== 'plain' || f.plainIndex == null) return base;
   const index = f.plainIndex;
   const image = await b.captchaImage(index).catch(() => undefined);
-  return { ...base, ...(image ? { image } : {}), answer: (text) => b.captchaAnswer(index, text).catch(() => false) };
+  const answer = (text: string): Promise<boolean> => {
+    // Also hidden from page text and results the model gets later, as a typed secret is.
+    secrets?.add(text);
+    return b.captchaAnswer(index, text).catch(() => false);
+  };
+  return { ...base, ...(image ? { image } : {}), answer };
 }
 
 /**
@@ -55,7 +65,7 @@ export async function checkCaptcha(ctx: ToolContext): Promise<string> {
   const found = await findCaptcha(b).catch(() => null);
   if (!found) return '';
   if (!ctx.captchaNotice) return captchaText(found, 'unattended');
-  const handle = ctx.captchaNotice(await noticeFor(b, found));
+  const handle = ctx.captchaNotice(await noticeFor(b, found, ctx.activeSecrets));
   const started = Date.now();
   try {
     const outcome = await waitForCaptchaGone(

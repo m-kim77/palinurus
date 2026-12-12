@@ -79,6 +79,9 @@ export function captchaAnswer(index: number, text: string): boolean {
   const kept = (window as unknown as { __bpCaptcha?: { input: WeakRef<HTMLInputElement> }[] }).__bpCaptcha;
   const input = kept?.[index]?.input?.deref();
   if (!input || !input.isConnected) return false;
+  // The user's answer is theirs: snapshots show this field's value as hidden, like a password.
+  const W = window as unknown as { __bpSecretEls?: WeakSet<Element> };
+  (W.__bpSecretEls ?? (W.__bpSecretEls = new WeakSet<Element>())).add(input);
   input.focus();
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
   if (setter) setter.call(input, text);

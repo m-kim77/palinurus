@@ -115,10 +115,10 @@ describe('CAPTCHA after an action', () => {
     expect(b.captchaImage).not.toHaveBeenCalled();
   });
 
-  it('checks once after a run of steps too', async () => {
+  it('a run of steps stops at the CAPTCHA and reports it once', async () => {
     const b = fakeBrowser([recaptcha]);
     const r = await executeTool('run_steps', { steps: [{ tool: 'click', ref: 1 }, { tool: 'click', ref: 2 }] }, ctxFor(b));
-    expect(r.text).toMatch(/A CAPTCHA \(reCAPTCHA\) is shown/);
-    expect(b.captchaProbe).toHaveBeenCalledTimes(1);
+    expect(r.text).toMatch(/stopped after step 1 \(a CAPTCHA appeared\)/);
+    expect(r.text.match(/A CAPTCHA \(reCAPTCHA\) is shown/g)).toHaveLength(1);
   });
 });

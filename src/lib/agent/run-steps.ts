@@ -70,11 +70,13 @@ export interface StepOutcome {
   navigated?: boolean;
   /** The page opened a JavaScript dialog during the step. */
   dialog?: boolean;
+  /** A CAPTCHA or bot check is shown after the step. */
+  captcha?: boolean;
 }
 
 /** The run ends after a step that failed, was declined, moved the tab to another document or opened a dialog. */
 export function stopsRun(o: StepOutcome): boolean {
-  return o.status === 'failed' || o.status === 'declined' || !!o.navigated || !!o.dialog;
+  return o.status === 'failed' || o.status === 'declined' || !!o.navigated || !!o.dialog || !!o.captcha;
 }
 
 const STATUS_WORD: Record<StepStatus, string> = { done: 'done', failed: 'failed', declined: 'declined', not_run: 'not run' };
@@ -100,7 +102,7 @@ export function formatRunHead(outcomes: readonly StepOutcome[]): string {
       ? `stopped at step ${stop.n} (declined by the user)`
       : stop.status === 'failed'
         ? `stopped at step ${stop.n} (failed)`
-        : `stopped after step ${stop.n} (${stop.navigated ? 'the page moved to another document' : 'a dialog opened'})`;
+        : `stopped after step ${stop.n} (${stop.navigated ? 'the page moved to another document' : stop.captcha ? 'a CAPTCHA appeared' : 'a dialog opened'})`;
   return `run_steps: ${done} of ${total} steps done; ${where}.`;
 }
 

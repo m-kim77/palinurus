@@ -847,7 +847,6 @@ export function setInputValue(ref: number, value: string): string {
   return el.value;
 }
 
-/** Whether the page's visible text (same-origin iframes included) contains `needle` (case-insensitive). */
 /** What fill_form needs to know about the element behind a ref: its kind and, for a checkbox or radio, whether it is ticked. */
 export function fieldState(ref: number): { found: false } | { found: true; tag: string; inputType: string; role: string; checked?: boolean; editable?: boolean } {
   const W = window as any;
@@ -862,6 +861,7 @@ export function fieldState(ref: number): { found: false } | { found: true; tag: 
   return { found: true, tag, inputType, role, ...(checked !== undefined ? { checked } : {}), ...(editable ? { editable } : {}) };
 }
 
+/** Whether the page's visible text (same-origin iframes included) contains `needle` (case-insensitive). */
 export function hasText(needle: string): boolean {
   const parts: string[] = [document.body?.innerText ?? ''];
   const visit = (doc: Document, depth: number) => {
