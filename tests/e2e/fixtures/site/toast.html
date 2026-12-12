@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Toast</title>
+<style>.toast { position: fixed; bottom: 20px; right: 20px; padding: 10px; background: #333; color: #fff; }</style>
+</head>
+<body>
+  <h1>Settings</h1>
+  <button id="save">Save</button>
+  <div id="status" role="status" aria-live="polite"></div>
+  <p id="done"></p>
+  <script>
+    document.getElementById('save').addEventListener('click', () => {
+      const toast = document.createElement('div');
+      toast.className = 'toast';
+      toast.textContent = 'Saved your settings';
+      document.body.appendChild(toast);
+      setTimeout(() => toast.remove(), 500);
+      const status = document.getElementById('status');
+      status.textContent = 'Saving changes…';
+      setTimeout(() => { status.textContent = ''; document.getElementById('done').textContent = 'All changes kept'; }, 300);
+    });
+  </script>
+</body>
+</html>

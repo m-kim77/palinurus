@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="csrf-token" content="meta-csrf-123456">
+  <title>Order desk</title>
+</head>
+<body>
+  <main>
+    <h1>Order desk</h1>
+    <h2>Open orders</h2>
+    <table id="orders">
+      <caption>Orders</caption>
+      <thead><tr><th>Order</th><th>Customer</th><th>Total</th></tr></thead>
+      <tbody>
+        <tr><td>A-1</td><td>Kim</td><td>12.00</td></tr>
+        <tr><td>A-2</td><td>Lee</td><td>30.50</td></tr>
+        <tr><td>A-3</td><td>Park</td><td>7.25</td></tr>
+      </tbody>
+    </table>
+    <h2>New order</h2>
+    <h3>Customer</h3>
+    <form id="order-form" action="/orders/new" method="post" data-testid="order-form">
+      <input type="hidden" name="csrf_token" value="hidden-csrf-987654">
+      <input type="hidden" name="step" value="2">
+      <label>Name <input name="customer" id="customer" data-testid="customer-name"></label>
+      <label>Password <input type="password" name="pw" value="pw-in-attr"></label>
+      <button type="submit" data-testid="place-order" data-track="order-cta">Place order</button>
+    </form>
+    <ul id="items">
+      <li class="item">Item 1</li><li class="item">Item 2</li><li class="item">Item 3</li><li class="item">Item 4</li>
+      <li class="item">Item 5</li><li class="item">Item 6</li><li class="item">Item 7</li>
+    </ul>
+    <p id="long">Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit.</p>
+  </main>
+</body>
+</html>
