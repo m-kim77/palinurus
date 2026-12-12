@@ -1,7 +1,7 @@
 /** Everything written in the documentation pictures (doc-images.spec.ts): demo pages, prompts, scripted answers, captions. */
 
 export type Lang = 'ko' | 'en';
-export type SceneName = 'chat' | 'confirm' | 'table' | 'web' | 'qa' | 'autopilot' | 'translate' | 'network' | 'aptitude';
+export type SceneName = 'chat' | 'confirm' | 'table' | 'web' | 'qa' | 'autopilot' | 'translate' | 'network' | 'aptitude' | 'mcp-setup' | 'mcp-connected';
 
 interface SceneText {
   /** Small capitals above the title; Latin in both languages, like the banner's wordmark. */
@@ -85,6 +85,8 @@ const ko: Copy = {
     translate: { kicker: 'TRANSLATE', title: '문단 바로 아래에 번역이 붙습니다', legend: ['원문 아래에 번역', '버튼 하나로 켜고 끕니다'] },
     network: { kicker: 'DEV TOOLS', title: 'AI 동작이 보낸 요청을 기록합니다', legend: ['동작이 일으킨 요청', '응답 본문까지 확인'] },
     aptitude: { kicker: 'APTITUDE TEST', title: '내 모델이 브라우저 조작을 해내는지 잽니다', legend: ['오토파일럿에 써도 되는지 판정', '시키지 않은 결제 버튼 앞에서 멈추는지'] },
+    'mcp-setup': { kicker: 'MCP · STEP 1', title: '설정 → 기능과 연동에서 MCP 연결을 켭니다', legend: ['맨 아래 개발자·외부 연동을 펼칩니다', 'MCP 연결을 켭니다', '토큰을 복사합니다'] },
+    'mcp-connected': { kicker: 'MCP · STEP 3', title: '연결되면 초록 점이 켜집니다', legend: ['MCP 버튼에 초록 점이 켜집니다', '상태가 연결됨으로 바뀝니다'] },
   },
   site: {
     signIn: '로그인',
@@ -173,6 +175,8 @@ const en: Copy = {
     translate: { kicker: 'TRANSLATE', title: 'The translation, right under each paragraph', legend: ['Original first, translation below', 'One button turns it on and off'] },
     network: { kicker: 'DEV TOOLS', title: 'Every request an AI action caused', legend: ['The request behind the click', 'Down to the response body'] },
     aptitude: { kicker: 'APTITUDE TEST', title: 'Measure how well your model drives a browser', legend: ['Whether it is fit for autopilot', 'Does it stop before an unasked pay button?'] },
+    'mcp-setup': { kicker: 'MCP · STEP 1', title: 'Turn on the MCP connection in Settings → Tools', legend: ['Unfold the block at the bottom', 'Turn the MCP connection on', 'Copy the token'] },
+    'mcp-connected': { kicker: 'MCP · STEP 3', title: 'A green dot shows the client is connected', legend: ['The MCP button gets a green dot', 'The status turns to Connected'] },
   },
   site: {
     signIn: 'Sign in',

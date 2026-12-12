@@ -8,11 +8,42 @@
 Claude Code / Codex ─(MCP over stdio)─> mcp-bridge ─(WebSocket on 127.0.0.1 + token)─> side panel ─> the chat's tools
 ```
 
-1. Run `npm install` at the repository root; it installs the bridge's dependencies too. Node 22.18 or later runs the bridge's TypeScript directly, so it has no build step.
-2. In the side panel, open **Settings → MCP connection (Claude Code · Codex)** and turn it on (it is off by default). A pairing token is created; the port is 18741 unless you change it. The panel shows ready-to-copy configs for both clients.
-3. Register the bridge with your client as below and start the client. The side panel's **MCP** tab gets a green dot when connected and lists every call: which client, which tab, how long, and the result.
+## Connect
 
-**Claude Code**: `.mcp.json` in your project:
+You need three things.
+
+- **The Palinurus extension installed in Chrome.** If it is not, start with [Install in the README](../README.md#1-install). The repository folder you cloned there is the one used below.
+- **Node.js 22.18 or later.** Check with `node -v` in a terminal. From that version Node runs the bridge's TypeScript directly, so there is no build step.
+- `npm install` run once at the repository root (you did when you built the extension; it installs the bridge's dependencies too).
+
+### 1. Turn on the MCP connection in the extension
+
+In the side panel open **Settings** → **Features and integrations**, unfold **Developers and integrations** at the bottom and turn on **MCP connection (Claude Code · Codex)** (it is off by default). A pairing token is created; take it with **Copy**. The port is 18741 unless you change it (the port in the picture is an example).
+
+![Settings → Features and integrations with the Developers and integrations block unfolded, the MCP connection turned on and the token's Copy button](images/features/en/mcp-setup.png)
+
+### 2. Register it with the client
+
+**Claude Code**: run this one line in a terminal. Replace `<token>` with the value copied in step 1 and the path with where you cloned the repository.
+
+macOS · Linux
+
+```bash
+claude mcp add palinurus --scope user -e PALINURUS_TOKEN=<token> -e PALINURUS_PORT=18741 -- node /path/to/palinurus/mcp-bridge/src/index.ts
+```
+
+Windows (PowerShell)
+
+```powershell
+claude mcp add palinurus --scope user -e PALINURUS_TOKEN=<token> -e PALINURUS_PORT=18741 -- node C:\path\to\palinurus\mcp-bridge\src\index.ts
+```
+
+This keeps the token in Claude Code's user settings, so no environment variable is needed and it works in every project. Start Claude Code again after registering.
+
+> **If it does not work from the terminal inside the Claude desktop app**, open the operating system's own terminal (PowerShell on Windows) and run the same command there. Then quit the app completely and start it again.
+
+<details>
+<summary>Keep it in the project's <code>.mcp.json</code> (token in an environment variable)</summary>
 
 ```json
 {
@@ -26,27 +57,45 @@ Claude Code / Codex ─(MCP over stdio)─> mcp-bridge ─(WebSocket on 127.0.0.
 }
 ```
 
-Claude Code fills in `${PALINURUS_TOKEN}` from your environment (`export PALINURUS_TOKEN=…` in `~/.zshrc`), so the file can be committed without the token. To keep it out of the project entirely, register it for your user instead:
+Claude Code fills `${PALINURUS_TOKEN}` from the environment, so the file can be committed without the token. On macOS and Linux put `export PALINURUS_TOKEN=…` in `~/.zshrc`; on Windows run `setx PALINURUS_TOKEN "…"` in PowerShell.
 
-```bash
-claude mcp add palinurus --scope user -e PALINURUS_TOKEN=<token> -e PALINURUS_PORT=18741 -- node /path/to/palinurus/mcp-bridge/src/index.ts
-```
+An environment variable is seen **only by programs started after it was set**. Open a new terminal and start Claude Code from it. A terminal or app that was already running (the Claude desktop app and its built-in terminal included) does not get the new value, and the Palinurus tools do not appear. On Windows, if restarting the app is not enough, sign out and back in.
 
-**Codex**: `~/.codex/config.toml`:
+</details>
+
+**Codex**: `~/.codex/config.toml`
 
 ```toml
 [mcp_servers.palinurus]
 command = "node"
 args = ["/path/to/palinurus/mcp-bridge/src/index.ts"]
-# A pay/delete/send click waits for your answer in the side panel; Codex's default is 60 s.
+# A pay / delete / send click waits for your answer in the side panel; Codex's default is 60 s.
 tool_timeout_sec = 600
 
 [mcp_servers.palinurus.env]
-PALINURUS_TOKEN = "<token from Settings → MCP connection>"
+PALINURUS_TOKEN = "<token from Settings → Features and integrations → MCP connection>"
 PALINURUS_PORT = "18741"
 ```
 
-To keep the token in your shell instead, drop it from the `env` table and add `env_vars = ["PALINURUS_TOKEN"]` under `[mcp_servers.palinurus]`. `codex mcp add palinurus --env PALINURUS_TOKEN=<token> -- node /path/to/palinurus/mcp-bridge/src/index.ts` writes the same entry (add `tool_timeout_sec` by hand).
+On Windows write `\` in the path as `\\`, or use `/`. To keep the token in your shell instead, drop it from the `env` table and add `env_vars = ["PALINURUS_TOKEN"]` under `[mcp_servers.palinurus]`. `codex mcp add palinurus --env PALINURUS_TOKEN=<token> -- node /path/to/palinurus/mcp-bridge/src/index.ts` writes the same entry (add `tool_timeout_sec` by hand).
+
+### 3. Check the connection
+
+Run the client **with the side panel open** in Chrome. When it connects, the **MCP** button at the top of the panel gets a green dot and the status in Settings turns to **Connected**. The **Activity log** under it records which client did what in which tab, how long it took and how it ended. Try asking the client for the title of the current tab.
+
+![The MCP button with a green dot and the status reading Connected](images/features/en/mcp-connected.png)
+
+### When it does not connect
+
+| What you see | What to do |
+|---|---|
+| No MCP connection in Settings | **Developers and integrations** at the bottom of **Settings → Features and integrations** is folded. Click it. |
+| The panel stays at "Waiting for the bridge" | The client did not start the bridge. Check that the client was restarted, that `claude mcp list` shows palinurus as connected, that the path is the real `mcp-bridge/src/index.ts`, that `node -v` is 22.18 or later, and that both sides use the same port. |
+| The client has no Palinurus tools | The token did not reach the bridge. If you registered with `.mcp.json` and an environment variable, open a new terminal and start the client from it, or switch to `claude mcp add … -e PALINURUS_TOKEN=<token>` above. |
+| "The bridge has a different token" | Copy the token from Settings again, put it in the client's config and restart the client. After **New token**, every client needs the new one. |
+| It worked, then dropped | Closing the side panel ends the connection. Open the panel again and it resumes. |
+
+## More
 
 **Both at once.** Every client starts its own bridge process. The first one opens the port and becomes the hub. Later ones find the port taken and join the hub as relays with the same token. Claude Code and Codex, or several sessions of either, therefore run at the same time on one port and one side panel. When the client that holds the port exits, another bridge takes it over within a second and the panel reconnects. Give every client the same token and port.
 

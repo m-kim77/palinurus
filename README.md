@@ -67,6 +67,10 @@ Summarize this page in 3 lines
 
 The **quick action** buttons above the chat box do the same with one click. The UI follows the browser language; change it in Settings → General and data.
 
+### 4. Use it from Claude Code or Codex (optional)
+
+To let Claude Code or Codex in your terminal drive your own Chrome, turn on the MCP connection under **Settings → Features and integrations → Developers and integrations** and register it with the client. Step by step, with pictures: [MCP connection](docs/mcp.md#connect)
+
 ## A tour of the features
 
 ### Chat

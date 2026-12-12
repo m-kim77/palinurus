@@ -6,6 +6,7 @@
  * local demo pages, so every run draws the same picture. `-g "ko chat"` redraws one of them.
  * The frame is set in fonts that ship with macOS; on another system the titles fall back to other faces.
  */
+import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -13,6 +14,7 @@ import type { AddressInfo } from 'node:net';
 import { chromium, type Locator, type Page } from '@playwright/test';
 import { ask, test as base, expect, openAutoOptions, openSettings } from './fixtures';
 import { COPY, type Lang, type SceneName } from './doc-images.copy';
+import { freePort, mcpClient } from './mcp-client';
 import { startMockLLM } from './servers';
 
 const EXT_DIR = process.env.EXT_DIR ?? join(import.meta.dirname, '../../dist');
@@ -656,5 +658,43 @@ for (const language of LANGS) {
       { on: 'panel', at: verdict, side: 'right' },
       { on: 'panel', at: panel.locator('[data-task="danger"]') },
     ]);
+  });
+
+  picture('mcp-setup', async (openPanel) => {
+    // A port of its own: 18741 may belong to a bridge the user is running.
+    const { panel, target, helper } = await stage(openPanel, `${site.store}/products`, { bridge: { port: await freePort() } });
+    await openSettings(panel, 'mcp');
+    await panel.getByTestId('bridge-enabled').check();
+    await expect(panel.getByTestId('bridge-status')).toBeVisible();
+    const fold = panel.getByTestId('settings-dev-fold').locator('> summary');
+    await fold.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await compose(helper, 'mcp-setup', target, panel, [
+      { on: 'panel', at: fold },
+      { on: 'panel', at: panel.getByTestId('bridge-enabled').locator('xpath=..') },
+      { on: 'panel', at: panel.getByTestId('bridge-token-copy'), side: 'top' },
+    ]);
+  });
+
+  picture('mcp-connected', async (openPanel) => {
+    const port = await freePort();
+    const token = randomBytes(32).toString('hex');
+    const { panel, target, helper } = await stage(openPanel, `${site.store}/products`, { bridge: { enabled: true, port, token } });
+    const client = await mcpClient('claude-code', port, token);
+    try {
+      await expect(panel.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+      await client.callTool({ name: 'get_page', arguments: {} });
+      await client.callTool({ name: 'get_page_text', arguments: {} });
+      await panel.getByTestId('bridge-indicator').click();
+      const status = panel.getByTestId('bridge-status');
+      await expect(status).toBeVisible();
+      await expect(panel.getByTestId('bridge-record')).toHaveCount(2);
+      await panel.getByTestId('bridge-settings').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+      await compose(helper, 'mcp-connected', target, panel, [
+        { on: 'panel', at: panel.getByTestId('bridge-indicator') },
+        { on: 'panel', at: status },
+      ]);
+    } finally {
+      await client.close();
+    }
   });
 }

@@ -8,11 +8,42 @@
 Claude Code / Codex ─(MCP stdio)─> mcp-bridge ─(127.0.0.1 WebSocket + 토큰)─> 사이드 패널 ─> 채팅과 같은 도구
 ```
 
-1. 저장소 최상위에서 `npm install`을 실행하면 브릿지 의존성도 함께 설치됩니다. Node 22.18 이상은 브릿지의 TypeScript를 바로 실행하므로 빌드 단계가 없습니다.
-2. 사이드 패널 → **설정 → MCP 연결 (Claude Code · Codex)** 을 켭니다(기본은 꺼짐). 페어링 토큰이 만들어지고, 포트는 바꾸지 않으면 18741입니다. 두 클라이언트용 설정이 복사할 수 있게 표시됩니다.
-3. 아래처럼 클라이언트에 등록하고 클라이언트를 실행합니다. 연결되면 사이드 패널의 **MCP** 탭에 초록 점이 켜지고, 어느 클라이언트가 어느 탭에서 무엇을 했는지와 걸린 시간·결과가 기록됩니다.
+## 연결하기
 
-**Claude Code**: 프로젝트의 `.mcp.json`
+준비물은 세 가지입니다.
+
+- **Palinurus 확장이 Chrome에 설치되어 있을 것.** 아직이면 [README의 설치](../README.ko.md#1-설치)부터 하세요. 그때 받은 저장소 폴더를 아래에서 그대로 씁니다.
+- **Node.js 22.18 이상.** 터미널에서 `node -v`로 확인합니다. 이 버전부터 브릿지의 TypeScript를 바로 실행하므로 빌드 단계가 없습니다.
+- 저장소 최상위에서 `npm install`을 한 번 실행했을 것(확장을 빌드할 때 이미 했습니다. 브릿지 의존성도 함께 설치됩니다).
+
+### 1. 확장에서 MCP 연결 켜기
+
+사이드 패널 → **설정** → **기능과 연동**을 열고, 맨 아래 **개발자·외부 연동**을 펼친 뒤 **MCP 연결 (Claude Code · Codex)** 을 켭니다(기본은 꺼짐). 페어링 토큰이 만들어지고, **복사**로 가져갑니다. 포트는 바꾸지 않으면 18741입니다(그림의 포트는 예시입니다).
+
+![설정 → 기능과 연동 맨 아래의 개발자·외부 연동을 펼쳐 MCP 연결을 켜고 토큰을 복사하는 화면](images/features/ko/mcp-setup.png)
+
+### 2. 클라이언트에 등록하기
+
+**Claude Code**: 터미널에서 아래 한 줄을 실행합니다. `<토큰>`은 1단계에서 복사한 값으로, 경로는 저장소를 받은 실제 위치로 바꿉니다.
+
+macOS · Linux
+
+```bash
+claude mcp add palinurus --scope user -e PALINURUS_TOKEN=<토큰> -e PALINURUS_PORT=18741 -- node /path/to/palinurus/mcp-bridge/src/index.ts
+```
+
+Windows (PowerShell)
+
+```powershell
+claude mcp add palinurus --scope user -e PALINURUS_TOKEN=<토큰> -e PALINURUS_PORT=18741 -- node C:\path\to\palinurus\mcp-bridge\src\index.ts
+```
+
+이 방법은 토큰을 Claude Code의 사용자 설정에 저장하므로 환경 변수를 따로 만들 필요가 없고, 어느 프로젝트에서든 쓸 수 있습니다. 등록한 뒤 Claude Code를 새로 시작하세요.
+
+> **Claude 데스크톱 앱 안의 터미널에서 실행해 잘 안 되면** 운영체제의 터미널(Windows는 PowerShell)을 직접 열어 같은 명령을 실행하세요. 등록한 뒤에는 앱을 완전히 끄고 다시 켭니다.
+
+<details>
+<summary>프로젝트의 <code>.mcp.json</code>에 두기 (토큰은 환경 변수로)</summary>
 
 ```json
 {
@@ -26,11 +57,11 @@ Claude Code / Codex ─(MCP stdio)─> mcp-bridge ─(127.0.0.1 WebSocket + 토�
 }
 ```
 
-`${PALINURUS_TOKEN}`은 Claude Code가 환경 변수에서 채웁니다(`~/.zshrc`에 `export PALINURUS_TOKEN=…`). 그래서 토큰 없이 파일을 저장소에 올릴 수 있습니다. 프로젝트에 아예 남기지 않으려면 사용자 범위로 등록하세요.
+`${PALINURUS_TOKEN}`은 Claude Code가 환경 변수에서 채웁니다. 그래서 토큰 없이 파일을 저장소에 올릴 수 있습니다. macOS · Linux는 `~/.zshrc`에 `export PALINURUS_TOKEN=…`을 넣고, Windows는 PowerShell에서 `setx PALINURUS_TOKEN "…"`을 실행합니다.
 
-```bash
-claude mcp add palinurus --scope user -e PALINURUS_TOKEN=<토큰> -e PALINURUS_PORT=18741 -- node /path/to/palinurus/mcp-bridge/src/index.ts
-```
+환경 변수는 **그 뒤에 새로 시작한 프로그램만** 봅니다. 터미널을 새로 열고 거기서 Claude Code를 시작하세요. 이미 켜져 있던 터미널이나 앱(Claude 데스크톱 앱과 그 안의 터미널 포함)은 새 값을 받지 못해 Palinurus 도구가 나타나지 않습니다. Windows에서 앱을 다시 켜도 안 되면 로그아웃했다가 다시 로그인하세요.
+
+</details>
 
 **Codex**: `~/.codex/config.toml`
 
@@ -42,11 +73,29 @@ args = ["/path/to/palinurus/mcp-bridge/src/index.ts"]
 tool_timeout_sec = 600
 
 [mcp_servers.palinurus.env]
-PALINURUS_TOKEN = "<설정 → MCP 연결의 토큰>"
+PALINURUS_TOKEN = "<설정 → 기능과 연동 → MCP 연결의 토큰>"
 PALINURUS_PORT = "18741"
 ```
 
-토큰을 파일 대신 셸 환경 변수로 두려면 `env` 표에서 빼고 `[mcp_servers.palinurus]` 아래에 `env_vars = ["PALINURUS_TOKEN"]`을 넣으세요. `codex mcp add palinurus --env PALINURUS_TOKEN=<토큰> -- node /path/to/palinurus/mcp-bridge/src/index.ts`로도 같은 항목이 만들어집니다(`tool_timeout_sec`는 직접 추가).
+Windows에서는 경로의 `\`를 `\\`로 적거나 `/`로 적습니다. 토큰을 파일 대신 셸 환경 변수로 두려면 `env` 표에서 빼고 `[mcp_servers.palinurus]` 아래에 `env_vars = ["PALINURUS_TOKEN"]`을 넣으세요. `codex mcp add palinurus --env PALINURUS_TOKEN=<토큰> -- node /path/to/palinurus/mcp-bridge/src/index.ts`로도 같은 항목이 만들어집니다(`tool_timeout_sec`는 직접 추가).
+
+### 3. 연결 확인하기
+
+Chrome에서 **사이드 패널을 열어 둔 채로** 클라이언트를 실행합니다. 연결되면 패널 위쪽 **MCP** 버튼에 초록 점이 켜지고, 설정의 상태가 **연결됨**으로 바뀝니다. 그 아래 **연결 로그**에는 어느 클라이언트가 어느 탭에서 무엇을 했는지와 걸린 시간·결과가 남습니다. 클라이언트에 "지금 탭의 제목을 알려줘"처럼 시켜 보세요.
+
+![연결되면 패널의 MCP 버튼에 초록 점이 켜지고 상태가 연결됨으로 바뀐 화면](images/features/ko/mcp-connected.png)
+
+### 연결이 안 될 때
+
+| 보이는 것 | 할 일 |
+|---|---|
+| 설정에 MCP 연결이 없다 | **설정 → 기능과 연동** 맨 아래의 **개발자·외부 연동**이 접혀 있습니다. 눌러서 펼치세요. |
+| 패널이 계속 "브릿지를 기다리는 중" | 클라이언트가 브릿지를 띄우지 못했습니다. 클라이언트를 새로 시작했는지, `claude mcp list`에 palinurus가 연결됨으로 나오는지, 경로가 실제 `mcp-bridge/src/index.ts`인지, `node -v`가 22.18 이상인지, 포트가 양쪽 같은지 확인하세요. |
+| 클라이언트에 Palinurus 도구가 없다 | 토큰이 브릿지에 전달되지 않았습니다. `.mcp.json`과 환경 변수로 등록했다면 터미널을 새로 열어 거기서 클라이언트를 시작하거나, 위의 `claude mcp add … -e PALINURUS_TOKEN=<토큰>` 방식으로 바꾸세요. |
+| "브릿지의 토큰이 다릅니다" | 설정의 토큰을 다시 복사해 클라이언트 설정에 넣고 클라이언트를 다시 시작하세요. **새 토큰**을 눌렀다면 모든 클라이언트에서 바꿔야 합니다. |
+| 되다가 끊긴다 | 사이드 패널을 닫으면 끊깁니다. 패널을 다시 열면 이어집니다. |
+
+## 더 알아보기
 
 **동시에 켜기**: 클라이언트마다 자기 브릿지 프로세스를 띄웁니다. 먼저 뜬 브릿지가 포트를 열어 허브가 되고, 나중에 뜬 브릿지는 포트가 쓰이는 것을 보고 같은 토큰으로 허브에 붙어 중계합니다. 그래서 Claude Code와 Codex(또는 각각 여러 세션)를 한 포트, 한 사이드 패널로 동시에 쓸 수 있습니다. 포트를 가진 클라이언트가 끝나면 다른 브릿지가 1초 안에 넘겨받고 패널이 다시 연결됩니다. 모든 클라이언트에 같은 토큰과 포트를 주세요.
 
