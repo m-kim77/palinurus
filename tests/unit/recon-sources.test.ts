@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PRESETS, readSourceSearchArgs, searchSources, secretSpans, shorten, sourceSearchText, type Source } from '../../src/lib/recon/sources';
+import { PRESETS, readSourceSearchArgs, searchSources, secretSpans, shorten, sourceSearchText, maskSourceText, type Source } from '../../src/lib/recon/sources';
 import { formatAround, sourceStretch } from '../../src/lib/recon/source-format';
 
 const ok = (a: Record<string, unknown>) => {
@@ -212,5 +212,29 @@ describe('inline scripts of a document', () => {
       { text: '\nvar a = 1;\n', line: 3 },
       { text: 'go()', line: 6 },
     ]);
+  });
+});
+
+describe('secrets in scripts go through the one masking path', () => {
+  const CANARY = 'cnryV2bN4mQ6wE8r';
+
+  it('hides a secret written in escaped JSON inside a string', () => {
+    const code = `const cfg = "{\\"apiKey\\":\\"${CANARY}\\"}"; init(cfg);`;
+    const r = searchSources([src('s1', code)], ok({ query: 'init', context: 80 }), { raw: false });
+    expect(JSON.stringify(r)).not.toContain(CANARY.slice(0, 7));
+    expect(maskSourceText(code)).not.toContain(CANARY.slice(0, 7));
+  });
+
+  it('hides a short token whole: no first or last characters of an 8-character value', () => {
+    const code = `const token = "ab12cd34"; send(token);`;
+    const r = searchSources([src('s1', code)], ok({ preset: 'secrets' }), { raw: false });
+    expect(JSON.stringify(r)).not.toContain('ab12');
+    expect(maskSourceText(code)).not.toContain('ab12');
+  });
+
+  it('hides credentials that only the general masker knows, in a match\'s context', () => {
+    const code = `fetch("https://api.shop.test/v1?access_token=${CANARY}"); go();`;
+    const r = searchSources([src('s1', code)], ok({ query: 'go()', context: 120 }), { raw: false });
+    expect(JSON.stringify(r)).not.toContain(CANARY.slice(0, 7));
   });
 });

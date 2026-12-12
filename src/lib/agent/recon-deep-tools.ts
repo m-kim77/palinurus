@@ -6,7 +6,6 @@ import { maskContextOf } from '../mask/context';
 import { getSourceTool, searchSourcesTool } from './sources-tool';
 import { siteRefusal } from './sites';
 import { getStorageTool } from './storage-tool';
-import { makeMaskFn } from './tool-mask';
 import type { ToolContext, ToolOutput } from './tools';
 
 export const RECON_DEEP_TOOLS = new Set(['get_storage', 'search_sources', 'get_source', 'list_sockets', 'get_frames', 'compare_access']);
@@ -46,6 +45,7 @@ async function run(name: string, args: Record<string, unknown>, ctx: ToolContext
 
 export async function reconDeepTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
   const out = await run(name, args, ctx);
-  const mask = makeMaskFn(ctx);
+  // Typed and vault secrets are hidden in every result, raw sites included.
+  const mask = maskContextOf(ctx).mask;
   return mask ? { ...out, text: mask(out.text) } : out;
 }

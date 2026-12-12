@@ -7,7 +7,8 @@ import { debuggerManager } from '../browser/debugger';
 import { sourceExcerpt } from '../recon/source-format';
 import { runSourceSearch } from '../recon/source-search-run';
 import { inlineScripts, readSourceSearchArgs, SOURCE_LIMITS, sourceSearchText, type Source } from '../recon/sources';
-import { isRawSite } from './request-tools';
+import { policyFor, type MaskContext } from '../mask';
+import { maskContextOf } from '../mask/context';
 import { siteRefusal } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
 
@@ -104,7 +105,7 @@ interface Gathered {
   skipped: number;
 }
 
-async function gather(tabId: number, refs: ScriptRef[], docs: InlineDocs, filter: (r: ScriptRef) => boolean, rawSites: string[]): Promise<Gathered> {
+async function gather(tabId: number, refs: ScriptRef[], docs: InlineDocs, filter: (r: ScriptRef) => boolean, mctx: MaskContext): Promise<Gathered> {
   const sources: Source[] = [];
   const unavailable: string[] = [];
   let size = 0;
@@ -117,7 +118,7 @@ async function gather(tabId: number, refs: ScriptRef[], docs: InlineDocs, filter
     try {
       const text = await textOf(tabId, ref, docs);
       size += text.length;
-      sources.push({ id: ref.id, url: ref.url, text, ...(ref.inline ? { inline: true } : {}), ...(isRawSite(ref.url, rawSites) ? { raw: true } : {}) });
+      sources.push({ id: ref.id, url: ref.url, text, ...(ref.inline ? { inline: true } : {}), ...(policyFor(ref.url, mctx).raw ? { raw: true } : {}) });
     } catch {
       unavailable.push(`[${ref.id}] ${ref.url} (its text was not available from the browser)`);
     }
@@ -143,7 +144,7 @@ export async function searchSourcesTool(args: Record<string, unknown>, ctx: Tool
     remember(callerKey(ctx), refs);
     const wanted = (r: ScriptRef) => (!parsed.urlFilter || r.url.toLowerCase().includes(parsed.urlFilter)) && (parsed.includeInline || !r.inline);
     // Each script's secrets are shown as they are only when that script's own site is opened up.
-    const got = await gather(tabId, refs, docs, wanted, ctx.rawRequestSites ?? []);
+    const got = await gather(tabId, refs, docs, wanted, maskContextOf(ctx));
     const result = await runSourceSearch(got.sources, parsed, false);
     if ('error' in result) return { text: result.error, error: true };
     return { text: sourceSearchText(result, { unavailable: [...got.unavailable, ...notes], cappedAt: got.cappedAt, skipped: got.skipped, scripts: got.sources.length }) };
@@ -174,7 +175,7 @@ export async function getSourceTool(args: Record<string, unknown>, ctx: ToolCont
     const ref = await findRef(args, ctx);
     if (typeof ref === 'string') return { text: ref, error: true };
     const text = await textOf(ctx.browser.tabId, ref);
-    const raw = isRawSite(ref.url, ctx.rawRequestSites ?? []);
+    const raw = policyFor(ref.url, maskContextOf(ctx)).raw;
     const stretch = sourceExcerpt(text, { line: lineArg(args.line, 1), column: lineArg(args.column, 1), before: spanArg(args.before), after: spanArg(args.after) }, raw);
     return { text: `[${ref.id}] ${ref.url}\n${stretch}` };
   } catch (e) {

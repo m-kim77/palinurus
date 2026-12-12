@@ -2,6 +2,7 @@
  * search_sources, as pure functions so it can run in a terminable worker: presets for what a
  * tester looks for in a page's scripts, secret spans that stay hidden, and the grouped result.
  */
+import { isSecretName } from '../browser/redact';
 import { looksLikeCredential } from '../read/credentials';
 
 export interface Source {
@@ -47,8 +48,13 @@ const KEY_SHAPES: { kind: string; re: RegExp }[] = [
  * A name starts only where a word does and is at most 64 characters, so a long run of word
  * characters (an inlined base64 blob) is tried once, not from each of its characters.
  */
-const NAMED_VALUE = /(["']?)(?<![\w$-])([A-Za-z_$][\w$-]{0,63})\1\s*[:=]\s*(["'\x60])([^"'\x60\n]{6,})\3/g;
-const MIN_SHOWN_FOR_SHORTEN = 8;
+const NAMED_VALUE = /(["']?)(?<![\w$-])([A-Za-z_$][\w$-]{0,63})\1\s*[:=]\s*(["'\x60])([^"'\x60\n]{4,})\3/g;
+/** The same written as JSON inside a string: `\"name\":\"value\"`. */
+const ESCAPED_NAMED_VALUE = /\\+(["'])([A-Za-z_$][\w$-]{0,63})\\+\1\s*:\s*\\+(["'])((?:[^"'\\\n]|\\(?!["']))+)\\+\3/g;
+/** `name=value` in an address's query or fragment. */
+const URL_PARAM = /[?&#;]([A-Za-z_$][\w$.-]{0,63})=([^&#"'\x60\s<>]+)/g;
+/** Only a value at least this long shows its first 4 and last 2 characters; a shorter one is hidden whole. */
+const MIN_SHOWN_FOR_SHORTEN = 20;
 
 export interface Span {
   start: number;
@@ -59,14 +65,20 @@ export interface Span {
 /** Where secrets are in a script: key-shaped strings first, then values of credential-named assignments. */
 export function secretSpans(text: string): Span[] {
   const shaped = KEY_SHAPES.flatMap(({ kind, re }) => [...text.matchAll(re)].map((m) => ({ start: m.index, end: m.index + m[0].length, kind })));
-  const named = [...text.matchAll(NAMED_VALUE)].flatMap((m) => {
+  const named = [...text.matchAll(NAMED_VALUE), ...text.matchAll(ESCAPED_NAMED_VALUE)].flatMap((m) => {
     if (!looksLikeCredential(m[2])) return [];
-    const start = m.index + m[0].length - 1 - m[4].length;
+    const close = m[0].length - m[0].replace(/\\*["'\x60]$/, '').length;
+    const start = m.index + m[0].length - close - m[4].length;
     return [{ start, end: start + m[4].length, kind: 'credential-named value' }];
+  });
+  const params = [...text.matchAll(URL_PARAM)].flatMap((m) => {
+    if (!looksLikeCredential(m[1]) && !isSecretName(m[1])) return [];
+    const start = m.index + m[0].length - m[2].length;
+    return [{ start, end: start + m[2].length, kind: 'credential in an address' }];
   });
   const overlaps = (a: Span, b: Span) => a.start < b.end && b.start < a.end;
   const kept = shaped.reduce<Span[]>((acc, s) => (acc.some((k) => overlaps(k, s)) ? acc : [...acc, s]), []);
-  const all = named.reduce<Span[]>((acc, s) => (acc.some((k) => overlaps(k, s)) ? acc : [...acc, s]), kept);
+  const all = [...named, ...params].reduce<Span[]>((acc, s) => (acc.some((k) => overlaps(k, s)) ? acc : [...acc, s]), kept);
   return all.sort((a, b) => a.start - b.start);
 }
 
