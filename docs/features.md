@@ -53,6 +53,14 @@ Fill in this form from my file
 
 ![A product list turned into a table](images/features/en/table.png)
 
+### Long pages and images
+
+- **Load a long page in one call**: `load_all` scrolls a page that loads more as you scroll (infinite feeds, lazy lists, also a list inside its own scrolling box) to its end: it scrolls, waits until the network is quiet, and repeats until the page stops growing or a limit is hit (20 rounds and 30 s by default). It only scrolls; it never presses "Load more". The model gets a short summary (rounds, why it stopped, height and text before and after, requests caused, the first text added), not the whole text.
+- **Nothing lost in virtualized lists**: lists that remove rows once they scroll away are read along the way. Until the page navigates, `get_page_text` and `search_text` read that collected text when it is longer than what the page holds now, and say so.
+- **Search instead of paging**: `search_text` greps the page text (plain or regular expression, case-insensitive) and returns each match with its character offset and the lines around it, so the model reads only that part with `get_page_text`. A pattern that would run away is stopped after a few seconds. `find` is still the tool for elements to click or type into.
+- **Images as text, then as one picture**: `list_images` lists the page's images (img, picture, video posters, CSS backgrounds) one line each with an id, sizes, alt text, address, link and whether it is in view. With a vision model, `view_images` puts up to 16 of them on one numbered contact sheet. Only images the page itself showed are fetched.
+- Saved secrets are hidden in everything these tools return, as in the page text.
+
 ### Handy to know
 
 - **Quick actions**: one-click prompts above the chat box (editable in Settings → Chat and tasks).

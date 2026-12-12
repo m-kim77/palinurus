@@ -2,7 +2,7 @@
 
 [← README](../README.ko.md)
 
-`mcp-bridge/`는 Claude Code, Codex 같은 MCP 클라이언트가 이 확장의 브라우저 도구(`get_page`, `click`, `type`, `navigate`, `screenshot`, `list_tabs`, `check_links`, `inspect_request`, `list_requests`, `get_request` …)를 내 Chrome에서 쓰게 하는 MCP 서버입니다.
+`mcp-bridge/`는 Claude Code, Codex 같은 MCP 클라이언트가 이 확장의 브라우저 도구(`get_page`, `click`, `type`, `navigate`, `screenshot`, `load_all`, `search_text`, `list_images`, `view_images`, `list_tabs`, `check_links`, `inspect_request`, `list_requests`, `get_request` …)를 내 Chrome에서 쓰게 하는 MCP 서버입니다.
 
 ```
 Claude Code / Codex ─(MCP stdio)─> mcp-bridge ─(127.0.0.1 WebSocket + 토큰)─> 사이드 패널 ─> 채팅과 같은 도구
@@ -55,6 +55,6 @@ PALINURUS_PORT = "18741"
 - 사이트 제한과 링크 점검 스위치(설정 → 사이트 제한).
 - 결제·구매·삭제·전송 버튼 클릭(그런 폼에서 Enter 포함)은 **허용 / 거부**를 기다립니다. 막대는 패널의 모든 탭 위에 뜨고 시스템 알림도 옵니다. 거부하면 다시 시도하지 말라는 오류가 클라이언트에 돌아갑니다. 설정 → 에이전트의 "누르기 전에 물어보기"가 채팅과 클라이언트에 함께 적용됩니다.
 - 호출은 한 번에 하나씩 실행됩니다. 채팅이나 자동화 실행이 브라우저를 쓰는 동안에는 "busy"로 거절됩니다.
-- `web_search`와 `present_table`은 넘기지 않습니다. 웹 검색과 표는 클라이언트가 직접 합니다. 결과는 텍스트이며, `screenshot`과 `read_file`로 읽은 이미지 파일만 이미지로 돌아갑니다.
+- `web_search`와 `present_table`은 넘기지 않습니다. 웹 검색과 표는 클라이언트가 직접 합니다. 결과는 텍스트이며, `screenshot`, `view_images`(고른 이미지를 모은 한 장), `read_file`로 읽은 이미지 파일만 이미지로 돌아갑니다.
 
 **보안**: 브릿지는 127.0.0.1에서만 열리고, 웹페이지 Origin의 WebSocket 연결은 거절합니다. 패널과 각 브릿지는 다른 메시지를 주고받기 전에 양쪽 nonce에 대한 HMAC-SHA256으로 서로 토큰을 아는지 증명합니다. 토큰 자체는 전송되지 않습니다. 따라서 포트를 가로챈 프로그램이 패널을 움직일 수 없고, 웹페이지가 패널인 척할 수도 없습니다. Chrome이 쉬는 서비스 워커를 멈추기 때문에 사이드 패널이 열려 있는 동안만 동작합니다. 설정에서 **새 토큰**을 누르면 모든 클라이언트 설정의 토큰을 바꿔야 합니다.

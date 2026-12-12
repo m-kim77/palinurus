@@ -193,7 +193,7 @@ The exact rules of each item are in [Features · Staying in control](docs/featur
 - **QA of your own web app**: write down flows like "sign up → sign in → post → delete" and run them before a release. A 500 response or a JavaScript error fails the case even when the screen looks fine.
 - **The AI explores, CI repeats**: once the AI has found the way, export a Playwright spec into your repository and record again only when the screen changes.
 - **Repetitive form filling**: connect a folder and ask "fill in this order form from notes/order.txt".
-- **Collecting data**: "list the products, prices and links on this page as a table" → save as CSV.
+- **Collecting data**: "list the products, prices and links on this page as a table" → save as CSV. Pages that load more as you scroll are loaded to their end in one step, and long pages are searched instead of read page by page.
 - **Site checks**: check every link without clicking around, and find accessibility problems (missing alt text, unlabeled fields, low contrast).
 - **API debugging**: have a button pressed, see which request went out and copy it as cURL.
 - **Reading other languages**: articles paragraph by paragraph, comics and webtoons on the picture itself.

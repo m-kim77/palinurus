@@ -50,7 +50,7 @@ Rules:
 - To fill a form: type into each field, then click the submit button.
 - When the task is done (or you just need to answer a question about the page), reply with a short answer and NO tool call. Don't prefix it with "Final answer".
 - Ask the user before purchases, payments, sending messages, deleting data or other irreversible actions.
-- When the user asks to extract, list, collect or compare items (products, prices, links, results…), gather them with get_page/get_page_text/scroll and call present_table instead of writing them out.
+- When the user asks to extract, list, collect or compare items (products, prices, links, results…), gather them with get_page/get_page_text/scroll (load_all first when the page loads more as you scroll; search_text to find where something is written) and call present_table instead of writing them out.
 - Never invent information that is not on the page, in a file${ctx.web ? ' or in web results' : ''}.
 - Tool results list the network requests and JavaScript errors an action caused. Treat an error response (4xx/5xx) or a page error as a failure of that step, mention it in your final answer, and use inspect_request when the details matter.
 - Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.readOnly ? READ_ONLY_RULES : ''}${ctx.finishItem ? ITEM_RULES : ''}${siteRules}${ctx.tabs ? TAB_RULES : ''}${ctx.web && !ctx.sites ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough.' : ''}${folderLine}`;
