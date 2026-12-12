@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { crc32, deflateSync } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
@@ -697,4 +698,59 @@ export async function startQaSite(bugs: boolean) {
   });
   const url = await listen(server);
   return { url, log, close: () => server.close() };
+}
+
+/** One WebSocket frame from a client (masked), text or binary, or undefined while it is incomplete. */
+function readClientFrame(buf: Buffer): { opcode: number; payload: Buffer; size: number } | undefined {
+  if (buf.length < 2) return undefined;
+  const opcode = buf[0] & 0x0f;
+  let len = buf[1] & 0x7f;
+  let at = 2;
+  if (len === 126) {
+    if (buf.length < 4) return undefined;
+    len = buf.readUInt16BE(2);
+    at = 4;
+  } else if (len === 127) {
+    if (buf.length < 10) return undefined;
+    len = Number(buf.readBigUInt64BE(2));
+    at = 10;
+  }
+  if (buf.length < at + 4 + len) return undefined;
+  const mask = buf.subarray(at, at + 4);
+  const payload = Buffer.from(buf.subarray(at + 4, at + 4 + len).map((b, i) => b ^ mask[i % 4]));
+  return { opcode, payload, size: at + 4 + len };
+}
+
+function serverFrame(opcode: number, payload: Buffer): Buffer {
+  const head = payload.length < 126 ? Buffer.from([0x80 | opcode, payload.length]) : Buffer.concat([Buffer.from([0x80 | opcode, 126]), Buffer.from([payload.length >> 8, payload.length & 0xff])]);
+  return Buffer.concat([head, payload]);
+}
+
+/**
+ * A WebSocket echo server: every text or binary frame comes back as it was, text frames prefixed
+ * with "echo:". Written out by hand (handshake and framing) to need no package.
+ */
+export async function startWsEcho() {
+  const received: string[] = [];
+  const server = createServer((_req, res) => res.writeHead(426).end());
+  server.on('upgrade', (req, socket) => {
+    const key = String(req.headers['sec-websocket-key'] ?? '');
+    const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    let pending = Buffer.alloc(0);
+    socket.on('data', (chunk: Buffer) => {
+      pending = Buffer.concat([pending, chunk]);
+      for (let f = readClientFrame(pending); f; f = readClientFrame(pending)) {
+        pending = pending.subarray(f.size);
+        if (f.opcode === 8) return void socket.end(serverFrame(8, Buffer.alloc(0)));
+        if (f.opcode === 1) {
+          received.push(f.payload.toString('utf8'));
+          socket.write(serverFrame(1, Buffer.from(`echo:${f.payload.toString('utf8')}`)));
+        } else if (f.opcode === 2) socket.write(serverFrame(2, f.payload));
+      }
+    });
+    socket.on('error', () => {});
+  });
+  const url = await listen(server);
+  return { port: Number(new URL(url).port), received, close: () => server.close() };
 }

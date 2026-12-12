@@ -17,7 +17,9 @@
   <script>
     if (location.search.includes('container')) document.body.className = 'container';
     const app = document.getElementById('app');
-    for (let i = 1; i <= 8; i++) {
+    // ?sections=N: a longer page (the overview's column layout).
+    const sections = Number(new URLSearchParams(location.search).get('sections')) || 8;
+    for (let i = 1; i <= sections; i++) {
       const s = document.createElement('section');
       s.textContent = 'Section ' + i;
       app.appendChild(s);
