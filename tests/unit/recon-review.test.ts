@@ -232,3 +232,54 @@ describe('D6: list_sockets and get_frames judge each connection by its own URL',
     expect(list.text).toMatch(/wss:\/\/shop\.test\/live/);
   });
 });
+
+describe('security review follow-ups', () => {
+  it('compare_access names the credentials as left in the URL, so a same-data verdict is not taken at face value', async () => {
+    net.networkLog.entries.push(entry({ key: '7:k', requestId: 'k', url: 'https://shop.test/api/orders?access_token=ALICEQ', responseBody: '{"id":2}' }));
+    const out = await tools.executeTool('compare_access', { ids: ['7:k'], as: 'B' }, ctx());
+    expect(out.text).toMatch(/\[7:k\].*still carries the recorded account's access_token \(URL query\)/);
+    expect(out.text).not.toContain('ALICEQ');
+  });
+
+  it('says only credential-named query parameters and top-level body fields were checked', async () => {
+    net.networkLog.entries.push(entry({ key: '7:k', requestId: 'k', url: 'https://shop.test/api/orders?access_token=ALICEQ' }));
+    const out = await tools.executeTool('resend_request', { id: '7:k', as: 'anonymous' }, ctx());
+    expect(out.text).toMatch(/only credential-named query parameters and top-level body fields are checked/);
+  });
+
+  it('reports an Authorization it withheld', async () => {
+    session[storeKey] = [{ ...B, authorizationOrigin: undefined }];
+    const out = await tools.executeTool('resend_request', { id: '7:a', as: 'B' }, ctx());
+    expect(out.text).toMatch(/Authorization of identity "B" was not sent/);
+    expect(sentText(sent[0])).not.toContain('BOBTOKEN');
+  });
+
+  it('blanks URL-encoded, JSON-escaped and base64 echoes of the identity values in the record', async () => {
+    session[storeKey] = [{ ...B, cookies: [{ ...B.cookies[0], value: 'BOB/SEC"RET=' }] }];
+    const v = 'BOB/SEC"RET=';
+    answer = () => json(JSON.stringify({ a: encodeURIComponent(v), b: v, c: btoa(v) }));
+    await tools.executeTool('resend_request', { id: '7:a', as: 'B' }, ctx());
+    const rec = net.networkLog.entries.find((e) => e.resentFrom === '7:a')!;
+    expect(rec.responseBody).not.toContain(encodeURIComponent(v));
+    expect(rec.responseBody).not.toContain('BOB/SEC\\"RET=');
+    expect(rec.responseBody).not.toContain(btoa(v));
+  });
+
+  it('refuses to send when the identity was captured again while the user was being asked', async () => {
+    net.networkLog.entries.push(entry({ key: '7:p', requestId: 'p', method: 'POST', url: 'https://shop.test/api/orders', postData: '{"qty":1}' }));
+    const confirm = vi.fn(async () => {
+      session[storeKey] = [{ ...B, capturedAt: 9 }];
+      return true;
+    });
+    const out = await tools.executeTool('resend_request', { id: '7:p', as: 'B' }, ctx({ confirm }));
+    expect(out.error).toBe(true);
+    expect(out.text).toMatch(/captured again/);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('refuses a multi-tenant parent host in the unmasked-sites list', async () => {
+    const { isPublicSuffixEntry } = await import('../../src/lib/browser/public-suffix');
+    for (const e of ['amazonaws.com', 'cloudapp.net', 's3.amazonaws.com', 'r2.dev']) expect(isPublicSuffixEntry(e)).toBe(true);
+    expect(isPublicSuffixEntry('mybucket.s3.amazonaws.com')).toBe(false);
+  });
+});
