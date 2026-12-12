@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Chat history</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font: 16px sans-serif; }
+  #log { position: absolute; top: 50px; left: 0; right: 0; bottom: 0; overflow-y: auto; }
+  .msg { height: 60px; border-bottom: 1px solid #ddd; padding: 4px 10px; box-sizing: border-box; }
+</style></head>
+<body>
+  <h1 style="margin:8px 10px;font-size:20px">Chat</h1>
+  <!-- Opens on the newest messages; older ones load when the list is scrolled near its top, 20 at a time. -->
+  <div id="log"></div>
+  <script>
+    const TOTAL = 100, PAGE = 20, log = document.getElementById('log');
+    let oldest = TOTAL + 1, loading = false;
+    function message(n) {
+      const d = document.createElement('div');
+      d.className = 'msg';
+      const who = document.createElement('div'), text = document.createElement('div');
+      who.textContent = n % 2 ? 'Ann' : 'Ben';
+      text.textContent = 'Message ' + n;
+      d.append(who, text);
+      return d;
+    }
+    async function older() {
+      if (loading || oldest <= 1) return;
+      loading = true;
+      await fetch('/api/echo?wait=200&chat=' + oldest);
+      const before = log.scrollHeight;
+      const first = log.firstChild;
+      for (let n = Math.max(1, oldest - PAGE); n < oldest; n++) log.insertBefore(message(n), first);
+      oldest = Math.max(1, oldest - PAGE);
+      // Like a chat app: the messages in view stay where they were.
+      log.scrollTop += log.scrollHeight - before;
+      loading = false;
+    }
+    for (let n = TOTAL - PAGE + 1; n <= TOTAL; n++) log.appendChild(message(n));
+    oldest = TOTAL - PAGE + 1;
+    log.scrollTop = log.scrollHeight;
+    log.addEventListener('scroll', () => { if (log.scrollTop < 100) older(); });
+  </script>
+</body>
+</html>

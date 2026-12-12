@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Slow feed</title>
+<style>body { margin: 20px; font: 16px sans-serif; } .item { height: 120px; border-bottom: 1px solid #ccc; }</style></head>
+<body>
+  <h1>Slow feed</h1>
+  <!-- Never ends, and each page takes 2.5 s to arrive: only load_all's time limit stops it. -->
+  <div id="list"></div>
+  <script>
+    let n = 0, loading = false;
+    function add(count) {
+      for (let i = 0; i < count; i++) {
+        const d = document.createElement('div');
+        d.className = 'item';
+        d.textContent = 'Slow item ' + ++n;
+        document.getElementById('list').appendChild(d);
+      }
+    }
+    async function more() {
+      if (loading) return;
+      loading = true;
+      await fetch('/api/echo?wait=2500&slow=' + n);
+      add(10);
+      loading = false;
+    }
+    add(10);
+    addEventListener('scroll', () => { if (innerHeight + scrollY >= document.documentElement.scrollHeight - 300) more(); });
+  </script>
+</body>
+</html>

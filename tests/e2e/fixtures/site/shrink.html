@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Shrinking list</title>
+<style>body { margin: 20px; font: 16px sans-serif; } .row { height: 80px; border-bottom: 1px solid #ccc; }</style></head>
+<body>
+  <h1>Ticker</h1>
+  <!-- Not a virtualized list: it keeps only its newest 30 rows, dropping the oldest 10 whenever 10 new ones load. -->
+  <div id="list"></div>
+  <script>
+    const KEEP = 30, PAGE = 10, TOTAL = 100, list = document.getElementById('list');
+    let next = 1, loading = false;
+    function add() {
+      for (let i = 0; i < PAGE && next <= TOTAL; i++, next++) {
+        const d = document.createElement('div');
+        d.className = 'row';
+        d.textContent = 'Shrink row ' + next;
+        list.appendChild(d);
+      }
+      let removed = 0;
+      while (list.children.length > KEEP) {
+        removed += list.firstChild.getBoundingClientRect().height;
+        list.firstChild.remove();
+      }
+      if (removed) scrollBy(0, -removed);
+    }
+    async function more() {
+      if (loading || next > TOTAL) return;
+      loading = true;
+      await fetch('/api/echo?wait=150&shrink=' + next);
+      add();
+      loading = false;
+    }
+    add(); add(); add();
+    addEventListener('scroll', () => { if (innerHeight + scrollY >= document.documentElement.scrollHeight - 200) more(); });
+  </script>
+</body>
+</html>

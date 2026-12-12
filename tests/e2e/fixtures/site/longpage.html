@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Long page</title>
+<style>
+  body { margin: 0; font: 16px sans-serif; }
+  header { position: sticky; top: 0; height: 50px; background: #234; color: #fff; line-height: 50px; padding: 0 12px; }
+  section { height: 700px; border-bottom: 4px solid #888; padding: 12px; box-sizing: border-box; }
+  section:nth-child(odd) { background: #f4f4f4; }
+  /* ?container: the page itself does not scroll; a box inside it does. */
+  body.container { height: 100vh; overflow: hidden; }
+  body.container #app { position: absolute; top: 50px; bottom: 0; left: 0; right: 0; overflow-y: auto; }
+  body.container header { position: fixed; left: 0; right: 0; }
+</style></head>
+<body>
+  <header>Long page header</header>
+  <div id="app"></div>
+  <script>
+    if (location.search.includes('container')) document.body.className = 'container';
+    const app = document.getElementById('app');
+    for (let i = 1; i <= 8; i++) {
+      const s = document.createElement('section');
+      s.textContent = 'Section ' + i;
+      app.appendChild(s);
+    }
+  </script>
+</body>
+</html>
