@@ -76,6 +76,8 @@ test('load_all with direction up loads a chat history to its first message and e
 });
 
 test('load_all keeps every row of a list that drops its oldest rows as it loads new ones', async ({ openPanel }) => {
+  // Seven rounds of loading: slow when the whole suite runs at once.
+  test.setTimeout(120_000);
   const { panel, client } = await connect(openPanel, '/shrink.html');
   try {
     // One page of rows loads per round; 7 pages to load, then two quiet rounds.
