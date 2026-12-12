@@ -4,8 +4,9 @@
  * access to, a frame still loading); what such a frame shows cannot be hidden, so one shown at a
  * size that could hold a field stops the screenshot.
  */
+import { t } from '../i18n';
 import { originLabel } from '../read/frames';
-import type { FrameLayout } from './injected-shot-frames';
+import { frameLayout, type FrameLayout } from './injected-shot-frames';
 
 /** A frame smaller than this either way cannot show a readable field (kept in step with injected-shot-frames.ts). */
 export const MIN_FIELD_PX = 10;
@@ -65,4 +66,19 @@ function errorPages(node: CdpFrameNode): string[] {
 export async function failedFrameLoads(send: CdpSend): Promise<Set<string>> {
   const tree = (await send('Page.getFrameTree').catch(() => undefined)) as { frameTree?: CdpFrameNode } | undefined;
   return new Set(tree?.frameTree?.frame ? errorPages(tree.frameTree) : []);
+}
+
+/**
+ * Why the hiding script cannot be relied on for a screenshot now, or undefined: a frame shown on the
+ * page that it did not run in (`hidden`: its answers), or a top page that changed after it ran.
+ * Throws when the frames cannot be told apart.
+ */
+export async function frameLeftOutReason(tabId: number, hidden: readonly FrameAnswer<unknown>[], send: CdpSend): Promise<string | undefined> {
+  const answers = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: frameLayout, world: 'ISOLATED' });
+  const layouts = layoutsOfHidden(hidden, answers);
+  if (!layouts) return t('그사이 페이지가 바뀌었습니다', 'the page changed meanwhile');
+  const leftOut = framesLeftOut(layouts, await failedFrameLoads(send));
+  if (!leftOut.length) return undefined;
+  const from = [...new Set(leftOut)].join(', ');
+  return t(`페이지에 보이는 프레임(${from})에서 실행할 수 없습니다`, `it cannot run in a frame shown on the page (from ${from})`);
 }

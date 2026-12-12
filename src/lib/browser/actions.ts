@@ -41,8 +41,7 @@ import { startBriefWatch, stopBriefWatch } from '../read/injected-brief';
 import { BRIEF_SAFETY_MS, type BriefRaw } from '../read/brief';
 import { stitchFrameTexts } from '../read/frames';
 import { sliceChars } from '../read/text-range';
-import { failedFrameLoads, framesLeftOut, layoutsOfHidden, type FrameAnswer } from './shot-frames';
-import { frameLayout } from './injected-shot-frames';
+import { frameLeftOutReason, type FrameAnswer } from './shot-frames';
 import { siteRefusal, type SitePolicy } from '../agent/sites';
 import type { FieldMeta } from '../agent/fill-form';
 import type { HtmlItem } from '../read/html-tree';
@@ -285,22 +284,10 @@ export class BrowserController {
 
   /** Throws ShotRefused when a shown frame was left out of the hiding script (Chrome skips some frames without an error). */
   private async assertNoFrameLeftOut(hidden: readonly FrameAnswer<unknown>[]): Promise<void> {
-    const refuse = (e: unknown) => new ShotRefused(e instanceof Error ? e.message : String(e));
-    const answers = await chrome.scripting.executeScript({ target: { tabId: this.tabId, allFrames: true }, func: frameLayout, world: 'ISOLATED' }).catch((e: unknown) => {
-      throw refuse(e);
+    const reason = await frameLeftOutReason(this.tabId, hidden, (method, params) => debuggerManager.send(this.tabId, method, params)).catch((e: unknown) => {
+      throw new ShotRefused(e instanceof Error ? e.message : String(e));
     });
-    const layouts = layoutsOfHidden(hidden, answers);
-    if (!layouts) throw new ShotRefused(t('그사이 페이지가 바뀌었습니다', 'the page changed meanwhile'));
-    const failed = await failedFrameLoads((method, params) => debuggerManager.send(this.tabId, method, params));
-    let leftOut: string[];
-    try {
-      leftOut = framesLeftOut(layouts, failed);
-    } catch (e) {
-      throw refuse(e);
-    }
-    if (!leftOut.length) return;
-    const from = [...new Set(leftOut)].join(', ');
-    throw new ShotRefused(t(`페이지에 보이는 프레임(${from})에서 실행할 수 없습니다`, `it cannot run in a frame shown on the page (from ${from})`));
+    if (reason) throw new ShotRefused(reason);
   }
 
   /** Throws CaptchaWithheld while a CAPTCHA is shown, or when the page cannot be checked for one (see captcha.ts). */
