@@ -194,7 +194,7 @@ describe('the identity store', () => {
     const store = await import('../../src/lib/recon/identity-store');
     session[store.IDENTITY_STORAGE_KEY] = [];
     for (const n of ['A', 'B', 'C', 'D', 'E']) expect(await store.saveIdentity({ ...B, name: n })).toBeUndefined();
-    expect(await store.saveIdentity({ ...B, name: 'F' })).toMatch(/at most 5/);
+    expect(await store.saveIdentity({ ...B, name: 'F' })).toMatch(/at most 5/i);
     expect(await store.saveIdentity({ ...B, name: 'anonymous' })).toMatch(/reserved/);
     await store.deleteIdentity('C');
     expect((await store.listIdentities()).map((i) => i.name)).toEqual(['A', 'B', 'D', 'E']);

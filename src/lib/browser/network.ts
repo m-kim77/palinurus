@@ -31,6 +31,8 @@ export interface NetEntry {
   resentFrom?: string;
   /** resend_request: the model's note, to tell attempts apart. */
   resendNote?: string;
+  /** resend_request: sent as this saved identity, or "anonymous"; its values are never shown to the model. */
+  asIdentity?: string;
   failed?: boolean;
   errorText?: string;
   redirectedTo?: string;

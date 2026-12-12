@@ -12,6 +12,8 @@ import { compareResponses, comparisonText } from '../recon/compare';
 import { bodyFieldNames } from '../recon/endpoints';
 import { clampCap, clampPerSecond, capReason, resendLimiter } from '../recon/limiter';
 import { resendTargetRefusal } from '../recon/target';
+import { ANONYMOUS, resolveAs, substituteIdentity } from '../recon/identity';
+import { listIdentities } from '../recon/identity-store';
 import { headerLines, planResend, type ResendPlan } from '../resend/request';
 import { sendResend, type ResendResult } from '../resend/send';
 import { answerOf } from './action';
@@ -128,7 +130,7 @@ function sentHeaders(plan: ResendPlan): Record<string, string> {
   return Object.fromEntries([...plan.fetchHeaders, ...plan.ruleHeaders.map((h): [string, string] => [h.name, h.value])]);
 }
 
-function recordResend(from: NetEntry, plan: ResendPlan, startedAt: number, outcome: { result?: ResendResult; error?: string }, note?: string): NetEntry {
+function recordResend(from: NetEntry, plan: ResendPlan, startedAt: number, outcome: { result?: ResendResult; error?: string }, note?: string, as?: string): NetEntry {
   const r = outcome.result;
   const entry: NetEntry = {
     key: `r${++resendSeq}`,
@@ -143,6 +145,7 @@ function recordResend(from: NetEntry, plan: ResendPlan, startedAt: number, outco
     ...(plan.body != null ? { postData: plan.body } : {}),
     resentFrom: from.key,
     ...(note ? { resendNote: note } : {}),
+    ...(as ? { asIdentity: as } : {}),
     ...(r
       ? {
           status: r.status,
@@ -165,9 +168,24 @@ interface Prepared {
   request: RequestShape;
   plan: ResendPlan;
   changes: string[];
+  /** Sent as this identity name or "anonymous" (asked for now, or carried from a resend made as one). */
+  as?: string;
+  /** Values of the identity used, kept out of every result. */
+  identitySecrets: string[];
 }
 
-function prepare(args: Record<string, unknown>, ctx: ToolContext): Prepared | ToolOutput {
+const asWords = (as?: string) => (!as ? '' : as === ANONYMOUS ? ' as anonymous (no login)' : ` as identity "${as}"`);
+
+/** The request wearing the identity `as` names, or why not. */
+async function wearIdentity(request: RequestShape, as: string): Promise<{ request: RequestShape; name: string; secrets: string[] } | ToolOutput> {
+  const target = resolveAs(as, await listIdentities());
+  if (typeof target === 'object' && 'error' in target) return { text: `Not sent: ${target.error}`, error: true };
+  const worn = substituteIdentity(request, target);
+  if (!worn.ok) return { text: worn.error, error: true };
+  return { request: worn.request, name: target === ANONYMOUS ? ANONYMOUS : target.name, secrets: worn.secrets };
+}
+
+async function prepare(args: Record<string, unknown>, ctx: ToolContext): Promise<Prepared | ToolOutput> {
   const id = String(args.id ?? '').replace(/^\[|\]$/g, '').trim();
   const entry = id ? findEntry(id, ctx.browser.tabId) : undefined;
   if (!entry) return { text: `No request with the id "${id}" in this tab. Use an id in brackets from list_requests.`, error: true };
@@ -177,9 +195,14 @@ function prepare(args: Record<string, unknown>, ctx: ToolContext): Prepared | To
   if (!applied.ok) return { text: `Not sent: ${applied.error}`, error: true };
   const refused = resendTargetRefusal(entry.url, applied.request.url, ctx.sites);
   if (refused) return { text: refused, error: true };
-  const planned = planResend({ method: applied.request.method, url: applied.request.url, headers: headerLines(Object.entries(applied.request.headers).map(([name, value]) => ({ name, value }))), body: applied.request.body ?? '' });
+  const as = typeof args.as === 'string' && args.as.trim() ? args.as.trim() : undefined;
+  const worn = as ? await wearIdentity(applied.request, as) : { request: applied.request, name: entry.asIdentity, secrets: [] };
+  if ('text' in worn) return worn;
+  const request = worn.request;
+  const planned = planResend({ method: request.method, url: request.url, headers: headerLines(Object.entries(request.headers).map(([name, value]) => ({ name, value }))), body: request.body ?? '' });
   if (!planned.ok) return { text: `Not sent: ${planned.error}`, error: true };
-  return { entry, request: applied.request, plan: planned.plan, changes: describeChanges(read.changes) };
+  const changes = [...describeChanges(read.changes), ...(as ? [`sent${asWords(worn.name)}`] : [])];
+  return { entry, request, plan: planned.plan, changes, ...(worn.name ? { as: worn.name } : {}), identitySecrets: worn.secrets };
 }
 
 /** Asks like a risky click; returns the line for the result, or the declined result. */
@@ -189,8 +212,8 @@ async function approve(p: Prepared, ctx: ToolContext): Promise<{ note: string } 
   // Nobody to ask: a request that can change data is not sent unasked.
   if (!confirm) return { text: `Not sent: resending ${p.plan.method} ${addressLabel(p.plan.url)} needs the user's approval, and nobody can be asked in this run. GET, HEAD and OPTIONS resends still work.`, error: true };
   const tab = await ctx.browser.tab().catch(() => undefined);
-  const scrub = scrubber(hiddenValues(p.entry.requestHeaders));
-  const what = scrub(`Resend ${p.plan.method} ${addressLabel(p.plan.url)} — ${p.changes.join('; ')} — ${questionDetail(p)}`);
+  const scrub = scrubber([...hiddenValues({ ...p.entry.requestHeaders, ...sentHeaders(p.plan) }), ...p.identitySecrets]);
+  const what = scrub(`Resend ${p.plan.method} ${addressLabel(p.plan.url)}${asWords(p.as)} — ${p.changes.join('; ')} — ${questionDetail(p)}`);
   const context = `${METHOD_WORDS[p.plan.method] ?? ''} ${addressLabel(p.plan.url)}`.trim();
   const sensitive = bodyFieldNames(p.request.body).some((k) => isSecretName(k));
   const answer = answerOf(await confirm(what, 'request', originOfUrl(tab?.url), { url: tab?.url, tabId: ctx.browser.tabId, tabTitle: tab?.title, context, sensitive }));
@@ -219,7 +242,7 @@ function resultText(p: Prepared, rec: NetEntry, result: ResendResult, opts: { ra
   const url = opts.raw ? rec.url : redactUrl(rec.url);
   const comparison = compareResponses({ status: p.entry.status, headers: before.headers, body: p.entry.responseBody == null ? undefined : before.body }, { status: result.status, headers: now.headers, body: now.body });
   const lines = [
-    `Resent as [${rec.key}] (from [${p.entry.key}]): ${rec.method} ${url} → ${result.status} ${result.statusText} in ${result.ms} ms.`,
+    `Resent as [${rec.key}] (from [${p.entry.key}])${asWords(p.as)}: ${rec.method} ${url} → ${result.status} ${result.statusText} in ${result.ms} ms.`,
     `Sent by Palinurus (not the page) with the recorded headers and cookies; sent header names: ${Object.keys(rec.requestHeaders).join(', ') || '(none)'}. Redirects are not followed.${opts.raw ? '' : ' Cookies, tokens and passwords are hidden.'}`,
     `Changes: ${p.changes.join('; ')}`,
     ...(p.plan.notes.length ? [`Notes: ${p.plan.notes.join(' ')}`] : []),
@@ -247,8 +270,22 @@ function maxBody(v: unknown): number {
   return Math.min(RESEND_BODY_MAX, Math.max(RESEND_BODY_MIN, n));
 }
 
-export async function resendRequestTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
-  const prepared = prepare(args, ctx);
+export interface ResendDone {
+  prepared: Prepared;
+  rec: NetEntry;
+  result: ResendResult;
+  raw: boolean;
+  scrub: (s: string) => string;
+  approval: string;
+  waitedMs: number;
+}
+
+/**
+ * One resend through the whole path: target check, identity, approval, rate limit, send, record.
+ * A refusal, a decline or a failed send comes back as the ToolOutput to return.
+ */
+export async function resendOnce(args: Record<string, unknown>, ctx: ToolContext): Promise<ResendDone | ToolOutput> {
+  const prepared = await prepare(args, ctx);
   if ('text' in prepared) return prepared;
   const limits = { perSecond: clampPerSecond(ctx.resendLimits?.perSecond), cap: clampCap(ctx.resendLimits?.cap) };
   const key = ctx.memo ?? SHARED_KEY;
@@ -259,22 +296,29 @@ export async function resendRequestTool(args: Record<string, unknown>, ctx: Tool
   const turn = await resendLimiter.acquire(key, limits, ctx.signal);
   if (!turn.ok) return { text: turn.reason, error: true };
 
-  const raw = isRawSite(prepared.plan.url, ctx.rawRequestSites ?? []) && isRawSite(prepared.entry.url, ctx.rawRequestSites ?? []);
-  const scrub = raw ? (s: string) => s : scrubber(hiddenValues({ ...prepared.entry.requestHeaders, ...sentHeaders(prepared.plan) }));
+  // Never unmasked when an identity is worn: the model must not see that account's values.
+  const raw = !prepared.as && isRawSite(prepared.plan.url, ctx.rawRequestSites ?? []) && isRawSite(prepared.entry.url, ctx.rawRequestSites ?? []);
+  const scrub = raw ? (s: string) => s : scrubber([...hiddenValues({ ...prepared.entry.requestHeaders, ...sentHeaders(prepared.plan) }), ...prepared.identitySecrets]);
   const note = typeof args.note === 'string' ? args.note.slice(0, NOTE_MAX) : undefined;
   const startedAt = Date.now();
   const signal = ctx.signal ?? new AbortController().signal;
-  let result: ResendResult;
   try {
-    result = await sendResend(prepared.plan, signal);
+    const result = await sendResend(prepared.plan, signal);
+    const rec = recordResend(prepared.entry, prepared.plan, startedAt, { result }, note, prepared.as);
+    return { prepared, rec, result, raw, scrub, approval: approval.note, waitedMs: turn.waitedMs };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    const rec = recordResend(prepared.entry, prepared.plan, startedAt, { error: message }, note);
+    const rec = recordResend(prepared.entry, prepared.plan, startedAt, { error: message }, note, prepared.as);
     return { text: scrub(`The resend [${rec.key}] failed: ${message} It may or may not have reached the server.`), error: true };
   }
-  const rec = recordResend(prepared.entry, prepared.plan, startedAt, { result }, note);
+}
+
+export async function resendRequestTool(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  const done = await resendOnce(args, ctx);
+  if ('text' in done) return done;
+  const { prepared, rec, result, raw, scrub } = done;
   // Every line is scrubbed, not just the body: a redirect, a status text or a note can echo a value too.
-  const text = scrub(resultText(prepared, rec, result, { raw, scrub, max: maxBody(args.max_body_chars), approval: approval.note, waitedMs: turn.waitedMs }));
+  const text = scrub(resultText(prepared, rec, result, { raw, scrub, max: maxBody(args.max_body_chars), approval: done.approval, waitedMs: done.waitedMs }));
   const mask = makeMaskFn(ctx);
   return { text: mask ? mask(text) : text };
 }

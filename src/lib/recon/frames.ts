@@ -180,6 +180,8 @@ export function readFrameArgs(args: Record<string, unknown>): FrameArgs {
 export interface FrameTextOptions {
   /** The site is one the user opened up: payloads and addresses as they were. */
   raw: boolean;
+  /** Per connection, when the list mixes sites: whether its address may be shown as it is. */
+  rawFor?: (url: string) => boolean;
 }
 
 const time = (at: number) => new Date(at).toISOString().slice(11, 23);
@@ -189,7 +191,7 @@ export function socketsText(conns: readonly SocketConn[], droppedConnections: nu
   const note = 'Read only: nothing was sent. Sending frames is not possible with these tools.';
   if (!conns.length) return `No WebSocket or server-sent event connections were recorded in this tab. They are recorded while the Palinurus panel is open; reload the page to record them from the start. ${note}`;
   const lines = conns.map((c) => {
-    const url = opts.raw ? c.url : redactUrl(c.url);
+    const url = (opts.rawFor ? opts.rawFor(c.url) : opts.raw) ? c.url : redactUrl(c.url);
     const state = c.error ? `error: ${c.error}` : c.closedAt != null ? `closed ${time(c.closedAt)}` : 'open';
     const dropped = c.dropped ? ` (${c.dropped} oldest dropped)` : '';
     return `[${c.id}] ${kindName(c.kind)} ${url} · ${c.status ?? '—'} · ${state} · opened ${time(c.openedAt)} · ${c.sent} sent, ${c.received} received${dropped} · last activity ${time(c.lastAt)}`;

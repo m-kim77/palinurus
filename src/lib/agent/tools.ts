@@ -31,6 +31,8 @@ import { askPageTool, type ReaderSetup } from './ask-tool';
 import { devToolsEnabled, qaToolsEnabled, READ_ONLY, reconToolsEnabled, type ToolGroupFlags } from './tool-defs';
 import { hiddenValues, resendRequestTool, scrubber } from './resend-tool';
 import { endpointMapTool, securityHeadersTool } from './recon-tools';
+import { RECON_TOOL_NAMES } from './recon-defs';
+import { reconDeepTool, RECON_DEEP_TOOLS } from './recon-deep-tools';
 import { describeCall } from './tool-labels';
 import { checkLinks } from './link-check';
 import { getHtmlTool } from './html-tool';
@@ -186,7 +188,6 @@ export interface ToolOutput {
 }
 
 const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console', 'list_requests', 'get_request']);
-const RECON_TOOL_NAMES = new Set(['resend_request', 'endpoint_map', 'check_security_headers']);
 
 function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'vault'>): ToolOutput {
   const variants = collectMaskSecrets(ctx);
@@ -230,7 +231,8 @@ async function getRequest(args: Record<string, unknown>, ctx: ToolContext): Prom
   const id = String(args.id ?? '').replace(/^\[|\]$/g, '');
   const entry = entries.find((e) => e.key === id);
   if (!entry) return { text: `No request with the id "${id}". Use an id in brackets from list_requests.`, error: true };
-  const raw = isRawSite(entry.url, ctx.rawRequestSites ?? []);
+  // A resend made as a saved identity is never shown unmasked: the model must not see that account's values.
+  const raw = !entry.asIdentity && isRawSite(entry.url, ctx.rawRequestSites ?? []);
   const text = requestDetailText(entry, { raw, mask: makeMaskFn(ctx), maxBody: Number(args.max_body) || undefined });
   // A response (a resent one above all) can echo a hidden header value under another name.
   return { text: raw ? text : scrubber(hiddenValues(entry.requestHeaders))(text) };
@@ -316,6 +318,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'resend_request') return await resendRequestTool(args, ctx);
     if (name === 'endpoint_map') return await reconSource(args, ctx, (entries) => endpointMapTool(args, entries));
     if (name === 'check_security_headers') return await reconSource({}, ctx, async (entries) => securityHeadersTool(args, entries, (await b.tab().catch(() => undefined))?.url ?? ''));
+    if (RECON_DEEP_TOOLS.has(name)) return await reconDeepTool(name, args, ctx);
     if (name === 'screenshot') return await screenshotTool(b, args, collectMaskSecrets(ctx));
     if (name === 'present_table') {
       const table = normalizeTable(args);

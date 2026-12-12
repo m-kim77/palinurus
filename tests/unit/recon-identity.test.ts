@@ -68,7 +68,7 @@ describe('identity substitution', () => {
 
 describe('the latest credentialed request', () => {
   it('is the newest request of the site that carried an Authorization header', () => {
-    const entries = [
+    const entries: { url: string; startedAt: number; requestHeaders: Record<string, string> }[] = [
       { url: 'http://shop.test/a', startedAt: 1, requestHeaders: { Authorization: 'Bearer old' } },
       { url: 'http://shop.test/b', startedAt: 3, requestHeaders: { authorization: 'Bearer new' } },
       { url: 'http://other.test/c', startedAt: 5, requestHeaders: { Authorization: 'Bearer other' } },
