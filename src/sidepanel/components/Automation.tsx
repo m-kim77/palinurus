@@ -26,7 +26,7 @@ import {
   type SuiteRun,
 } from '../../lib/agent/suites';
 import { BrowserController, isControllableUrl } from '../../lib/browser/actions';
-import { redactUrl } from '../../lib/browser/network';
+import { maskedUrl } from '../../lib/mask';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import type { FolderSource } from '../../lib/files/store';
 import { t } from '../../lib/i18n';
@@ -395,7 +395,7 @@ export function Automation({ tabVisible, settings, target, folders, onViewReques
       shownResults.map((r) => {
         const tx = shownText(r);
         const { startUrl: caseStartUrl, checks } = readCaseDirectives(tx);
-        return { title: r.title, text: tx, status: statusLabel(r.status), verdict: r.verdict, startUrl: caseStartUrl ? redactUrl(caseStartUrl) : r.startUrl, steps: r.script ?? [], checks };
+        return { title: r.title, text: tx, status: statusLabel(r.status), verdict: r.verdict, startUrl: caseStartUrl ? maskedUrl(caseStartUrl) : r.startUrl, steps: r.script ?? [], checks };
       }),
       shownMeta,
     );

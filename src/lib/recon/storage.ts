@@ -2,8 +2,9 @@
  * get_storage, as pure text: the tab's cookies (with their flags) and web storage, values masked
  * the way request details are, plus a short list of things worth a tester's time.
  */
-import { isSecretName, redactBody } from '../browser/redact';
-import { looksLikeCredential, maskCredentialText } from '../read/credentials';
+import { isSecretName } from '../browser/redact';
+import { maskedText } from '../mask/shown';
+import { looksLikeCredential } from '../read/credentials';
 import { describeShape, isJwt, jwtSummary } from './value-shape';
 
 export interface CookieInfo {
@@ -81,7 +82,7 @@ function hidden(value: string): string {
 export function shownValue(v: { name: string; value: string; cookie: boolean }, opts: { raw: boolean; maxChars: number }): string {
   if (opts.raw) return cut(v.value, opts.maxChars);
   if (v.cookie || credentialName(v.name) || isJwt(v.value)) return hidden(v.value);
-  const masked = maskCredentialText(redactBody(v.value));
+  const masked: string = maskedText(v.value, 'storage-value');
   return masked === v.value ? cut(v.value, opts.maxChars) : `${cut(masked, opts.maxChars)} (credential-like parts hidden)`;
 }
 
@@ -98,7 +99,7 @@ function cookieNotes(c: CookieInfo, opts: { now: number; https: boolean }): stri
 }
 
 function itemNote(i: StorageItem): string | undefined {
-  const tokenLike = credentialName(i.key) || isJwt(i.value) || maskCredentialText(i.value) !== i.value;
+  const tokenLike = credentialName(i.key) || isJwt(i.value) || maskedText(i.value) !== i.value;
   if (!tokenLike) return undefined;
   const area = i.area === 'local' ? 'localStorage' : 'sessionStorage';
   return `Key "${i.key}" in ${area} of ${i.origin} holds what looks like a token: any script on the page (an XSS) can read it. Verify what it grants and whether it outlives logout.`;

@@ -28,7 +28,7 @@ import { riskyAction } from './risky-action';
 import { siteLimitRefusal, siteLimitStop } from './site-guard';
 import { isSecretField, MASK, type Step } from './steps';
 import { describeCall } from './tool-labels';
-import { makeMaskFn } from './tool-mask';
+import { typedSecretMask } from '../mask/context';
 import type { ConfirmAnswer, ToolContext } from './tools';
 
 /** The tools that act on the page (or move it) and go through performAction. */
@@ -153,16 +153,17 @@ async function performChecked(name: string, args: Record<string, unknown>, ctx: 
 
 async function gatherExtras(ctx: ToolContext, actionId: number, startedAt: number, brief: BriefRaw[] | null, confirmNote: string): Promise<ActionExtras> {
   const b = ctx.browser;
-  const dialogNotes = dialogs.takeNotes(b.tabId);
-  const net = networkLog.summarizeAction(actionId, b.tabId);
   const mctx = maskContextOf(ctx);
+  // Text from the page belongs to the page: masked under the policy of the tab's own address.
+  const pagePolicy = policyFor((await b.tab().catch(() => undefined))?.url, mctx);
+  const dialogNotes = dialogs.takeNotes(b.tabId, pagePolicy);
+  const net = networkLog.summarizeAction(actionId, b.tabId);
   const js = consoleLog.summarize(b.tabId, startedAt, mctx);
-  const opened = (await ctx.tabs?.takeOpened()) ?? [];
+  const opened = (await ctx.tabs?.takeOpened(mctx)) ?? [];
   const tabs = opened.length
     ? `The page opened ${opened.length === 1 ? 'a new tab' : 'new tabs'}, now among your tabs: ${opened.join('; ')}. You are still in ${ctx.tabs!.alias(b.tabId)}; use switch_tab to work in ${opened.length === 1 ? 'it' : 'one'}.`
     : '';
-  // Text shown briefly belongs to the page: masked under the policy of the tab's own address.
-  const shownBriefly = brief ? briefSection(brief, policyFor((await b.tab().catch(() => undefined))?.url, mctx)) : '';
+  const shownBriefly = brief ? briefSection(brief, pagePolicy) : '';
   return { confirmNote, dialogNotes, shownBriefly, tabs, net, js };
 }
 
@@ -218,7 +219,7 @@ async function runAction(name: string, args: Record<string, unknown>, ctx: ToolC
       return { msg, step: { action: 'scroll', value: dir, amount: Number(/(\d+)px/.exec(msg)?.[1]) || undefined } };
     }
     case 'load_all':
-      return loadAllAction(b, args, { actionId, mask: makeMaskFn(ctx), signal: ctx.signal, sites: ctx.sites, client: ctx.clientId });
+      return loadAllAction(b, args, { actionId, mask: typedSecretMask(ctx), signal: ctx.signal, sites: ctx.sites, client: ctx.clientId });
     case 'navigate': {
       const msg = await b.navigate(String(args.url ?? ''));
       return { msg, step: { action: 'goto', value: msg.replace(/^Navigated to /, '') } };

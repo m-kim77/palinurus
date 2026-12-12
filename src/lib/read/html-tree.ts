@@ -3,7 +3,8 @@
  * text, read to the depth asked for, with long values capped but their full length kept. Credentials
  * are masked here, before html-render.ts shortens anything.
  */
-import { CREDENTIAL_MASK, looksLikeCredential, maskCredentialText } from './credentials';
+import { maskedText } from '../mask/shown';
+import { CREDENTIAL_MASK, looksLikeCredential } from './credentials';
 
 export interface HtmlAttr {
   name: string;
@@ -85,7 +86,7 @@ export function maskHtmlTree(node: HtmlElement, m: HtmlMasking): { node: HtmlEle
   const scan = (value: string, item: { length: number }, credentials: boolean) => {
     const v = masked(value, item, m.mask);
     if (m.reveal || !credentials) return v;
-    const out = maskCredentialText(v.value);
+    const out: string = maskedText(v.value);
     if (out === v.value) return v;
     hid = true;
     return { value: out, length: v.length + out.length - v.value.length };

@@ -50,7 +50,7 @@ import { parseKeyCombo } from './keys';
 import { networkLog } from './network';
 import { DEFAULT_PAGE_DETAIL, snapshotOptions, type PageDetail, type SnapshotOptions } from '../read/detail';
 import { maskSnapshotCredentials } from '../read/credentials';
-import { isRawSite } from '../agent/request-tools';
+import { policyFor } from '../mask';
 
 /** What a snapshot is taken with: the page-side limits, plus how its credential-like values are masked. */
 export interface SnapshotRequest extends SnapshotOptions {
@@ -180,7 +180,7 @@ export class BrowserController {
     }
     const { rawSites, mask, ...opts } = request;
     const snap = await exec(this.tabId, domSnapshot, [opts]);
-    return opts.extras ? maskSnapshotCredentials(snap, { reveal: isRawSite(snap.url, rawSites ?? []), mask }) : snap;
+    return opts.extras ? maskSnapshotCredentials(snap, { reveal: policyFor(snap.url, { rawSites: rawSites ?? [] }).raw, mask }) : snap;
   }
 
   /** The snapshot as text, at a detail level (standard by default); `mask` masks vault secrets before a revealed value is cut. */

@@ -1,6 +1,6 @@
 import { debuggerManager } from './debugger';
 import { t } from '../i18n';
-import { redactUrl } from './redact';
+import { maskedUrl } from '../mask/shown';
 import { FrameStore } from '../recon/frames';
 
 export interface NetEntry {
@@ -343,7 +343,7 @@ export class NetworkLog {
       (e) => e.actionId === actionId && (tabId == null || e.tabId === tabId) && !['Image', 'Font', 'Stylesheet', 'Media', 'Script'].includes(e.resourceType) && !isNoiseRequest(e.url),
     );
     if (!list.length) return '';
-    const lines = list.slice(0, limit).map((e) => `${e.method} ${shortUrl(redactUrl(e.url))} → ${e.failed ? 'FAILED ' + e.errorText : e.status ?? 'pending'}`);
+    const lines = list.slice(0, limit).map((e) => `${e.method} ${shortUrl(maskedUrl(e.url))} → ${e.failed ? 'FAILED ' + e.errorText : e.status ?? 'pending'}`);
     if (list.length > limit) lines.push(`(+${list.length - limit} more)`);
     return `Network requests triggered:\n${lines.join('\n')}`;
   }
@@ -391,4 +391,3 @@ export function isNoiseRequest(url: string, opts: { errorText?: string; pageUrl?
   return false;
 }
 
-export { isSecretName, redactBody, redactHeader, redactUrl } from './redact';

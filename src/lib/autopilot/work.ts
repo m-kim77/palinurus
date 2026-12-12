@@ -12,7 +12,8 @@ import { describeCall } from '../agent/tool-labels';
 import { BrowserController } from '../browser/actions';
 import { consoleLog } from '../browser/console';
 import type { SnapshotMemo } from '../browser/delta';
-import { networkLog, redactUrl } from '../browser/network';
+import { networkLog } from '../browser/network';
+import { maskedUrl } from '../mask';
 import { t } from '../i18n';
 import { caseRequests, saveRequests, shouldSaveRequests, type SaveRequestsMode } from '../netruns/store';
 import { createClient } from '../providers';
@@ -172,7 +173,7 @@ export function createWork(deps: WorkDeps): (input: WorkInput) => Promise<WorkOu
     const passed = judgeItem(outcome, run.columns).status === 'done';
     const log: ItemLog = {
       steps,
-      endUrl: endTab?.url ? redactUrl(endTab.url) : undefined,
+      endUrl: endTab?.url ? maskedUrl(endTab.url) : undefined,
       answer: end.answer || undefined,
       // The page as it was left, for the items someone will have to look at.
       screenshot: passed ? undefined : await browser.screenshot().catch(() => undefined),

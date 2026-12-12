@@ -78,3 +78,15 @@ export function cut(text: Masked, max: number, note: CutNote = defaultNote): Mas
   return (text.length > max ? `${text.slice(0, Math.max(0, max))}${note(text.length, max)}` : text) as Masked;
 }
 
+
+const NO_RAW: MaskPolicy = { raw: false, mask: (s) => s };
+
+/** An address as anything outside the per-site policy may show it (run records, reports, image lists): always masked. */
+export function maskedUrl(url: string): Masked {
+  return shown('url', url, NO_RAW);
+}
+
+/** Free text as anything outside the per-site policy may show it: credentials hidden, always. */
+export function maskedText(text: string, kind: 'text' | 'storage-value' = 'text'): Masked {
+  return shown(kind, text, NO_RAW);
+}

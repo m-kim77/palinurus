@@ -1,7 +1,7 @@
 /** Text for the list_requests and get_request tools: a filtered, paged list of requests, and one request in full. */
 import { formatBytes, formatDuration, requestText, responseText } from '../browser/net-copy';
 import { isNoiseRequest, type NetEntry } from '../browser/network';
-import { cut, entryPolicy, entryText, find, isRawAddress, joinMasked, plain, shownEntry, type MaskContext, type Masked, type ShownEntry } from '../mask';
+import { cut, entryPolicy, entryText, find, joinMasked, plain, shownEntry, type MaskContext, type Masked, type ShownEntry } from '../mask';
 import type { SavedRequestsMeta } from '../netruns/store';
 
 export interface ListRequestsArgs {
@@ -57,11 +57,6 @@ function shownMatches(entries: NetEntry[], args: ListRequestsArgs, ctx: MaskCont
 export function filterRequests(entries: NetEntry[], args: ListRequestsArgs, ctx: MaskContext): NetEntry[] {
   const keys = new Set(shownMatches(entries, args, ctx).map((e) => e.key));
   return entries.filter((e) => keys.has(e.key)).sort((a, b) => b.startedAt - a.startedAt);
-}
-
-/** @deprecated Kept only for callers not yet on src/lib/mask; use policyFor. */
-export function isRawSite(url: string, sites: string[]): boolean {
-  return isRawAddress(url, sites);
 }
 
 /** "resent from [12] · note: as user B" for a resend_request entry, '' otherwise. */

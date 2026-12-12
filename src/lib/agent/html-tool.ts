@@ -7,7 +7,7 @@ import { DETAIL_LIMITS, type PageDetail } from '../read/detail';
 import { fitHtml, shareBudget } from '../read/html-render';
 import { maskHtmlTree, type HtmlItem } from '../read/html-tree';
 import { GET_HTML, getHtmlArgs } from '../read/limits';
-import { isRawSite } from './request-tools';
+import { policyFor } from '../mask';
 import type { ToolOutput } from './tools';
 
 export interface HtmlToolContext {
@@ -68,7 +68,7 @@ export async function getHtmlTool(b: BrowserController, args: Record<string, unk
   if (!found.length) return { text: `None of ${a.refs.map((r) => `[${r}]`).join(', ')} is on the page any more. Call get_page or find for fresh refs.`, error: true };
   let maskedAny = false;
   const trees = found.map((item) => {
-    const m = maskHtmlTree(item.node, { reveal: isRawSite(item.docUrl, ctx.rawSites), mask: ctx.mask });
+    const m = maskHtmlTree(item.node, { reveal: policyFor(item.docUrl, { rawSites: ctx.rawSites }).raw, mask: ctx.mask });
     maskedAny ||= m.masked;
     return m.node;
   });

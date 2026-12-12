@@ -1,6 +1,7 @@
 /** The changes resend_request may make to a recorded request: reading them from the call, applying them, and describing them for the approval question. */
 import { maskHeader } from '../browser/net-copy';
-import { isSecretName, redactUrl } from '../browser/network';
+import { isSecretName } from '../browser/redact';
+import { maskedUrl } from '../mask';
 import { RESEND_METHODS } from '../resend/request';
 
 export interface ResendChanges {
@@ -160,7 +161,7 @@ const secretPath = (path: string) => path.split('.').some((k) => isSecretName(k)
 export function describeChanges(changes: ResendChanges): string[] {
   const lines = [
     ...(changes.method ? [`method → ${changes.method}`] : []),
-    ...(changes.url ? [`url → ${short(redactUrl(changes.url))}`] : []),
+    ...(changes.url ? [`url → ${short(maskedUrl(changes.url))}`] : []),
     ...Object.entries(changes.setQuery ?? {}).map(([k, v]) => (v === null ? `remove query ${k}` : `query ${k}=${isSecretName(k) ? '(redacted)' : short(v)}`)),
     ...Object.entries(changes.setHeaders ?? {}).map(([k, v]) => `set header ${k}: ${short(maskHeader(k, v))}`),
     ...(changes.removeHeaders ?? []).map((k) => `remove header ${k}`),

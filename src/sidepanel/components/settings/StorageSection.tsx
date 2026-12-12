@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { requestRunEdit } from '../../../lib/agent/run-edits';
 import { migrateAutomationStore, type AutomationStore, type RunRef } from '../../../lib/agent/suites';
 import { maskEntry, maskText } from '../../../lib/browser/net-copy';
-import { redactUrl } from '../../../lib/browser/network';
+import { maskedUrl } from '../../../lib/mask';
 import { chatItemKey, CHATS_INDEX_KEY, deleteChatSession, listChatSessions, loadChatSession } from '../../../lib/chats/store';
 import { t } from '../../../lib/i18n';
 import { deleteSavedRequests, listSavedRequests, loadSavedRequests, NETRUNS_INDEX_KEY, SAVE_REQUESTS_MODES, DEFAULT_SAVE_REQUESTS } from '../../../lib/netruns/store';
@@ -57,7 +57,7 @@ async function exportData(items: StorageItem[], mask: boolean): Promise<string> 
       if (item.kind === 'requests') {
         const set = await loadSavedRequests(item.id ?? '');
         if (!set || !mask) return set;
-        return { ...set, entries: set.entries.map(maskEntry), console: set.console.map((c) => ({ ...c, text: maskText(c.text), ...(c.url ? { url: redactUrl(c.url) } : {}) })) };
+        return { ...set, entries: set.entries.map(maskEntry), console: set.console.map((c) => ({ ...c, text: maskText(c.text), ...(c.url ? { url: maskedUrl(c.url) } : {}) })) };
       }
       const run = runOf(item.ref);
       if (item.kind === 'run') return run ?? null;

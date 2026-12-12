@@ -24,7 +24,7 @@ import { runWebTool } from '../web/tool';
 import { siteRefusal, type SitePolicy } from './sites';
 import { ACTIONS, answerOf, extrasText, performAction } from './action';
 import { offSite, siteLimitRefusal, siteLimitStop } from './site-guard';
-import { makeMaskFn } from './tool-mask';
+import { typedSecretMask } from '../mask/context';
 import { maskContextOf } from '../mask/context';
 import { inspectRequestText } from './inspect-request';
 import { fillFormTool, runStepsTool } from './run-steps-tool';
@@ -242,7 +242,7 @@ async function reconSource(args: Record<string, unknown>, ctx: ToolContext, run:
   const entries = await requestSource(args.run, ctx.browser.tabId);
   if (!entries) return { text: NO_SAVED_RUN, error: true };
   const out = await run(entries);
-  const mask = makeMaskFn(ctx);
+  const mask = typedSecretMask(ctx);
   return mask ? { ...out, text: mask(out.text) } : out;
 }
 
@@ -253,7 +253,7 @@ async function savedConsole(run: string, level: 'all' | 'error' | 'warning', que
   const rows = set.console.filter((e) => (level === 'all' || e.level === level) && (!q || e.text.toLowerCase().includes(q) || (e.url ?? '').toLowerCase().includes(q)));
   if (!rows.length) return { text: 'No matching console entries in that saved run.' };
   const shown = rows.slice(-Math.min(100, Math.max(1, limit)));
-  const mask = makeMaskFn(ctx);
+  const mask = typedSecretMask(ctx);
   const text = `Console entries (${shown.length} of ${rows.length}):\n${formatConsole(shown, { mask: true })}`;
   return { text: mask ? mask(text) : text };
 }
@@ -288,11 +288,11 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   const b = ctx.browser;
   try {
     if (name === 'get_page') return getPage(ctx, args.detail);
-    if (name === 'get_page_text') return await pageTextTool(b, args, makeMaskFn(ctx), ctx.sites, ctx.clientId);
-    if (name === 'search_text') return await searchTextTool(b, args, makeMaskFn(ctx), ctx.sites, ctx.clientId);
-    if (name === 'get_html') return await getHtmlTool(b, args, { detail: resolveDetail(undefined, ctx.pageDetail), rawSites: ctx.rawRequestSites ?? [], mask: makeMaskFn(ctx) });
-    if (name === 'list_images') return await listImagesTool(b, args, makeMaskFn(ctx), ctx.clientId);
-    if (name === 'view_images') return await viewImagesTool(b, args, { vision: ctx.vision, sites: ctx.sites, mask: makeMaskFn(ctx), signal: ctx.signal, client: ctx.clientId });
+    if (name === 'get_page_text') return await pageTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId);
+    if (name === 'search_text') return await searchTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId);
+    if (name === 'get_html') return await getHtmlTool(b, args, { detail: resolveDetail(undefined, ctx.pageDetail), rawSites: ctx.rawRequestSites ?? [], mask: typedSecretMask(ctx) });
+    if (name === 'list_images') return await listImagesTool(b, args, typedSecretMask(ctx), ctx.clientId);
+    if (name === 'view_images') return await viewImagesTool(b, args, { vision: ctx.vision, sites: ctx.sites, mask: typedSecretMask(ctx), signal: ctx.signal, client: ctx.clientId });
     if (name === 'ask_page') return await askPageTool(args, ctx);
     if (name === 'find') {
       const query = String(args.query ?? '').trim();
@@ -436,7 +436,7 @@ async function evaluateJs(args: Record<string, unknown>, ctx: ToolContext): Prom
   let out: ToolOutput;
   try {
     await debuggerManager.attach(b.tabId);
-    out = { text: `Result:\n${await b.evaluateJs(expression, 4000, makeMaskFn(ctx))}` };
+    out = { text: `Result:\n${await b.evaluateJs(expression, 4000, typedSecretMask(ctx))}` };
   } catch (e) {
     out = { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
   }
@@ -530,12 +530,12 @@ async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean, d
   let captcha = false;
   let pageUrl = '';
   if (typeof ctx.browser.snapshot === 'function') {
-    const raw = await ctx.browser.snapshot({ ...snapshotOptions(detail), rawSites: ctx.rawRequestSites, mask: makeMaskFn(ctx) });
+    const raw = await ctx.browser.snapshot({ ...snapshotOptions(detail), rawSites: ctx.rawRequestSites, mask: typedSecretMask(ctx) });
     snap = formatSnapshot(raw);
     captcha = !!raw.captcha;
     pageUrl = raw.url ?? '';
   } else {
-    snap = await ctx.browser.snapshotText(detail, ctx.rawRequestSites, makeMaskFn(ctx));
+    snap = await ctx.browser.snapshotText(detail, ctx.rawRequestSites, typedSecretMask(ctx));
     pageUrl = /^URL:\s*(.+)$/m.exec(snap)?.[1]?.trim() ?? '';
   }
   const maskList = collectMaskSecrets(ctx);

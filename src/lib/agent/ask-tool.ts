@@ -18,7 +18,7 @@ import { readChunks, type ReaderUsage } from '../reader/run';
 import { appendUsageRecord } from '../usage/store';
 import { getHtmlTool } from './html-tool';
 import { readableText } from './read-tools';
-import { makeMaskFn } from './tool-mask';
+import { typedSecretMask } from '../mask/context';
 import type { ToolContext, ToolOutput } from './tools';
 
 /** What a reader call used, for the usage store (never the text, the question or the answer). */
@@ -51,7 +51,7 @@ interface Source {
 }
 
 async function sourceText(b: BrowserController, scope: AskScope, ctx: ToolContext): Promise<Source | { error: string }> {
-  const mask = makeMaskFn(ctx);
+  const mask = typedSecretMask(ctx);
   if (scope.kind === 'refs') {
     const html = await getHtmlTool(b, { refs: scope.refs, depth: 10 }, { detail: 'full', rawSites: ctx.rawRequestSites ?? [], mask });
     if (html.error) return { error: html.text };

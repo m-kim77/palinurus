@@ -20,7 +20,7 @@ import { sendResend, type ResendResult } from '../resend/send';
 import { answerOf } from './action';
 import { originOfUrl } from './allow';
 import { isRiskyLabel, isRiskyUrl } from './risky';
-import { isSecretName } from '../browser/network';
+import { isSecretName } from '../browser/redact';
 import type { ToolContext, ToolOutput } from './tools';
 
 export const RESEND_BODY_DEFAULT = 4_000;

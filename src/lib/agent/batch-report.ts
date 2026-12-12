@@ -1,4 +1,4 @@
-import { redactUrl } from '../browser/network';
+import { maskedUrl } from '../mask';
 import { t } from '../i18n';
 import { applyMask } from './steps';
 import type { CaseResult, CaseStatus } from './batch';
@@ -32,12 +32,12 @@ export function statusLabel(s: CaseStatus) {
 export function toJSON(results: CaseResult[], meta?: { model: string; url?: string; startedAt: number }): string {
   return JSON.stringify(
     {
-      meta: meta?.url ? { ...meta, url: redactUrl(meta.url) } : meta,
+      meta: meta?.url ? { ...meta, url: maskedUrl(meta.url) } : meta,
       results: results.map(({ textMask, text, startUrl, endUrl, ...rest }) => ({
         ...rest,
         text: applyMask(text, textMask),
-        startUrl: startUrl && redactUrl(startUrl),
-        endUrl: endUrl && redactUrl(endUrl),
+        startUrl: startUrl && maskedUrl(startUrl),
+        endUrl: endUrl && maskedUrl(endUrl),
       })),
     },
     null,

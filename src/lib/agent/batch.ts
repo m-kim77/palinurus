@@ -10,7 +10,8 @@ import { consoleLog } from '../browser/console';
 import { debuggerManager } from '../browser/debugger';
 import type { SnapshotMemo } from '../browser/delta';
 import { dialogs } from '../browser/dialogs';
-import { networkLog, redactUrl } from '../browser/network';
+import { networkLog } from '../browser/network';
+import { maskedUrl } from '../mask';
 import { newTabs } from '../browser/newtabs';
 import type { FolderSource } from '../files/store';
 import { createClient, type ChatMessage, type ProviderConfig } from '../providers';
@@ -925,8 +926,8 @@ export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
           }
         }
       }
-      r.startUrl = r.startUrl && redactUrl(r.startUrl);
-      r.endUrl = r.endUrl && redactUrl(r.endUrl);
+      r.startUrl = r.startUrl && maskedUrl(r.startUrl);
+      r.endUrl = r.endUrl && maskedUrl(r.endUrl);
       r.secs = Math.round((Date.now() - t0) / 100) / 10;
       emit();
       if (!opts.signal.aborted && ['fail', 'error', 'unknown'].includes(r.status)) {

@@ -1,6 +1,6 @@
 /** list_images: the page's images as a numbered text table. */
 import { formatSize } from '../files/store';
-import { redactUrl } from '../browser/network';
+import { maskedUrl } from '../mask';
 import type { ListImagesArgs } from './limits';
 
 export type ImageKind = 'img' | 'picture' | 'poster' | 'background';
@@ -79,7 +79,7 @@ const same: Mask = (s) => s;
 /** How a URL is shown: data: URLs shortened, saved secrets masked and credentials in the query hidden before a long one is cut. */
 export function displayUrl(url: string, mask: Mask = same): string {
   if (/^data:/i.test(url)) return shortDataUrl(url);
-  return clip(mask(redactUrl(url)), URL_CHARS);
+  return clip(mask(maskedUrl(url)), URL_CHARS);
 }
 
 /** One line of the table. Page text (alt, URLs) is masked before it is cut, so no part of a secret is left at the cut. */

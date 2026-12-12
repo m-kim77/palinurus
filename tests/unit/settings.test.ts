@@ -73,7 +73,7 @@ describe('sites whose requests are shown unmasked', () => {
   it('refuse an entry that is itself a public suffix, keeping real sites', async () => {
     vi.stubGlobal('chrome', { debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } }, tabs: { onCreated: { addListener: () => {} }, onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} } }, runtime: { id: 'ext' }, storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} }, onChanged: { addListener: () => {} } } });
     const { rawRequestSites, publicSuffixRawSites } = await import('../../src/lib/settings-store');
-    const { isRawSite } = await import('../../src/lib/agent/request-tools');
+    const { isRawAddress: isRawSite } = await import('../../src/lib/mask');
     const s = { ...DEFAULT_SETTINGS, rawRequestSites: 'co.uk\nhttps://github.io/\n*.seoul.kr\nstaging.shop.test\nlocalhost:3000\nalice.github.io' };
     expect(rawRequestSites(s)).toEqual(['staging.shop.test', 'localhost:3000', 'alice.github.io']);
     expect(publicSuffixRawSites(s)).toEqual(['co.uk', 'https://github.io/', '*.seoul.kr']);

@@ -112,8 +112,8 @@ describe('TabScope', () => {
     // The tab the user was looking at comes back to the front; nothing is loaded into the opener.
     expect(updates).toContainEqual([1, { active: true }]);
     expect(updates.some(([, p]) => 'url' in p)).toBe(false);
-    expect(await scope.takeOpened()).toEqual(['T3 — https://example.com/popup']);
-    expect(await scope.takeOpened()).toEqual([]);
+    expect(await scope.takeOpened({ rawSites: [] })).toEqual(['T3 — https://example.com/popup']);
+    expect(await scope.takeOpened({ rawSites: [] })).toEqual([]);
     scope.end();
     // After the run, tabs the page opens are the user's own.
     for (const f of onDebuggerEvent) f({ tabId: 2 }, 'Page.windowOpen', { url: 'https://example.com/later' });
@@ -121,6 +121,20 @@ describe('TabScope', () => {
     for (const f of onCreated) f({ id: 61, openerTabId: 2, pendingUrl: 'https://example.com/later', windowId: 1 });
     await new Promise((r) => setTimeout(r, 450));
     expect(scope.has(61)).toBe(false);
+  });
+
+  it('masks the address of a tab the page opened before naming it to the model', async () => {
+    const scope = new TabScope([1, 2], 2, new Map());
+    await scope.begin();
+    await new Promise((r) => setTimeout(r, 0));
+    const url = 'https://example.com/popup?token=OPENEDcanary7d1f9e&page=2';
+    for (const f of onDebuggerEvent) f({ tabId: 2 }, 'Page.windowOpen', { url });
+    open.set(62, { id: 62, title: '', url, windowId: 1, index: 3 });
+    for (const f of onCreated) f({ id: 62, openerTabId: 2, pendingUrl: url, windowId: 1 });
+    const lines = await scope.takeOpened({ rawSites: [] });
+    expect(lines.join(' ')).not.toContain('OPENEDcanary');
+    expect(lines.join(' ')).toContain('page=2');
+    scope.end();
   });
 
   it('falls back to the opener Chrome names when no debugger event matched the new tab', async () => {

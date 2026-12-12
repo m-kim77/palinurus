@@ -199,14 +199,15 @@ export class TabScope {
   }
 
   /** The tabs pages opened since the last call, for the model: "T2 — url" each; then forgotten. */
-  async takeOpened(): Promise<string[]> {
+  async takeOpened(ctx: MaskContext): Promise<string[]> {
     const ids = this.openedByPage.splice(0);
     const out: string[] = [];
     for (const id of ids) {
       if (!this.has(id)) continue;
       const tab = await chrome.tabs.get(id).catch(() => null);
       if (!tab) continue;
-      out.push(`${this.alias(id)} — ${tab.pendingUrl || tab.url || '(loading)'}`);
+      const url = tab.pendingUrl || tab.url;
+      out.push(`${this.alias(id)} — ${url ? shown('url', url, policyFor(url, ctx)) : '(loading)'}`);
     }
     return out;
   }

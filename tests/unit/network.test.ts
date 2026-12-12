@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 vi.stubGlobal('chrome', {
   debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } },
 });
-const { NetworkLog, redactBody, redactHeader, redactUrl } = await import('../../src/lib/browser/network');
+const { NetworkLog } = await import('../../src/lib/browser/network');
+const { redactBody, redactHeader, redactUrl } = await import('../../src/lib/browser/redact');
 
 describe('noise requests', async () => {
   const { isNoiseRequest } = await import('../../src/lib/browser/network');
