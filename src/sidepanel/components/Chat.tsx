@@ -1,3 +1,4 @@
+import { CaptchaCard } from './CaptchaCard';
 import { useEffect, useRef, useState } from 'react';
 import type { Attachment } from '../../lib/agent/prompt';
 import { isControllableUrl } from '../../lib/browser/actions';
@@ -574,6 +575,7 @@ export function Chat({
           <ConfirmButtons kind={chat.pending.kind} host={chat.pending.host} answer={(c) => chat.pending?.answer(c)} testPrefix="confirm" />
         </div>
       )}
+      {chat.captchaPending && <CaptchaCard pending={chat.captchaPending} testPrefix="captcha" />}
       {chat.unlockPending && <VaultUnlockCard pending={chat.unlockPending} testPrefix="vault-unlock" />}
       {chat.identityPending && <IdentityConfirm key={`${chat.identityPending.request.origin} ${chat.identityPending.request.suggestedId}`} pending={chat.identityPending} testPrefix="identity-confirm" />}
       <div className="composer">

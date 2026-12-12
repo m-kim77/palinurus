@@ -1,3 +1,4 @@
+import { captchaAsker, type CaptchaPending } from '../captcha-ask';
 import { outputSecrets, recordedSteps } from '../../lib/agent/tool-output';
 import { useEffect, useRef, useState } from 'react';
 import type { AgentEvent, StepStatus } from '../../lib/agent/agent';
@@ -45,6 +46,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const chatGen = useRef(0);
   const [pending, setPending] = useState<{ what: string; kind: AskKind; host?: string; answer: (c: ConfirmChoice) => void } | null>(null);
   const [identityPending, setIdentityPending] = useState<IdentityPending | null>(null);
+  const [captchaPending, setCaptchaPending] = useState<CaptchaPending | null>(null);
   const [unlockPending, setUnlockPending] = useState<UnlockPending | null>(null);
   const [pauseRequested, setPauseRequestedState] = useState(false);
   const pauseRequestedRef = useRef(false);
@@ -379,6 +381,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       vault,
       identity,
       confirmIdentity: identityAsker(ctrl.signal, setIdentityPending),
+      // Waits until the user solves it or presses Skip (or Stop): the user is here, in the panel.
+      captchaNotice: captchaAsker(setCaptchaPending),
       unlockVault: vaultUnlocker(ctrl.signal, setUnlockPending),
       activeSecrets: secrets.current,
       requestUserAction: (reason, message) => waitForResume('tool', reason, message),
@@ -732,6 +736,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     rateItem,
     pending,
     identityPending,
+    captchaPending,
     unlockPending,
     alias,
     currentTab,

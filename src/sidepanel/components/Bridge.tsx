@@ -5,6 +5,7 @@ import type { BridgeRecord, BridgeState } from '../bridge';
 import { IdentityConfirm } from './IdentityConfirm';
 import { VaultUnlockCard } from './VaultUnlock';
 import { ConfirmButtons } from './ConfirmButtons';
+import { CaptchaCard } from './CaptchaCard';
 
 /** Where the bridge script is; the panel cannot know the checkout's path. */
 const SCRIPT = '/path/to/palinurus/mcp-bridge/src/index.ts';
@@ -114,6 +115,7 @@ function Record({ r }: { r: BridgeRecord }) {
 /** Shown above every tab while an MCP client waits for the user's yes or no. */
 export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
   const p = bridge.pending;
+  if (bridge.captchaPending) return <CaptchaCard pending={bridge.captchaPending} testPrefix="bridge-captcha" />;
   if (bridge.unlockPending) return <VaultUnlockCard pending={bridge.unlockPending} testPrefix="bridge-vault-unlock" />;
   if (bridge.identityPending) return <IdentityConfirm key={`${bridge.identityPending.request.origin} ${bridge.identityPending.request.suggestedId}`} pending={bridge.identityPending} testPrefix="bridge-identity-confirm" />;
   if (!p) return null;

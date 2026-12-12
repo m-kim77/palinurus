@@ -17,7 +17,8 @@ import type { IdentityHint } from '../lib/identity/profile';
 import { loadIdentityHints } from '../lib/identity/store';
 import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from './identity-ask';
 import type { TargetTab } from './hooks';
-import { attention, bridgeAsk, type BridgePending } from './bridge-ask';
+import { ANSWER_WAIT_MS, attention, bridgeAsk, type BridgePending } from './bridge-ask';
+import { captchaAsker, type CaptchaPending } from './captcha-ask';
 
 export interface BridgeRecord {
   id: number;
@@ -52,6 +53,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const [records, setRecords] = useState<BridgeRecord[]>([]);
   const [pending, setPending] = useState<BridgePending | null>(null);
   const [identityPending, setIdentityPending] = useState<IdentityPending | null>(null);
+  const [captchaPending, setCaptchaPending] = useState<CaptchaPending | null>(null);
   const [unlockPending, setUnlockPending] = useState<UnlockPending | null>(null);
   const [hasVault, setHasVault] = useState(false);
   const [identity, setIdentity] = useState<IdentityHint[]>([]);
@@ -182,6 +184,11 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         pageDetail: settings.pageDetail,
         vault,
         identity: identityNow,
+        // The user is likely in the terminal: a notification points to the notice; the call waits as long as approvals do.
+        captchaNotice: captchaAsker(setCaptchaPending, client, (n) =>
+          attention(`bridge-captcha-${uid++}`, t(`${client}의 작업이 "${n.tabTitle}" 탭의 보안 확인(CAPTCHA)에 막혔습니다. 직접 풀어 주세요.`, `${client} is blocked by a CAPTCHA in the tab "${n.tabTitle}". Only you can solve it.`)),
+        ),
+        captchaWaitMs: ANSWER_WAIT_MS,
         confirmIdentity: identityAsker(signal, setIdentityPending, client, () => notifyIdentity(client)),
         unlockVault: vaultUnlocker(signal, setUnlockPending, client, () => notifyIdentity(client)),
         activeSecrets: own.secrets,
@@ -236,7 +243,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     link.current?.setTools(JSON.parse(toolsKey));
   }, [toolsKey]);
 
-  return { enabled, status, records, pending, identityPending, unlockPending, port, clear: () => setRecords([]) };
+  return { enabled, status, records, pending, identityPending, unlockPending, captchaPending, port, clear: () => setRecords([]) };
 }
 
 export type BridgeState = ReturnType<typeof useBridge>;
