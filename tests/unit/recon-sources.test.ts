@@ -75,7 +75,41 @@ describe('hidden values in sources', () => {
     expect(r.scripts[0].matches[0].context).not.toContain('sk-abcdefghijklmnopqrstuv');
     const probe = searchSources([src('s1', code)], ok({ query: 'sk-abc' }), { raw: false });
     expect(probe.scripts).toEqual([]);
-    expect(probe.hiddenSkipped).toBe(1);
+  });
+
+  it('gives no sign at all that a query matched inside a hidden value, so a secret cannot be guessed a character at a time', () => {
+    const code = 'var apiKey = "sk-abcdefghijklmnopqrstuv"; fetch("/api/me");';
+    const probe = searchSources([src('s1', code)], ok({ query: 'sk-abc' }), { raw: false });
+    expect(sourceSearchText(probe, { unavailable: [], skipped: 0, scripts: 1 })).not.toMatch(/hidden|fell inside/i);
+    expect(sourceSearchText(probe, { unavailable: [], skipped: 0, scripts: 1 })).toBe(sourceSearchText(searchSources([src('s1', code)], ok({ query: 'sk-zzz' }), { raw: false }), { unavailable: [], skipped: 0, scripts: 1 }));
+  });
+
+  it('runs the query on text whose hidden values are blanked out, so a lookaround cannot test them', () => {
+    const code = 'var apiKey = "sk-abcdefghijklmnopqrstuv"; go();';
+    expect(searchSources([src('s1', code)], ok({ query: '(?<=sk-abcdefghijklmnopqrstuv)"', regex: true }), { raw: false }).scripts).toEqual([]);
+    expect(searchSources([src('s1', code)], ok({ query: '"(?=sk-abc)', regex: true }), { raw: false }).scripts).toEqual([]);
+    expect(searchSources([src('s1', code)], ok({ query: '(?<=sk-abcdefghijklmnopqrstuv)"', regex: true }), { raw: true }).scripts).toHaveLength(1);
+  });
+
+  it('does not let a query narrow the secrets preset by what a hidden value holds', () => {
+    const code = 'var k = "AKIAABCDEFGHIJKLMNOP";';
+    expect(searchSources([src('s1', code)], ok({ preset: 'secrets', query: 'AKIAAB' }), { raw: false }).scripts).toEqual([]);
+  });
+
+  it('shows a script as it is only when that script is on a site the user opened up', () => {
+    const code = 'var apiKey = "sk-abcdefghijklmnopqrstuv"; fetch("/api/me");';
+    const r = searchSources([{ ...src('s1', code), raw: true }, src('s2', code, 'https://cdn.other.test/s2.js')], ok({ query: 'fetch', context: 80 }), { raw: false });
+    expect(r.scripts[0].matches[0].context).toContain('sk-abcdefghijklmnopqrstuv');
+    expect(r.scripts[1].matches[0].context).not.toContain('sk-abcdefghijklmnopqrstuv');
+  });
+});
+
+describe('secret detection on large scripts', () => {
+  it('stays linear on a long run of word characters such as an inlined base64 blob', () => {
+    const blob = 'A-b_9'.repeat(40_000);
+    const started = performance.now();
+    expect(secretSpans(`var data = ${blob}; var token = "abcdef123456";`).map((s) => s.kind)).toEqual(['credential-named value']);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });
 
@@ -148,8 +182,25 @@ describe('source formatting', () => {
 
 describe('masked source text', () => {
   it('shortens every secret in a stretch of code and leaves the rest', async () => {
-    const { maskSecrets } = await import('../../src/lib/recon/sources');
-    expect(maskSecrets('> 3 | var apiKey = "sk-abcdefghijklmnopqrstuv"; go();')).toBe('> 3 | var apiKey = "sk-a…uv"; go();');
+    const { maskSourceText } = await import('../../src/lib/recon/sources');
+    const code = 'var apiKey = "sk-abcdefghijklmnopqrstuv"; go();';
+    const masked = maskSourceText(code);
+    expect(masked).toBe(`var apiKey = "sk-a${'•'.repeat(19)}uv"; go();`);
+    expect(masked.length).toBe(code.length);
+  });
+
+  it('masks the whole script before cutting out the stretch, so a value cut at the edge of the window is still hidden', async () => {
+    const { sourceExcerpt } = await import('../../src/lib/recon/source-format');
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.c2lnbmF0dXJlLXNlY3JldC12YWx1ZQ';
+    // One minified line: the window around the far end starts inside the token.
+    const code = `var t="${jwt}";` + 'a=1;'.repeat(1_200) + 'end();';
+    const at = { line: 1, column: code.length - 3, before: 0, after: 0 };
+    for (let cut = 0; cut < 40; cut += 7) {
+      const shifted = 'x'.repeat(cut) + code;
+      const out = sourceExcerpt(shifted, { ...at, column: shifted.length - 3 }, false);
+      expect(out).not.toMatch(/c2lnbmF0dXJl|eyJzdWIi/);
+    }
+    expect(sourceExcerpt(code, { line: 1, column: 10, before: 0, after: 0 }, true)).toContain(jwt.slice(0, 30));
   });
 });
 

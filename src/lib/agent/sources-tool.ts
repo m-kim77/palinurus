@@ -4,9 +4,9 @@
  * fetched from the site. Frames whose origin the site limit refuses are left out.
  */
 import { debuggerManager } from '../browser/debugger';
-import { sourceStretch } from '../recon/source-format';
+import { sourceExcerpt } from '../recon/source-format';
 import { runSourceSearch } from '../recon/source-search-run';
-import { inlineScripts, maskSecrets, readSourceSearchArgs, SOURCE_LIMITS, sourceSearchText, type Source } from '../recon/sources';
+import { inlineScripts, readSourceSearchArgs, SOURCE_LIMITS, sourceSearchText, type Source } from '../recon/sources';
 import { isRawSite } from './request-tools';
 import { siteRefusal } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
@@ -37,6 +37,9 @@ export const GET_SOURCE_LINES = { default: 20, max: 200 } as const;
 const lastScripts = new Map<string, ScriptRef[]>();
 const MAX_REMEMBERED = 20;
 
+/** A document's inline scripts, parsed once per search. */
+type InlineDocs = Map<string, { text: string; line: number }[]>;
+
 const callerKey = (ctx: ToolContext) => `${ctx.clientId ?? 'panel'}:${ctx.browser.tabId}`;
 
 function remember(key: string, refs: ScriptRef[]): void {
@@ -59,14 +62,14 @@ async function resourceText(tabId: number, frameId: string, url: string): Promis
 }
 
 /** Every script reference of the allowed frames, external first, then inline, in page order. */
-async function scriptRefs(tabId: number, ctx: ToolContext): Promise<{ refs: ScriptRef[]; notes: string[]; docs: Map<string, string> }> {
+async function scriptRefs(tabId: number, ctx: ToolContext): Promise<{ refs: ScriptRef[]; notes: string[]; docs: InlineDocs }> {
   const tree = (await debuggerManager.send<{ frameTree: CdpFrameTree }>(tabId, 'Page.getResourceTree')).frameTree;
   const all = frames(tree);
   const allowed = ctx.sites ? all.filter((f) => !siteRefusal(f.frame.url, ctx.sites!)) : all;
   const notes = all.filter((f) => !allowed.includes(f)).map((f) => `scripts of the frame ${f.frame.url} (left out: the site limit does not allow it)`);
   const seen = new Set<string>();
   const refs: ScriptRef[] = [];
-  const docs = new Map<string, string>();
+  const docs: InlineDocs = new Map();
   for (const f of allowed) {
     for (const r of f.resources.filter((x) => x.type === 'Script' && !seen.has(x.url))) {
       seen.add(r.url);
@@ -79,16 +82,17 @@ async function scriptRefs(tabId: number, ctx: ToolContext): Promise<{ refs: Scri
       notes.push(`inline scripts of ${f.frame.url} (its HTML was not available)`);
       continue;
     }
-    docs.set(f.frame.id, html);
-    inlineScripts(html).forEach((s, index) => refs.push({ id: '', url: `${f.frame.url.replace(/#.*$/, '')}#inline-${index + 1} (line ${s.line})`, frameId: f.frame.id, inline: { docUrl: f.frame.url, index } }));
+    const inline = inlineScripts(html);
+    docs.set(f.frame.id, inline);
+    inline.forEach((s, index) => refs.push({ id: '', url: `${f.frame.url.replace(/#.*$/, '')}#inline-${index + 1} (line ${s.line})`, frameId: f.frame.id, inline: { docUrl: f.frame.url, index } }));
   }
   return { refs: refs.map((r, i) => ({ ...r, id: `s${i + 1}` })), notes, docs };
 }
 
-async function textOf(tabId: number, ref: ScriptRef, docs?: Map<string, string>): Promise<string> {
+async function textOf(tabId: number, ref: ScriptRef, docs?: InlineDocs): Promise<string> {
   if (!ref.inline) return resourceText(tabId, ref.frameId, ref.url);
-  const html = docs?.get(ref.frameId) ?? (await resourceText(tabId, ref.frameId, ref.inline.docUrl));
-  const script = inlineScripts(html)[ref.inline.index];
+  const inline = docs?.get(ref.frameId) ?? inlineScripts(await resourceText(tabId, ref.frameId, ref.inline.docUrl));
+  const script = inline[ref.inline.index];
   if (!script) throw new Error('the document no longer has that inline script');
   return script.text;
 }
@@ -100,7 +104,7 @@ interface Gathered {
   skipped: number;
 }
 
-async function gather(tabId: number, refs: ScriptRef[], docs: Map<string, string>, filter: (r: ScriptRef) => boolean): Promise<Gathered> {
+async function gather(tabId: number, refs: ScriptRef[], docs: InlineDocs, filter: (r: ScriptRef) => boolean, rawSites: string[]): Promise<Gathered> {
   const sources: Source[] = [];
   const unavailable: string[] = [];
   let size = 0;
@@ -113,7 +117,7 @@ async function gather(tabId: number, refs: ScriptRef[], docs: Map<string, string
     try {
       const text = await textOf(tabId, ref, docs);
       size += text.length;
-      sources.push({ id: ref.id, url: ref.url, text, ...(ref.inline ? { inline: true } : {}) });
+      sources.push({ id: ref.id, url: ref.url, text, ...(ref.inline ? { inline: true } : {}), ...(isRawSite(ref.url, rawSites) ? { raw: true } : {}) });
     } catch {
       unavailable.push(`[${ref.id}] ${ref.url} (its text was not available from the browser)`);
     }
@@ -137,9 +141,10 @@ export async function searchSourcesTool(args: Record<string, unknown>, ctx: Tool
   try {
     const { refs, notes, docs } = await scriptRefs(tabId, ctx);
     remember(callerKey(ctx), refs);
-    const got = await gather(tabId, refs, docs, (r) => (!parsed.urlFilter || r.url.toLowerCase().includes(parsed.urlFilter)) && (parsed.includeInline || !r.inline));
-    const raw = isRawSite(tab.url, ctx.rawRequestSites ?? []);
-    const result = await runSourceSearch(got.sources, parsed, raw);
+    const wanted = (r: ScriptRef) => (!parsed.urlFilter || r.url.toLowerCase().includes(parsed.urlFilter)) && (parsed.includeInline || !r.inline);
+    // Each script's secrets are shown as they are only when that script's own site is opened up.
+    const got = await gather(tabId, refs, docs, wanted, ctx.rawRequestSites ?? []);
+    const result = await runSourceSearch(got.sources, parsed, false);
     if ('error' in result) return { text: result.error, error: true };
     return { text: sourceSearchText(result, { unavailable: [...got.unavailable, ...notes], cappedAt: got.cappedAt, skipped: got.skipped, scripts: got.sources.length }) };
   } catch (e) {
@@ -169,9 +174,9 @@ export async function getSourceTool(args: Record<string, unknown>, ctx: ToolCont
     const ref = await findRef(args, ctx);
     if (typeof ref === 'string') return { text: ref, error: true };
     const text = await textOf(ctx.browser.tabId, ref);
-    const stretch = sourceStretch(text, { line: lineArg(args.line, 1), column: lineArg(args.column, 1), before: spanArg(args.before), after: spanArg(args.after) });
-    const raw = isRawSite(tab.url, ctx.rawRequestSites ?? []);
-    return { text: `[${ref.id}] ${ref.url}\n${raw ? stretch : maskSecrets(stretch)}` };
+    const raw = isRawSite(ref.url, ctx.rawRequestSites ?? []);
+    const stretch = sourceExcerpt(text, { line: lineArg(args.line, 1), column: lineArg(args.column, 1), before: spanArg(args.before), after: spanArg(args.after) }, raw);
+    return { text: `[${ref.id}] ${ref.url}\n${stretch}` };
   } catch (e) {
     return { text: `The script could not be read: ${e instanceof Error ? e.message : String(e)}. Call search_sources again; the page may have navigated.`, error: true };
   }

@@ -2,6 +2,7 @@
  * get_source's stretch of a script: numbered lines around a position, and for a minified line a
  * small formatter that breaks on ; { } (outside strings) so the code around the position reads.
  */
+import { maskSourceText } from './sources';
 
 /** A line longer than this is treated as minified and pretty-printed around the column. */
 export const MINIFIED_LINE_CHARS = 500;
@@ -92,4 +93,12 @@ export function sourceStretch(code: string, a: StretchArgs): string {
     `Line ${a.line} is minified (${text.length} chars); pretty-printed around column ${a.column} (formatted lines, not file lines):`,
     ...shown.map((l, i) => `${start + i === f.target ? '>' : ' '} ${l}`),
   ].join('\n');
+}
+
+/**
+ * What get_source shows: the stretch, with secrets shortened over the whole script first (unless the
+ * script's site is opened up), so a value the window or a line break cuts in two is still hidden.
+ */
+export function sourceExcerpt(code: string, a: StretchArgs, raw: boolean): string {
+  return sourceStretch(raw ? code : maskSourceText(code), a);
 }

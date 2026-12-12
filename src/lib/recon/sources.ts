@@ -11,6 +11,8 @@ export interface Source {
   text: string;
   /** An inline <script> of a document. */
   inline?: boolean;
+  /** The script comes from a site the user opened up: its secrets are shown as they are. */
+  raw?: boolean;
 }
 
 export type PresetName = 'endpoints' | 'secrets' | 'sinks' | 'comments' | 'sourcemaps';
@@ -40,8 +42,12 @@ const KEY_SHAPES: { kind: string; re: RegExp }[] = [
   { kind: 'Stripe key', re: /\b(?:sk|rk|pk)_(?:live|test)_\w{16,}/g },
   { kind: 'private key', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/g },
 ];
-/** `name = "value"` and `name: 'value'`: the value is a secret when the name reads like a credential. */
-const NAMED_VALUE = /(["']?)([A-Za-z_$][\w$-]*)\1\s*[:=]\s*(["'\x60])([^"'\x60\n]{6,})\3/g;
+/**
+ * `name = "value"` and `name: 'value'`: the value is a secret when the name reads like a credential.
+ * A name starts only where a word does and is at most 64 characters, so a long run of word
+ * characters (an inlined base64 blob) is tried once, not from each of its characters.
+ */
+const NAMED_VALUE = /(["']?)(?<![\w$-])([A-Za-z_$][\w$-]{0,63})\1\s*[:=]\s*(["'\x60])([^"'\x60\n]{6,})\3/g;
 const MIN_SHOWN_FOR_SHORTEN = 8;
 
 export interface Span {
@@ -139,8 +145,6 @@ export interface SourceSearchResult {
   scripts: ScriptResult[];
   /** More matches exist than were shown. */
   more: boolean;
-  /** Matches of the query that fell inside a hidden value and were left out. */
-  hiddenSkipped: number;
   /** Counting stopped at countedMax. */
   countCapped: boolean;
 }
@@ -181,6 +185,17 @@ function masked(text: string, from: number, to: number, spans: readonly Span[], 
   return out + text.slice(Math.min(at, to), to);
 }
 
+/** Stands in for each character of a hidden value in the text a query runs on. */
+const BLANK = '\u2022';
+
+/**
+ * The text with every hidden value replaced by blanks of the same length, so offsets still line up
+ * but no query, lookaround included, can test what a hidden value holds.
+ */
+function blanked(text: string, spans: readonly Span[]): string {
+  return masked(text, 0, text.length, spans, (v) => BLANK.repeat(v.length));
+}
+
 function hitsOf(text: string, args: SourceSearchArgs, spans: readonly Span[]): Hit[] {
   if (args.preset === 'secrets' && !args.query) return spans.map((s) => ({ start: s.start, end: s.end, kind: s.kind }));
   const source = args.query ? (args.regex ? args.query : escapeRe(args.query)) : PRESETS[args.preset!];
@@ -210,29 +225,38 @@ function toMatch(text: string, starts: readonly number[], hit: Hit, args: Source
   return { line: li + 1, column: hit.start - lineStart + 1, match: show(hit.start, hit.end), context: show(from, to), ...(hit.kind ? { kind: hit.kind } : {}) };
 }
 
+/**
+ * The hits of one script. Unless the script is shown as it is, the query runs on the blanked text and
+ * hits touching a hidden value are dropped without a word: a count or a note would tell, one
+ * character at a time, what the value is.
+ */
+function scriptHits(text: string, args: SourceSearchArgs, spans: readonly Span[], raw: boolean): Hit[] {
+  if (raw) return hitsOf(text, args, spans);
+  const all = hitsOf(blanked(text, spans), args, spans);
+  if (args.preset === 'secrets' && !args.query) return all;
+  return all.filter((h) => !spans.some((sp) => h.start < sp.end && sp.start < h.end));
+}
+
 export function searchSources(sources: readonly Source[], args: SourceSearchArgs, opts: Opts): SourceSearchResult {
   let shown = 0;
-  let hiddenSkipped = 0;
   let countCapped = false;
   const scripts: ScriptResult[] = [];
   for (const s of sources) {
     if (args.urlFilter && !s.url.toLowerCase().includes(args.urlFilter)) continue;
     if (s.inline && !args.includeInline) continue;
+    const raw = opts.raw || !!s.raw;
     const spans = secretSpans(s.text);
-    const all = hitsOf(s.text, args, spans);
-    if (all.length >= SOURCE_LIMITS.countedMax) countCapped = true;
-    // A match that falls inside a hidden value would tell what the value is: it is left out, unless the site is opened up.
-    const hits = opts.raw || args.preset === 'secrets' ? all : all.filter((h) => !spans.some((sp) => h.start < sp.end && sp.start < h.end));
-    hiddenSkipped += all.length - hits.length;
+    const hits = scriptHits(s.text, args, spans, raw);
+    if (hits.length >= SOURCE_LIMITS.countedMax) countCapped = true;
     if (!hits.length) continue;
     const starts = lineStarts(s.text);
     const room = Math.max(0, args.maxMatches - shown);
-    const matches = hits.slice(0, room).map((h) => toMatch(s.text, starts, h, args, spans, opts.raw));
+    const matches = hits.slice(0, room).map((h) => toMatch(s.text, starts, h, args, spans, raw));
     shown += matches.length;
     scripts.push({ id: s.id, url: s.url, total: hits.length, matches });
   }
   const total = scripts.reduce((n, s) => n + s.total, 0);
-  return { scripts, more: total > shown, hiddenSkipped, countCapped };
+  return { scripts, more: total > shown, countCapped };
 }
 
 export interface SourceMeta {
@@ -258,7 +282,6 @@ export function sourceSearchText(r: SourceSearchResult, meta: SourceMeta): strin
     ...s.matches.map((m) => `  ${m.line}:${m.column}${m.kind ? ` ${m.kind} ${m.match}` : ''} · ${m.context.replace(/\s+/g, ' ')}`),
   ]);
   const notes = [
-    ...(r.hiddenSkipped ? [`${r.hiddenSkipped} matches fell inside values hidden as credentials and are left out.`] : []),
     ...(meta.cappedAt ? [`Only the first ${Math.round(meta.cappedAt / 1_000_000)} MB of script text was searched; ${meta.skipped} scripts were not searched (use url_filter to pick them).`] : []),
     ...(meta.unavailable.length ? ['Not searched:', ...meta.unavailable.map((u) => `  ${u}`)] : []),
   ];
@@ -270,17 +293,29 @@ export function sourceSearchText(r: SourceSearchResult, meta: SourceMeta): strin
   ].join('\n');
 }
 
-/** Text with every secret in it shortened (first 4 and last 2 characters). */
-export function maskSecrets(text: string): string {
-  return masked(text, 0, text.length, secretSpans(text), shorten);
+/** A hidden value at its own length: the first 4 and last 2 characters kept when it is long enough. */
+function shortenInPlace(value: string): string {
+  if (value.length < MIN_SHOWN_FOR_SHORTEN) return BLANK.repeat(value.length);
+  return `${value.slice(0, 4)}${BLANK.repeat(value.length - 6)}${value.slice(-2)}`;
+}
+
+/** A whole script with every secret shortened in place, so lines and columns stay where they were. */
+export function maskSourceText(text: string): string {
+  return masked(text, 0, text.length, secretSpans(text), shortenInPlace);
 }
 
 const INLINE_SCRIPT = /<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script\s*>/gi;
 
 /** The inline <script> elements of a document's HTML (not empty), with the 1-based line each opens on. */
 export function inlineScripts(html: string): { text: string; line: number }[] {
-  return [...html.matchAll(INLINE_SCRIPT)].flatMap((m) => {
-    if (!m[1].trim()) return [];
-    return [{ text: m[1], line: html.slice(0, m.index).split('\n').length }];
-  });
+  const out: { text: string; line: number }[] = [];
+  // Lines are counted from the previous script on, not from the top each time.
+  let line = 1;
+  let counted = 0;
+  for (const m of html.matchAll(INLINE_SCRIPT)) {
+    for (let i = html.indexOf('\n', counted); i >= 0 && i < m.index; i = html.indexOf('\n', i + 1)) line++;
+    counted = m.index;
+    if (m[1].trim()) out.push({ text: m[1], line });
+  }
+  return out;
 }
