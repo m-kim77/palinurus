@@ -4,6 +4,7 @@ import { framesText, readFrameArgs, socketsText } from '../recon/frames';
 import { compareAccessTool } from './compare-access-tool';
 import { isRawSite } from './request-tools';
 import { getSourceTool, searchSourcesTool } from './sources-tool';
+import { siteRefusal } from './sites';
 import { getStorageTool } from './storage-tool';
 import { makeMaskFn } from './tool-mask';
 import type { ToolContext, ToolOutput } from './tools';
@@ -23,12 +24,23 @@ function framesTool(args: Record<string, unknown>, ctx: ToolContext): ToolOutput
   return { text: framesText(conn, parsed, { raw: isRawSite(conn.url, ctx.rawRequestSites ?? []) }) };
 }
 
+/** Frames recorded for a tab whose page the site limit refuses are not read. */
+async function socketTabRefusal(ctx: ToolContext): Promise<ToolOutput | undefined> {
+  if (!ctx.sites) return undefined;
+  const url = (await ctx.browser.tab().catch(() => undefined))?.url ?? '';
+  const refused = siteRefusal(url, ctx.sites);
+  return refused ? { text: `Not read: ${refused}`, error: true } : undefined;
+}
+
 async function run(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
   if (name === 'get_storage') return getStorageTool(args, ctx);
   if (name === 'search_sources') return searchSourcesTool(args, ctx);
   if (name === 'get_source') return getSourceTool(args, ctx);
-  if (name === 'list_sockets') return socketsTool(ctx);
-  if (name === 'get_frames') return framesTool(args, ctx);
+  if (name === 'list_sockets' || name === 'get_frames') {
+    const refused = await socketTabRefusal(ctx);
+    if (refused) return refused;
+    return name === 'list_sockets' ? socketsTool(ctx) : framesTool(args, ctx);
+  }
   return compareAccessTool(args, ctx);
 }
 

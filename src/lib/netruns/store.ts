@@ -53,7 +53,8 @@ export function shouldSaveRequests(mode: SaveRequestsMode, status: CaseStatus): 
 
 /** The requests of one case: this tab's, since the case began, without static files. */
 export function caseRequests(entries: NetEntry[], tabId: number, since: number): NetEntry[] {
-  return entries.filter((e) => e.tabId === tabId && e.startedAt >= since && !STATIC_TYPES.includes(e.resourceType));
+  // A resend that wore a saved identity carries its login: identities never leave session storage.
+  return entries.filter((e) => e.tabId === tabId && e.startedAt >= since && !STATIC_TYPES.includes(e.resourceType) && !e.asIdentity);
 }
 
 function byteSize(v: unknown): number {

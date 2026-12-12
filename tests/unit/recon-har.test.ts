@@ -64,6 +64,11 @@ describe('buildHar', () => {
     expect(har.log.comment).toMatch(/shop\.test/);
   });
 
+  it('masks a resend that wore a saved identity even on a site the user opened up', () => {
+    const har = m.buildHar([entry({ asIdentity: 'B', resentFrom: 'r0' })], { rawSites: ['shop.test'] });
+    expect(JSON.stringify(har)).not.toContain('COOKIESECRET');
+  });
+
   it('keeps everything when masking is switched off', () => {
     const har = m.buildHar([entry()], { rawSites: [], mask: false });
     expect(JSON.stringify(har)).toContain('COOKIESECRET');

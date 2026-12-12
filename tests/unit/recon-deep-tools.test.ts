@@ -189,6 +189,17 @@ describe('list_sockets and get_frames', () => {
   });
 });
 
+describe('list_sockets and get_frames under a site limit', () => {
+  it('refuse a tab outside the allowed sites', async () => {
+    const { makeSitePolicy } = await import('../../src/lib/agent/sites');
+    for (const n of ['list_sockets', 'get_frames']) {
+      const out = await tools.executeTool(n, { id: 'ws1' }, ctx({ sites: makeSitePolicy('other.test', undefined) }));
+      expect(out.error).toBe(true);
+      expect(out.text).toMatch(/not one of the allowed sites/);
+    }
+  });
+});
+
 describe('the identity store', () => {
   it('keeps up to 5 identities in session storage, refuses bad names, and deletes', async () => {
     const store = await import('../../src/lib/recon/identity-store');

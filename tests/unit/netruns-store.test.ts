@@ -78,6 +78,11 @@ describe('caseRequests', () => {
     );
     expect(picked.map((e) => e.key)).toEqual(['doc', 'api']);
   });
+
+  it('leaves out resends that wore a saved identity, whose login stays in session storage only', () => {
+    const picked = caseRequests([entry({ key: 'api' }), entry({ key: 'as-b', asIdentity: 'B', resentFrom: 'api' })], 1, 100);
+    expect(picked.map((e) => e.key)).toEqual(['api']);
+  });
 });
 
 describe('saved requests', () => {

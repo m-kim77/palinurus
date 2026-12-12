@@ -149,7 +149,7 @@ export function buildHar(entries: readonly NetEntry[], opts: HarOptions): Har {
       version: '1.2',
       creator: { name: 'Palinurus', version: CREATOR_VERSION },
       pages: [],
-      entries: entries.map((e) => harEntry(e, masking && !isRawSite(e.url, [...opts.rawSites]))),
+      entries: entries.map((e) => harEntry(e, masking && (!!e.asIdentity || !isRawSite(e.url, [...opts.rawSites])))),
       comment: logComment(entries, opts),
     },
   };
