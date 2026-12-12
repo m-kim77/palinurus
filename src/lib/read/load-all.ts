@@ -8,6 +8,7 @@ import { emptyCollected, MAX_COLLECTED_CHARS, mergeText, stopReason, type Collec
 import type { LoadAllArgs } from './limits';
 import type { PageMark } from './store';
 import { sleep } from '../timers';
+import type { SitePolicy } from '../agent/sites';
 
 /** Pause after each scroll step for the page to render what came into view (virtualized lists). */
 const STEP_PAUSE_MS = 150;
@@ -35,6 +36,8 @@ interface Ctx {
   mark: PageMark;
   deadline: number;
   signal?: AbortSignal;
+  /** The site limit: text of frames it refuses is not collected. */
+  sites?: SitePolicy;
 }
 
 /**
@@ -56,8 +59,8 @@ async function step(c: Ctx, mode: Parameters<BrowserController['scrollStep']>[0]
   return s;
 }
 
-async function pageText(b: BrowserController): Promise<string> {
-  return (await b.fullText(0, -1)).text;
+async function pageText(b: BrowserController, sites?: SitePolicy): Promise<string> {
+  return (await b.fullText(0, -1, undefined, sites)).text;
 }
 
 /** Scrolls down a screen at a time to the current bottom, collecting the text at each step. */
@@ -67,18 +70,18 @@ async function scrollToEnd(c: Ctx, collected: Collected): Promise<Collected> {
   for (let i = 0; !pos.atBottom && i < MAX_STEPS_PER_ROUND && Date.now() < c.deadline && out.chars < MAX_COLLECTED_CHARS && !c.signal?.aborted; i++) {
     pos = await step(c, 'step');
     await sleep(STEP_PAUSE_MS, c.signal);
-    out = mergeText(out, await pageText(c.b));
+    out = mergeText(out, await pageText(c.b, c.sites));
   }
   return out;
 }
 
-export async function loadAll(b: BrowserController, args: LoadAllArgs, signal?: AbortSignal): Promise<LoadAllRun> {
+export async function loadAll(b: BrowserController, args: LoadAllArgs, signal?: AbortSignal, sites?: SitePolicy): Promise<LoadAllRun> {
   const started = Date.now();
   const maxMs = args.maxSeconds * 1000;
   const first = await b.scrollStep('top');
-  const c: Ctx = { b, mark: { url: first.url, token: first.token }, deadline: started + maxMs, signal };
+  const c: Ctx = { b, mark: { url: first.url, token: first.token }, deadline: started + maxMs, signal, sites };
   await sleep(STEP_PAUSE_MS, signal);
-  const textBefore = await pageText(b);
+  const textBefore = await pageText(b, sites);
   let collected = mergeText(emptyCollected(), textBefore);
   let height = first.height;
   let chars = collected.chars;
@@ -93,7 +96,7 @@ export async function loadAll(b: BrowserController, args: LoadAllArgs, signal?: 
       collected = await scrollToEnd(c, collected);
       await b.settle(Math.max(0, Math.min(SETTLE_MAX_MS, c.deadline - Date.now())));
       const after = await step(c, 'none');
-      collected = mergeText(collected, await pageText(b));
+      collected = mergeText(collected, await pageText(b, sites));
       rounds++;
       scroller = after.scroller;
       const nextChars = collected.chars;
@@ -103,7 +106,7 @@ export async function loadAll(b: BrowserController, args: LoadAllArgs, signal?: 
     }
     // A limit can stop it with more page below: the result promises the page is at its bottom.
     const end = await step(c, 'bottom');
-    return { rounds, reason: reason ?? 'end reached', heightBefore: first.height, heightAfter: end.height, textBefore, textAfter: await pageText(b), collected, mark: c.mark, scroller };
+    return { rounds, reason: reason ?? 'end reached', heightBefore: first.height, heightAfter: end.height, textBefore, textAfter: await pageText(b, sites), collected, mark: c.mark, scroller };
   } catch (e) {
     if (!(e instanceof Navigated)) throw e;
     // Text read after the navigation may belong to the next document: none of it is reported or kept.

@@ -246,8 +246,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   const b = ctx.browser;
   try {
     if (name === 'get_page') return withPage(ctx, '', false, resolveDetail(args.detail, ctx.pageDetail));
-    if (name === 'get_page_text') return await pageTextTool(b, args, makeMaskFn(ctx));
-    if (name === 'search_text') return await searchTextTool(b, args, makeMaskFn(ctx));
+    if (name === 'get_page_text') return await pageTextTool(b, args, makeMaskFn(ctx), ctx.sites);
+    if (name === 'search_text') return await searchTextTool(b, args, makeMaskFn(ctx), ctx.sites);
     if (name === 'get_html') return await getHtmlTool(b, args, { detail: resolveDetail(undefined, ctx.pageDetail), rawSites: ctx.rawRequestSites ?? [], mask: makeMaskFn(ctx) });
     if (name === 'list_images') return await listImagesTool(b, args, makeMaskFn(ctx));
     if (name === 'view_images') return await viewImagesTool(b, args, { vision: ctx.vision, sites: ctx.sites, mask: makeMaskFn(ctx), signal: ctx.signal });
@@ -518,7 +518,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
           break;
         }
         case 'load_all':
-          ({ msg, step } = await loadAllAction(b, args, actionId, makeMaskFn(ctx), ctx.signal));
+          ({ msg, step } = await loadAllAction(b, args, actionId, makeMaskFn(ctx), ctx.signal, ctx.sites));
           break;
         case 'navigate':
           msg = await b.navigate(String(args.url ?? ''));

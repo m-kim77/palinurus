@@ -870,31 +870,6 @@ export function hasText(needle: string): boolean {
   return t.includes(needle.replace(/\s+/g, ' ').toLowerCase());
 }
 
-/** Readable text of the whole page (main/article preferred, same-origin iframes appended), for reading long content. */
-export function pageText(offset: number, maxChars: number): { text: string; total: number } {
-  const root = document.querySelector('main, article, [role=main]') as HTMLElement | null;
-  const src = root && root.innerText.trim().length > 500 ? root : document.body;
-  let full = (src?.innerText ?? '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
-  const visit = (doc: Document, depth: number) => {
-    if (depth > 3) return;
-    doc.querySelectorAll('iframe,frame').forEach((f) => {
-      let d: Document | null = null;
-      try {
-        d = (f as HTMLIFrameElement).contentDocument;
-      } catch {
-        d = null;
-      }
-      if (d?.body) {
-        const t = (d.body.innerText ?? '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
-        if (t) full += `\n[iframe]\n${t}`;
-        visit(d, depth + 1);
-      }
-    });
-  };
-  visit(document, 0);
-  return { text: maxChars < 0 ? full.slice(offset) : full.slice(offset, offset + maxChars), total: full.length };
-}
-
 /** Puts a file (base64 bytes) into a file input, like choosing it in the file dialog. */
 export function setFileInput(ref: number, name: string, type: string, base64: string): { ok: boolean; error?: string; count?: number; target?: ElementMeta } {
   const W = window as any;

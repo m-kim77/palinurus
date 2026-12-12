@@ -12,7 +12,6 @@ import {
   locateRef,
   maskDomSecrets,
   navTargetOf,
-  pageText,
   readValue,
   refOriginInfo,
   restoreDomSecrets,
@@ -29,6 +28,9 @@ import {
 import { sleep } from '../timers';
 import { collectImages, readToken, scrollStep, type ScrollMode, type ScrollState } from '../read/injected-read';
 import { collectHtml } from '../read/injected-html';
+import { frameTextReport } from '../read/injected-frames';
+import { stitchFrameTexts } from '../read/frames';
+import { siteRefusal, type SitePolicy } from '../agent/sites';
 import type { HtmlItem } from '../read/html-tree';
 import type { RawImage } from '../read/images';
 import type { IdentityAdapter } from '../identity/adapters';
@@ -172,11 +174,19 @@ export class BrowserController {
     return exec(this.tabId, a11yAudit, []);
   }
 
-  async fullText(offset = 0, maxChars = 12000, mask?: (s: string) => string) {
-    if (!mask) return exec(this.tabId, pageText, [offset, maxChars]);
-    const r = await exec(this.tabId, pageText, [0, -1]);
-    const masked = mask(r.text);
-    return { text: masked.slice(offset, offset + maxChars), total: masked.length };
+  /**
+   * The readable text of the page and of its frames, cross-origin ones included, each frame under a
+   * line naming its origin (see stitchFrameTexts). A frame on a site the limit refuses is named only.
+   * maxChars < 0: everything from offset on.
+   */
+  async fullText(offset = 0, maxChars = 12000, mask?: (s: string) => string, sites?: SitePolicy) {
+    const reports = await execAllFrames(this.tabId, frameTextReport, []);
+    const refusal = sites ? (url: string) => (/^https?:/i.test(url) ? siteRefusal(url, sites) : undefined) : undefined;
+    const full = stitchFrameTexts(
+      reports.map((r) => r.result),
+      { mask, refusal },
+    );
+    return { text: maxChars < 0 ? full.slice(offset) : full.slice(offset, offset + maxChars), total: full.length };
   }
 
   /** Scrolls the page's scroller (see scrollStep) and measures it. */

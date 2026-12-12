@@ -32,8 +32,8 @@ export interface ReadableText {
 }
 
 /** The text get_page_text and search_text read: the live page text, or load_all's collection when that is longer. Masked. */
-export async function readableText(b: BrowserController, mask: Mask = same): Promise<ReadableText> {
-  const live = mask((await b.fullText(0, -1)).text);
+export async function readableText(b: BrowserController, mask: Mask = same, sites?: SitePolicy): Promise<ReadableText> {
+  const live = (await b.fullText(0, -1, mask, sites)).text;
   const kept = (await currentReadState(b))?.collected;
   if (!kept) return { text: live, collected: false };
   const collected = mask(kept);
@@ -42,14 +42,14 @@ export async function readableText(b: BrowserController, mask: Mask = same): Pro
 
 const COLLECTED_NOTE = 'Note: this is the text load_all collected while scrolling (it keeps rows the page removed since), joined where each scroll step overlapped the last; repeated lines on the page are kept.';
 
-export async function pageTextTool(b: BrowserController, args: Record<string, unknown>, mask?: Mask): Promise<ToolOutput> {
+export async function pageTextTool(b: BrowserController, args: Record<string, unknown>, mask?: Mask, sites?: SitePolicy): Promise<ToolOutput> {
   const offset = Number(args.offset) || 0;
   // Without a load_all on this tab, the page text is read as it always was.
   if (!hasReadState(b.tabId)) {
-    const r = await b.fullText(offset, PAGE_TEXT_CHARS, mask);
+    const r = await b.fullText(offset, PAGE_TEXT_CHARS, mask, sites);
     return { text: pageTextResult(offset, r.text, r.total, false) };
   }
-  const src = await readableText(b, mask);
+  const src = await readableText(b, mask, sites);
   return { text: pageTextResult(offset, src.text.slice(offset, offset + PAGE_TEXT_CHARS), src.text.length, src.collected) };
 }
 
@@ -58,19 +58,19 @@ function pageTextResult(offset: number, text: string, total: number, collected: 
   return `Page text (${offset}-${end} of ${total} chars${end < total ? `; call again with offset=${end} for more` : ''}):${collected ? `\n${COLLECTED_NOTE}` : ''}\n${text}`;
 }
 
-export async function searchTextTool(b: BrowserController, args: Record<string, unknown>, mask?: Mask): Promise<ToolOutput> {
+export async function searchTextTool(b: BrowserController, args: Record<string, unknown>, mask?: Mask, sites?: SitePolicy): Promise<ToolOutput> {
   const a = searchArgs(args);
   if (!a.query.trim()) return { text: 'search_text needs a non-empty query.', error: true };
-  const src = await readableText(b, mask);
+  const src = await readableText(b, mask, sites);
   const r = await runSearch(src.text, a);
   if ('error' in r) return { text: r.error, error: true };
   return { text: formatSearch(r, a, { collected: src.collected, chars: src.text.length }) };
 }
 
 /** load_all inside executeTool's action flow: the message for the result and the step to record. */
-export async function loadAllAction(b: BrowserController, args: Record<string, unknown>, actionId: number, mask: Mask = same, signal?: AbortSignal): Promise<{ msg: string; step: Step }> {
+export async function loadAllAction(b: BrowserController, args: Record<string, unknown>, actionId: number, mask: Mask = same, signal?: AbortSignal, sites?: SitePolicy): Promise<{ msg: string; step: Step }> {
   const a = loadAllArgs(args);
-  const run = await loadAll(b, a, signal);
+  const run = await loadAll(b, a, signal, sites);
   const navigated = run.reason === 'page navigated';
   const text = collectedText(run.collected);
   if (!navigated) rememberCollected(b.tabId, run.mark, text);
