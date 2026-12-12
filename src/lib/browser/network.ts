@@ -23,6 +23,12 @@ export interface NetEntry {
   responseBody?: string;
   responseBodyBase64?: boolean;
   bodyNote?: string;
+  /** The response body was cut at the recording limit. */
+  bodyTruncated?: boolean;
+  /** resend_request: the id of the recorded request this one was resent from. */
+  resentFrom?: string;
+  /** resend_request: the model's note, to tell attempts apart. */
+  resendNote?: string;
   failed?: boolean;
   errorText?: string;
   redirectedTo?: string;
@@ -226,6 +232,7 @@ export class NetworkLog {
               e.responseBodyBase64 = r.base64Encoded;
               if (body.length > MAX_BODY) {
                 e.responseBody = body.slice(0, MAX_BODY);
+                e.bodyTruncated = true;
                 e.bodyNote = t(`잘림 (${body.length.toLocaleString()}자 중 ${MAX_BODY.toLocaleString()}자)`, `truncated (${MAX_BODY.toLocaleString()} of ${body.length.toLocaleString()} chars)`);
               } else e.responseBody = body;
               this.notify();

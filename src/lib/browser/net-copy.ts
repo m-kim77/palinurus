@@ -14,7 +14,8 @@ const URL_HEADER = /^(referer|location|origin|content-location)$/i;
 /** Header names outside the well-known list that still say "credential" (x-amz-security-token, x-session-id…). */
 const SECRET_HEADER = /token|secret|api[-_]?key|password|credential|signature|session|(^|-)auth(-|$)/i;
 
-function maskHeader(name: string, value: string): string {
+/** One header value as copies and the model see it: credentials hidden, addresses with their secrets replaced. */
+export function maskHeader(name: string, value: string): string {
   if (URL_HEADER.test(name)) return redactUrl(value);
   const known = redactHeader(name, value);
   if (known !== value) return known;

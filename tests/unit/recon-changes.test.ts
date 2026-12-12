@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  (globalThis as Record<string, unknown>).chrome = { debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } }, tabs: { onCreated: { addListener: () => {} } } };
+});
 import { applyChanges, describeChanges, readResendChanges, setJsonPath, type RequestShape } from '../../src/lib/recon/changes';
 
 const orig: RequestShape = {
