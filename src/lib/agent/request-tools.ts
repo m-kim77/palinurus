@@ -1,7 +1,7 @@
 /** Text for the list_requests and get_request tools: a filtered, paged list of requests, and one request in full. */
-import { formatBytes, formatDuration, maskEntry, requestText, responseText } from '../browser/net-copy';
-import { isNoiseRequest, redactUrl, type NetEntry } from '../browser/network';
-import { scopeHost } from '../browser/fixed-headers';
+import { formatBytes, formatDuration, requestText, responseText } from '../browser/net-copy';
+import { isNoiseRequest, type NetEntry } from '../browser/network';
+import { cut, entryPolicy, entryText, find, isRawAddress, joinMasked, plain, shownEntry, type MaskContext, type Masked, type ShownEntry } from '../mask';
 import type { SavedRequestsMeta } from '../netruns/store';
 
 export interface ListRequestsArgs {
@@ -40,32 +40,28 @@ function statusMatches(e: NetEntry, status: string): boolean {
   return String(e.status) === status;
 }
 
-/** The requests that match, newest first. */
-export function filterRequests(entries: NetEntry[], args: ListRequestsArgs): NetEntry[] {
-  const query = (args.query ?? '').trim().toLowerCase();
+/** The matching requests, newest first, each masked: the address is searched only as it may be shown. */
+function shownMatches(entries: NetEntry[], args: ListRequestsArgs, ctx: MaskContext): ShownEntry[] {
+  const query = (args.query ?? '').trim();
   const method = (args.method ?? '').trim().toUpperCase();
   const status = (args.status ?? '').trim().toLowerCase();
   const type = (args.type ?? '').trim().toLowerCase();
   return entries
-    .filter((e) => typeMatches(e, type) && statusMatches(e, status) && (!method || e.method.toUpperCase() === method) && (!query || e.url.toLowerCase().includes(query)))
+    .filter((e) => typeMatches(e, type) && statusMatches(e, status) && (!method || e.method.toUpperCase() === method))
+    .map((e) => shownEntry(e, entryPolicy(e, ctx)))
+    .filter((e) => find(e.url as Masked, query))
     .sort((a, b) => b.startedAt - a.startedAt);
 }
 
-/** Whether `url` is on one of the sites the user allowed the AI to see unmasked. */
+/** The requests that match, newest first (the recorded entries). */
+export function filterRequests(entries: NetEntry[], args: ListRequestsArgs, ctx: MaskContext): NetEntry[] {
+  const keys = new Set(shownMatches(entries, args, ctx).map((e) => e.key));
+  return entries.filter((e) => keys.has(e.key)).sort((a, b) => b.startedAt - a.startedAt);
+}
+
+/** @deprecated Kept only for callers not yet on src/lib/mask; use policyFor. */
 export function isRawSite(url: string, sites: string[]): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
-  return sites.some((raw) => {
-    // One host per entry, read like a fixed-header scope: a pasted address keeps its host, "com" names nothing.
-    const site = scopeHost(raw);
-    if (!site) return false;
-    if (site.includes(':')) return parsed.host === site;
-    return parsed.hostname === site || parsed.hostname.endsWith(`.${site}`);
-  });
+  return isRawAddress(url, sites);
 }
 
 /** "resent from [12] · note: as user B" for a resend_request entry, '' otherwise. */
@@ -74,16 +70,17 @@ export function resentWords(e: Pick<NetEntry, 'resentFrom' | 'resendNote'>): str
   return `resent from [${e.resentFrom}]${e.resendNote ? ` · note: ${e.resendNote.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`;
 }
 
-function listLine(e: NetEntry, rawSites: string[]): string {
-  const status = e.failed ? `FAILED ${e.errorText ?? ''}`.trim() : String(e.status ?? 'pending');
-  const url = isRawSite(e.url, rawSites) ? e.url : redactUrl(e.url);
-  const extras = [e.resourceType, formatBytes(e.encodedSize), formatDuration(e), e.actionLabel ? `during: ${e.actionLabel}` : '', resentWords(e)].filter(Boolean);
-  return `[${e.key}] ${e.method} ${status} ${url} · ${extras.join(' · ')}`;
+function listLine(shown: ShownEntry): Masked {
+  return entryText(shown, (e) => {
+    const status = e.failed ? `FAILED ${e.errorText ?? ''}`.trim() : String(e.status ?? 'pending');
+    const extras = [e.resourceType, formatBytes(e.encodedSize), formatDuration(e), e.actionLabel ? `during: ${e.actionLabel}` : '', resentWords(e)].filter(Boolean);
+    return `[${e.key}] ${e.method} ${status} ${e.url} · ${extras.join(' · ')}`;
+  });
 }
 
 /** One page of the matching requests, one line each, with the id get_request takes. */
-export function listRequestsText(entries: NetEntry[], args: ListRequestsArgs, rawSites: string[]): string {
-  const found = filterRequests(entries, args);
+export function listRequestsText(entries: NetEntry[], args: ListRequestsArgs, ctx: MaskContext): string {
+  const found = shownMatches(entries, args, ctx);
   if (!found.length) return 'No matching requests. The log only covers what happened while the Palinurus panel was open; try fewer filters or type "all".';
   const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
   const limit = Math.min(LIST_MAX, Math.max(1, Math.floor(Number(args.limit) || LIST_DEFAULT)));
@@ -91,43 +88,42 @@ export function listRequestsText(entries: NetEntry[], args: ListRequestsArgs, ra
   const page = found.slice(offset, offset + limit);
   const end = offset + page.length;
   const more = end < found.length ? ` Next page: offset=${end}.` : '';
-  return [`Requests ${offset + 1}-${end} of ${found.length}, newest first.${more}`, ...page.map((e) => listLine(e, rawSites))].join('\n');
+  return [`Requests ${offset + 1}-${end} of ${found.length}, newest first.${more}`, ...page.map(listLine)].join('\n');
 }
 
-function cut(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max)}… (${text.length} chars, cut at ${max}; ask again with a larger max_body)` : text;
-}
+const bodyCutNote = (n: number, max: number) => `… (${n} chars, cut at ${max}; ask again with a larger max_body)`;
 
 export interface RequestDetailOptions {
-  /** Show cookies, tokens and passwords as they were sent (a site the user opened up). */
-  raw: boolean;
-  /** Always applied: values typed from the vault in this session. */
-  mask?: (s: string) => string;
+  /** The user's raw sites and the run's typed secrets (those are hidden always). */
+  ctx: MaskContext;
   maxBody?: number;
 }
 
 /** One request in full: every header and both bodies. */
 export function requestDetailText(entry: NetEntry, opts: RequestDetailOptions): string {
   const max = Math.min(DETAIL_BODY_MAX, Math.max(200, Math.floor(Number(opts.maxBody) || DETAIL_BODY_DEFAULT)));
-  const e = opts.raw ? entry : maskEntry(entry);
-  // Cut each body on its own, so a long response never pushes the request out.
-  const shown: NetEntry = {
+  const policy = entryPolicy(entry, opts.ctx);
+  const e = shownEntry(entry, policy);
+  // Masked first, then each body cut on its own, so a long response never pushes the request out.
+  const cutBodies = {
     ...e,
-    postData: e.postData == null ? e.postData : cut(e.postData, max),
-    responseBody: e.responseBody == null || e.responseBodyBase64 ? e.responseBody : cut(e.responseBody, max),
-  };
-  const timing = [formatBytes(e.encodedSize), formatDuration(e), e.fromCache ? 'from cache' : '', e.actionLabel ? `during: ${e.actionLabel}` : '', e.redirectedTo ? `redirected to ${e.redirectedTo}` : '', resentWords(e)].filter(Boolean);
-  const text = [
-    opts.raw ? 'Shown unmasked: the user allowed it for this site.' : 'Cookies, tokens and passwords are hidden.',
-    `${e.resourceType}${timing.length ? ` · ${timing.join(' · ')}` : ''}`,
-    '',
-    '--- Request ---',
-    requestText(shown),
-    '',
-    '--- Response ---',
-    responseText(shown),
-  ].join('\n');
-  return opts.mask ? opts.mask(text) : text;
+    postData: e.postData == null ? e.postData : cut(e.postData as Masked, max, bodyCutNote),
+    responseBody: e.responseBody == null || e.responseBodyBase64 ? e.responseBody : cut(e.responseBody as Masked, max, bodyCutNote),
+  } as ShownEntry;
+  const timing = entryText(e, (x) => [formatBytes(x.encodedSize), formatDuration(x), x.fromCache ? 'from cache' : '', x.actionLabel ? `during: ${x.actionLabel}` : '', x.redirectedTo ? `redirected to ${x.redirectedTo}` : '', resentWords(x)].filter(Boolean).join(' · '));
+  return joinMasked(
+    [
+      plain(policy.raw ? 'Shown unmasked: the user allowed it for this site.' : 'Cookies, tokens and passwords are hidden.'),
+      joinMasked([plain(e.resourceType), timing ? joinMasked([plain(' · '), timing]) : '']),
+      '',
+      plain('--- Request ---'),
+      entryText(cutBodies, requestText),
+      '',
+      plain('--- Response ---'),
+      entryText(cutBodies, responseText),
+    ],
+    '\n',
+  );
 }
 
 /** The saved sets of requests (kept from automation cases), with the id to pass as `run`. */

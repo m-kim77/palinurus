@@ -29,6 +29,8 @@ export interface NetEntry {
   bodyTruncated?: boolean;
   /** resend_request: the id of the recorded request this one was resent from. */
   resentFrom?: string;
+  /** resend_request: the address of the request it was resent from; its headers were sent again, so it decides raw-ness too. */
+  resentFromUrl?: string;
   /** resend_request: the model's note, to tell attempts apart. */
   resendNote?: string;
   /** resend_request: sent as this saved identity, or "anonymous"; its values are never shown to the model. */

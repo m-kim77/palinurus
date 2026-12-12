@@ -1,6 +1,6 @@
 import { formatConsole } from '../browser/net-copy';
 import { listSavedRequests, loadSavedRequests } from '../netruns/store';
-import { isRawSite, listRequestsText, requestDetailText, savedRunsText } from './request-tools';
+import { listRequestsText, requestDetailText, savedRunsText } from './request-tools';
 import { FatalPageError, isControllableUrl, type BrowserController } from '../browser/actions';
 import { formatSnapshot } from '../browser/format';
 import { TabScope } from '../browser/tabscope';
@@ -25,11 +25,12 @@ import { siteRefusal, type SitePolicy } from './sites';
 import { ACTIONS, answerOf, extrasText, performAction } from './action';
 import { offSite, siteLimitRefusal, siteLimitStop } from './site-guard';
 import { makeMaskFn } from './tool-mask';
+import { maskContextOf } from '../mask/context';
 import { fillFormTool, runStepsTool } from './run-steps-tool';
 import { checkCaptcha, type CaptchaNotice, type CaptchaNoticeHandle } from './captcha-check';
 import { askPageTool, type ReaderSetup } from './ask-tool';
 import { devToolsEnabled, qaToolsEnabled, READ_ONLY, reconToolsEnabled, type ToolGroupFlags } from './tool-defs';
-import { hiddenValues, resendRequestTool, scrubber } from './resend-tool';
+import { resendRequestTool } from './resend-tool';
 import { endpointMapTool, securityHeadersTool } from './recon-tools';
 import { RECON_TOOL_NAMES } from './recon-defs';
 import { reconDeepTool, RECON_DEEP_TOOLS } from './recon-deep-tools';
@@ -220,7 +221,7 @@ async function listRequests(args: Record<string, unknown>, ctx: ToolContext): Pr
   const text = listRequestsText(
     entries,
     { query: optionalText(args.query), method: optionalText(args.method), status: optionalText(args.status), type: optionalText(args.type), offset: Number(args.offset) || 0, limit: Number(args.limit) || undefined },
-    ctx.rawRequestSites ?? [],
+    maskContextOf(ctx),
   );
   return { text };
 }
@@ -231,11 +232,8 @@ async function getRequest(args: Record<string, unknown>, ctx: ToolContext): Prom
   const id = String(args.id ?? '').replace(/^\[|\]$/g, '');
   const entry = entries.find((e) => e.key === id);
   if (!entry) return { text: `No request with the id "${id}". Use an id in brackets from list_requests.`, error: true };
-  // A resend made as a saved identity is never shown unmasked: the model must not see that account's values.
-  const raw = !entry.asIdentity && isRawSite(entry.url, ctx.rawRequestSites ?? []);
-  const text = requestDetailText(entry, { raw, mask: makeMaskFn(ctx), maxBody: Number(args.max_body) || undefined });
-  // A response (a resent one above all) can echo a hidden header value under another name.
-  return { text: raw ? text : scrubber(hiddenValues(entry.requestHeaders))(text) };
+  // Raw-ness, identity, typed secrets and echoed header values are all decided in src/lib/mask.
+  return { text: requestDetailText(entry, { ctx: maskContextOf(ctx), maxBody: Number(args.max_body) || undefined }) };
 }
 
 /** Runs a recon read over the tab's requests, or a saved run's. */

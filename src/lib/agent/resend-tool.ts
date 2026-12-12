@@ -171,6 +171,7 @@ function recordResend(from: NetEntry, plan: ResendPlan, startedAt: number, outco
     requestHeaders: recordedHeaders(plan, worn.as),
     ...(plan.body != null ? { postData: plan.body } : {}),
     resentFrom: from.key,
+    resentFromUrl: from.url,
     ...(note ? { resendNote: note } : {}),
     ...(worn.as ? { asIdentity: worn.as } : {}),
     ...(worn.ref ? { identityRef: worn.ref } : {}),
