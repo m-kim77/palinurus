@@ -48,14 +48,16 @@ class TimeUp extends Error {}
 /** The parts of the loop that depend on which way it loads. */
 interface Way {
   step: ScrollMode;
+  /** One step the other way, to leave the end and arrive at it again. */
+  back: ScrollMode;
   end: ScrollMode;
   atEnd: (s: ScrollState) => boolean;
   merge: (c: Collected, text: string) => Collected;
 }
 
 const WAYS: Record<LoadDirection, Way> = {
-  down: { step: 'step', end: 'bottom', atEnd: (s) => s.atBottom, merge: mergeText },
-  up: { step: 'stepUp', end: 'top', atEnd: (s) => s.atTop, merge: mergeTextFront },
+  down: { step: 'step', back: 'stepUp', end: 'bottom', atEnd: (s) => s.atBottom, merge: mergeText },
+  up: { step: 'stepUp', back: 'step', end: 'top', atEnd: (s) => s.atTop, merge: mergeTextFront },
 };
 
 interface Ctx {
@@ -103,10 +105,19 @@ async function readText(c: Ctx, ms: number, fallback: string): Promise<string> {
   return r.done ? r.value : fallback;
 }
 
-/** Scrolls a screen at a time to the current end, collecting the text at each step. */
-async function scrollToEnd(c: Ctx, start: { collected: Collected; live: string }): Promise<{ collected: Collected; live: string }> {
+/**
+ * Scrolls a screen at a time to the current end, collecting the text at each step. `nudge`: the
+ * round before brought nothing. A page that already sits at its end gets no scroll event, so a
+ * loader that missed the arrival (a throttled handler, a busy flag) would never be asked again:
+ * the view steps away from the end first and arrives at it anew.
+ */
+async function scrollToEnd(c: Ctx, start: { collected: Collected; live: string }, nudge: boolean): Promise<{ collected: Collected; live: string }> {
   let { collected, live } = start;
   let pos = await step(c, 'none');
+  if (nudge && c.way.atEnd(pos) && left(c) > 0 && !c.signal?.aborted) {
+    pos = await step(c, c.way.back);
+    await sleep(left(c, STEP_PAUSE_MS), c.signal);
+  }
   for (let i = 0; !c.way.atEnd(pos) && i < MAX_STEPS_PER_ROUND && left(c) > 0 && collected.chars < MAX_COLLECTED_CHARS && !c.signal?.aborted; i++) {
     pos = await step(c, c.way.step);
     await sleep(left(c, STEP_PAUSE_MS), c.signal);
@@ -144,7 +155,7 @@ export async function loadAll(b: BrowserController, args: LoadAllArgs, signal?: 
     for (;;) {
       reason = signal?.aborted ? 'stopped' : stopReason({ rounds, maxRounds: args.maxRounds, elapsedMs: Date.now() - started, maxMs, stable, chars });
       if (reason) break;
-      ({ collected, live } = await scrollToEnd(c, { collected, live }));
+      ({ collected, live } = await scrollToEnd(c, { collected, live }, stable > 0));
       await settle(c);
       const after = await step(c, 'none');
       live = await readText(c, left(c), live);
