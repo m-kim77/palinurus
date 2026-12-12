@@ -2,8 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { PRESETS, readSourceSearchArgs, searchSources, secretSpans, shorten, sourceSearchText, type Source } from '../../src/lib/recon/sources';
 import { formatAround, sourceStretch } from '../../src/lib/recon/source-format';
 
+const ok = (a: Record<string, unknown>) => {
+  const r = readSourceSearchArgs(a);
+  if ('error' in r) throw new Error(r.error);
+  return r;
+};
 const src = (id: string, text: string, url = `https://shop.test/${id}.js`): Source => ({ id, url, text });
-const matchesOf = (preset: keyof typeof PRESETS, text: string) => searchSources([src('s1', text)], readSourceSearchArgs({ preset }), { raw: true }).scripts[0]?.matches.map((m) => m.match) ?? [];
+const matchesOf = (preset: keyof typeof PRESETS, text: string) => searchSources([src('s1', text)], ok({ preset }), { raw: true }).scripts[0]?.matches.map((m) => m.match) ?? [];
 
 describe('presets', () => {
   it('endpoints: API paths and fetch / XHR / WebSocket addresses, not plain words or CSS', () => {
@@ -19,7 +24,7 @@ describe('presets', () => {
 
   it('secrets: key-shaped strings and credential-named assignments, not ordinary assignments', () => {
     const code = `const cfg={apiKey:"AIzaSyA1234567890abcdefghijklmnopqrstu",name:"shop"};var aws="AKIAABCDEFGHIJKLMNOP";client_secret = 'p4ssw0rd-long-one';`;
-    const found = searchSources([src('s1', code)], readSourceSearchArgs({ preset: 'secrets' }), { raw: true }).scripts[0].matches;
+    const found = searchSources([src('s1', code)], ok({ preset: 'secrets' }), { raw: true }).scripts[0].matches;
     expect(found.map((m) => m.kind)).toEqual(expect.arrayContaining(['Google API key', 'AWS access key id', 'credential-named value']));
     expect(found.some((m) => m.match.includes('shop'))).toBe(false);
     expect(matchesOf('secrets', 'var token = t; const name = "keyboard"; tokenize(x);')).toEqual([]);
@@ -57,18 +62,18 @@ describe('hidden values in sources', () => {
 
   it('shows secrets preset matches shortened, and in full for a site the user opened up', () => {
     const code = 'var k = "AKIAABCDEFGHIJKLMNOP";';
-    const masked = searchSources([src('s1', code)], readSourceSearchArgs({ preset: 'secrets' }), { raw: false }).scripts[0].matches[0];
+    const masked = searchSources([src('s1', code)], ok({ preset: 'secrets' }), { raw: false }).scripts[0].matches[0];
     expect(masked.match).toBe('AKIA…OP');
     expect(masked.context).not.toContain('AKIAABCDEFGHIJKLMNOP');
-    const raw = searchSources([src('s1', code)], readSourceSearchArgs({ preset: 'secrets' }), { raw: true }).scripts[0].matches[0];
+    const raw = searchSources([src('s1', code)], ok({ preset: 'secrets' }), { raw: true }).scripts[0].matches[0];
     expect(raw.match).toBe('AKIAABCDEFGHIJKLMNOP');
   });
 
   it('hides secrets in the context of other matches and leaves out matches inside a hidden value', () => {
     const code = 'var apiKey = "sk-abcdefghijklmnopqrstuv"; fetch("/api/me");';
-    const r = searchSources([src('s1', code)], readSourceSearchArgs({ query: 'fetch', context: 80 }), { raw: false });
+    const r = searchSources([src('s1', code)], ok({ query: 'fetch', context: 80 }), { raw: false });
     expect(r.scripts[0].matches[0].context).not.toContain('sk-abcdefghijklmnopqrstuv');
-    const probe = searchSources([src('s1', code)], readSourceSearchArgs({ query: 'sk-abc' }), { raw: false });
+    const probe = searchSources([src('s1', code)], ok({ query: 'sk-abc' }), { raw: false });
     expect(probe.scripts).toEqual([]);
     expect(probe.hiddenSkipped).toBe(1);
   });
@@ -77,7 +82,7 @@ describe('hidden values in sources', () => {
 describe('source search', () => {
   it('groups matches by script with line, column, context, a count and whether more exist', () => {
     const many = Array.from({ length: 5 }, (_, i) => `line ${i} fetch("/api/${i}")`).join('\n');
-    const r = searchSources([src('s1', many), src('s2', 'nothing here'), src('s3', 'fetch("/api/x")')], readSourceSearchArgs({ query: 'fetch', max_matches: 3, context: 10 }), { raw: true });
+    const r = searchSources([src('s1', many), src('s2', 'nothing here'), src('s3', 'fetch("/api/x")')], ok({ query: 'fetch', max_matches: 3, context: 10 }), { raw: true });
     expect(r.scripts.map((s) => [s.id, s.total, s.matches.length])).toEqual([
       ['s1', 5, 3],
       ['s3', 1, 0],
@@ -89,8 +94,8 @@ describe('source search', () => {
 
   it('applies url_filter and leaves inline scripts out on request', () => {
     const sources = [src('s1', 'fetch(1)', 'https://shop.test/app.js'), { ...src('s2', 'fetch(2)', 'https://shop.test/#inline-1'), inline: true }];
-    expect(searchSources(sources, readSourceSearchArgs({ query: 'fetch', url_filter: 'app.js' }), { raw: true }).scripts.map((s) => s.id)).toEqual(['s1']);
-    expect(searchSources(sources, readSourceSearchArgs({ query: 'fetch', include_inline: false }), { raw: true }).scripts.map((s) => s.id)).toEqual(['s1']);
+    expect(searchSources(sources, ok({ query: 'fetch', url_filter: 'app.js' }), { raw: true }).scripts.map((s) => s.id)).toEqual(['s1']);
+    expect(searchSources(sources, ok({ query: 'fetch', include_inline: false }), { raw: true }).scripts.map((s) => s.id)).toEqual(['s1']);
   });
 
   it('reads and clamps its arguments, and needs a query or a preset', () => {
@@ -102,7 +107,7 @@ describe('source search', () => {
   });
 
   it('writes the result per script, with what could not be read and the size cap', () => {
-    const r = searchSources([src('s1', 'fetch(1)')], readSourceSearchArgs({ query: 'fetch' }), { raw: true });
+    const r = searchSources([src('s1', 'fetch(1)')], ok({ query: 'fetch' }), { raw: true });
     const text = sourceSearchText(r, { unavailable: ['https://cdn.test/x.js (its text was not available)'], cappedAt: 20_000_000, skipped: 3, scripts: 4 });
     expect(text).toMatch(/\[s1\] https:\/\/shop\.test\/s1\.js · 1 match/);
     expect(text).toMatch(/1:1 .*fetch\(1\)/);
