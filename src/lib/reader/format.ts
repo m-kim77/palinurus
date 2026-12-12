@@ -28,13 +28,17 @@ const PASSAGE_CHARS = 120;
 const QUOTE_CHARS = 300;
 
 const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s);
+/** Cut to at most `n` characters, the … included. */
+const cutWithin = (s: string, n: number): string => (s.length > n ? `${s.slice(0, Math.max(0, n - 1))}…` : s);
 
 function answerBlock(parts: ReadPart[], maxAnswer: number): string {
   const found = parts.filter((p) => p.found && p.answer.trim());
-  if (parts.length === 1) return cut(found[0]?.answer.trim() ?? '', maxAnswer);
-  // Shared out, so the answers together keep to max_answer_chars.
-  const each = Math.max(1, Math.floor(maxAnswer / Math.max(1, found.length)));
-  return found.map((p) => `(chars ${p.offset}–${p.offset + p.length}) ${cut(p.answer.trim(), each)}`).join('\n');
+  if (parts.length === 1) return cutWithin(found[0]?.answer.trim() ?? '', maxAnswer);
+  // Shared out after the labels and line breaks, so the whole answer keeps to max_answer_chars.
+  const labels = found.map((p) => `(chars ${p.offset}–${p.offset + p.length}) `);
+  const room = maxAnswer - labels.reduce((n, l) => n + l.length, 0) - (found.length - 1);
+  const each = Math.max(1, Math.floor(room / Math.max(1, found.length)));
+  return found.map((p, i) => `${labels[i]}${cutWithin(p.answer.trim(), each)}`).join('\n');
 }
 
 /** What the quotes back: all found, some dropped, or none given at all. */

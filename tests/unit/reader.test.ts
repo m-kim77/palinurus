@@ -209,12 +209,17 @@ describe('ask_page: what the result claims', () => {
     expect(text).toMatch(/cut/);
   });
 
-  it('keeps the joined answers of several parts within max_answer_chars', () => {
+  it('keeps the whole answer within max_answer_chars: the answers of several parts with their labels, or one cut answer', () => {
+    const answerOf = (text: string) => text.slice(text.indexOf('Answer:\n') + 'Answer:\n'.length, text.indexOf('\nThe reader gave no quotes'));
     const parts = Array.from({ length: 5 }, (_, i) => part(i * 1000, 1000, true, String(i).repeat(500)));
-    const text = formatAskResult({ parts, dropped: 0, readChars: 5000, total: 5000, maxAnswer: 300 });
-    const answerChars = parts.reduce((n, _, i) => n + (text.match(new RegExp(String(i), 'g'))?.length ?? 0), 0);
-    // Digits also appear in the "(chars a–b)" labels and the read line: allow for those.
-    expect(answerChars).toBeLessThanOrEqual(300 + 60);
+    const several = answerOf(formatAskResult({ parts, dropped: 0, readChars: 5000, total: 5000, maxAnswer: 300 }));
+    expect(several.length).toBeLessThanOrEqual(300);
+    // Each part still gets its share, marked as cut.
+    expect(several.split('\n')).toHaveLength(5);
+    for (const [i, line] of several.split('\n').entries()) expect(line).toMatch(new RegExp(`^\\(chars ${i * 1000}–${i * 1000 + 1000}\\) ${i}{20,}…$`));
+    const one = answerOf(formatAskResult({ parts: [part(0, 100, true, 'a'.repeat(5000))], dropped: 0, readChars: 100, total: 100, maxAnswer: 200 }));
+    expect(one).toHaveLength(200);
+    expect(one.endsWith('…')).toBe(true);
   });
 
   it('does not take a quote of a character or two as evidence', () => {
