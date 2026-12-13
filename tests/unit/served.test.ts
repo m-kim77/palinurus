@@ -201,3 +201,11 @@ describe('following the loaded model', () => {
     expect(providers.map((p) => p.model)).toEqual(['unsloth/Qwen3.8-Flash-Next-GGUF', 'x']);
   });
 });
+
+it('never switches an Ollama chat to a loaded or installed embedding model', () => {
+  const cfg = { kind: 'ollama' as const, model: 'chat' };
+  const embed = 'nomic-embed-text:latest';
+  expect(pickServed(cfg, { models: [embed, 'chat'], loaded: [embed] })).toBeNull();
+  expect(pickServed(cfg, { models: [embed], loaded: [] })).toBeNull();
+  expect(pickServed(cfg, { models: [embed, 'other'], loaded: [embed, 'other'] })).toBe('other');
+});
