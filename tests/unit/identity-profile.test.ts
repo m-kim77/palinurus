@@ -6,6 +6,7 @@ import {
   grantedProfile,
   identityHints,
   identityMaskValues,
+  labelWarning,
   maskedPreview,
   profileError,
   sanitizeProfile,
@@ -90,12 +91,23 @@ describe('profile validation', () => {
     ['a phone number not starting with 01', { phone: '02123456789' }],
     ['a phone number that is too short', { phone: '010123456' }],
     ['an empty label', { label: '  ' }],
+  ])('rejects %s', (_what, over) => {
+    expect(profileError(profile(over as Partial<IdentityProfile>))).toBeTruthy();
+  });
+
+  it.each([
     ['the name used as the label', { label: '홍길동' }],
     ['a label that contains the name', { label: '홍길동 폰' }],
     ['a label that contains the birth date', { label: '900101 계정' }],
     ['a label that contains the phone number', { label: '010-1234-5678' }],
-  ])('rejects %s', (_what, over) => {
-    expect(profileError(profile(over as Partial<IdentityProfile>))).toBeTruthy();
+  ])('saves but warns about %s, since the label is shown to the AI', (_what, over) => {
+    const p = profile(over as Partial<IdentityProfile>);
+    expect(profileError(p)).toBeUndefined();
+    expect(labelWarning(p)).toMatch(/shown to the AI/);
+  });
+
+  it('has no warning for a label that gives nothing away', () => {
+    expect(labelWarning(profile({ label: '엄마 폰' }))).toBeUndefined();
   });
 
   it('rejects a second profile with the same label, ignoring case', () => {

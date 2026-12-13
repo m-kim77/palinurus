@@ -62,7 +62,7 @@ test('the settings screen stores a profile and shows it only as hints', async ({
   for (const v of VALUES) expect(stored).not.toContain(v);
 });
 
-test('the settings screen refuses a bad birth date and a label that is the name', async ({ context, openPanel }) => {
+test('the settings screen refuses a bad birth date, and only warns about a label that is the name', async ({ context, openPanel }) => {
   await serveForm(context);
   const { page } = await openPanel(EASYSIGN_URL, mockSettings(llm.url));
   await openSettings(page, 'vault');
@@ -73,13 +73,16 @@ test('the settings screen refuses a bad birth date and a label that is the name'
   await page.getByTestId('identity-name').fill(NAME);
   await page.getByTestId('identity-birth').fill('19900231');
   await page.getByTestId('identity-phone').fill(PHONE);
-  await page.getByTestId('identity-add-btn').click();
-  await expect(page.getByTestId('identity-error')).toContainText('AI에게 보입니다');
-
-  await page.getByTestId('identity-label').fill('내 정보');
+  // The warning shows while typing; the birth date is what stops the save.
+  await expect(page.getByTestId('identity-label-warning')).toContainText('AI에게 보입니다');
   await page.getByTestId('identity-add-btn').click();
   await expect(page.getByTestId('identity-error')).toContainText('생년월일');
   await expect(page.getByTestId('identity-profile')).toHaveCount(0);
+
+  await page.getByTestId('identity-birth').fill('19900101');
+  await page.getByTestId('identity-add-btn').click();
+  await expect(page.getByTestId('identity-profile')).toHaveCount(1);
+  await expect(page.getByTestId('identity-error')).toHaveCount(0);
 });
 
 test('the fill button fills the fields without a model, and leaves consents and the request to the user', async ({ context, openPanel }) => {

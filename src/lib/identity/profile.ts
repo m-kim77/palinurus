@@ -92,12 +92,24 @@ export function profileError(p: IdentityProfile, others: readonly IdentityProfil
   if (!label) return 'Label is required.';
   if (others.some((o) => o.id !== p.id && o.label.trim().toLowerCase() === label.toLowerCase())) return `A profile labelled "${label}" already exists.`;
   if (!p.name.trim()) return 'Name is required.';
-  const labelDigits = label.replace(/\D/g, '');
-  const inLabel = (digits: string) => digits.length >= 6 && labelDigits.includes(digits);
-  if (label.includes(p.name.trim()) || inLabel(p.phone) || inLabel(p.phone.slice(-8)) || inLabel(p.birthDate) || inLabel(p.birthDate.slice(2))) return 'The label is shown to the AI: do not put the name, birth date or phone number in the label.';
   if (!isRealDate(p.birthDate)) return 'Birth date must be a real date as 8 digits (YYYYMMDD).';
   if (!PHONE_RE.test(p.phone)) return 'Phone number must be 10 or 11 digits starting with 01.';
   return undefined;
+}
+
+/**
+ * Why the label may give the profile away, or undefined. The label is the one thing of a profile the
+ * AI sees, so the name, birth date or phone number in it reach the model; the user is warned and
+ * may save it anyway.
+ */
+export function labelWarning(p: Pick<IdentityProfile, 'label' | 'name' | 'birthDate' | 'phone'>): string | undefined {
+  const label = p.label.trim();
+  const name = p.name.trim();
+  const labelDigits = label.replace(/\D/g, '');
+  const inLabel = (digits: string) => digits.length >= 6 && labelDigits.includes(digits);
+  const hasName = !!name && label.includes(name);
+  if (!label || !(hasName || inLabel(p.phone) || inLabel(p.phone.slice(-8)) || inLabel(p.birthDate) || inLabel(p.birthDate.slice(2)))) return undefined;
+  return 'The label is shown to the AI: the name, birth date or phone number in it reach the model.';
 }
 
 function strings(raw: unknown): string[] {

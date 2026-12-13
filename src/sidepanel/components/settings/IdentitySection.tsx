@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CARRIERS, maskedPreview, profileError, SIMPLE_AUTH_PROVIDERS, type Carrier, type Gender, type IdentityProfile, type PassMethod, type SimpleAuthProvider } from '../../../lib/identity/profile';
+import { CARRIERS, labelWarning, maskedPreview, profileError, SIMPLE_AUTH_PROVIDERS, type Carrier, type Gender, type IdentityProfile, type PassMethod, type SimpleAuthProvider } from '../../../lib/identity/profile';
 import { deleteIdentityProfile, loadIdentityProfiles, revokeAutoFill, saveIdentityProfile, setDefaultIdentityProfile } from '../../../lib/identity/store';
 import { getLang, t } from '../../../lib/i18n';
 import { Info } from './Info';
@@ -58,7 +58,6 @@ function errorText(p: IdentityProfile, others: readonly IdentityProfile[]): stri
   if (/already exists/.test(why)) return t('같은 이름의 프로필이 이미 있습니다.', why);
   if (/Label is required/.test(why)) return t('프로필 이름을 입력하세요.', why);
   if (/Name is required/.test(why)) return t('이름을 입력하세요.', why);
-  if (/shown to the AI/.test(why)) return t('프로필 이름은 AI에게 보입니다. 이름·생년월일·전화번호는 넣지 마세요.', why);
   if (/Birth date/.test(why)) return t('생년월일은 실제 날짜 8자리로 입력하세요 (예: 19900101).', why);
   if (/Phone number/.test(why)) return t('휴대폰 번호는 01로 시작하는 10~11자리 숫자로 입력하세요.', why);
   return why;
@@ -72,6 +71,7 @@ export function IdentitySection() {
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
   const [err, setErr] = useState('');
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setDraft((d) => ({ ...d, [k]: v }));
+  const labelWarned = !!labelWarning({ label: draft.label, name: draft.name, birthDate: draft.birthDate.replace(/\D/g, ''), phone: draft.phone.replace(/\D/g, '') });
 
   const refresh = useCallback(async () => {
     setProfiles((await loadIdentityProfiles().catch(() => null)) ?? []);
@@ -188,8 +188,13 @@ export function IdentitySection() {
       <div className="card">
         {editingId && <div className="small muted">{t('수정 중', 'Editing')}</div>}
         <div className="row tight">
-          <input data-testid="identity-label" value={draft.label} onChange={(e) => set('label', e.target.value)} placeholder={t('프로필 이름 (예: 내 정보) — 실명·번호 금지', 'Profile label (e.g. Mine) — not your name or number')} />
+          <input data-testid="identity-label" value={draft.label} onChange={(e) => set('label', e.target.value)} placeholder={t('프로필 이름 (예: 내 정보)', 'Profile label (e.g. Mine)')} />
         </div>
+        {labelWarned && (
+          <p className="hint small warn" data-testid="identity-label-warning">
+            {t('프로필 이름은 AI에게 보입니다. 이름·생년월일·전화번호가 들어 있으면 그대로 AI에게 전달됩니다. 그래도 저장할 수 있습니다.', 'The profile label is shown to the AI: a name, birth date or phone number in it reaches the model. You can still save it.')}
+          </p>
+        )}
         <div className="row tight" style={{ marginTop: 6 }}>
           <input data-testid="identity-name" value={draft.name} onChange={(e) => set('name', e.target.value)} placeholder={t('이름', 'Name')} autoComplete="off" />
           <input data-testid="identity-birth" value={draft.birthDate} onChange={(e) => set('birthDate', e.target.value)} placeholder={t('생년월일 8자리', 'Birth date YYYYMMDD')} inputMode="numeric" maxLength={8} autoComplete="off" />
