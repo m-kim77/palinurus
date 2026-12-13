@@ -1,6 +1,7 @@
 import { t } from '../../../lib/i18n';
 import { sitePolicy, webEnabled, type Settings, type WebSettings } from '../../../lib/settings';
-import { Check, CommitText, More, NumberField } from './fields';
+import { Check, CommitText, NumberField } from './fields';
+import { Info } from './Info';
 
 export function WebSearchSection({ settings, save }: { settings: Settings; save: (s: Settings) => void }) {
   const w = settings.web ?? {};
@@ -9,7 +10,15 @@ export function WebSearchSection({ settings, save }: { settings: Settings; save:
   const engine = w.engine ?? 'auto';
   return (
     <section id="set-web" data-testid="web-settings">
-      <h3>{t('웹 검색', 'Web search')}</h3>
+      <h3>
+        {t('웹 검색', 'Web search')}
+        <Info>
+          {t(
+            '모델은 로컬이어도 검색어는 검색 엔진으로 전송됩니다. SearXNG나 Brave Search API를 설정하면 백그라운드 탭 없이 바로 검색합니다. 봇 확인(CAPTCHA)이 뜨면 우회하지 않고 다른 엔진을 쓰거나 사용자에게 안내합니다. 페이지는 로그인 정보(쿠키) 없이 읽고, 내 컴퓨터·사내망 주소(localhost, 192.168.x, 그런 주소로 이어지는 이름과 리다이렉트)는 위에 적은 곳이 아니면 읽지 않습니다.',
+            'Even with a local model, search queries go to a search engine. Configuring SearXNG or Brave Search API searches without opening a background tab. Bot checks (CAPTCHA) are never bypassed—another engine is tried or the user is informed. Pages are read without your cookies, and local/private addresses are blocked unless explicitly listed above.',
+          )}
+        </Info>
+      </h3>
       {sitePolicy(settings) && <p className="hint small warn">{t('사이트 제한이 켜져 있어 웹 검색은 쓰지 않습니다.', 'Web search is not used while the site limit is on.')}</p>}
       <Check
         testId="web-enabled"
@@ -88,12 +97,6 @@ export function WebSearchSection({ settings, save }: { settings: Settings; save:
             <span>{t('읽어도 되는 사내망·로컬 주소 (한 줄에 하나, 예: wiki.mycompany.local)', 'Local or intranet hosts it may read anyway (one per line, e.g. wiki.mycompany.local)')}</span>
             <CommitText multiline testId="web-allow" placeholder="wiki.mycompany.local" value={w.allowHosts ?? ''} onCommit={(v) => set({ allowHosts: v || undefined })} />
           </label>
-          <More>
-            {t(
-              '모델은 로컬이어도 검색어는 검색 엔진으로 전송됩니다. SearXNG나 Brave Search API를 설정하면 백그라운드 탭 없이 바로 검색합니다. 봇 확인(CAPTCHA)이 뜨면 우회하지 않고 다른 엔진을 쓰거나 사용자에게 안내합니다. 페이지는 로그인 정보(쿠키) 없이 읽고, 내 컴퓨터·사내망 주소(localhost, 192.168.x, 그런 주소로 이어지는 이름과 리다이렉트)는 위에 적은 곳이 아니면 읽지 않습니다.',
-              'Even with a local model, search queries go to a search engine. Configuring SearXNG or Brave Search API searches without opening a background tab. Bot checks (CAPTCHA) are never bypassed—another engine is tried or the user is informed. Pages are read without your cookies, and local/private addresses are blocked unless explicitly listed above.',
-            )}
-          </More>
         </>
       )}
     </section>

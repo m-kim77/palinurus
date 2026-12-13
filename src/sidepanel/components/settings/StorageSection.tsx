@@ -9,6 +9,7 @@ import { deleteSavedRequests, listSavedRequests, loadSavedRequests, NETRUNS_INDE
 import type { Settings } from '../../../lib/settings';
 import { formatStorageSize, runStorageItems, type StorageItem, type StorageKind } from '../../../lib/storage-items';
 import { MaskToggle, saveFile, useCopy } from '../devtools/shared';
+import { InfoField } from './fields';
 
 const AUTOMATION_KEY = 'automation';
 const KINDS: StorageKind[] = ['chat', 'run', 'shots', 'requests'];
@@ -136,30 +137,30 @@ export function StorageSection({ settings, save }: StorageSectionProps) {
     }
   };
 
+  const about = t(
+    '케이스가 보낸 요청과 콘솔 메시지를 이 컴퓨터에 남겨서, 결과 줄의 "요청 보기"로 다시 엽니다. 쿠키와 토큰이 그대로 들어 있을 수 있습니다. 전체 50MB를 넘으면 오래된 것부터 지웁니다.',
+    'Keeps the requests and console messages of a case on this computer, to reopen from "View requests" on its result row. They can hold cookies and tokens as sent. Past 50 MB in all, the oldest go first.',
+  );
   return (
     <section id="set-storage" data-testid="storage-section">
       <h3>{t('저장 공간', 'Storage')}</h3>
-      <label className="field">
-        <span>{t('자동화를 실행할 때 요청 저장', 'Save requests when automation runs')}</span>
-        <select
-          data-testid="save-requests"
-          value={settings.saveRequests ?? DEFAULT_SAVE_REQUESTS}
-          onChange={(e) => {
-            const mode = SAVE_REQUESTS_MODES.find((m) => m === e.target.value);
-            if (mode) save({ ...settings, saveRequests: mode });
-          }}
-        >
-          <option value="off">{t('끔', 'Off')}</option>
-          <option value="failed">{t('통과하지 못한 케이스만', 'Only cases that did not pass')}</option>
-          <option value="all">{t('모든 케이스', 'Every case')}</option>
-        </select>
-      </label>
-      <p className="hint small">
-        {t(
-          '케이스가 보낸 요청과 콘솔 메시지를 이 컴퓨터에 남겨서, 결과 줄의 "요청 보기"로 다시 엽니다. 쿠키와 토큰이 그대로 들어 있을 수 있습니다. 전체 50MB를 넘으면 오래된 것부터 지웁니다.',
-          'Keeps the requests and console messages of a case on this computer, to reopen from "View requests" on its result row. They can hold cookies and tokens as sent. Past 50 MB in all, the oldest go first.',
+      <InfoField label={t('자동화를 실행할 때 요청 저장', 'Save requests when automation runs')} info={about}>
+        {(id) => (
+          <select
+            id={id}
+            data-testid="save-requests"
+            value={settings.saveRequests ?? DEFAULT_SAVE_REQUESTS}
+            onChange={(e) => {
+              const mode = SAVE_REQUESTS_MODES.find((m) => m === e.target.value);
+              if (mode) save({ ...settings, saveRequests: mode });
+            }}
+          >
+            <option value="off">{t('끔', 'Off')}</option>
+            <option value="failed">{t('통과하지 못한 케이스만', 'Only cases that did not pass')}</option>
+            <option value="all">{t('모든 케이스', 'Every case')}</option>
+          </select>
         )}
-      </p>
+      </InfoField>
 
       {total != null && (
         <p className="small muted" data-testid="storage-total">

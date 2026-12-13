@@ -3,6 +3,7 @@ import { t } from '../../../lib/i18n';
 import { aggregateUsage, usageToCsv } from '../../../lib/usage/aggregate';
 import { clearUsageRecords, loadUsageRecords, USAGE_STORAGE_KEY, type RunRecord, type RunSource } from '../../../lib/usage/store';
 import { downloadText } from '../chatItems';
+import { Info } from './Info';
 
 const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
@@ -34,13 +35,15 @@ export function UsageSection() {
 
   return (
     <section id="set-usage" data-testid="settings-usage">
-      <h3>{t('사용량 대시보드', 'Usage dashboard')}</h3>
-      <p className="hint small">
-        {t(
-          '모델·생각 깊이별 완료율, 평균 토큰, 단계 수, 속도를 비교합니다. URL·프롬프트·페이지 내용은 저장하지 않으며 모든 기록은 이 브라우저에만 보관됩니다(최대 2,000건).',
-          'Compare completion rate, average tokens, tool steps and speed across models and thinking levels. URLs, prompts and page content are never stored; all metrics stay local in this browser (latest 2,000 runs).',
-        )}
-      </p>
+      <h3>
+        {t('사용량 대시보드', 'Usage dashboard')}
+        <Info>
+          {t(
+            '모델·생각 깊이별 완료율, 평균 토큰, 단계 수, 속도를 비교합니다. URL·프롬프트·페이지 내용은 저장하지 않으며 모든 기록은 이 브라우저에만 보관됩니다(최대 2,000건).',
+            'Compare completion rate, average tokens, tool steps and speed across models and thinking levels. URLs, prompts and page content are never stored; all metrics stay local in this browser (latest 2,000 runs).',
+          )}
+        </Info>
+      </h3>
 
       <div className="row usage-controls">
         {(['all', 'chat', 'automation'] as const).map((s) => (

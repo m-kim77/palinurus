@@ -3,7 +3,8 @@ import { t } from '../../../lib/i18n';
 import { bridgePort, newBridgeToken, type BridgeSettings, type Settings } from '../../../lib/settings';
 import type { BridgeState } from '../../bridge';
 import { BridgeView, claudeAddCommand, codexToml, CopyBlock, hideToken, mcpJson, statusText } from '../Bridge';
-import { Check, More, NumberField } from './fields';
+import { Check, NumberField } from './fields';
+import { Info } from './Info';
 
 export function BridgeSection({ settings, save, bridge }: { settings: Settings; save: (s: Settings) => void; bridge?: BridgeState }) {
   const b = settings.bridge ?? {};
@@ -16,7 +17,15 @@ export function BridgeSection({ settings, save, bridge }: { settings: Settings; 
   const st = statusText(bridge?.status ?? { state: 'off' }, port);
   return (
     <section id="set-mcp" data-testid="bridge-settings">
-      <h3>{t('MCP 연결 (Claude Code · Codex)', 'MCP connection (Claude Code · Codex)')}</h3>
+      <h3>
+        {t('MCP 연결 (Claude Code · Codex)', 'MCP connection (Claude Code · Codex)')}
+        <Info>
+          {t(
+            '브릿지는 127.0.0.1에서만 열리고, 패널과 브릿지는 토큰을 직접 보내지 않고 서로 토큰을 아는지 확인한 뒤에만 연결됩니다. 여러 클라이언트를 동시에 켜도 먼저 켠 쪽이 포트를 열고 나머지는 그쪽을 거쳐 같은 패널을 씁니다. AI 탭, 사이트 제한, 결제·삭제·전송 전 확인이 채팅과 똑같이 적용되며, 사이드 패널이 열려 있는 동안만 동작합니다. 웹 검색과 표 도구는 넘기지 않습니다(클라이언트가 직접 합니다).',
+            'The bridge listens on 127.0.0.1 only, and the panel and the bridge connect only after each proves it knows the token (the token itself is never sent). Several clients can run at once: the first one opens the port and the others go through it to the same panel. The AI tabs, the site limit and the question before pay / delete / send apply exactly as in the chat, and it works only while the side panel is open. Web search and the table tool are not offered (the clients do those themselves).',
+          )}
+        </Info>
+      </h3>
       <Check
         testId="bridge-enabled"
         checked={!!b.enabled}
@@ -69,12 +78,6 @@ export function BridgeSection({ settings, save, bridge }: { settings: Settings; 
           <p className="hint small">{t('Codex: ~/.codex/config.toml에 추가하세요 (복사하면 토큰이 들어갑니다).', 'Codex: add this to ~/.codex/config.toml (Copy includes the token).')}</p>
           <CopyBlock testId="bridge-codex-toml" text={codexToml(port, token)} shown={display(codexToml(port, token))} />
           {bridge && <BridgeView bridge={bridge} embedded />}
-          <More>
-            {t(
-              '브릿지는 127.0.0.1에서만 열리고, 패널과 브릿지는 토큰을 직접 보내지 않고 서로 토큰을 아는지 확인한 뒤에만 연결됩니다. 여러 클라이언트를 동시에 켜도 먼저 켠 쪽이 포트를 열고 나머지는 그쪽을 거쳐 같은 패널을 씁니다. AI 탭, 사이트 제한, 결제·삭제·전송 전 확인이 채팅과 똑같이 적용되며, 사이드 패널이 열려 있는 동안만 동작합니다. 웹 검색과 표 도구는 넘기지 않습니다(클라이언트가 직접 합니다).',
-              'The bridge listens on 127.0.0.1 only, and the panel and the bridge connect only after each proves it knows the token (the token itself is never sent). Several clients can run at once: the first one opens the port and the others go through it to the same panel. The AI tabs, the site limit and the question before pay / delete / send apply exactly as in the chat, and it works only while the side panel is open. Web search and the table tool are not offered (the clients do those themselves).',
-            )}
-          </More>
         </>
       )}
     </section>

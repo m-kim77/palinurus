@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { t } from '../../../lib/i18n';
+import { Info } from './Info';
 
 /** A number input that lets the user clear and retype without the value snapping back mid-edit. */
 export function NumberField({ value, min, max, onCommit, ...rest }: { value: number; min: number; max: number; onCommit: (n: number) => void } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'min' | 'max'>) {
@@ -102,5 +103,26 @@ export function More({ children }: { children: React.ReactNode }) {
       <summary>{t('자세히', 'Details')}</summary>
       <p className="hint small">{children}</p>
     </details>
+  );
+}
+
+interface InfoFieldProps {
+  label: React.ReactNode;
+  info: React.ReactNode;
+  /** The control, given the id its label points at. */
+  children: (id: string) => React.ReactNode;
+}
+
+/** A labelled control with an ⓘ beside its label; the ⓘ sits outside the <label>, so a press on the label still reaches the control. */
+export function InfoField({ label, info, children }: InfoFieldProps) {
+  const id = useId();
+  return (
+    <div className="field">
+      <span>
+        <label htmlFor={id}>{label}</label>
+        <Info>{info}</Info>
+      </span>
+      {children(id)}
+    </div>
   );
 }

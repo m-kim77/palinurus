@@ -20,6 +20,7 @@ import { UsageSection } from './settings/UsageSection';
 import { StorageSection } from './settings/StorageSection';
 import { VaultSection } from './settings/VaultSection';
 import { WebSearchSection } from './settings/WebSearchSection';
+import { Info } from './settings/Info';
 
 /** The five groups the settings are sorted into; 'home' lists them. */
 export type SettingsGroup = 'model' | 'safety' | 'chat' | 'tools' | 'data';
@@ -260,13 +261,15 @@ export function SettingsView({ settings, save, bridge, target, folders = [], rel
             <UsageSection />
             <StorageSection settings={settings} save={save} />
             <section id="set-backup">
-              <h3>{t('백업', 'Backup')}</h3>
-              <p className="hint small">
-                {t(
-                  '모델 연결, 빠른 작업, 자동화 케이스를 JSON 파일로 저장하거나 다른 컴퓨터에서 불러옵니다. 기본적으로 API 키와 비밀값은 제외됩니다.',
-                  'Save model connections, quick actions and automation cases to a JSON file, or load them on another computer. API keys and secrets are excluded by default.',
-                )}
-              </p>
+              <h3>
+                {t('백업', 'Backup')}
+                <Info>
+                  {t(
+                    '모델 연결, 빠른 작업, 자동화 케이스를 JSON 파일로 저장하거나 다른 컴퓨터에서 불러옵니다. 기본적으로 API 키와 비밀값은 제외됩니다.',
+                    'Save model connections, quick actions and automation cases to a JSON file, or load them on another computer. API keys and secrets are excluded by default.',
+                  )}
+                </Info>
+              </h3>
               <BackupButtons settings={settings} save={save} />
             </section>
           </>

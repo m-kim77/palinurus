@@ -1,5 +1,6 @@
 import { t } from '../../../lib/i18n';
 import type { Settings } from '../../../lib/settings';
+import { InfoField } from './fields';
 import { DEFAULT_PAGE_DETAIL, parsePageDetail, type PageDetail } from '../../../lib/read/detail';
 
 interface Props {
@@ -35,25 +36,31 @@ function levels(): { value: PageDetail; label: string; desc: string }[] {
 export function PageDetailField({ settings, save }: Props) {
   const current = settings.pageDetail ?? DEFAULT_PAGE_DETAIL;
   const all = levels();
+  const about = t(
+    'MCP 클라이언트에도 적용됩니다. 숨은 입력과 토큰처럼 보이는 값은 개발자 설정의 "AI에게 요청을 원본 그대로 보여 줄 사이트"에 넣은 사이트에서만 보입니다.',
+    'Applies to MCP clients too. Hidden inputs and token-like values are shown only on the sites listed in Developer → "Sites whose requests the AI sees unmasked".',
+  );
   return (
     <>
-      <label className="field">
-        <span>{t('페이지를 얼마나 자세히 읽을지', 'Page detail')}</span>
-        <select
-          data-testid="page-detail"
-          value={current}
-          onChange={(e) => {
-            const level = parsePageDetail(e.target.value);
-            if (level) save({ ...settings, pageDetail: level });
-          }}
-        >
-          {all.map((l) => (
-            <option key={l.value} value={l.value}>
-              {l.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      <InfoField label={t('페이지를 얼마나 자세히 읽을지', 'Page detail')} info={about}>
+        {(id) => (
+          <select
+            id={id}
+            data-testid="page-detail"
+            value={current}
+            onChange={(e) => {
+              const level = parsePageDetail(e.target.value);
+              if (level) save({ ...settings, pageDetail: level });
+            }}
+          >
+            {all.map((l) => (
+              <option key={l.value} value={l.value}>
+                {l.label}
+              </option>
+            ))}
+          </select>
+        )}
+      </InfoField>
       <ul className="hint small" data-testid="page-detail-help">
         {all.map((l) => (
           <li key={l.value} className={l.value === current ? 'selected' : undefined}>
@@ -61,12 +68,6 @@ export function PageDetailField({ settings, save }: Props) {
           </li>
         ))}
       </ul>
-      <p className="hint small">
-        {t(
-          'MCP 클라이언트에도 적용됩니다. 숨은 입력과 토큰처럼 보이는 값은 개발자 설정의 "AI에게 요청을 원본 그대로 보여 줄 사이트"에 넣은 사이트에서만 보입니다.',
-          'Applies to MCP clients too. Hidden inputs and token-like values are shown only on the sites listed in Developer → "Sites whose requests the AI sees unmasked".',
-        )}
-      </p>
     </>
   );
 }

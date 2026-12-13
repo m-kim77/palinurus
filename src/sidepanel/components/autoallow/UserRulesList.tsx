@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { SaveRuleResult } from '../../../lib/autoallow/rule-store';
 import { MAX_RULE_TEXT, RULE_EFFECTS, effectName, shownText, type RuleEffect, type UserRule } from '../../../lib/autoallow/user-rules';
 import { t } from '../../../lib/i18n';
+import { Info } from '../settings/Info';
 
 type Draft = Omit<UserRule, 'id'> & { id?: string };
 const EMPTY: Draft = { site: '', text: '', effect: 'allow' };
@@ -90,7 +91,15 @@ export function UserRulesList({ rules, onSave, onRemove }: UserRulesListProps) {
   return (
     <div className="allowed-sites" data-testid="rules-list">
       <div className="card-head">
-        <small className="muted">{t('버튼별 규칙', 'Button rules')}</small>
+        <small className="muted">
+          {t('버튼별 규칙', 'Button rules')}
+          <Info>
+            {t(
+              '확인이 필요한 버튼(결제·삭제·보내기 등)에만, 단계보다 먼저 적용됩니다. 그중 "항상 거절"이 가장 앞섭니다. "바로 실행" 규칙은 그 글자가 뜻하는 것보다 무거운 버튼(예: "확인" 규칙으로 결제 버튼)은 통과시키지 않고, 비밀번호·카드 양식과 데이터를 바꾸는 재전송은 규칙으로도 바로 실행되지 않습니다. 버튼 이름은 페이지가 정하므로 이름 맞추기는 완벽하지 않습니다.',
+              'Applied only to buttons that need a confirmation (pay, delete, send…), before the level; "Always refuse" comes first among them. A run-right-away rule never lets through a button heavier than its text names (an "OK" rule does not release a pay button), and password and card forms and resends that change data never run right away by a rule. Button names come from the page, so name matching is best effort.',
+            )}
+          </Info>
+        </small>
         <span className="spacer" />
         {editing === null && (
           <button type="button" className="ghost small-btn" data-testid="rule-add" onClick={() => setEditing('')}>
@@ -98,12 +107,6 @@ export function UserRulesList({ rules, onSave, onRemove }: UserRulesListProps) {
           </button>
         )}
       </div>
-      <p className="hint small">
-        {t(
-          '확인이 필요한 버튼(결제·삭제·보내기 등)에만, 단계보다 먼저 적용됩니다. 그중 "항상 거절"이 가장 앞섭니다. "바로 실행" 규칙은 그 글자가 뜻하는 것보다 무거운 버튼(예: "확인" 규칙으로 결제 버튼)은 통과시키지 않고, 비밀번호·카드 양식과 데이터를 바꾸는 재전송은 규칙으로도 바로 실행되지 않습니다. 버튼 이름은 페이지가 정하므로 이름 맞추기는 완벽하지 않습니다.',
-          'Applied only to buttons that need a confirmation (pay, delete, send…), before the level; "Always refuse" comes first among them. A run-right-away rule never lets through a button heavier than its text names (an "OK" rule does not release a pay button), and password and card forms and resends that change data never run right away by a rule. Button names come from the page, so name matching is best effort.',
-        )}
-      </p>
       {editing === '' && <RuleForm initial={EMPTY} onSave={onSave} onCancel={() => setEditing(null)} />}
       {rules.map((rule) =>
         editing === rule.id ? (

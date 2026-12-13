@@ -9,6 +9,7 @@ import { AllowLog } from './AllowLog';
 import { LevelChips } from './LevelChips';
 import { ChipWarning, LevelWarning, WEIGHTY_KINDS, alwaysAsked } from './LevelWarning';
 import { UserRulesList } from './UserRulesList';
+import { Info } from '../settings/Info';
 
 const subscribe = (l: () => void) => autoAllow.subscribe(l);
 const snapshot = () => autoAllow.state;
@@ -130,7 +131,15 @@ export function AutonomySection({ settings, save }: AutonomySectionProps) {
 
   return (
     <section id="set-autoallow" data-testid="auto-allow-settings">
-      <h3 id="set-confirm">{t('권한', 'Permissions')}</h3>
+      <h3 id="set-confirm">
+        {t('권한', 'Permissions')}
+        <Info>
+          {t(
+            '같은 버튼이 1분 안에 10번 넘게(통틀어 30번 넘게) 묻지 않고 눌리면 "매번 묻기"로 돌아갑니다. 단계와 규칙은 사람만 이 화면에서 바꿀 수 있고, 자동화 탭의 실행은 단계와 상관없이 묻지 않습니다.',
+            'If the same button is pressed unasked more than 10 times within a minute (30 presses in all), the level goes back to "Ask every time". Only a person can change the level and the rules, here; Automation runs do not ask, whatever the level.',
+          )}
+        </Info>
+      </h3>
       <p className="hint small lvl-lead">{t('AI가 버튼을 누르기 전에 얼마나 물어볼지 정합니다. 모든 사이트에 적용됩니다.', 'How much the AI asks before pressing a button. Applies on every site.')}</p>
       <div className="lvl-list" role="radiogroup" aria-label={t('권한', 'Permissions')}>
         {shown.map((l) => (
@@ -165,12 +174,6 @@ export function AutonomySection({ settings, save }: AutonomySectionProps) {
       <details className="lvl-more" data-testid="auto-allow-log-fold">
         <summary>{t('묻지 않고 한 동작 기록', 'What was done without asking')}</summary>
         <AllowLog />
-        <p className="hint small">
-          {t(
-            '같은 버튼이 1분 안에 10번 넘게(통틀어 30번 넘게) 묻지 않고 눌리면 "매번 묻기"로 돌아갑니다. 단계와 규칙은 사람만 이 화면에서 바꿀 수 있고, 자동화 탭의 실행은 단계와 상관없이 묻지 않습니다.',
-            'If the same button is pressed unasked more than 10 times within a minute (30 presses in all), the level goes back to "Ask every time". Only a person can change the level and the rules, here; Automation runs do not ask, whatever the level.',
-          )}
-        </p>
       </details>
     </section>
   );

@@ -22,6 +22,7 @@ import {
 import { groupLogins } from '../../../lib/vault/logins';
 import { IdentitySection } from './IdentitySection';
 import { LoginSection } from './LoginSection';
+import { Info } from './Info';
 
 export function VaultSection() {
   const [status, setStatus] = useState<VaultStatus>('empty');
@@ -149,13 +150,15 @@ export function VaultSection() {
 
   return (
     <section id="set-vault" data-testid="vault-section">
-      <h3>{t('비밀값 보관함', 'Secret vault')}</h3>
-      <p className="hint small">
-        {t(
-          '아이디·비밀번호와 본인정보를 이 컴퓨터에만 암호화해 저장하는 금고입니다. 처음에 정하는 암호가 금고 열쇠이며, 이 암호로 값을 암호화합니다. 저장한 값은 적어 둔 사이트에만 입력되고 AI는 실제 값을 볼 수 없습니다. 설정 백업에도 포함되지 않습니다.',
-          'Stores credentials encrypted locally. Secrets are only filled into password fields on their allowed origins and are never revealed to the LLM. Excluded from settings backups.',
-        )}
-      </p>
+      <h3>
+        {t('비밀값 보관함', 'Secret vault')}
+        <Info>
+          {t(
+            '아이디·비밀번호와 본인정보를 이 컴퓨터에만 암호화해 저장하는 금고입니다. 처음에 정하는 암호가 금고 열쇠이며, 이 암호로 값을 암호화합니다. 저장한 값은 적어 둔 사이트에만 입력되고 AI는 실제 값을 볼 수 없습니다. 설정 백업에도 포함되지 않습니다.',
+            'Stores credentials encrypted locally. Secrets are only filled into password fields on their allowed origins and are never revealed to the LLM. Excluded from settings backups.',
+          )}
+        </Info>
+      </h3>
 
       {!loaded ? null : status !== 'unlocked' ? (
         <div className="card">
@@ -247,13 +250,15 @@ export function VaultSection() {
           <LoginSection entries={entries} onChange={setEntries} />
           <IdentitySection />
 
-          <h4>{t('값 하나만 저장 (고급)', 'Single values (advanced)')}</h4>
-          <p className="hint small">
-            {t(
-              '인증 코드나 이메일처럼 값 하나를 키 이름으로 저장합니다. 같은 키로 다시 추가하면 덮어씁니다.',
-              'Save one value under a key name, such as a code or an email. Adding the same key again replaces it.',
-            )}
-          </p>
+          <h4>
+            {t('값 하나만 저장 (고급)', 'Single values (advanced)')}
+            <Info>
+              {t(
+                '인증 코드나 이메일처럼 값 하나를 키 이름으로 저장합니다. 같은 키로 다시 추가하면 덮어씁니다.',
+                'Save one value under a key name, such as a code or an email. Adding the same key again replaces it.',
+              )}
+            </Info>
+          </h4>
           {singles.map((e) => (
             <div key={e.key} className="card" data-testid="vault-entry">
               <div className="card-head">

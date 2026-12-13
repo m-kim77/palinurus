@@ -572,6 +572,11 @@ details.fold[open] > summary { border-bottom: 1px solid var(--border); }
 .more { margin: 6px 0; }
 .more summary { color: var(--muted); font-size: 11.5px; cursor: pointer; width: fit-content; }
 .more .hint { margin: 4px 0 0; }
+.info { position: relative; display: inline-block; vertical-align: middle; margin-left: 4px; }
+.info-btn { width: 15px; height: 15px; padding: 0; border-radius: 50%; border: 1px solid var(--border-control); background: transparent; color: var(--muted); font: italic 600 10px/13px Georgia, serif; text-transform: none; cursor: help; display: inline-flex; align-items: center; justify-content: center; }
+.info-btn:hover, .info-btn[aria-expanded='true'] { color: var(--fg); border-color: var(--fg); }
+.info-pop { position: absolute; top: calc(100% + 4px); left: -6px; z-index: 30; display: block; width: min(300px, calc(100vw - 16px)); padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14); font-size: 12px; font-weight: 400; line-height: 1.5; text-align: left; white-space: normal; text-transform: none; letter-spacing: normal; max-height: min(280px, 60vh); overflow-y: auto; }
+.info-pop.up { top: auto; bottom: calc(100% + 4px); }
 .provider { display: flex; align-items: center; gap: 6px; }
 .provider.active { border-color: var(--accent); background: var(--user); }
 .provider { margin: 0 0 8px; }

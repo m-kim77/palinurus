@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { CARRIERS, maskedPreview, profileError, SIMPLE_AUTH_PROVIDERS, type Carrier, type Gender, type IdentityProfile, type PassMethod, type SimpleAuthProvider } from '../../../lib/identity/profile';
 import { deleteIdentityProfile, loadIdentityProfiles, revokeAutoFill, saveIdentityProfile, setDefaultIdentityProfile } from '../../../lib/identity/store';
 import { getLang, t } from '../../../lib/i18n';
+import { Info } from './Info';
 
 const PROVIDER_NAMES: Record<SimpleAuthProvider, string> = {
   pass: '통신사PASS',
@@ -123,13 +124,15 @@ export function IdentitySection() {
 
   return (
     <div data-testid="identity-section">
-      <h4>{t('본인정보 프로필 (간편인증)', 'Identity profiles (simple auth)')}</h4>
-      <p className="hint small">
-        {t(
-          '간편인증 창에 넣을 이름·생년월일·휴대폰 번호입니다. 정부 사이트(주소가 go.kr로 끝나는 곳과 정부24)의 간편인증에서만 입력됩니다. 보관함 안에 암호화되어 저장되고, AI는 프로필 이름만 알 뿐 값은 볼 수 없습니다. 주민등록번호 뒷자리와 인증서 비밀번호는 저장하지 않습니다.',
-          'The name, birth date and phone number for identity-verification forms. Stored encrypted in the vault; the AI knows only the profile label, never the values. Resident-number digits and certificate passwords are not stored.',
-        )}
-      </p>
+      <h4>
+        {t('본인정보 프로필 (간편인증)', 'Identity profiles (simple auth)')}
+        <Info>
+          {t(
+            '간편인증 창에 넣을 이름·생년월일·휴대폰 번호입니다. 정부 사이트(주소가 go.kr로 끝나는 곳과 정부24)의 간편인증에서만 입력됩니다. 보관함 안에 암호화되어 저장되고, AI는 프로필 이름만 알 뿐 값은 볼 수 없습니다. 주민등록번호 뒷자리와 인증서 비밀번호는 저장하지 않습니다.',
+            'The name, birth date and phone number for identity-verification forms. Stored encrypted in the vault; the AI knows only the profile label, never the values. Resident-number digits and certificate passwords are not stored.',
+          )}
+        </Info>
+      </h4>
 
       {profiles.map((p) => {
         const shown = revealed.has(p.id);

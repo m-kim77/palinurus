@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { t } from '../../../lib/i18n';
 import { groupLogins, loginEntries, loginError, loginKeyBase, type LoginError, type SavedLogin } from '../../../lib/vault/logins';
 import { MIN_SECRET_LENGTH, parseOrigins, updateVaultEntries, type VaultEntry } from '../../../lib/vault/store';
+import { Info } from './Info';
 
 interface Draft {
   name: string;
@@ -96,13 +97,15 @@ export function LoginSection({ entries, onChange }: LoginSectionProps) {
 
   return (
     <div data-testid="login-section">
-      <h4>{t('로그인 정보 (아이디·비밀번호)', 'Logins (ID and password)')}</h4>
-      <p className="hint small">
-        {t(
-          '아이디와 비밀번호를 한 번에 저장합니다. 적어 둔 사이트의 로그인 칸에만 들어갑니다. AI는 이름만 알고 비밀번호는 볼 수 없습니다(아이디는 입력된 뒤 화면에서 읽을 수 있습니다).',
-          'Save an ID and its password together. They are filled only on the sites you list. The AI knows the name and never sees the password (it can read the ID on the page once it is filled in).',
-        )}
-      </p>
+      <h4>
+        {t('로그인 정보 (아이디·비밀번호)', 'Logins (ID and password)')}
+        <Info>
+          {t(
+            '아이디와 비밀번호를 한 번에 저장합니다. 적어 둔 사이트의 로그인 칸에만 들어갑니다. AI는 이름만 알고 비밀번호는 볼 수 없습니다(아이디는 입력된 뒤 화면에서 읽을 수 있습니다).',
+            'Save an ID and its password together. They are filled only on the sites you list. The AI knows the name and never sees the password (it can read the ID on the page once it is filled in).',
+          )}
+        </Info>
+      </h4>
 
       {logins.map((login) => {
         const shown = revealed.has(login.base);
