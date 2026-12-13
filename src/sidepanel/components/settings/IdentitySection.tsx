@@ -58,11 +58,9 @@ function errorText(p: IdentityProfile, others: readonly IdentityProfile[]): stri
   if (/already exists/.test(why)) return t('같은 이름의 프로필이 이미 있습니다.', why);
   if (/Label is required/.test(why)) return t('프로필 이름을 입력하세요.', why);
   if (/Name is required/.test(why)) return t('이름을 입력하세요.', why);
-  if (/shown to the AI/.test(why)) return t('프로필 이름은 AI에게 보입니다. 실명이나 전화번호를 쓰지 마세요.', why);
+  if (/shown to the AI/.test(why)) return t('프로필 이름은 AI에게 보입니다. 이름·생년월일·전화번호는 넣지 마세요.', why);
   if (/Birth date/.test(why)) return t('생년월일은 실제 날짜 8자리로 입력하세요 (예: 19900101).', why);
   if (/Phone number/.test(why)) return t('휴대폰 번호는 01로 시작하는 10~11자리 숫자로 입력하세요.', why);
-  if (/At least one allowed site/.test(why)) return t('허용할 사이트를 하나 이상 입력하세요.', why);
-  if (/Allowed sites must be https/.test(why)) return t('허용 사이트는 https:// 주소만 쓸 수 있습니다.', why);
   return why;
 }
 
