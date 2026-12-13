@@ -137,11 +137,12 @@ export function Chat({
   const submit = () => {
     const text = input.trim();
     if (!text || chat.running || !chat.ready) return;
-    chat.send(text, attachments, editingItemId ?? undefined);
-    setInput('');
-    setAttachments([]);
-    setEditingItemId(null);
-    setHistoryOpen(false);
+    void chat.send(text, attachments, editingItemId ?? undefined, () => {
+      setInput('');
+      setAttachments([]);
+      setEditingItemId(null);
+      setHistoryOpen(false);
+    });
   };
 
   // The tab the next request starts in: where the AI last worked, else the first picked, else the viewed one.

@@ -262,7 +262,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     if (runningRef.current && !paused) setPauseRequested(true);
   };
 
-  const send = async (text: string, attachments: Attachment[], editFromItemId?: number) => {
+  const send = async (text: string, attachments: Attachment[], editFromItemId?: number, onAccepted?: () => void) => {
     // Before the saved chat is back, a request would start from an empty history and the wrong tab.
     if (!settings || running || !ready) return;
     if (runLock.busy) {
@@ -285,6 +285,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       ids = [target.viewing.id];
       target.setScope(ids, 'chat');
     }
+    onAccepted?.();
     // Truncate only when sending an edit (never when opening the editor, so Cancel keeps everything).
     if (editFromItemId != null) {
       rewindToUserItem(editFromItemId);
