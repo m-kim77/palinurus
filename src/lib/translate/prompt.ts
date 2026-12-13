@@ -124,7 +124,18 @@ export function parseTextBatch(content: string, n: number): string[] | null {
     v = arr ?? Object.values(v as Record<string, unknown>);
   }
   if (Array.isArray(v)) {
-    const out = v.map(asString);
+    // A number extracted from prose can be a citation. Accept only a complete single-item JSON reply.
+    const out = v.map((item) => {
+      if (typeof item !== 'number') return asString(item);
+      if (n !== 1) return undefined;
+      const json = content.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
+      try {
+        const whole = JSON.parse(json);
+        return whole && typeof whole === 'object' ? String(item) : undefined;
+      } catch {
+        return undefined;
+      }
+    });
     if (out.length === n && out.every((s) => s !== undefined)) return out as string[];
   }
   // Numbered lines: "1. …" / "1) …"

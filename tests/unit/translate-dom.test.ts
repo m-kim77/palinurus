@@ -82,3 +82,36 @@ describe('TextTranslator engine=chrome never falls back to bridge (S4)', () => {
     trAuto.stop();
   });
 });
+
+async function checkParagraph(check: (request: ReturnType<typeof vi.fn>) => void) {
+  const request = vi.fn(async () => ({ ok: true, texts: ['번역 결과'] }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private cb: (entries: unknown[]) => void) {}
+    observe(target: Element) { if (target.id === 'parent') this.cb([{ target, isIntersecting: true }]); }
+    disconnect() {}
+    unobserve() {}
+  });
+  const tr = new TextTranslator({ request } as unknown as Bridge, () => {}, () => {});
+  try {
+    tr.start({ target: 'ko', mode: 'dual', engine: 'llm' });
+    await vi.waitFor(() => expect(document.querySelector('#parent > bp-tr')).toBeTruthy());
+    check(request);
+  } finally {
+    tr.stop();
+    vi.unstubAllGlobals();
+  }
+}
+
+it('sends punctuation, numbers and spaces between inline links', async () => {
+  document.body.innerHTML = '<p id="parent"><a style="display:inline">Smith</a>, <a style="display:inline">Jones</a> <b style="display:inline">wrote</b> 12 <i style="display:inline">pages.</i></p>';
+  await checkParagraph((request) => {
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ texts: ['Smith, Jones wrote 12 pages.'] }), expect.anything());
+  });
+});
+
+it('places a list translation before child items despite trailing indentation', async () => {
+  document.body.innerHTML = '<ul><li id="parent">Events <b style="display:inline">2026</b><ul><li>Details</li></ul>\n  </li></ul>';
+  await checkParagraph(() => {
+    expect(document.querySelector('#parent > bp-tr')?.nextElementSibling?.tagName).toBe('UL');
+  });
+});

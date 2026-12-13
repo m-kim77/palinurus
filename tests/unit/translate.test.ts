@@ -389,3 +389,9 @@ describe('Chrome-first auto translation routing & per-site overrides', () => {
     delete (globalThis as any).LanguageDetector;
   });
 });
+
+it('preserves prose footnotes while accepting a complete numeric translation', () => {
+  expect(parseTextBatch('기록에 따르면[1] 사실입니다.', 1)).toEqual(['기록에 따르면[1] 사실입니다.']);
+  expect(parseTextBatch('[20]', 1)).toEqual(['20']);
+  expect(parseTextBatch('See [1,2]', 2)).toBeNull();
+});

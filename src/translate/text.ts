@@ -253,7 +253,8 @@ export class TextTranslator {
       for (; i < texts.length && performance.now() < deadline; i++) {
         const n = texts[i];
         const v = n.nodeValue;
-        if (!v || !/\p{L}/u.test(v) || !n.isConnected) continue;
+        // Only the assembled paragraph needs letters. Inline separators are part of its source.
+        if (!v || !n.isConnected) continue;
         if (this.nodeUnit.has(n) && this.units.has(this.nodeUnit.get(n)!.el)) continue;
         const p = n.parentElement;
         if (!p || this.skipped(p)) continue;
@@ -278,6 +279,11 @@ export class TextTranslator {
 
   private addUnit(el: Element, nodes: Text[]) {
     if (nodes.length > 1) nodes.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    // Keep spaces between words, but don't anchor the translation to indentation after a nested list.
+    const first = nodes.findIndex((n) => n.data.trim());
+    if (first < 0) return;
+    const last = nodes.findLastIndex((n) => n.data.trim());
+    nodes = nodes.slice(first, last + 1);
     const originals = nodes.map((n) => n.nodeValue ?? '');
     const source = collapse(originals.join('')).trim();
     if (source.length < 2 || !/\p{L}/u.test(source)) return;
