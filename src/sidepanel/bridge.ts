@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { ActivityReporter } from '../lib/activity/activity';
+import { brandOf } from '../lib/activity/brand';
 import { clientLabel, DEFAULT_PORT, type CallResult } from '../../mcp-bridge/src/protocol';
 import { autoAllow } from '../lib/autoallow/store';
 import { allowingConfirm, allowingUpload, newSessionAllowance, type AskKind, type AskOffer, type SessionAllowance } from '../lib/agent/allow';
@@ -20,6 +22,9 @@ import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending 
 import type { TargetTab } from './hooks';
 import { ANSWER_WAIT_MS, attention, bridgeAsk, type BridgePending } from './bridge-ask';
 import { captchaAsker, type CaptchaPending } from './captcha-ask';
+
+/** How long an MCP client's indicators stay after its last call. */
+const MCP_IDLE_MS = 8000;
 
 export interface BridgeRecord {
   id: number;
@@ -151,6 +156,22 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const notifyIdentity = (client: string) =>
     attention(`bridge-identity-${uid++}`, t(`${client}가 본인정보를 입력하려고 합니다. 사이드 패널에서 확인하세요.`, `${client} wants to fill your identity details. Answer it in the side panel.`));
 
+  /** Each MCP client's indicators, kept between its calls and taken away once it goes quiet. */
+  const activities = useRef(new Map<string, { reporter: ActivityReporter; idle?: ReturnType<typeof setTimeout> }>());
+  const activityOf = (client: string) => {
+    let a = activities.current.get(client);
+    if (!a) activities.current.set(client, (a = { reporter: new ActivityReporter('mcp', client, brandOf(client)) }));
+    clearTimeout(a.idle);
+    return a;
+  };
+  const endActivities = () => {
+    for (const a of activities.current.values()) {
+      clearTimeout(a.idle);
+      void a.reporter.end();
+    }
+    activities.current = new Map();
+  };
+
   const run = async (call: BridgeCall, signal: AbortSignal): Promise<CallResult> => {
     const { settings, target, folders } = latest.current;
     if (!settings) return { text: 'Palinurus is still starting.', error: true };
@@ -182,6 +203,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     runLock.set(true);
     // The user's CAPTCHA answer: hidden for this call only, kept nowhere, gone when it returns.
     const turnSecrets = new Set<string>();
+    const work = activityOf(client);
     const scope = new TabScope(ids, own.current ?? ids[0], aliases.current, {
       signal,
       // Its own: one client cannot close a tab another client opened.
@@ -228,6 +250,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         confirmResend: allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, { by: client, check: (action) => autoAllow.check(action) }),
         // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
         confirmUpload: allowingUpload((what) => ask(what, 'upload', client, signal).then((c) => c !== 'deny'), { by: client, check: (action) => autoAllow.check(action) }),
+        activity: work.reporter,
       };
       const out = await executeTool(call.name, call.args, ctx);
       // The user is likely in the terminal: Chrome took a folder's access back, and only they can give it again.
@@ -246,6 +269,12 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       return { text: `Error: ${(e as Error).message}`, error: true };
     } finally {
       turnSecrets.clear();
+      // A client's calls come one after another: the indicators stay until it has been quiet a while.
+      clearTimeout(work.idle);
+      work.idle = setTimeout(() => {
+        void work.reporter.end();
+        activities.current.delete(client);
+      }, MCP_IDLE_MS);
       scope.end();
       own.current = scope.current;
       runLock.set(false);
@@ -256,6 +285,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
 
   useEffect(() => {
     if (!enabled) {
+      endActivities();
       setStatus({ state: 'off' });
       return;
     }
@@ -274,6 +304,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       },
       // The bridge itself went away, and with it every client behind it.
       onDisconnect: () => {
+        endActivities();
         for (const session of sessions.current.keys()) forgetClient(readClient(session));
       },
     });

@@ -1,5 +1,6 @@
 // Settings types and storage, without React, so the service worker and the
 // translation content script can use them too. The React hook lives in settings.ts.
+import type { ActivityOptions, MotionSpeed } from './activity/activity';
 import { getLang, type Lang, type LangSetting } from './i18n';
 import { SAVE_REQUESTS_MODES, type SaveRequestsMode } from './netruns/store';
 import { EFFORTS, THINKING, type ProviderConfig } from './providers/types';
@@ -120,6 +121,14 @@ export interface Settings {
   splitTasks?: boolean;
   /** Chat: show the AI's tabs as a "🤖 Pilot" tab group; dragging a tab in or out adds or removes it (default on). */
   groupTabs?: boolean;
+  /** Chat and MCP: a border and a chip in the tab the AI works in (default on). */
+  activityBorder?: boolean;
+  /** Chat and MCP: the AI's cursor glides to what it clicks (default on). */
+  aiCursor?: boolean;
+  /** Chat and MCP: scroll in small steps instead of one jump (default on). */
+  smoothScroll?: boolean;
+  /** How fast the AI's cursor and scrolling move (default normal). */
+  motionSpeed?: MotionSpeed;
   /** Chat: stream model output as it arrives (default on). */
   stream?: boolean;
   /** Chat: show the model's reasoning/thinking block when present (default on). */
@@ -378,6 +387,10 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     alwaysAskPay: bool(v.alwaysAskPay),
     splitTasks: bool(v.splitTasks),
     groupTabs: bool(v.groupTabs),
+    activityBorder: bool(v.activityBorder),
+    aiCursor: bool(v.aiCursor),
+    smoothScroll: bool(v.smoothScroll),
+    motionSpeed: oneOf(v.motionSpeed, ['normal', 'fast'] as const),
     stream: bool(v.stream),
     showReasoning: bool(v.showReasoning),
     showSpeed: bool(v.showSpeed),
@@ -404,6 +417,11 @@ export async function loadSettings(): Promise<Settings> {
 
 export async function saveSettings(s: Settings) {
   await chrome.storage.local.set({ [SETTINGS_KEY]: s });
+}
+
+/** The activity indicators and the AI's motion as the user set them. */
+export function activityOptionsOf(s: Settings): ActivityOptions {
+  return { border: s.activityBorder !== false, cursor: s.aiCursor !== false, smoothScroll: s.smoothScroll !== false, speed: s.motionSpeed ?? 'normal' };
 }
 
 export function activeProvider(s: Settings): ProviderConfig | undefined {

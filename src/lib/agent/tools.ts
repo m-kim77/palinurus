@@ -1,4 +1,5 @@
 import { formatConsole } from '../browser/net-copy';
+import type { ActivityReporter } from '../activity/activity';
 import { listSavedRequests, loadSavedRequests } from '../netruns/store';
 import { listRequestsText, requestDetailText, savedRunsText } from './request-tools';
 import { FatalPageError, isControllableUrl, type BrowserController } from '../browser/actions';
@@ -170,6 +171,8 @@ export interface ToolContext {
    * live under it. Absent: the snapshot memo stands in (automation runs, one per case).
    */
   conversation?: object;
+  /** The chat's or MCP client's activity reports: each call shows in the page and the side panel. Absent in automation runs. */
+  activity?: ActivityReporter;
 }
 
 export interface ToolOutput {
@@ -277,6 +280,8 @@ const optionalText = (v: unknown): string | undefined => (v == null ? undefined 
 
 export async function executeTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
   const t0 = Date.now();
+  // Indicators are a courtesy: a page that cannot show them does not stop the call.
+  await ctx.activity?.step(name, ctx.browser.tabId).catch(() => undefined);
   const out = applyActiveSecretMask(await executeToolInner(name, args, ctx), ctx);
   out.ms = Date.now() - t0;
   return out;

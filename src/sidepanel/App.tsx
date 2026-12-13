@@ -12,7 +12,8 @@ import { Chat, useChat } from './components/Chat';
 import { DevTools, type DevView } from './components/DevTools';
 import { InterceptBar, useInterceptGuard } from './components/devtools/InterceptView';
 import { SettingsView } from './components/Settings';
-import { useDetachOnClose, useFolders, useScopeGroup, useTargetTab } from './hooks';
+import { ActivityBar } from './components/activity/ActivityBar';
+import { useActivity, useActivityDisplay, useDetachOnClose, useFolders, useScopeGroup, useTargetTab } from './hooks';
 
 type Tab = 'chat' | 'auto' | 'network' | 'settings';
 
@@ -44,6 +45,8 @@ export function App() {
   }, []);
   useInterceptGuard(target.tab?.id, !!settings?.showDevtools);
   useScopeGroup(target, !!settings && settings.groupTabs !== false);
+  const work = useActivity();
+  useActivityDisplay(settings, work);
   // Local servers serve what is loaded in their own app (Unsloth Studio, LM Studio, Ollama):
   // the connections follow it when the panel opens and whenever the user comes back to it.
   useEffect(() => {
@@ -119,6 +122,7 @@ export function App() {
         )}
       </div>
       <BridgeConfirmBar bridge={bridge} />
+      <ActivityBar work={work} tabs={[...target.scope, ...(target.viewing ? [target.viewing] : [])]} />
       <InterceptBar
         onOpen={() => {
           setSavedRequests(null);

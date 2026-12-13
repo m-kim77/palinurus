@@ -1,8 +1,12 @@
+import { activityEntries, onActivityChange, paintedTabs, setActivityOptions, type ActivityEntry } from '../lib/activity/activity';
+import { connectionWorker } from '../lib/activity/brand';
+import { isLocalUrl } from '../lib/providers/util';
+import { activeProvider, activityOptionsOf, type Settings } from '../lib/settings';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { searchTabs } from '../lib/web/tab';
 import { debuggerManager } from '../lib/browser/debugger';
 import { loadFolders, type FolderSource } from '../lib/files/store';
-import { ScopeGroup } from '../lib/browser/tabgroup';
+import { GROUP_TITLE, ScopeGroup } from '../lib/browser/tabgroup';
 
 export interface TargetTab {
   /** The tab the other panels (translate, network, automation) act on: the first tab the user picked, else the one they are viewing. */
@@ -223,7 +227,7 @@ export function useDetachOnClose() {
   useEffect(() => {
     let port: chrome.runtime.Port | null = null;
     let closed = false;
-    const report = () => port?.postMessage({ attached: debuggerManager.attachedTabs(), searchTabs: searchTabs.list(), groups: panelGroup?.list() ?? [] });
+    const report = () => port?.postMessage({ attached: debuggerManager.attachedTabs(), searchTabs: searchTabs.list(), groups: panelGroup?.list() ?? [], painted: paintedTabs() });
     const connect = () => {
       port = chrome.runtime.connect({ name: 'sidepanel' });
       // The worker is stopped when idle, which drops the port; reconnect so it
@@ -238,6 +242,7 @@ export function useDetachOnClose() {
     const off = debuggerManager.onChange(report);
     const offSearch = searchTabs.onChange(report);
     groupListeners.add(report);
+    const offActivity = onActivityChange(report);
     const onHide = () => {
       debuggerManager.detachAll(); // best effort; the worker covers the rest
     };
@@ -247,8 +252,34 @@ export function useDetachOnClose() {
       off();
       offSearch();
       groupListeners.delete(report);
+      offActivity();
       port?.disconnect();
       window.removeEventListener('pagehide', onHide);
     };
   }, []);
+}
+
+/** The work the chat and MCP clients are doing now, kept up to date. */
+export function useActivity(): ActivityEntry[] {
+  const [list, setList] = useState<ActivityEntry[]>(activityEntries);
+  useEffect(() => onActivityChange(() => setList(activityEntries())), []);
+  return list;
+}
+
+/**
+ * The indicator settings take effect, and the chat's tab group says who works and what it does:
+ * "Claude Code · 클릭 중" while a call runs, the chat's model name otherwise.
+ */
+export function useActivityDisplay(settings: Settings | null, work: ActivityEntry[]) {
+  useEffect(() => {
+    if (settings) setActivityOptions(activityOptionsOf(settings));
+  }, [settings]);
+  const provider = settings ? activeProvider(settings) : undefined;
+  const now = work[work.length - 1];
+  const idle = provider ? connectionWorker(provider, isLocalUrl) : undefined;
+  const title = now ? `${now.who} · ${now.verb}` : (idle?.who ?? GROUP_TITLE);
+  const color = (now ?? idle)?.brand.group;
+  useEffect(() => {
+    if (color) panelGroup?.setLabel(title, color);
+  }, [title, color]);
 }

@@ -204,4 +204,27 @@ describe('ScopeGroup', () => {
     expect(tabs.get(1)!.groupId).toBe(-1);
     expect(joined).toEqual([]);
   });
+
+  it('shows the label it is given on its groups, now and on groups made later', async () => {
+    const { g } = make();
+    await g.sync([1]);
+    const first = tabs.get(1)!.groupId;
+    g.setLabel('Sonnet 5.5 · 클릭 중', 'orange');
+    await Promise.resolve();
+    expect(groups.get(first)).toMatchObject({ title: 'Sonnet 5.5 · 클릭 중', color: 'orange' });
+    await g.sync([1, 5]);
+    expect(groups.get(tabs.get(5)!.groupId)).toMatchObject({ title: 'Sonnet 5.5 · 클릭 중', color: 'orange' });
+  });
+
+  it('still knows its group by an earlier label after it comes back under a new id', async () => {
+    const { g } = make();
+    g.setLabel('Claude Code · 읽는 중', 'orange');
+    g.setLabel('Claude Code · 클릭 중', 'orange');
+    // A group of ours dragged to another window: Chrome gives it a new id, with the old title.
+    groups.set(900, { id: 900, windowId: 20, title: 'Claude Code · 읽는 중', color: 'orange' });
+    tabs.get(5)!.groupId = 900;
+    await g.sync([5]);
+    expect(g.isOurs(900)).toBe(true);
+    expect(GROUP_TITLE).toBe('🤖 Pilot');
+  });
 });

@@ -1,4 +1,7 @@
 import { captchaAsker, type CaptchaPending } from '../captcha-ask';
+import { ActivityReporter } from '../../lib/activity/activity';
+import { connectionWorker } from '../../lib/activity/brand';
+import { isLocalUrl } from '../../lib/providers/util';
 import { outputSecrets, recordedSteps } from '../../lib/agent/tool-output';
 import { useEffect, useRef, useState } from 'react';
 import type { AgentEvent, StepStatus } from '../../lib/agent/agent';
@@ -376,6 +379,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         setPending({ what, kind, offerRule: !!offer?.rule, answer: done });
       });
     const vision = !!provider.vision;
+    const worker = connectionWorker(provider, isLocalUrl);
+    const activity = new ActivityReporter('chat', worker.who, worker.brand, () => ctrl.abort());
     // The user's CAPTCHA answer: hidden for this request only, never in the chat's snapshot, gone when it ends.
     const turnSecrets = new Set<string>();
     const ctx: ToolContext = {
@@ -409,6 +414,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
       confirmResend: allowingConfirm(ask, allowance.current, undefined, { by: 'chat', check: (action) => autoAllow.check(action) }),
       confirmUpload: allowingUpload((what) => ask(what, 'upload').then((c) => c !== 'deny'), { by: 'chat', check: (action) => autoAllow.check(action) }),
+      activity,
     };
 
     // The user's own images are reference material and must survive screenshot pruning.
@@ -684,6 +690,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         runFrom.current = null;
       }
       turnSecrets.clear();
+      void activity.end();
       runLock.set(false);
       setRunning(false);
       setThinking(false);

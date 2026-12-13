@@ -1,6 +1,7 @@
 // Getting image pixels in the service worker: downloading cross-origin images
 // (with the page as Referer, since comic CDNs often refuse other requests),
 // cutting out a piece, scaling it for the model, and screen captures.
+import { withIndicatorsHidden } from '../activity/activity';
 import { fitScale, type Region } from './tiles';
 import { chromeNetWatch, guardedFetch } from '../web/guarded-fetch';
 
@@ -165,7 +166,12 @@ export async function captureRect(
   // captureVisibleTab takes whatever tab is active in the window: if the user switched tabs
   // while we waited, it would be another page.
   if (stillShown && !(await stillShown())) throw new TabNotShownError();
-  const shot = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+  // The AI's border and chip, if it works in this tab, are not part of the page.
+  const [shown] = await Promise.resolve()
+    .then(() => chrome.tabs.query({ active: true, windowId }))
+    .catch(() => [] as chrome.tabs.Tab[]);
+  const capture = () => chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+  const shot = shown?.id != null ? await withIndicatorsHidden(shown.id, capture) : await capture();
   if (stillShown && !(await stillShown())) throw new TabNotShownError();
   const bmp = await createImageBitmap(await (await fetch(shot)).blob());
   try {

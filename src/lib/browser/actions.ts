@@ -62,6 +62,7 @@ export interface SnapshotRequest extends SnapshotOptions {
   mask?: (s: string) => string;
 }
 import { t } from '../i18n';
+import { glide, scrollSteps, withIndicatorsHidden } from '../activity/activity';
 import { CASE_CHECK_TIMEOUT, matchesCaseCheck, type CaseCheck } from '../agent/case-checks';
 
 async function exec<A extends any[], R>(tabId: number, func: (...args: A) => R, args: A): Promise<R> {
@@ -301,7 +302,8 @@ export class BrowserController {
   private async pictureFor<T>(secrets: Iterable<string> | undefined, fn: () => Promise<T>): Promise<T> {
     return this.withSecretsHidden(secrets, async () => {
       await this.assertPicturesAllowed();
-      return fn();
+      // The AI's own border, chip and cursor are not part of the page.
+      return withIndicatorsHidden(this.tabId, fn);
     });
   }
 
@@ -365,7 +367,9 @@ export class BrowserController {
   async captchaImage(token: string, documentId: string | undefined): Promise<string | undefined> {
     const rect = await this.inDocument(documentId, captchaImageRect, [token]);
     if (!rect || rect.width < 1 || rect.height < 1) return undefined;
-    const res = await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', { format: 'png', clip: { ...rect, scale: 1 }, captureBeyondViewport: false });
+    const res = await withIndicatorsHidden(this.tabId, () =>
+      debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', { format: 'png', clip: { ...rect, scale: 1 }, captureBeyondViewport: false }),
+    );
     return `data:image/png;base64,${res.data}`;
   }
 
@@ -554,8 +558,18 @@ export class BrowserController {
     await debuggerManager.send(this.tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
   }
 
-  async click(ref: number, double = false): Promise<string> {
+  /**
+   * Where [ref] is, after the AI's cursor glided there: found again once it arrives, so an element
+   * that moved meanwhile (a carousel, a layout shift) is pressed where it is now.
+   */
+  private async locateWithGlide(ref: number, click: boolean) {
     const p = await this.locate(ref);
+    if (!(await glide(this.tabId, p.x, p.y, click))) return p;
+    return this.locate(ref, { highlight: false });
+  }
+
+  async click(ref: number, double = false): Promise<string> {
+    const p = await this.locateWithGlide(ref, true);
     if (this.keepNewTabs) await exec(this.tabId, keepInTab, [ref]);
     await this.mouseClick(p.x, p.y, 1);
     if (double) await this.mouseClick(p.x, p.y, 2);
@@ -563,7 +577,7 @@ export class BrowserController {
   }
 
   async type(ref: number, text: string, opts: { clear?: boolean; submit?: boolean } = {}): Promise<string> {
-    const p = await this.locate(ref);
+    const p = await this.locateWithGlide(ref, true);
     // Typing starts with a click on the element: on a button or link that click would press it.
     if (p.kind === 'control') throw new Error(`[${ref}] is not a text field (it is <${p.tag}>): nothing was typed or clicked. Pick an input/textbox ref, or use click to press it.`);
     await this.mouseClick(p.x, p.y);
@@ -602,7 +616,7 @@ export class BrowserController {
   }
 
   async hover(ref: number): Promise<string> {
-    const p = await this.locate(ref);
+    const p = await this.locateWithGlide(ref, false);
     await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
     await sleep(300);
     return `Hovered over [${ref}] <${p.tag}>`;
@@ -667,9 +681,24 @@ export class BrowserController {
     const px = amount ?? Math.round((direction === 'up' || direction === 'down' ? info.h : info.w) * 0.8);
     const deltaX = direction === 'left' ? -px : direction === 'right' ? px : 0;
     const deltaY = direction === 'up' ? -px : direction === 'down' ? px : 0;
-    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY });
+    await this.wheel(x, y, deltaX, deltaY);
     await sleep(300);
     return `Scrolled ${direction} ${px}px`;
+  }
+
+  /** One wheel turn of (deltaX, deltaY), or the same distance in a few smaller turns while the AI's motion is shown. */
+  private async wheel(x: number, y: number, deltaX: number, deltaY: number) {
+    const { steps, gapMs } = scrollSteps(this.tabId);
+    let doneX = 0;
+    let doneY = 0;
+    for (let i = 1; i <= steps; i++) {
+      const toX = Math.round((deltaX * i) / steps);
+      const toY = Math.round((deltaY * i) / steps);
+      await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: toX - doneX, deltaY: toY - doneY });
+      doneX = toX;
+      doneY = toY;
+      if (i < steps) await sleep(gapMs);
+    }
   }
 
   async navigate(url: string): Promise<string> {
@@ -703,7 +732,7 @@ export class BrowserController {
 
   async drag(fromRef: number, opts: { toRef?: number; dx?: number; dy?: number }): Promise<string> {
     this.lastDropTarget = undefined;
-    let from = await this.locate(fromRef);
+    let from = await this.locateWithGlide(fromRef, false);
     const fromTarget = from.target;
     let x2: number;
     let y2: number;

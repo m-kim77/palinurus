@@ -96,14 +96,15 @@ The model can ask for another level for one `get_page` call (`detail`); action r
 
 The AI stays in **the tab the chat started in**. It does not follow you to other tabs, so you can do something else meanwhile.
 
-<!-- Picture to add: the purple "🤖 Pilot" tab group in the tab strip -->
+<!-- Picture to add: the AI's tab group in the tab strip, and the border on the tab in use -->
 
 <details>
 <summary>Details: picked tabs, the tab group, keeping the chat</summary>
 
 - **Works in the background, on the tab you pick**: by default the AI uses the tab you are looking at; pick a tab in the dropdown under the model selector and the AI only sees and controls that tab, while you keep using other tabs or apps. Input goes straight into the page (your mouse and keyboard stay free), tabs and windows a page opens open in the background and join the AI's tabs (it is told and can `switch_tab` to them; an automation run loads them in its own tab instead), and pop-up dialogs are answered so a run never gets stuck (confirmations are cancelled unless you ask the AI to go ahead).
 - **The AI stays in its tabs**: with no tab picked, a chat keeps the tab it started in, so the AI does not follow you to other tabs (also for "continue"); **New chat** lets it go. You can also pick several tabs: the AI sees only those (T1, T2…), moves between them with `switch_tab`, and any other tab is refused in code, not just in the prompt. `open_tab` opens a background tab that joins the list when the current page must stay open; your view never changes. Tabs in use are kept from being discarded.
-- **The "🤖 Pilot" tab group**: the AI's tabs show as a purple tab group: drag a tab into the group to give it to the AI, out of it to take it away (a tab moved to another window is grouped there again). Tabs already in a group of your own and pinned tabs are left alone; closing the panel ungroups them. Off in Settings → Chat and tasks.
+- **The AI's tab group**: the AI's tabs show as a tab group titled with the model, or the MCP client, and what it is doing ("Sonnet 5.5 · clicking"), in its maker's colour (Anthropic, OpenAI and Google; every other model, and models on your own machine, in teal): drag a tab into the group to give it to the AI, out of it to take it away (a tab moved to another window is grouped there again). Tabs already in a group of your own and pinned tabs are left alone; closing the panel ungroups them. Off in Settings → Chat and tasks.
+- **Seeing the AI at work** (chat and MCP): the tab in use gets a softly pulsing border and a chip saying who is doing what; moving to another tab is announced briefly. The AI's cursor glides to what it clicks, and scrolling goes in small steps. The side panel lists the work now under way ("Working now") with Go to tab and, for the chat, Stop. None of it shows in the AI's screenshots, snapshots or page text. Each part, and the motion speed, in Settings → Chat and tasks → Showing the AI at work.
 - **The chat survives closing the panel**: each window's chat (what you saw, the conversation the model gets, and its tabs) is kept while the browser runs, so closing and reopening the side panel brings it back and "continue" goes on from it. A request the panel was closed on shows as stopped; send "continue" to pick it up. It is kept in Chrome's session storage, which lives in memory: nothing from the chat is written to disk, and it is gone when the window or the browser closes. **New chat** clears it.
 
 </details>

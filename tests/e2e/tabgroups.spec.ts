@@ -13,7 +13,7 @@ test.afterAll(() => {
   llm.close();
 });
 
-test('the AI tabs show as a "🤖 Pilot" tab group; dragging a tab in or out adds or removes it', async ({ context, openPanel }) => {
+test('the AI tabs show as a tab group named after the model; dragging a tab in or out adds or removes it', async ({ context, openPanel }) => {
   const { page: panel, tabId } = await openPanel(site.url + '/', mockSettings(llm.url));
   const other = await context.newPage();
   await other.goto(site.url + '/page2.html');
@@ -24,7 +24,8 @@ test('the AI tabs show as a "🤖 Pilot" tab group; dragging a tab in or out add
   await expect.poll(() => groupOf(tabId)).toBeGreaterThan(0);
   const groupId = await groupOf(tabId);
   const info = await panel.evaluate((g) => chrome.tabGroups.get(g), groupId);
-  expect(info).toMatchObject({ title: '🤖 Pilot', color: 'purple' });
+  // The chat's model (a local server's: the default colour) while nothing runs.
+  expect(info).toMatchObject({ title: 'mock-model', color: 'cyan' });
   expect(await groupOf(otherId)).toBe(-1);
 
   // Dragging another tab into the group (as the tab strip does) gives it to the AI.
@@ -67,7 +68,7 @@ test('a second Pilot group that lands in the window (a tab dragged out and back)
     await chrome.tabGroups.move(g, { windowId: w, index: -1 });
   }, [second, tabId]);
   await expect.poll(() => groupOf(otherId)).toBe(first);
-  const pilots = await panel.evaluate(async (t) => (await chrome.tabGroups.query({ windowId: (await chrome.tabs.get(t)).windowId })).filter((g) => g.title === '🤖 Pilot').length, tabId);
+  const pilots = await panel.evaluate(async (t) => (await chrome.tabGroups.query({ windowId: (await chrome.tabs.get(t)).windowId })).filter((g) => g.title === 'mock-model').length, tabId);
   expect(pilots).toBe(1);
   await expect(panel.getByTestId('scope-tab')).toHaveCount(2);
 });

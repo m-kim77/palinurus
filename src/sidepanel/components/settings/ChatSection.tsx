@@ -27,9 +27,41 @@ export function ChatSection({ settings, save }: SectionProps) {
           checked={settings.groupTabs !== false}
           onChange={(on) => save({ ...settings, groupTabs: on })}
           label={t('AI가 쓰는 탭을 그룹으로 묶기', "Group the AI's tabs")}
-          desc={t('"🤖 Pilot" 탭 그룹에 탭을 끌어 넣거나 빼면 AI 탭에 더하거나 뺍니다.', 'Drag a tab in or out of the "🤖 Pilot" tab group to add or remove it.')}
+          desc={t('그룹 이름에 모델과 하는 일이 보입니다. 탭을 그룹에 끌어 넣거나 빼면 AI 탭에 더하거나 뺍니다.', 'The group shows the model and what it does. Drag a tab in or out of the group to add or remove it.')}
         />
         <PageDetailField settings={settings} save={save} />
+      </section>
+      <section id="set-activity">
+        <h3>{t('AI 작업 표시', 'Showing the AI at work')}</h3>
+        <p className="hint small">{t('채팅과 MCP에 적용됩니다. AI가 찍는 스크린샷에는 보이지 않습니다.', "For the chat and MCP. Never in the AI's screenshots.")}</p>
+        <Check
+          testId="activity-border"
+          checked={settings.activityBorder !== false}
+          onChange={(on) => save({ ...settings, activityBorder: on })}
+          label={t('작업 중인 탭에 테두리 표시', 'Border around the tab in use')}
+          desc={t('AI가 쓰는 탭 가장자리가 은은하게 빛나고, 아래에 누가 무엇을 하는지 보입니다. 다른 탭으로 옮기면 잠깐 크게 알려 줍니다.', 'The edge of the tab the AI uses glows, with who is doing what at the bottom. Moving to another tab is announced briefly.')}
+        />
+        <Check
+          testId="ai-cursor"
+          checked={settings.aiCursor !== false}
+          onChange={(on) => save({ ...settings, aiCursor: on })}
+          label={t('AI 커서 보이기', "Show the AI's cursor")}
+          desc={t('클릭하기 전에 커서가 그 자리로 움직여서 무엇을 누르는지 보입니다.', 'Before a click the cursor moves there, so you see what it presses.')}
+        />
+        <Check
+          testId="smooth-scroll"
+          checked={settings.smoothScroll !== false}
+          onChange={(on) => save({ ...settings, smoothScroll: on })}
+          label={t('부드럽게 스크롤', 'Scroll smoothly')}
+          desc={t('한 번에 건너뛰지 않고 조금씩 내려가서 어디로 가는지 따라갈 수 있습니다.', 'Scrolls in small steps instead of one jump, so you can follow along.')}
+        />
+        <label className="field">
+          <span>{t('움직임 속도', 'Motion speed')}</span>
+          <select data-testid="motion-speed" value={settings.motionSpeed ?? 'normal'} onChange={(e) => save({ ...settings, motionSpeed: e.target.value === 'fast' ? 'fast' : 'normal' })}>
+            <option value="normal">{t('보통 (클릭마다 0.3초)', 'Normal (0.3 s per click)')}</option>
+            <option value="fast">{t('빠르게 (클릭마다 0.15초)', 'Fast (0.15 s per click)')}</option>
+          </select>
+        </label>
       </section>
       <section id="set-quick">
         <h3>{t('빠른 작업 버튼', 'Quick action buttons')}</h3>

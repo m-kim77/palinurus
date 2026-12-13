@@ -1,5 +1,6 @@
 // Service worker: opens the side panel on toolbar click and installs the
 // header rule that lets local LLM servers (Ollama etc.) accept our requests.
+import { clearOverlay } from './lib/activity/overlay-page';
 import { applyFixedHeaders, loadFixedHeaders } from './lib/browser/fixed-headers';
 import { chatKey } from './lib/chat-session';
 import { setLang, t, type LangSetting } from './lib/i18n';
@@ -124,7 +125,10 @@ chrome.runtime.onConnect.addListener((port) => {
   let searchTabs: number[] = [];
   // The panel's "🤖 Pilot" tab groups: the chat's tabs go back to normal tabs when it closes.
   let groups: number[] = [];
-  port.onMessage.addListener((msg: { attached?: number[]; searchTabs?: number[]; groups?: number[] }) => {
+  // Tabs with the panel's "AI at work" border: its own timers that would clear them go with it.
+  let painted: number[] = [];
+  port.onMessage.addListener((msg: { attached?: number[]; searchTabs?: number[]; groups?: number[]; painted?: number[] }) => {
+    if (Array.isArray(msg?.painted)) painted = msg.painted;
     if (Array.isArray(msg?.attached)) tabs = msg.attached;
     if (Array.isArray(msg?.searchTabs)) searchTabs = msg.searchTabs;
     if (Array.isArray(msg?.groups)) groups = msg.groups;
@@ -137,6 +141,7 @@ chrome.runtime.onConnect.addListener((port) => {
     panels = Math.max(0, panels - 1);
     if (panels === 0) chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [RESEND_RULE_ID] }).catch(() => {});
     for (const tabId of searchTabs) chrome.tabs.remove(tabId).catch(() => {});
+    for (const tabId of painted) chrome.scripting.executeScript({ target: { tabId }, func: clearOverlay, world: 'ISOLATED' }).catch(() => {});
     for (const groupId of groups) {
       chrome.tabs
         .query({ groupId })

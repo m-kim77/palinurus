@@ -1,12 +1,17 @@
 /**
- * The chat's tabs as a Chrome tab group ("🤖 Pilot"), one per window, so the tab strip shows
+ * The chat's tabs as a Chrome tab group, one per window, titled with who works there and what
+ * it does ("Sonnet 5.5 · 클릭 중"; "🤖 Pilot" until told), so the tab strip shows
  * which tabs the AI works in. It goes both ways: a tab the user drags into the group joins the
  * chat's tabs, and one dragged out leaves them. Tabs already in a group of the user's own, and
  * pinned tabs (which cannot be grouped), stay where they are.
  */
 
+import type { GroupColor } from '../activity/brand';
+
 export const GROUP_TITLE = '🤖 Pilot';
-const GROUP_COLOR = 'purple';
+const GROUP_COLOR: GroupColor = 'purple';
+/** Titles kept for recognising our groups (the title follows the AI's activity). */
+const MAX_TITLES = 200;
 
 export interface ScopeGroupHooks {
   /** The user dragged this tab into the group. */
@@ -46,12 +51,27 @@ export class ScopeGroup {
   /** Chrome refused a change (the user is dragging a tab): the sync runs again shortly. */
   private retry?: ReturnType<typeof setTimeout>;
   private retries = 0;
+  /** The title and colour our groups show now (who works, and what it does). */
+  private title = GROUP_TITLE;
+  private color: GroupColor = GROUP_COLOR;
+  /** Every title we gave a group: one that moved to another window comes back under a new id, known by its title. */
+  private titles = new Set<string>([GROUP_TITLE]);
 
   constructor(private hooks: ScopeGroupHooks) {}
 
   /** Our group ids, for the background worker to ungroup when the panel closes. */
   list(): number[] {
     return [...this.owned];
+  }
+
+  /** Shows `title` in `color` on our groups (now, and on groups made later). */
+  setLabel(title: string, color: GroupColor): void {
+    if (title === this.title && color === this.color) return;
+    this.title = title;
+    this.color = color;
+    if (this.titles.size >= MAX_TITLES) this.titles = new Set([GROUP_TITLE]);
+    this.titles.add(title);
+    for (const g of this.owned) void chrome.tabGroups?.update(g, { title, color }).catch(() => {});
   }
 
   onChange(f: () => void) {
@@ -173,7 +193,7 @@ export class ScopeGroup {
       const tab = await chrome.tabs.get(id).catch(() => null);
       if (!tab || tab.groupId == null || tab.groupId < 0 || this.owned.has(tab.groupId)) continue;
       const info = await chrome.tabGroups.get(tab.groupId).catch(() => null);
-      if (info?.title === GROUP_TITLE) this.owned.add(tab.groupId);
+      if (info?.title != null && this.titles.has(info.title)) this.owned.add(tab.groupId);
     }
     // Where our groups are now: a group dragged along with a tab can be in another window.
     const windowOf = new Map<number, number>();
@@ -245,7 +265,7 @@ export class ScopeGroup {
           const created: number = await chrome.tabs.group({ tabIds: ids, createProperties: { windowId } });
           this.owned.add(created);
           this.groups.set(windowId, created);
-          await chrome.tabGroups.update(created, { title: GROUP_TITLE, color: GROUP_COLOR }).catch(() => {});
+          await chrome.tabGroups.update(created, { title: this.title, color: this.color }).catch(() => {});
         }
       } catch {
         // Most often "Tabs cannot be edited right now (user may be dragging a tab)".
