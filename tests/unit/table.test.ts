@@ -32,3 +32,15 @@ it('infers keys after empty, null or scalar rows and keeps their order', () => {
   expect(table.rows).toEqual([['intro', ''], ['Kim', '2'], ['', '3']]);
   expect(normalizeTable({ rows: [null, { a: 1 }] }).rows).toEqual([['1']]);
 });
+
+it('adds missing headers when arrays are wider than inferred or supplied columns', () => {
+  for (const table of [
+    normalizeTable({ rows: [{ name: 'Kim' }, ['Lee', 2, 3]] }),
+    normalizeTable({ columns: ['name'], rows: [['Kim'], ['Lee', 2, 3]] }),
+  ]) {
+    expect(table.columns).toEqual(['name', 'col2', 'col3']);
+    expect(table.rows).toEqual([['Kim', '', ''], ['Lee', '2', '3']]);
+    expect(toCSV(table).split('\r\n')[0]).toBe('name,col2,col3');
+    expect(toMarkdownTable(table)).toContain('| name | col2 | col3 |');
+  }
+});

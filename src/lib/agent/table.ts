@@ -56,7 +56,7 @@ export function normalizeTable(args: Record<string, unknown>): TableData {
   const width = Math.max(columns.length, ...rows.map((r) => r.length));
   return {
     title: args.title ? cell(args.title) : undefined,
-    columns: columns.length ? columns : Array.from({ length: width }, (_, i) => `col${i + 1}`),
+    columns: Array.from({ length: width }, (_, i) => columns[i] ?? `col${i + 1}`),
     rows: rows.map((r) => (r.length < width ? [...r, ...Array(width - r.length).fill('')] : r.slice(0, width))),
   };
 }
