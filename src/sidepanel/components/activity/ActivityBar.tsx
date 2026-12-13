@@ -30,7 +30,10 @@ export function ActivityBar({ work, tabs }: ActivityBarProps) {
             <span className="activity-pulse" style={{ background: w.brand.color }} />
             <Shrimp color={w.brand.color} />
             <span className="activity-main">
-              <b>{w.who}</b> · {w.verb}
+              {/* One line: in the column each bare text node would be its own row. */}
+              <span className="activity-what">
+                <b>{w.who}</b> · {w.verb}
+              </span>
               <span className="activity-tab">
                 {title} · {w.tool}
               </span>

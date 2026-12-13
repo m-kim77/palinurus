@@ -31,6 +31,9 @@ test('an MCP client shows who works where, out of the way of its own reading, cl
     await expect(page.getByTestId('activity-mcp')).toContainText('Claude Code');
     await expect(page.getByTestId('activity-mcp')).toContainText('get_page_text');
     await expect(page.getByTestId('activity-stop')).toHaveCount(0);
+    // Who and what on one line, not split into rows.
+    const what = await page.getByTestId('activity-mcp').locator('.activity-what').boundingBox();
+    expect(what!.height).toBeLessThan(24);
     const groupTitle = () => page.evaluate(async (t) => {
       const g = (await chrome.tabs.get(t)).groupId;
       return g > 0 ? (await chrome.tabGroups.get(g)).title : '';
