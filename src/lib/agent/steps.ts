@@ -96,9 +96,29 @@ export function maskSecrets(text: string, secrets: Iterable<string>): string {
   return applyMask(text, secretRanges(text, secrets));
 }
 
+function splitTrailingBrackets(raw: string): [url: string, trail: string] {
+  let end = raw.length;
+  while (end > 0) {
+    const ch = raw[end - 1];
+    if (ch === ')' && (raw.slice(0, end).match(/\(/g)?.length ?? 0) < (raw.slice(0, end).match(/\)/g)?.length ?? 0)) {
+      end--;
+      continue;
+    }
+    if (ch === ']' && (raw.slice(0, end).match(/\[/g)?.length ?? 0) < (raw.slice(0, end).match(/\]/g)?.length ?? 0)) {
+      end--;
+      continue;
+    }
+    break;
+  }
+  return [raw.slice(0, end), raw.slice(end)];
+}
+
 // Parse each full URL before masking it, including IPv6 hosts and fragment credentials.
 export function maskReportUrls(text: string): string {
-  return text.replace(/\bhttps?:\/\/[^\s"'<>\x60]+/gi, (url) => maskedUrl(url));
+  return text.replace(/\bhttps?:\/\/[^\s"'<>\x60]+/gi, (match) => {
+    const [url, trail] = splitTrailingBrackets(match);
+    return `${maskedUrl(url)}${trail}`;
+  });
 }
 
 export interface ScriptCase {

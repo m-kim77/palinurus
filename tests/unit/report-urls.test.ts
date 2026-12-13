@@ -1,5 +1,5 @@
 
-import { toPlaywright } from '../../src/lib/agent/steps';
+import { maskReportUrls, toPlaywright } from '../../src/lib/agent/steps';
 import type { CaseResult } from '../../src/lib/agent/batch';
 import { expect, it } from 'vitest';
 import { shownText, toJSON, toHTML, toMarkdown } from '../../src/lib/agent/batch-report';
@@ -38,4 +38,18 @@ it('still exports saved cases that lack a verdict or answer', () => {
     expect(report).toContain('Old run');
     expect(report).not.toContain('private123');
   }
+});
+
+it('keeps closing brackets around masked URLs without breaking IPv6 or balanced parentheses', () => {
+  const paren = maskReportUrls('See (https://example.org/?token=private123)');
+  expect(paren).toBe('See (https://example.org/?token=%28redacted%29)');
+
+  const link = maskReportUrls('[docs](https://example.org/?token=private123&next=1)');
+  expect(link).toBe('[docs](https://example.org/?token=%28redacted%29&next=1)');
+
+  const ipv6 = maskReportUrls('[https://[::1]:8080/?token=private123]');
+  expect(ipv6).toBe('[https://[::1]:8080/?token=%28redacted%29]');
+
+  const wiki = maskReportUrls('(https://en.wikipedia.org/wiki/Foo_(bar)?token=private123)');
+  expect(wiki).toBe('(https://en.wikipedia.org/wiki/Foo_(bar)?token=%28redacted%29)');
 });
