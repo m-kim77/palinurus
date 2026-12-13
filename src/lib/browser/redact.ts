@@ -54,31 +54,59 @@ function redactMultipart(body: string): string {
   );
 }
 
+const MAX_EMBEDDED_JSON = 4;
+
+/** Process whole documents first, then NDJSON. Never expose a fragment we cannot parse safely. */
+function jsonBody(body: string, secrets?: Set<string>): string | undefined {
+  const text = body.trim().replace(/^\)\]\}',?\s*/, '');
+  if (!/^[[{]/.test(text)) return undefined;
+  const walk = (value: unknown, secret = false, depth = 0): unknown => {
+    if (Array.isArray(value)) return value.map((item) => walk(item, secret, depth));
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+        const hide = item != null && isSecretName(key);
+        const cleaned = walk(item, secret || hide, depth);
+        return [key, hide ? '(redacted)' : cleaned];
+      }));
+    }
+    if (secret && (typeof value === 'string' || typeof value === 'number') && String(value).length >= 4)
+      secrets?.add(String(value));
+    if (typeof value === 'string' && depth < MAX_EMBEDDED_JSON && /^\s*[[{]/.test(value)) {
+      let inner: unknown;
+      try {
+        inner = JSON.parse(value);
+      } catch {
+        return value;
+      }
+      const cleaned = JSON.stringify(walk(inner, secret, depth + 1));
+      if (cleaned !== JSON.stringify(inner)) return cleaned;
+    }
+    return value;
+  };
+  const clean = (doc: string) => {
+    const parsed = JSON.parse(doc);
+    const masked = JSON.stringify(walk(parsed));
+    return masked === JSON.stringify(parsed) ? doc : masked;
+  };
+  try {
+    const result = clean(text);
+    return result === text ? body : result;
+  } catch {
+    try {
+      if (text.includes('\n')) return text.split('\n').map((line) => line.trim() ? clean(line) : line).join('\n');
+    } catch {
+      // A partial record can also contain an echo of a secret from another line.
+    }
+    return '(redacted)';
+  }
+}
+
 /** A JSON, URL-encoded or multipart form body with the values of credential fields replaced. Other text is returned as it is. */
 export function redactBody(body: string): string {
   const text = body.trim();
+  const json = jsonBody(body);
+  if (json !== undefined) return json;
   if (/content-disposition:\s*form-data/i.test(text)) return redactMultipart(body);
-  if (/^[[{]/.test(text)) {
-    try {
-      let changed = false;
-      const walk = (v: unknown): unknown => {
-        if (Array.isArray(v)) return v.map(walk);
-        if (v && typeof v === 'object')
-          return Object.fromEntries(
-            Object.entries(v).map(([k, x]) => {
-              if (!SECRET_KEY.test(k) || x == null) return [k, walk(x)];
-              changed = true;
-              return [k, '(redacted)'];
-            }),
-          );
-        return v;
-      };
-      const out = JSON.stringify(walk(JSON.parse(text)));
-      return changed ? out : body;
-    } catch {
-      // not JSON after all
-    }
-  }
   if (/^[\w.%[\]-]+=[^&\s]*(&[\w.%[\]-]+=[^&\s]*)*$/.test(text)) {
     return text
       .split('&')
@@ -97,29 +125,10 @@ export function redactBody(body: string): string {
   return body;
 }
 
-/** Shortest credential value worth hiding elsewhere: shorter ones would blank ordinary words. */
-const MIN_SECRET_VALUE = 4;
-
-/** Values a JSON body carries under credential-named keys, to hide them wherever they appear again. */
+/** Include leaves under a credential container, even when repeated in a different record. */
 export function secretValuesInJson(body: string): string[] {
-  const text = body.trim();
-  const start = text.search(/[[{]/);
-  if (start < 0) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text.slice(start));
-  } catch {
-    return [];
-  }
-  const out: string[] = [];
-  const walk = (v: unknown): void => {
-    if (Array.isArray(v)) return v.forEach(walk);
-    if (!v || typeof v !== 'object') return;
-    for (const [k, x] of Object.entries(v)) {
-      if (SECRET_KEY.test(k) && (typeof x === 'string' || typeof x === 'number') && String(x).length >= MIN_SECRET_VALUE) out.push(String(x));
-      else walk(x);
-    }
-  };
-  walk(parsed);
-  return out;
+  const values = new Set<string>();
+  const start = body.search(/[[{]/);
+  if (start >= 0) jsonBody(body.slice(start), values);
+  return [...values];
 }
