@@ -29,6 +29,25 @@ async function toAttachment(file: File): Promise<Attachment> {
   throw new Error(`${file.name}: ${t('텍스트/이미지 파일만 첨부할 수 있습니다.', 'only text and image files can be attached.')}`);
 }
 
+export function ChatApproval({ chat }: { chat: ChatState }) {
+  if (!chat.pending) return null;
+  return (
+    <div className="confirm-bar" data-testid="confirm-bar" role="alertdialog">
+      <span className="confirm-text">
+        {chat.pending.kind === 'upload'
+          ? t('AI가 내 파일을 이 사이트에 올리려고 합니다', 'The AI is about to upload your file to this site')
+          : chat.pending.kind === 'eval'
+            ? t('AI가 페이지에서 JavaScript를 실행하려고 합니다', 'The AI wants to run JavaScript on this page')
+            : chat.pending.kind === 'request'
+              ? t('AI가 기록된 요청을 바꿔 다시 보내려고 합니다', 'The AI wants to send a recorded request again')
+              : t('AI가 누르려고 합니다', 'The AI is about to click')}
+        : {chat.pending.kind === 'eval' ? <pre className="eval-code">{chat.pending.what}</pre> : <b>{chat.pending.what}</b>}
+      </span>
+      <ConfirmButtons kind={chat.pending.kind} offerRule={chat.pending.offerRule} answer={(c) => chat.pending?.answer(c)} testPrefix="confirm" />
+    </div>
+  );
+}
+
 export function Chat({
   active = true,
   chat,
@@ -562,21 +581,7 @@ export function Chat({
           </div>
         </div>
       )}
-      {chat.pending && (
-        <div className="confirm-bar" data-testid="confirm-bar" role="alertdialog">
-          <span className="confirm-text">
-            {chat.pending.kind === 'upload'
-              ? t('AI가 내 파일을 이 사이트에 올리려고 합니다', 'The AI is about to upload your file to this site')
-              : chat.pending.kind === 'eval'
-                ? t('AI가 페이지에서 JavaScript를 실행하려고 합니다', 'The AI wants to run JavaScript on this page')
-                : chat.pending.kind === 'request'
-                  ? t('AI가 기록된 요청을 바꿔 다시 보내려고 합니다', 'The AI wants to send a recorded request again')
-                  : t('AI가 누르려고 합니다', 'The AI is about to click')}
-            : {chat.pending.kind === 'eval' ? <pre className="eval-code">{chat.pending.what}</pre> : <b>{chat.pending.what}</b>}
-          </span>
-          <ConfirmButtons kind={chat.pending.kind} offerRule={chat.pending.offerRule} answer={(c) => chat.pending?.answer(c)} testPrefix="confirm" />
-        </div>
-      )}
+      {active && <ChatApproval chat={chat} />}
       {chat.captchaPending && <CaptchaCard pending={chat.captchaPending} testPrefix="captcha" />}
       {chat.unlockPending && <VaultUnlockCard pending={chat.unlockPending} testPrefix="vault-unlock" />}
       {chat.identityPending && <IdentityConfirm key={`${chat.identityPending.request.origin} ${chat.identityPending.request.suggestedId}`} pending={chat.identityPending} testPrefix="identity-confirm" />}
