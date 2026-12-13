@@ -99,3 +99,8 @@ describe('parseMarkdown', () => {
     expect(kinds(parseMarkdown('**제목**'))).toEqual(['p']);
   });
 });
+
+it('keeps literal backslashes inside inline code only', () => {
+  expect(parseInline('`a\\_b\\*c\\\\d`')).toEqual([{ t: 'code', text: 'a\\_b\\*c\\\\d' }]);
+  expect(parseInline('\\*')).toEqual([{ t: 'text', text: '*' }]);
+});
