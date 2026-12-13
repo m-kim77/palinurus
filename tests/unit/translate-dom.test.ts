@@ -95,7 +95,7 @@ async function checkParagraph(check: (request: ReturnType<typeof vi.fn>) => void
   try {
     tr.start({ target: 'ko', mode: 'dual', engine: 'llm' });
     await vi.waitFor(() => expect(document.querySelector('#parent > bp-tr')).toBeTruthy());
-    check(request);
+    await check(request);
   } finally {
     tr.stop();
     vi.unstubAllGlobals();
@@ -113,5 +113,21 @@ it('places a list translation before child items despite trailing indentation', 
   document.body.innerHTML = '<ul><li id="parent">Events <b style="display:inline">2026</b><ul><li>Details</li></ul>\n  </li></ul>';
   await checkParagraph(() => {
     expect(document.querySelector('#parent > bp-tr')?.nextElementSibling?.tagName).toBe('UL');
+  });
+});
+
+it('reads counters once and only requests another translation for a word change', async () => {
+  document.body.innerHTML = '<p id="parent">Visitors: <span style="display:inline">100</span></p>';
+  await checkParagraph(async (request) => {
+    const counter = document.querySelector('span')!;
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ texts: ['Visitors: 100'] }), expect.anything());
+    counter.firstChild!.nodeValue = '101';
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    counter.textContent = '102';
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    expect(request).toHaveBeenCalledTimes(1);
+    document.querySelector('#parent')!.firstChild!.nodeValue = 'Readers: ';
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ texts: ['Readers: 102'] }), expect.anything());
   });
 });
