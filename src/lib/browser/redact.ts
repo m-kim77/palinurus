@@ -66,7 +66,7 @@ export function redactBody(body: string): string {
         if (v && typeof v === 'object')
           return Object.fromEntries(
             Object.entries(v).map(([k, x]) => {
-              if (!SECRET_KEY.test(k) || x == null || typeof x === 'object') return [k, walk(x)];
+              if (!SECRET_KEY.test(k) || x == null) return [k, walk(x)];
               changed = true;
               return [k, '(redacted)'];
             }),

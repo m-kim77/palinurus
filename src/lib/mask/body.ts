@@ -35,7 +35,7 @@ function walk(v: Json, depth: number): Json {
     return inner !== undefined && typeof inner === 'object' && inner !== null ? JSON.stringify(walk(inner, depth + 1)) : v;
   }
   if (!v || typeof v !== 'object') return v;
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, isSecretName(k) && x != null && typeof x !== 'object' ? REDACTED : walk(x, depth)]));
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, isSecretName(k) && x != null ? REDACTED : walk(x, depth)]));
 }
 
 /** Values held by credential fields of a JSON body (nested JSON strings included) and of a form body. */
