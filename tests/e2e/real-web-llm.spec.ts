@@ -50,7 +50,7 @@ const settings = {
 
 async function run(page: import('@playwright/test').Page, text: string) {
   const t0 = Date.now();
-  await ask(page, text);
+  await ask(page, text, 4 * 60_000);
   const tools = (await page.getByTestId('msg-tool').locator('.tool-line').allInnerTexts()).map((x) => x.replace(/\s+/g, ' ').trim());
   const answer = (await page.getByTestId('msg-assistant').last().locator('.text').textContent()) ?? '';
   // What the model asked for and saw, for reading failures.
