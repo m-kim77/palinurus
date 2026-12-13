@@ -26,7 +26,7 @@ import { loadAllAction } from './read-tools';
 import { within } from '../read/deadline';
 import { riskyAction } from './risky-action';
 import { StoppedByUser, stoppedWhileAsking } from './stopped';
-import { frameAddresses, frameLeftSites, siteLimitRefusal, siteLimitStop } from './site-guard';
+import { frameAddresses, frameLeftSites, newOffSiteFrames, siteLimitRefusal, siteLimitStop } from './site-guard';
 import { isSecretField, MASK, type Step } from './steps';
 import { describeCall } from './tool-labels';
 import { typedSecretMask } from '../mask/context';
@@ -51,6 +51,8 @@ export interface ActionExtras {
   dialogNotes: string[];
   shownBriefly: string;
   tabs: string;
+  /** Frames of a site outside the limit that the action opened in the page. */
+  frames: string;
   net: string;
   js: string;
 }
@@ -162,14 +164,15 @@ async function performChecked(name: string, args: Record<string, unknown>, ctx: 
   }
   const stop = await siteLimitStop(b, ctx, name === 'go_back');
   if (stop) return { status: 'stopped', msg: stop.text, step: ran.step };
-  const frameStop = await frameLeftSites(b, ctx, framesBefore);
+  const framesAfter = framesBefore && (await frameAddresses(b));
+  const frameStop = await frameLeftSites(b, ctx, framesBefore, framesAfter ?? new Map());
   if (frameStop) return { status: 'stopped', msg: frameStop, step: ran.step };
   const navigated = opts.trackDocument ? (await documentMark(b, false)) !== docBefore : undefined;
-  const extras = await gatherExtras(ctx, actionId, startedAt, brief, asked.note);
+  const extras = { ...(await gatherExtras(ctx, actionId, startedAt, brief, asked.note)), frames: newOffSiteFrames(ctx, framesBefore, framesAfter) };
   return { status: 'done', msg: ran.msg, extras, step: ran.step, ...(ran.secretValue ? { secretValue: ran.secretValue } : {}), ...(navigated ? { navigated } : {}) };
 }
 
-async function gatherExtras(ctx: ToolContext, actionId: number, startedAt: number, brief: BriefRaw[] | null, confirmNote: string): Promise<ActionExtras> {
+async function gatherExtras(ctx: ToolContext, actionId: number, startedAt: number, brief: BriefRaw[] | null, confirmNote: string): Promise<Omit<ActionExtras, 'frames'>> {
   const b = ctx.browser;
   const mctx = maskContextOf(ctx);
   // Text from the page belongs to the page: masked under the policy of the tab's own address.
@@ -186,9 +189,14 @@ async function gatherExtras(ctx: ToolContext, actionId: number, startedAt: numbe
   return { confirmNote, dialogNotes, shownBriefly, tabs, net, js };
 }
 
+/** The notes an action left, in their usual order. */
+export function extrasLines(x: ActionExtras): string[] {
+  return [x.confirmNote, ...x.dialogNotes, x.shownBriefly, x.tabs, x.frames, x.net, x.js].filter(Boolean);
+}
+
 /** The lines a single call's result puts above the page, in their usual order. */
 export function extrasText(x: ActionExtras): string {
-  return [x.confirmNote, ...x.dialogNotes, x.shownBriefly, x.tabs, x.net, x.js].filter(Boolean).join('\n');
+  return extrasLines(x).join('\n');
 }
 
 /**

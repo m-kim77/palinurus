@@ -70,10 +70,10 @@ export async function frameAddresses(b: BrowserController): Promise<Map<number, 
  * limit went there through the press (a form or script inside it). Frames that were outside the
  * limit already (an ad changing) and new frames do not count; the tab itself is checked by siteLimitStop.
  */
-export async function frameLeftSites(b: BrowserController, ctx: GuardContext, before: Map<number, string> | undefined): Promise<string | undefined> {
+export async function frameLeftSites(b: BrowserController, ctx: GuardContext, before: Map<number, string> | undefined, after?: Map<number, string>): Promise<string | undefined> {
   if (!ctx.sites || !before) return undefined;
   const sites = ctx.sites;
-  const after = (await frameAddresses(b)) ?? new Map<number, string>();
+  after ??= (await frameAddresses(b)) ?? new Map<number, string>();
   const allowedWeb = (url: string | undefined) => !!url && /^https?:/i.test(url) && !siteRefusal(url, sites);
   for (const [frameId, url] of after) {
     if (frameId === 0 || !/^https?:/i.test(url) || !allowedWeb(before.get(frameId))) continue;
@@ -81,4 +81,25 @@ export async function frameLeftSites(b: BrowserController, ctx: GuardContext, be
     if (why) return `Stopped: a frame of the page went to ${urlText(url, maskContextOf(ctx))}, outside the allowed sites (${why.replace(/\.$/, '')}). Its content is not shown. The run ends here; tell the user what happened.`;
   }
   return undefined;
+}
+
+/** New frames named in one note at most; the rest are counted. */
+const MAX_NEW_FRAMES_NAMED = 3;
+
+/**
+ * After a press: frames that appeared in the page on a site outside the limit (a payment or sign-in
+ * box, or an ad). Nothing stops: the AI can neither read nor press inside them, so it is told, and
+ * tells the user when the task needs one. '' when there are none.
+ */
+export function newOffSiteFrames(ctx: GuardContext, before: Map<number, string> | undefined, after: Map<number, string> | undefined): string {
+  if (!ctx.sites || !before || !after) return '';
+  const sites = ctx.sites;
+  const fresh = [...after].filter(([id, url]) => id !== 0 && !before.has(id) && /^https?:/i.test(url) && !!siteRefusal(url, sites)).map(([, url]) => url);
+  const urls = [...new Set(fresh)];
+  if (!urls.length) return '';
+  const mctx = maskContextOf(ctx);
+  const named = urls.slice(0, MAX_NEW_FRAMES_NAMED).map((url) => urlText(url, mctx));
+  const more = urls.length > named.length ? ` and ${urls.length - named.length} more` : '';
+  const which = urls.length === 1 ? 'A frame' : 'Frames';
+  return `${which} of ${named.join(', ')}${more}, outside the allowed sites, opened in the page: you cannot read it or act in it. If the task needs it (a payment or sign-in box, say), tell the user it is outside the allowed sites; an ad can be ignored.`;
 }

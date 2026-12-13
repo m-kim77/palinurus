@@ -3,7 +3,7 @@
  * performAction, exactly the path of a single call (site limit, risky-action question or auto-allow,
  * secrets, recorded step, network/console attribution); only the page snapshot is taken once, at the end.
  */
-import { performAction, type ActionExtras, type ActionResult } from './action';
+import { extrasLines, performAction, type ActionResult } from './action';
 import { fieldCall, fieldLines, formatFillHead, validateFields, type FieldMeta, type FieldOutcome, type PlannedField } from './fill-form';
 import { formatRunHead, outcomeLines, stopsRun, tagPart, validateSteps, type PlannedStep, type StepOutcome } from './run-steps';
 import { MASK, type Step } from './steps';
@@ -28,15 +28,11 @@ interface Collected {
 
 const emptyCollected = (): Collected => ({ steps: [], secrets: [], extras: [], acted: false });
 
-function extrasParts(x: ActionExtras): string[] {
-  return [x.confirmNote, ...x.dialogNotes, x.shownBriefly, x.tabs, x.net, x.js].filter(Boolean);
-}
-
 /** Adds what one action left (its recorded step, a typed secret, its tagged notes) to the batch. */
 function collect(into: Collected, n: number, r: ActionResult): Collected {
   const step = 'step' in r && r.step ? [r.step] : [];
   const secret = r.status === 'done' && r.secretValue ? [r.secretValue] : [];
-  const extras = r.status === 'done' ? extrasParts(r.extras).map((p) => tagPart(n, p)) : [];
+  const extras = r.status === 'done' ? extrasLines(r.extras).map((p) => tagPart(n, p)) : [];
   const acted = into.acted || (r.status !== 'refused' && r.status !== 'declined' && r.status !== 'aborted');
   return { steps: [...into.steps, ...step], secrets: [...into.secrets, ...secret], extras: [...into.extras, ...extras], acted };
 }

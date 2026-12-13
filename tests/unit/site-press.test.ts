@@ -242,4 +242,32 @@ describe('a landing outside the limit that could not be told beforehand', () => 
     const { b } = fakeBrowser({ frames });
     expect((await executeTool('press_key', { key: 'Enter' }, ctxFor(b))).error).toBeFalsy();
   });
+  const opensFrame = (url: string) => ({
+    before: [{ frameId: 0, url: 'https://example.com/form' }],
+    after: [
+      { frameId: 0, url: 'https://example.com/form' },
+      { frameId: 9, url },
+    ],
+  });
+
+  it('tells the model, without stopping, when the press opened a frame of a site outside the limit', async () => {
+    const { b } = fakeBrowser({ frames: opensFrame('https://pay.partner.test/checkout?session=abcd1234efgh5678') });
+    const r = await executeTool('click', { ref: 2 }, ctxFor(b));
+    expect(r.error).toBeFalsy();
+    expect(r.text).toMatch(/A frame of https:\/\/pay\.partner\.test\/checkout.* outside the allowed sites, opened in the page: you cannot read it or act in it/);
+    expect(r.text).not.toContain('abcd1234efgh5678');
+  });
+
+  it('tells the model the same inside run_steps', async () => {
+    const { b } = fakeBrowser({ frames: opensFrame('https://pay.partner.test/checkout') });
+    const r = await executeTool('run_steps', { steps: [{ tool: 'click', ref: 2 }] }, ctxFor(b));
+    expect(r.fatal).toBeFalsy();
+    expect(r.text).toMatch(/A frame of https:\/\/pay\.partner\.test\/checkout/);
+  });
+
+  it('says nothing about a new frame on an allowed site', async () => {
+    const { b } = fakeBrowser({ frames: opensFrame('https://example.com/widget') });
+    const r = await executeTool('click', { ref: 2 }, ctxFor(b));
+    expect(r.text).not.toMatch(/A frame of/);
+  });
 });
