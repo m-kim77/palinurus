@@ -7,13 +7,17 @@ import { Info } from '../settings/Info';
 type Draft = Omit<UserRule, 'id'> & { id?: string };
 const EMPTY: Draft = { site: '', text: '', effect: 'allow' };
 
+/** The site of the tab the user is looking at, as an http(s) origin; '' when it is not a web page. */
+export type CurrentSite = () => Promise<string>;
+
 interface RuleFormProps {
   initial: Draft;
   onSave: (draft: Draft) => Promise<SaveRuleResult>;
   onCancel: () => void;
+  currentSite?: CurrentSite;
 }
 
-function RuleForm({ initial, onSave, onCancel }: RuleFormProps) {
+function RuleForm({ initial, onSave, onCancel, currentSite }: RuleFormProps) {
   const [draft, setDraft] = useState<Draft>(initial);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -32,11 +36,28 @@ function RuleForm({ initial, onSave, onCancel }: RuleFormProps) {
       setBusy(false);
     }
   };
+  const fillCurrent = async (read: CurrentSite) => {
+    setError('');
+    try {
+      const site = await read();
+      if (site) return setDraft((d) => ({ ...d, site }));
+      setError(t('지금 보고 있는 탭은 웹사이트가 아니라서 주소를 넣을 수 없습니다.', 'The tab you are looking at is not a website, so there is no site to fill in.'));
+    } catch (e) {
+      setError(t(`지금 탭의 주소를 읽지 못했습니다: ${(e as Error).message}`, `Could not read the current tab's address: ${(e as Error).message}`));
+    }
+  };
   return (
     <form className="rule-form" data-testid="rule-form" onSubmit={(e) => void submit(e)}>
       <label className="small">
         {t('사이트', 'Site')}
-        <input data-testid="rule-site" name="site" maxLength={300} value={draft.site} placeholder="https://example.com · *.example.com" onChange={(e) => setDraft({ ...draft, site: e.target.value })} />
+        <span className="row tight">
+          <input data-testid="rule-site" name="site" maxLength={300} value={draft.site} placeholder="https://example.com · *.example.com" onChange={(e) => setDraft({ ...draft, site: e.target.value })} />
+          {currentSite && (
+            <button type="button" className="ghost small-btn" data-testid="rule-site-current" title={t('지금 보고 있는 탭의 사이트 주소를 넣습니다', 'Fills in the site of the tab you are looking at')} onClick={() => void fillCurrent(currentSite)}>
+              {t('현재 탭', 'Current tab')}
+            </button>
+          )}
+        </span>
       </label>
       <label className="small">
         {t('버튼 이름에 들어 있는 글자', "Text in the button's name")}
@@ -73,10 +94,12 @@ interface UserRulesListProps {
   rules: readonly UserRule[];
   onSave: (draft: Draft) => Promise<SaveRuleResult>;
   onRemove: (id: string) => Promise<void>;
+  /** Offers "Current tab" beside the site field. */
+  currentSite?: CurrentSite;
 }
 
 /** The user's own button rules: listed, added, edited and deleted here, and nowhere else. */
-export function UserRulesList({ rules, onSave, onRemove }: UserRulesListProps) {
+export function UserRulesList({ rules, onSave, onRemove, currentSite }: UserRulesListProps) {
   /** The rule being edited ('' for a new one), or null when no form is open. */
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -107,10 +130,10 @@ export function UserRulesList({ rules, onSave, onRemove }: UserRulesListProps) {
           </button>
         )}
       </div>
-      {editing === '' && <RuleForm initial={EMPTY} onSave={onSave} onCancel={() => setEditing(null)} />}
+      {editing === '' && <RuleForm initial={EMPTY} onSave={onSave} onCancel={() => setEditing(null)} currentSite={currentSite} />}
       {rules.map((rule) =>
         editing === rule.id ? (
-          <RuleForm key={rule.id} initial={rule} onSave={onSave} onCancel={() => setEditing(null)} />
+          <RuleForm key={rule.id} initial={rule} onSave={onSave} onCancel={() => setEditing(null)} currentSite={currentSite} />
         ) : (
           <div key={rule.id} className="card-head allowed-site" data-testid="rule-row">
             <span className="allowed-site-host">

@@ -19,7 +19,7 @@ function normalizeProviderTargetUrl(raw: string): string {
 }
 
 export interface BackupSecurityChange {
-  kind: 'autonomy' | 'allowRules' | 'confirmRisky' | 'alwaysAskPay' | 'allowedRiskySites' | 'siteLimit' | 'devTools' | 'reconTools' | 'bridge' | 'provider' | 'activeProviderId' | 'readerModel' | 'rawRequestSites' | 'resendLimits';
+  kind: 'autonomy' | 'allowRules' | 'confirmRisky' | 'alwaysAskPay' | 'siteLimit' | 'devTools' | 'reconTools' | 'bridge' | 'provider' | 'activeProviderId' | 'readerModel' | 'rawRequestSites' | 'resendLimits';
   summary: string;
 }
 
@@ -46,12 +46,6 @@ export function prepareBackupSettings(settings: Settings, includeSecrets: boolea
     ...(bridge ? { bridge } : {}),
     ...(web ? { web } : {}),
   };
-}
-
-function sameStringSet(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
-  const sa = [...new Set(a ?? [])].sort();
-  const sb = [...new Set(b ?? [])].sort();
-  return sa.length === sb.length && sa.every((v, i) => v === sb[i]);
 }
 
 function normalizeSiteLimit(s: Settings['siteLimit']) {
@@ -184,18 +178,6 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     });
   }
 
-  if (!sameStringSet(current.allowedRiskySites, merged.allowedRiskySites)) {
-    const curCount = current.allowedRiskySites?.length ?? 0;
-    const nextCount = merged.allowedRiskySites?.length ?? 0;
-    securityChanges.push({
-      kind: 'allowedRiskySites',
-      summary: t(
-        `항상 허용된 위험 사이트 목록 변경 (${curCount}개 → ${nextCount}개)`,
-        `Always-allowed risky sites changed (${curCount} → ${nextCount})`,
-      ),
-    });
-  }
-
   const curSite = normalizeSiteLimit(current.siteLimit);
   const nextSite = normalizeSiteLimit(merged.siteLimit);
   if (curSite.enabled !== nextSite.enabled || curSite.allow !== nextSite.allow || curSite.block !== nextSite.block) {
@@ -284,7 +266,6 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     readerModel: current.readerModel,
     confirmRisky: current.confirmRisky,
     alwaysAskPay: current.alwaysAskPay,
-    allowedRiskySites: current.allowedRiskySites,
     siteLimit: current.siteLimit,
     bridge: current.bridge,
     rawRequestSites: current.rawRequestSites,

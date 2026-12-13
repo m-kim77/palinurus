@@ -74,6 +74,37 @@ describe('UserRulesList', () => {
     expect(onSave).toHaveBeenCalledWith({ id: 'r1', site: 'https://shop.example.com', text: 'Subscribe', effect: 'refuse' });
   });
 
+  it('fills the site with the current tab\'s site', async () => {
+    const currentSite = vi.fn(async () => 'https://shop.example.com');
+    act(() => root.render(<UserRulesList rules={[]} onSave={vi.fn()} onRemove={vi.fn()} currentSite={currentSite} />));
+    act(() => q<HTMLButtonElement>('rule-add').click());
+    await act(async () => q<HTMLButtonElement>('rule-site-current').click());
+    expect(q<HTMLInputElement>('rule-site').value).toBe('https://shop.example.com');
+    expect(host.querySelector('[data-testid=rule-error]')).toBeNull();
+  });
+
+  it('says so and keeps what was typed when the current tab is not a website', async () => {
+    act(() => root.render(<UserRulesList rules={[]} onSave={vi.fn()} onRemove={vi.fn()} currentSite={async () => ''} />));
+    act(() => q<HTMLButtonElement>('rule-add').click());
+    act(() => typeInto(q('rule-site'), 'example.com'));
+    await act(async () => q<HTMLButtonElement>('rule-site-current').click());
+    expect(q<HTMLInputElement>('rule-site').value).toBe('example.com');
+    expect(q('rule-error').textContent).toContain('웹사이트');
+  });
+
+  it('says so when the current tab cannot be read', async () => {
+    act(() => root.render(<UserRulesList rules={[]} onSave={vi.fn()} onRemove={vi.fn()} currentSite={async () => Promise.reject(new Error('no tab'))} />));
+    act(() => q<HTMLButtonElement>('rule-add').click());
+    await act(async () => q<HTMLButtonElement>('rule-site-current').click());
+    expect(q('rule-error').textContent).toContain('no tab');
+  });
+
+  it('offers no current-tab button when nothing can tell the current tab', () => {
+    act(() => root.render(<UserRulesList rules={[]} onSave={vi.fn()} onRemove={vi.fn()} />));
+    act(() => q<HTMLButtonElement>('rule-add').click());
+    expect(host.querySelector('[data-testid=rule-site-current]')).toBeNull();
+  });
+
   it('deletes a rule', async () => {
     const onRemove = vi.fn(async () => undefined);
     act(() => root.render(<UserRulesList rules={[rule]} onSave={vi.fn()} onRemove={onRemove} />));

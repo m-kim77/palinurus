@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { canAllowBeyondOnce, siteKey, type AskKind, type ConfirmChoice } from '../../lib/agent/allow';
+import { canAllowBeyondOnce, type AskKind, type ConfirmChoice } from '../../lib/agent/allow';
 import { t } from '../../lib/i18n';
 
 /** How long the answers stay inert after the bar appears, so a click meant for what was there before does not approve. */
@@ -22,24 +22,21 @@ export function blockEnter(e: React.KeyboardEvent<HTMLButtonElement>): void {
 
 /**
  * The answers to a confirmation before a risky action. Deny and allow-once carry the
- * same weight; the wider grants (this session, always on this site) sit on a second
+ * same weight; the wider grants (this session, this button from now on) sit on a second
  * line. An upload or JavaScript evaluation is asked every time, and so is a pay or buy
  * button unless the user turned that off: the bar says so in place of the wider grants.
  */
 interface ConfirmButtonsProps {
   kind: AskKind;
-  /** The page's host, for "always allow on this site". */
-  host?: string;
   /** Offer "Don't ask again for this button on this site" (a run-right-away rule from the site and the button's name). */
   offerRule?: boolean;
   answer: (c: ConfirmChoice) => void;
   testPrefix: string;
 }
 
-export function ConfirmButtons({ kind, host, offerRule, answer, testPrefix }: ConfirmButtonsProps) {
+export function ConfirmButtons({ kind, offerRule, answer, testPrefix }: ConfirmButtonsProps) {
   const armed = useClickGuard();
   const beyondOnce = canAllowBeyondOnce(kind);
-  const site = host ? siteKey(host) : '';
   return (
     <div className="confirm-actions">
       <div className="confirm-main">
@@ -81,18 +78,6 @@ export function ConfirmButtons({ kind, host, offerRule, answer, testPrefix }: Co
           >
             {t('이번 세션 동안 허용', 'Allow this session')}
           </button>
-          {site && (
-            <button
-              className="link"
-              data-testid={`${testPrefix}-allow-site`}
-              disabled={!armed}
-              onKeyDown={blockEnter}
-              title={t('설정 → 안전과 통제에서 지울 수 있습니다', 'You can remove it in Settings → Safety')}
-              onClick={() => answer('site')}
-            >
-              {t(`${site}에서 항상 허용`, `Always allow on ${site}`)}
-            </button>
-          )}
         </div>
       )}
     </div>

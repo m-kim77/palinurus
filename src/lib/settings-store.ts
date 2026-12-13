@@ -5,7 +5,6 @@ import { SAVE_REQUESTS_MODES, type SaveRequestsMode } from './netruns/store';
 import { EFFORTS, THINKING, type ProviderConfig } from './providers/types';
 import { thinkingOf } from './providers/thinking';
 import type { EngineSetting, RegionSetting, WebOptions } from './web/search';
-import { parseSiteOrigin, siteKey } from './agent/allow';
 import { makeSitePolicy, type SitePolicy } from './agent/sites';
 import type { ToolGroupFlags } from './agent/tool-defs';
 import { DEFAULT_PORT, MIN_TOKEN_LENGTH, randomHex } from '../../mcp-bridge/src/protocol';
@@ -115,9 +114,7 @@ export interface Settings {
   language?: LangSetting;
   /** Chat: ask before the AI clicks pay/buy/delete/send controls (default on). Automation runs are unattended and never ask. */
   confirmRisky?: boolean;
-  /** Origins (scheme + host + port) where risky clicks are allowed without asking ("always allow on this site"). */
-  allowedRiskySites?: string[];
-  /** A pay or buy button is asked about every time, also after "allow this session" or on an always-allowed site (default on). */
+  /** A pay or buy button is asked about every time, also after "allow this session" (default on). */
   alwaysAskPay?: boolean;
   /** Chat: plan long requests and do them step by step, each step in a fresh conversation (default on). */
   splitTasks?: boolean;
@@ -348,28 +345,17 @@ function normalizeWeb(v: unknown): WebSettings | undefined {
   });
 }
 
-function normalizeAllowedRiskySites(raw: unknown, migrateLegacy: boolean): string[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const parse = migrateLegacy ? siteKey : parseSiteOrigin;
-  const out = [...new Set(raw.map((h) => (typeof h === 'string' ? parse(h) : '')).filter(Boolean))];
-  return out;
-}
-
 /**
  * Settings from storage or a backup file, field by field: a value of the wrong type is dropped
  * (the default is used) instead of breaking the panel on every open.
  */
 export function normalizeSettings(raw: unknown): Settings {
   const fields = validSettingsFields(raw);
-  const v = isObj(raw) ? raw : {};
-  // Existing stored host-only entries (e.g. "example.com") migrate to "https://example.com".
-  const migratedSites = normalizeAllowedRiskySites(v.allowedRiskySites, true);
   return {
     ...DEFAULT_SETTINGS,
     // Settings saved before the Developer tools switch existed: the Network tab was always there, so it stays.
     ...(isObj(raw) ? { showDevtools: true } : {}),
     ...fields,
-    ...(migratedSites !== undefined ? { allowedRiskySites: migratedSites } : {}),
   };
 }
 
@@ -389,7 +375,6 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     quickPrompts: Array.isArray(v.quickPrompts) ? v.quickPrompts.filter((p): p is string => typeof p === 'string') : undefined,
     language: oneOf(v.language, ['auto', 'ko', 'en'] as const),
     confirmRisky: bool(v.confirmRisky),
-    allowedRiskySites: normalizeAllowedRiskySites(v.allowedRiskySites, false),
     alwaysAskPay: bool(v.alwaysAskPay),
     splitTasks: bool(v.splitTasks),
     groupTabs: bool(v.groupTabs),

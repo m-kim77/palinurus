@@ -4,10 +4,10 @@ import { autoAllow, loadRules, onRulesChange, removeRule, saveRule, type AutoAll
 import type { UserRule } from '../../../lib/autoallow/user-rules';
 import { t } from '../../../lib/i18n';
 import type { Settings } from '../../../lib/settings';
-import { AllowedSitesList } from '../settings/AllowedSitesList';
 import { AllowLog } from './AllowLog';
 import { LevelChips } from './LevelChips';
 import { ChipWarning, LevelWarning, WEIGHTY_KINDS, alwaysAsked } from './LevelWarning';
+import { originOfUrl } from '../../../lib/agent/allow';
 import { UserRulesList } from './UserRulesList';
 import { Info } from '../settings/Info';
 
@@ -16,6 +16,12 @@ const snapshot = () => autoAllow.state;
 
 export function useAutoAllow(): AutoAllowState {
   return useSyncExternalStore(subscribe, snapshot);
+}
+
+/** The site of the tab in front of this window (the one beside the side panel), or '' for a page that is not a website. */
+async function activeTabSite(): Promise<string> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return originOfUrl(tab?.url) ?? '';
 }
 
 /** The user's rules as stored, kept up to date when this panel or another changes them. */
@@ -169,8 +175,7 @@ export function AutonomySection({ settings, save }: AutonomySectionProps) {
       <p className="hint small" data-testid="autonomy-always-asked">
         {t(`${alwaysAsked().join(', ')}은 어느 단계에서도 묻습니다.`, `${alwaysAsked().join(', ')} are asked about at every level.`)}
       </p>
-      <UserRulesList rules={rules} onSave={saveRule} onRemove={removeRule} />
-      <AllowedSitesList settings={settings} save={save} />
+      <UserRulesList rules={rules} onSave={saveRule} onRemove={removeRule} currentSite={activeTabSite} />
       <details className="lvl-more" data-testid="auto-allow-log-fold">
         <summary>{t('묻지 않고 한 동작 기록', 'What was done without asking')}</summary>
         <AllowLog />

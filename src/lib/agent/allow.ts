@@ -1,4 +1,3 @@
-import { loadSettings, saveSettings } from '../settings-store';
 import { categoryOf, ruleLabel, type Decision, type RefusedReason } from '../autoallow/rules';
 import { saveRule } from '../autoallow/rule-store';
 import type { PressedAction } from '../autoallow/store';
@@ -8,12 +7,12 @@ import type { ConfirmAnswer, ConfirmDetail, ConfirmKind } from './tools';
 /**
  * The user's answer to a risky-action question. Only clicks can be allowed beyond 'once'.
  * 'rule': allowed, and "Don't ask again for this button on this site" saved as the user's own rule.
+ * There is no "always allow on this site": a site-wide yes skipped what the levels always ask
+ * (password and card forms, a burst of presses); the user's button rules do that job instead.
  */
-export type ConfirmChoice = 'deny' | 'once' | 'session' | 'site' | 'rule';
+export type ConfirmChoice = 'deny' | 'once' | 'session' | 'rule';
 
 export interface AllowDeps {
-  loadSites(): Promise<readonly string[]>;
-  saveSite(host: string): Promise<void>;
   /** Whether a pay or buy button is asked about every time, whatever was allowed before (the user's setting; on when absent). */
   loadPayAsked?(): Promise<boolean>;
   /** Saves a rule the user made from the approval card. */
@@ -59,7 +58,7 @@ function isSiteHost(hostname: string): boolean {
 }
 
 /** Strict parser for an http(s) origin string (scheme + host + optional port, no path/query/hash). */
-export function parseSiteOrigin(raw?: string): string {
+function parseSiteOrigin(raw?: string): string {
   const s = (raw ?? '').trim();
   if (!/^https?:\/\/[^/\s?#]+$/i.test(s)) return '';
   try {
@@ -107,50 +106,15 @@ export function hostOfUrl(url?: string): string | undefined {
   }
 }
 
-export function siteAllowed(origin: string | undefined, sites: readonly string[]): boolean {
-  const cur = siteKey(origin);
-  if (!cur) return false;
-  return sites.some((entry) => {
-    const allowed = siteKey(entry);
-    return !!allowed && cur === allowed;
-  });
-}
-
-export function withSite(sites: readonly string[], site: string): string[] {
-  const key = siteKey(site);
-  if (!key) return [...sites];
-  const normalized = [...new Set(sites.map((s) => siteKey(s)).filter(Boolean))];
-  return normalized.includes(key) ? normalized : [...normalized, key];
-}
-
-export function withoutSite(sites: readonly string[], site: string): string[] {
-  const key = siteKey(site);
-  return sites.filter((s) => s !== site && (!key || siteKey(s) !== key));
-}
-
-export const settingsSites: AllowDeps = {
-  loadSites: async () => (await loadSettings()).allowedRiskySites ?? [],
+export const settingsAllowDeps: AllowDeps = {
   // Pay and buy buttons are asked about at every autonomy level. An older version could switch that off
   // (alwaysAskPay: false); that switch has no screen any more, so it is no longer obeyed.
   loadPayAsked: async () => true,
-  async saveSite(host) {
-    const s = await loadSettings();
-    await saveSettings({ ...s, allowedRiskySites: withSite(s.allowedRiskySites ?? [], host) });
-  },
   async saveRule(rule) {
     const saved = await saveRule(rule);
     if (!saved.ok) throw new Error(saved.error);
   },
 };
-
-async function siteListOrEmpty(deps: AllowDeps): Promise<readonly string[]> {
-  try {
-    return await deps.loadSites();
-  } catch (e) {
-    console.warn('Palinurus: could not read the allowed sites; asking instead.', e);
-    return [];
-  }
-}
 
 /** A pay or buy button, read as auto-allow reads it: from its name and whatever else marked the press as risky. */
 async function payAsked(deps: AllowDeps, what: string, detail?: ConfirmDetail): Promise<boolean> {
@@ -168,14 +132,6 @@ async function rememberRule(deps: AllowDeps, rule: UserRule): Promise<void> {
     await deps.saveRule?.(rule);
   } catch (e) {
     console.warn(`Palinurus: could not save the rule for "${rule.text}" on ${rule.site}; allowing this once.`, e);
-  }
-}
-
-async function rememberSite(deps: AllowDeps, host: string): Promise<void> {
-  try {
-    await deps.saveSite(siteKey(host));
-  } catch (e) {
-    console.warn(`Palinurus: could not save "always allow" for ${host}; allowing this once.`, e);
   }
 }
 
@@ -235,7 +191,8 @@ const WAITED_NO = "It waited for the user's confirmation in the Palinurus side p
 const WAITED_YES = "This action waited for the user's confirmation in the Palinurus side panel; the user allowed it.";
 
 /**
- * Wraps a question to the user so that "session" and "site" answers are remembered for later clicks.
+ * Wraps a question to the user so that a "session" answer is remembered for later clicks in that chat,
+ * and "Don't ask again for this button" is saved as the user's rule.
  * A pay or buy button is asked about every time, and its answer is not remembered, unless the user
  * turned that off. With `auto`, a click the user's autonomy level covers is answered yes without asking, and every
  * answer carries a note for the tool result: the agent reads there whether it was auto-allowed or had to wait.
@@ -243,7 +200,7 @@ const WAITED_YES = "This action waited for the user's confirmation in the Palinu
 export function allowingConfirm(
   ask: AskChoice,
   session: SessionAllowance,
-  deps: AllowDeps = settingsSites,
+  deps: AllowDeps = settingsAllowDeps,
   auto?: AutoAllowHook,
 ): (what: string, kind: ConfirmKind, host?: string, detail?: ConfirmDetail) => Promise<ConfirmAnswer> {
   return async (what, kind, host, detail) => {
@@ -251,14 +208,11 @@ export function allowingConfirm(
     const asked: AskKind = click && (await payAsked(deps, what, detail)) ? 'pay' : kind;
     const beyondOnce = canAllowBeyondOnce(asked);
     // Clicks and resends only: JavaScript is always the user's to answer, and uploads have their own confirmer (allowingUpload).
-    // Judged before the session and site grants: the user's "always refuse" and "ask first" rules win over those too.
+    // Judged before the session grant: the user's "always refuse" and "ask first" rules win over it too.
     const decision = auto && (click || kind === 'request') ? await autoDecision(auto, what, detail, click ? 'click' : 'request') : undefined;
     if (decision?.allow) return { ok: true, note: autoNote(decision) };
     if (decision?.reason === 'rule-refuse') return { ok: false, note: refusedNote(decision.rule) };
-    if (beyondOnce && decision?.reason !== 'rule-ask') {
-      if (session.clicksAllowed) return true;
-      if (siteAllowed(host, await siteListOrEmpty(deps))) return true;
-    }
+    if (beyondOnce && decision?.reason !== 'rule-ask' && session.clicksAllowed) return true;
     // Not where an "ask first" rule asked: a run-right-away rule would never act there.
     const offer = decision?.reason === 'rule-ask' ? null : offersRule(kind, what, host, detail);
     // The question names the step of a batch; the rules above judged the control's own name.
@@ -267,7 +221,6 @@ export function allowingConfirm(
     const why = decision ? NOT_COVERED[decision.reason] : '';
     if (choice === 'deny') return auto ? { ok: false, note: `${WAITED_NO}${why}` } : false;
     if (beyondOnce && choice === 'session') session.clicksAllowed = true;
-    if (beyondOnce && choice === 'site' && siteKey(host)) await rememberSite(deps, host as string);
     if (offer && choice === 'rule') await rememberRule(deps, offer);
     return auto ? { ok: true, note: `${WAITED_YES}${why}` } : true;
   };

@@ -20,7 +20,7 @@ describe('ConfirmButtons', () => {
     host = document.createElement('div');
     document.body.append(host);
     root = createRoot(host);
-    act(() => root.render(<ConfirmButtons kind="click" host="https://shop.example" answer={(c) => answers.push(c)} testPrefix="t" />));
+    act(() => root.render(<ConfirmButtons kind="click" answer={(c) => answers.push(c)} testPrefix="t" />));
   });
 
   afterEach(() => {
@@ -61,12 +61,12 @@ describe('ConfirmButtons', () => {
     expect(answers).toEqual([]);
   });
 
-  it('puts deny and allow-once first, with the wider grants on a second line', () => {
+  it('puts deny and allow-once first, with the session grant on a second line and no site-wide grant', () => {
     const main = [...host.querySelectorAll('.confirm-main button')].map((b) => b.getAttribute('data-testid'));
     const more = [...host.querySelectorAll('.confirm-more button')].map((b) => b.getAttribute('data-testid'));
 
     expect(main).toEqual(['t-deny', 't-allow']);
-    expect(more).toEqual(['t-allow-session', 't-allow-site']);
+    expect(more).toEqual(['t-allow-session']);
   });
 });
 
@@ -75,7 +75,7 @@ describe('ConfirmButtons with "Don\'t ask again for this button on this site"', 
   let root: Root;
   const answers: ConfirmChoice[] = [];
   const rule = () => host.querySelector<HTMLButtonElement>('[data-testid=t-allow-rule]');
-  const render = (props: { kind: 'click' | 'pay'; offerRule?: boolean }) => act(() => root.render(<ConfirmButtons kind={props.kind} offerRule={props.offerRule} host="https://shop.example" answer={(c) => answers.push(c)} testPrefix="t" />));
+  const render = (props: { kind: 'click' | 'pay'; offerRule?: boolean }) => act(() => root.render(<ConfirmButtons kind={props.kind} offerRule={props.offerRule} answer={(c) => answers.push(c)} testPrefix="t" />));
 
   beforeEach(() => {
     setLang('ko');

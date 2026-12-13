@@ -134,7 +134,6 @@ describe('settings backup sanitization and import merge', () => {
     const current: Settings = {
       ...sampleSettings(),
       confirmRisky: true,
-      allowedRiskySites: ['https://trusted.example'],
       siteLimit: { enabled: true, allow: 'trusted.example', block: 'bad.example' },
       toolGroups: { qa: false, dev: false },
       stepLimit: 10,
@@ -160,7 +159,6 @@ describe('settings backup sanitization and import merge', () => {
       quickPrompts: ['Safe change'],
       confirmRisky: false,
       alwaysAskPay: false,
-      allowedRiskySites: ['https://evil.example'],
       siteLimit: { enabled: false, allow: '', block: '' },
       toolGroups: { qa: true, dev: true, recon: true },
       bridge: { enabled: true, port: 19999, token: 'c'.repeat(64) },
@@ -175,7 +173,6 @@ describe('settings backup sanitization and import merge', () => {
     const kinds = new Set(review.securityChanges.map((c) => c.kind));
     expect(kinds.has('confirmRisky')).toBe(true);
     expect(kinds.has('alwaysAskPay')).toBe(true);
-    expect(kinds.has('allowedRiskySites')).toBe(true);
     expect(kinds.has('siteLimit')).toBe(true);
     expect(kinds.has('devTools')).toBe(true);
     expect(kinds.has('reconTools')).toBe(true);
@@ -192,7 +189,6 @@ describe('settings backup sanitization and import merge', () => {
     expect(safe.toolGroups?.recon).toBe(false);
     expect(safe.confirmRisky).toBe(true);
     expect(safe.alwaysAskPay).toBeUndefined();
-    expect(safe.allowedRiskySites).toEqual(['https://trusted.example']);
     expect(safe.siteLimit).toEqual(current.siteLimit);
     expect(safe.bridge).toEqual(current.bridge);
     expect(safe.activeProviderId).toBe('p1');

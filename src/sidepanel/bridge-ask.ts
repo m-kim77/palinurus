@@ -15,8 +15,6 @@ export interface BridgePending {
   what: string;
   kind: AskKind;
   client: string;
-  /** The page's host, offered for "always allow on this site". */
-  host?: string;
   /** Offer "Don't ask again for this button on this site". */
   offerRule?: boolean;
   answer: (c: ConfirmChoice) => void;
@@ -26,7 +24,6 @@ interface BridgeAskOptions {
   what: string;
   kind: AskKind;
   client?: string;
-  host?: string;
   offer?: AskOffer;
   signal: AbortSignal;
   /** Shows the approval card in the panel, or takes it away (null). */
@@ -47,10 +44,10 @@ export function notAnsweredText(waitMs: number): string {
 }
 
 /** Shows the approval card and resolves with the user's answer; rejects if none comes in time. */
-export function bridgeAsk({ what, kind, client = '', host, offer, signal, show, notify, waitMs = ANSWER_WAIT_MS }: BridgeAskOptions): Promise<ConfirmChoice> {
+export function bridgeAsk({ what, kind, client = '', offer, signal, show, notify, waitMs = ANSWER_WAIT_MS }: BridgeAskOptions): Promise<ConfirmChoice> {
   const offerRule = !!offer?.rule && what.length <= MCP_RULE_NAME_MAX;
   return new Promise<ConfirmChoice>((resolve, reject) => {
-    // Stopped while the allowed sites were read: an abort listener added now would never fire.
+    // Stopped before the card was shown: an abort listener added now would never fire.
     if (signal.aborted) return resolve('deny');
     let stopNotice = () => {};
     const finish = () => {
@@ -70,7 +67,7 @@ export function bridgeAsk({ what, kind, client = '', host, offer, signal, show, 
       reject(new Error(notAnsweredText(waitMs)));
     }, waitMs);
     signal.addEventListener('abort', onAbort);
-    show({ what, kind, client, host, offerRule, answer: done });
+    show({ what, kind, client, offerRule, answer: done });
     stopNotice = notify();
   });
 }

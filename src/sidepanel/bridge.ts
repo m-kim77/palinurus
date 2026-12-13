@@ -116,12 +116,11 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   };
   const patch = (id: number, p: Partial<BridgeRecord>) => setRecords((xs) => xs.map((x) => (x.id === id ? { ...x, ...p } : x)));
 
-  const ask = (what: string, kind: AskKind, client: string, signal: AbortSignal, host?: string, offer?: AskOffer) =>
+  const ask = (what: string, kind: AskKind, client: string, signal: AbortSignal, offer?: AskOffer) =>
     bridgeAsk({
       what,
       kind,
       client,
-      host,
       offer,
       signal,
       show: setPending,
@@ -224,11 +223,11 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         activeSecrets: own.secrets,
         turnSecrets,
         confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
-        confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, host, offer) => ask(what, kind, client, signal, host, offer), own.allowance, undefined, { by: client, check: (action) => autoAllow.check(action) }),
+        confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, { by: client, check: (action) => autoAllow.check(action) }),
         // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
-        confirmResend: allowingConfirm((what, kind, host, offer) => ask(what, kind, client, signal, host, offer), own.allowance, undefined, { by: client, check: (action) => autoAllow.check(action) }),
+        confirmResend: allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, { by: client, check: (action) => autoAllow.check(action) }),
         // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
-        confirmUpload: allowingUpload((what, host) => ask(what, 'upload', client, signal, host).then((c) => c !== 'deny'), { by: client, check: (action) => autoAllow.check(action) }),
+        confirmUpload: allowingUpload((what) => ask(what, 'upload', client, signal).then((c) => c !== 'deny'), { by: client, check: (action) => autoAllow.check(action) }),
       };
       const out = await executeTool(call.name, call.args, ctx);
       // The user is likely in the terminal: Chrome took a folder's access back, and only they can give it again.

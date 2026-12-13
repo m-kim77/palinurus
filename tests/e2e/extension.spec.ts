@@ -856,11 +856,11 @@ test('asking switched off in an older version: nothing is asked until asking is 
   await expect(page.getByTestId('send')).toBeVisible();
 });
 
-test('a pay button is asked about every time, also on an always-allowed site, even at the highest level', async ({ openPanel }) => {
-  const { page, target } = await openPanel(site.url + '/', { ...mockSettings(llm.url), allowedRiskySites: [new URL(site.url).origin] });
+test('a pay button is asked about every time, even at the highest level, and no site-wide grant is offered', async ({ openPanel }) => {
+  const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
   await page.getByTestId('chat-input').fill('결제해줘 scenario:pay');
   await page.getByTestId('send').click();
-  // The site is always allowed, and still the pay button is asked about, with no wider answer on offer.
+  // The pay button is asked about, with no wider answer on offer.
   await expect(page.getByTestId('confirm-bar')).toContainText('Pay now');
   await expect(page.getByTestId('confirm-pay-note')).toBeVisible();
   await expect(page.getByTestId('confirm-allow-session')).toHaveCount(0);

@@ -44,7 +44,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const sessionCreatedAt = useRef<number>(0);
   /** Bumped on reset/openSession to ignore stale async saves or loads. */
   const chatGen = useRef(0);
-  const [pending, setPending] = useState<{ what: string; kind: AskKind; host?: string; offerRule?: boolean; answer: (c: ConfirmChoice) => void } | null>(null);
+  const [pending, setPending] = useState<{ what: string; kind: AskKind; offerRule?: boolean; answer: (c: ConfirmChoice) => void } | null>(null);
   const [identityPending, setIdentityPending] = useState<IdentityPending | null>(null);
   const [captchaPending, setCaptchaPending] = useState<CaptchaPending | null>(null);
   const [unlockPending, setUnlockPending] = useState<UnlockPending | null>(null);
@@ -362,7 +362,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       },
     });
     /** Shows the confirm bar and waits for the user's answer; stopping the run denies. */
-    const ask = (what: string, kind: AskKind, host?: string, offer?: AskOffer) =>
+    const ask = (what: string, kind: AskKind, _host?: string, offer?: AskOffer) =>
       new Promise<ConfirmChoice>((resolve) => {
         // Stopped while the allowed sites were read: an abort listener added now would never fire.
         if (ctrl.signal.aborted) return resolve('deny');
@@ -373,7 +373,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         };
         const onAbort = () => done('deny');
         ctrl.signal.addEventListener('abort', onAbort);
-        setPending({ what, kind, host, offerRule: !!offer?.rule, answer: done });
+        setPending({ what, kind, offerRule: !!offer?.rule, answer: done });
       });
     const vision = !!provider.vision;
     // The user's CAPTCHA answer: hidden for this request only, never in the chat's snapshot, gone when it ends.
@@ -408,7 +408,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
       // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
       confirmResend: allowingConfirm(ask, allowance.current, undefined, { by: 'chat', check: (action) => autoAllow.check(action) }),
-      confirmUpload: allowingUpload((what, host) => ask(what, 'upload', host).then((c) => c !== 'deny'), { by: 'chat', check: (action) => autoAllow.check(action) }),
+      confirmUpload: allowingUpload((what) => ask(what, 'upload').then((c) => c !== 'deny'), { by: 'chat', check: (action) => autoAllow.check(action) }),
     };
 
     // The user's own images are reference material and must survive screenshot pruning.
