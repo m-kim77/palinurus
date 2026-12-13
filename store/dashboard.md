@@ -24,8 +24,8 @@
 Palinurus puts an AI model you choose next to your current tab. It reads the page, clicks, types and scrolls for you, runs test cases written in plain language, and translates pages and the text inside images.
 
 USE YOUR OWN MODEL
-• Run a model on your own computer with a local server such as Ollama or LM Studio. Palinurus finds it automatically, and nothing leaves your computer.
-• Or connect a cloud model with your own API key from providers such as OpenAI, Anthropic or Google.
+• Run a model on your own computer with a local model server. Palinurus finds it automatically, and nothing leaves your computer.
+• Or connect a cloud AI service with your own API key.
 
 WHAT IT DOES
 • Chat about the current page: "summarize this page", "fill in this form", "list the products with prices as a table".
@@ -35,7 +35,7 @@ WHAT IT DOES
 • Translates pages in place into 24 languages, and translates the text in comics, webtoons and screenshots right on the picture.
 • Web search with source links, a link checker and an accessibility audit.
 • Saved logins and personal details in an encrypted vault (your passphrase), filled only on the sites you set. The AI model gets their names, never the values.
-• Optional MCP connection (off by default): a local AI client such as Claude Code or Codex can use the same tools in the tabs you give it.
+• Optional MCP connection (off by default): an AI app on your computer can use the same tools in the tabs you give it.
 • Optional Recon tools for authorized testing of your own sites (off by default): resend a recorded request with changes, compare what a second account or no login gets back, read cookies, storage and the scripts a page loaded.
 
 YOU STAY IN CONTROL
