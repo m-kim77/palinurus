@@ -34,10 +34,16 @@ vi.stubGlobal('chrome', {
       if (p.url) Object.assign(t, { url: p.url, title: 'Opened', status: 'complete' });
       return t;
     },
+    remove: async (id: number) => {
+      open.delete(id);
+    },
   },
-  scripting: { executeScript: async () => [{ result: undefined }] },
+  scripting: { executeScript: vi.fn(async () => [{ result: undefined }]) },
 });
 const { TabScope, aliasFor } = await import('../../src/lib/browser/tabscope');
+const { ActivityReporter, activityEntries } = await import('../../src/lib/activity/activity');
+const { DEFAULT_BRAND } = await import('../../src/lib/activity/brand');
+const { makeSitePolicy } = await import('../../src/lib/agent/sites');
 const { executeTool, getToolDefs } = await import('../../src/lib/agent/tools');
 const { buildSystemPrompt } = await import('../../src/lib/agent/agent');
 const { stepToCode } = await import('../../src/lib/agent/steps');
@@ -215,5 +221,93 @@ describe('tab steps in the Playwright export', () => {
     expect(stepToCode({ action: 'tab', value: 'T2', url: 'https://example.com/', opened: true })).toBe('page = await page.context().newPage();\ntabs["T2"] = page;\nawait page.goto("https://example.com/");');
     expect(stepToCode({ action: 'tab', value: 'T1' })).toBe('if (!tabs["T1"]) {\n  tabs["T1"] = await page.context().newPage();\n}\npage = tabs["T1"];');
     expect(stepToCode({ action: 'tab', value: 'T1' })).not.toContain('TODO');
+  });
+});
+
+describe('activity indicators across tab tools', () => {
+  it('moves activity on open_tab, switch_tab, and close_tab, and leaves it unchanged on refusals', async () => {
+    open.set(1, { id: 1, title: 'One', url: 'https://example.com/1', windowId: 1, index: 0 });
+    open.set(2, { id: 2, title: 'Two', url: 'https://example.com/2', windowId: 1, index: 1 });
+    const scriptCalls: { tabId: number; fn: string }[] = [];
+    const execSpy = vi.mocked(chrome.scripting.executeScript).mockImplementation(async ({ target, func }: any) => {
+      scriptCalls.push({ tabId: target.tabId, fn: func.name });
+      if (func.name === 'paintOverlay') return [{ result: true }] as any;
+      if (func.name === 'domSnapshot') {
+        const t = open.get(target.tabId);
+        return [{ result: { url: t?.url ?? '', title: t?.title ?? '', scrollY: 0, scrollHeight: 500, viewportHeight: 500, viewportWidth: 800, elements: [], omitted: 0, text: t?.title ?? '', textTruncated: false } }] as any;
+      }
+      return [{ result: undefined }] as any;
+    });
+
+    const aliases = new Map<number, number>();
+    const closable = new Set<number>();
+    const scope = new TabScope([1, 2], 1, aliases, { closable });
+    const activity = new ActivityReporter('mcp', 'Claude Code', DEFAULT_BRAND);
+    const ctx = { browser: scope.browser(), tabs: scope, folders: [], vision: false, activity };
+    try {
+      // open_tab moves activity from tab 1 to the newly opened tab.
+      await executeTool('open_tab', { url: 'https://example.com/3' }, ctx);
+      const openedId = scope.current;
+      expect(openedId).not.toBe(1);
+      expect(activityEntries()).toMatchObject([{ tabId: openedId, tool: 'open_tab' }]);
+      expect(scriptCalls.filter((c) => c.tabId === 1).map((c) => c.fn)).toContain('clearOverlay');
+      expect(scriptCalls.filter((c) => c.tabId === openedId).map((c) => c.fn)).toContain('paintOverlay');
+
+      // switch_tab back to T1 moves activity to tab 1.
+      scriptCalls.length = 0;
+      await executeTool('switch_tab', { tab: 'T1' }, ctx);
+      expect(activityEntries()).toMatchObject([{ tabId: 1, tool: 'switch_tab' }]);
+      expect(scriptCalls.filter((c) => c.tabId === openedId).map((c) => c.fn)).toContain('clearOverlay');
+      expect(scriptCalls.filter((c) => c.tabId === 1).map((c) => c.fn)).toContain('paintOverlay');
+
+      // Refused switch_tab / close_tab / open_tab keep activity on tab 1.
+      const badSwitch = await executeTool('switch_tab', { tab: 'T99' }, ctx);
+      expect(badSwitch.error).toBe(true);
+      expect(activityEntries()).toMatchObject([{ tabId: 1 }]);
+
+      const userClose = await executeTool('close_tab', { tab: 'T2' }, ctx);
+      expect(userClose.error).toBe(true);
+      expect(activityEntries()).toMatchObject([{ tabId: 1 }]);
+
+      const badOpen = await executeTool('open_tab', { url: 'chrome://settings' }, ctx);
+      expect(badOpen.error).toBe(true);
+      expect(activityEntries()).toMatchObject([{ tabId: 1 }]);
+
+      const sites = makeSitePolicy('example.com', '');
+      const siteRefusedOpen = await executeTool('open_tab', { url: 'https://other.example.com/' }, { ...ctx, sites });
+      expect(siteRefusedOpen.error).toBe(true);
+      expect(activityEntries()).toMatchObject([{ tabId: 1 }]);
+
+      // offSite open_tab (allowed URL redirects elsewhere) closes the redirected tab and keeps activity on tab 1.
+      const origUpdate = chrome.tabs.update;
+      chrome.tabs.update = (async (id: number, p: chrome.tabs.UpdateProperties) => {
+        const t = await origUpdate(id, p);
+        if (t && p.url === 'https://example.com/bounce') t.url = 'https://other.example.com/';
+        return t;
+      }) as typeof chrome.tabs.update;
+      try {
+        const offOpen = await executeTool('open_tab', { url: 'https://example.com/bounce' }, { ...ctx, sites });
+        expect(offOpen.error).toBe(true);
+        expect(offOpen.text).toContain('outside the allowed sites');
+        expect(ctx.browser.tabId).toBe(1);
+        expect(activityEntries()).toMatchObject([{ tabId: 1 }]);
+      } finally {
+        chrome.tabs.update = origUpdate;
+      }
+
+      // Switch to the AI-opened tab and close it: activity immediately moves back to T1.
+      await executeTool('switch_tab', { tab: scope.alias(openedId) }, ctx);
+      expect(activityEntries()).toMatchObject([{ tabId: openedId }]);
+      scriptCalls.length = 0;
+      const closed = await executeTool('close_tab', { tab: scope.alias(openedId) }, ctx);
+      expect(closed.error).toBeFalsy();
+      expect(ctx.browser.tabId).toBe(1);
+      expect(activityEntries()).toMatchObject([{ tabId: 1, tool: 'close_tab' }]);
+      expect(scriptCalls.filter((c) => c.tabId === openedId).map((c) => c.fn)).toContain('clearOverlay');
+      expect(scriptCalls.filter((c) => c.tabId === 1).map((c) => c.fn)).toContain('paintOverlay');
+    } finally {
+      await activity.end();
+      execSpy.mockRestore();
+    }
   });
 });

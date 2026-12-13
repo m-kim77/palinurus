@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Which page functions ran in which tab, and what they returned.
 const calls: { tabId: number; fn: string; args: unknown[] }[] = [];
+const pageOverlays = new Set<number>();
 let pageAnswers = true;
 /** Holds the next paint until released: a page slow to answer. */
 let hold: Promise<void> | null = null;
@@ -9,20 +10,32 @@ vi.stubGlobal('chrome', {
   scripting: {
     executeScript: async ({ target, func, args }: { target: { tabId: number }; func: { name: string }; args: unknown[] }) => {
       calls.push({ tabId: target.tabId, fn: func.name, args });
-      if (func.name === 'paintOverlay' && hold) {
-        const h = hold;
-        hold = null;
-        await h;
+      if (func.name === 'paintOverlay') {
+        if (hold) {
+          const h = hold;
+          hold = null;
+          await h;
+        }
+        if (pageAnswers) pageOverlays.add(target.tabId);
+        return [{ result: pageAnswers }];
       }
-      return [{ result: func.name === 'paintOverlay' || func.name === 'glideCursor' ? pageAnswers : undefined }];
+      if (func.name === 'clearOverlay') {
+        pageOverlays.delete(target.tabId);
+        return [{ result: undefined }];
+      }
+      if (func.name === 'setOverlayHidden') {
+        return [{ result: args[0] === true && pageOverlays.has(target.tabId) }];
+      }
+      return [{ result: func.name === 'glideCursor' ? pageAnswers : undefined }];
     },
   },
 });
-const { ActivityReporter, activityEntries, DEFAULT_ACTIVITY_OPTIONS, glide, onActivityChange, scrollSteps, setActivityOptions, withIndicatorsHidden } = await import('../../src/lib/activity/activity');
+const { ActivityReporter, activityEntries, DEFAULT_ACTIVITY_OPTIONS, glide, onActivityChange, paintedTabs, scrollSteps, setActivityOptions, withIndicatorsHidden } = await import('../../src/lib/activity/activity');
 const { DEFAULT_BRAND } = await import('../../src/lib/activity/brand');
 
 beforeEach(() => {
   calls.length = 0;
+  pageOverlays.clear();
   pageAnswers = true;
   hold = null;
   setActivityOptions({ ...DEFAULT_ACTIVITY_OPTIONS, speed: 'fast' });
@@ -88,7 +101,8 @@ describe('motion and captures', () => {
 
   it('hides the indicators around a capture, and shows them again even when it fails', async () => {
     expect(await withIndicatorsHidden(5, async () => 'shot')).toBe('shot');
-    expect(fns(5)).toEqual([]);
+    // No overlay in the page: checked once, never tried to unhide.
+    expect(calls.map((c) => [c.fn, c.args[0]])).toEqual([['setOverlayHidden', true]]);
     const r = new ActivityReporter('chat', 'Sonnet 5.5', DEFAULT_BRAND);
     await r.step('screenshot', 5);
     calls.length = 0;
@@ -100,12 +114,25 @@ describe('motion and captures', () => {
     await r.end();
   });
 
+  it('hides an overlay drawn by another context even when this process has no painted record', async () => {
+    // Simulates the background service worker capturing a tab painted by the side panel.
+    pageOverlays.add(99);
+    expect(paintedTabs()).not.toContain(99);
+    expect(await withIndicatorsHidden(99, async () => 'shot')).toBe('shot');
+    expect(calls.map((c) => [c.tabId, c.fn, c.args[0]])).toEqual([
+      [99, 'setOverlayHidden', true],
+      [99, 'setOverlayHidden', false],
+    ]);
+  });
+
   it('does not count a page that could not be painted', async () => {
     pageAnswers = false;
     const r = new ActivityReporter('chat', 'Sonnet 5.5', DEFAULT_BRAND);
     await r.step('click', 6);
+    expect(paintedTabs()).not.toContain(6);
+    expect(scrollSteps(6).steps).toBe(1);
     calls.length = 0;
-    await withIndicatorsHidden(6, async () => 'shot');
+    expect(await glide(6, 10, 10, true)).toBe(false);
     expect(fns()).toEqual([]);
     await r.end();
   });
@@ -120,9 +147,8 @@ describe('motion and captures', () => {
     await r.end();
     release();
     await vi.waitFor(() => expect(fns(8)).toEqual(['paintOverlay', 'clearOverlay']));
-    calls.length = 0;
-    await withIndicatorsHidden(8, async () => 'shot');
-    expect(fns()).toEqual([]);
+    expect(paintedTabs()).not.toContain(8);
+    expect(scrollSteps(8).steps).toBe(1);
   });
 
   it('takes the indicators away when every one is switched off during the work', async () => {

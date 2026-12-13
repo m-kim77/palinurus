@@ -15,6 +15,52 @@ describe('screen capture of an image', () => {
     await expect(captureRect(1, { x: 0, y: 0, width: 10, height: 10 }, 100, 1280, async () => n++ === 0)).rejects.toBeInstanceOf(TabNotShownError);
     expect(captureVisibleTab).toHaveBeenCalledTimes(1);
   });
+
+  it('hides and restores an active overlay on the captured tab even when paintedTabs is empty', async () => {
+    const order: string[] = [];
+    vi.stubGlobal('chrome', {
+      tabs: {
+        query: vi.fn(async () => [{ id: 42 }]),
+        captureVisibleTab: vi.fn(async () => {
+          order.push('captureVisibleTab');
+          return 'data:image/png;base64,AAAA';
+        }),
+      },
+      scripting: {
+        executeScript: vi.fn(async ({ target, func, args }: { target: { tabId: number }; func: { name: string }; args: unknown[] }) => {
+          order.push(`${target.tabId}:${func.name}:${String(args[0])}`);
+          return [{ result: args[0] === true }];
+        }),
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ blob: async () => new Blob() })));
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 100, height: 100, close() {} })));
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        constructor(public width: number, public height: number) {}
+        getContext() {
+          return {
+            fillStyle: '',
+            fillRect() {},
+            drawImage() {},
+            getImageData: () => ({ data: new Uint8ClampedArray(this.width * this.height * 4) }),
+          };
+        }
+        async convertToBlob() {
+          return new Blob(['jpeg'], { type: 'image/jpeg' });
+        }
+      },
+    );
+    try {
+      const piece = await captureRect(1, { x: 0, y: 0, width: 20, height: 20 }, 100, 1280);
+      expect(piece.width).toBe(20);
+      expect(order).toEqual(['42:setOverlayHidden:true', 'captureVisibleTab', '42:setOverlayHidden:false']);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.stubGlobal('chrome', { tabs: { captureVisibleTab } });
+    }
+  });
 });
 
 describe('downloaded images', () => {

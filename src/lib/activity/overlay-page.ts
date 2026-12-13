@@ -31,6 +31,7 @@ interface OverlayHandle {
   y: number;
   arriveTimer?: ReturnType<typeof setTimeout>;
   idle: string;
+  hides?: number;
 }
 
 /** Draws or updates the indicators; false when the page cannot hold them (no document element). */
@@ -169,10 +170,38 @@ export function glideCursor(x: number, y: number, ms: number, click: boolean): b
   return true;
 }
 
-/** Hides the indicators (true) for a screenshot, or shows them again. */
-export function setOverlayHidden(hidden: boolean): void {
+/** Removes any pending click ripple when a cursor glide is stopped before arriving. */
+export function cancelGlide(): void {
   const o = (window as unknown as Record<string, OverlayHandle | undefined>).__palinurusActivity;
-  if (o) o.host.style.visibility = hidden ? 'hidden' : 'visible';
+  if (!o) return;
+  for (const r of o.cursor.parentNode?.querySelectorAll('.ripple') ?? []) r.remove();
+}
+
+/** Hides the indicators (true) for a screenshot, or shows them again. Reference-counted across overlapping captures. */
+export function setOverlayHidden(hidden: boolean): boolean | Promise<boolean> {
+  const o = (window as unknown as Record<string, OverlayHandle | undefined>).__palinurusActivity;
+  if (!o || !o.host.isConnected) return false;
+  if (!hidden) {
+    o.hides = Math.max(0, (o.hides ?? 1) - 1);
+    if (o.hides === 0) o.host.style.visibility = 'visible';
+    return false;
+  }
+  o.hides = (o.hides ?? 0) + 1;
+  if (o.host.style.visibility !== 'hidden') {
+    o.host.style.visibility = 'hidden';
+    void o.host.offsetWidth;
+  }
+  if (typeof requestAnimationFrame !== 'function') return true;
+  // Wait for Chromium's compositor so captureVisibleTab does not catch the border's last frame.
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(true), 50);
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve(true);
+      }),
+    );
+  });
 }
 
 /** Takes the indicators away. */

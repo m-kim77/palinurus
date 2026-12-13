@@ -524,6 +524,7 @@ async function tabTool(name: string, args: Record<string, unknown>, ctx: ToolCon
       prefix = `Opened ${scope.alias(id)} and working in it now.`;
     }
     ctx.browser = scope.browser();
+    await ctx.activity?.step(name, ctx.browser.tabId).catch(() => undefined);
     const tab = await ctx.browser.tab();
     if (!isControllableUrl(tab.url)) return { text: `${prefix} It shows ${tab.url || 'an empty page'}, which cannot be controlled; use navigate to open a web page.`, step };
     return { ...(await withPage(ctx, prefix, false)), step };

@@ -216,15 +216,142 @@ describe('ScopeGroup', () => {
     expect(groups.get(tabs.get(5)!.groupId)).toMatchObject({ title: 'Sonnet 5.5 · 클릭 중', color: 'orange' });
   });
 
-  it('still knows its group by an earlier label after it comes back under a new id', async () => {
-    const { g } = make();
+  it('recovers the same tabs under a new group ID even with an older label', async () => {
+    const { g, deliver } = make();
+    tabs.get(5)!.windowId = 10;
+    await g.sync([5]);
+    deliver();
+    const oldGroup = tabs.get(5)!.groupId;
     g.setLabel('Claude Code · 읽는 중', 'orange');
     g.setLabel('Claude Code · 클릭 중', 'orange');
     // A group of ours dragged to another window: Chrome gives it a new id, with the old title.
+    groups.delete(oldGroup);
+    tabs.get(5)!.windowId = 20;
     groups.set(900, { id: 900, windowId: 20, title: 'Claude Code · 읽는 중', color: 'orange' });
     tabs.get(5)!.groupId = 900;
     await g.sync([5]);
     expect(g.isOurs(900)).toBe(true);
     expect(GROUP_TITLE).toBe('🤖 Pilot');
+  });
+
+  it('recovers an entire renamed group when removal arrives before attachment', async () => {
+    const { g, joined, left, deliver } = make();
+    await g.sync([1, 2]);
+    deliver();
+    const old = tabs.get(1)!.groupId;
+    groups.delete(old);
+    g.handleGroupRemoved(old);
+    groups.set(902, { id: 902, windowId: 20, title: 'Custom name' });
+    for (const id of [1, 2]) Object.assign(tabs.get(id)!, { windowId: 20, groupId: 902 });
+    g.handleAttached(2);
+    await g.sync([1, 2]);
+    expect(g.list()).toEqual([902]);
+    expect(joined).toEqual([]);
+    expect(left).toEqual([]);
+  });
+
+  it('does not claim a new group holding only some of the former members', async () => {
+    const { g, deliver } = make();
+    await g.sync([1, 2]);
+    deliver();
+    groups.set(903, { id: 903, windowId: 20, title: GROUP_TITLE });
+    Object.assign(tabs.get(1)!, { windowId: 20, groupId: 903 });
+    await g.sync([1, 2]);
+    expect(g.isOurs(903)).toBe(false);
+    await g.stop();
+    expect(tabs.get(1)!.groupId).toBe(903);
+  });
+
+  it('rechecks an attachment that arrives during a sync', async () => {
+    const { g, deliver } = make();
+    await g.sync([1]);
+    deliver();
+    midSync = () => {
+      Object.assign(tabs.get(1)!, { windowId: 20, groupId: -1 });
+      g.handleAttached(1);
+    };
+    await g.sync([1, 5]);
+    await vi.waitFor(() => expect(tabs.get(1)!.groupId).toBe(tabs.get(5)!.groupId));
+  });
+
+  it('recovers a moved cross-window group even when Chrome reports the new groupId via onUpdated first', async () => {
+    const { g, left, deliver } = make();
+    tabs.get(5)!.windowId = 10;
+    await g.sync([5]);
+    deliver();
+    const oldGroup = tabs.get(5)!.groupId;
+    g.setLabel('mock-model', 'cyan');
+    // Group moved to window 20 under a new id and onUpdated fired before regroup ran.
+    groups.delete(oldGroup);
+    tabs.get(5)!.windowId = 20;
+    groups.set(901, { id: 901, windowId: 20, title: 'mock-model', color: 'cyan' });
+    setGroup(5, 901);
+    deliver();
+    await vi.waitFor(() => expect(g.isOurs(901)).toBe(true));
+    expect(left).toEqual([]);
+  });
+
+  it('leaves a user group with the same title as the model untouched and does not pull sibling tabs into scope', async () => {
+    const { g, joined, deliver } = make();
+    g.setLabel('mock-model', 'cyan');
+    await g.sync([1]);
+    deliver();
+    const ours = tabs.get(1)!.groupId;
+
+    // User's own group named "mock-model" in the same window (holding tab 3 and sibling tab 6) and in window 20 (tab 5 and sibling tab 7).
+    tabs.set(6, { id: 6, windowId: 10, groupId: 77 });
+    groups.set(77, { id: 77, windowId: 10, title: 'mock-model', color: 'cyan' });
+    tabs.set(7, { id: 7, windowId: 20, groupId: 88 });
+    tabs.get(5)!.groupId = 88;
+    groups.set(88, { id: 88, windowId: 20, title: 'mock-model', color: 'cyan' });
+
+    await g.sync([1, 3, 5]);
+    deliver();
+
+    expect(g.isOurs(77)).toBe(false);
+    expect(g.isOurs(88)).toBe(false);
+    expect(tabs.get(1)!.groupId).toBe(ours);
+    expect(tabs.get(3)!.groupId).toBe(77);
+    expect(tabs.get(6)!.groupId).toBe(77);
+    expect(tabs.get(5)!.groupId).toBe(88);
+    expect(tabs.get(7)!.groupId).toBe(88);
+    expect(joined).toEqual([]);
+  });
+
+  it('does not adopt an existing user group with the same title when a placed AI tab moves into it across windows', async () => {
+    const { g, joined, left, deliver } = make();
+    g.setLabel('mock-model', 'cyan');
+    await g.sync([1]);
+    deliver();
+    expect(tabs.get(1)!.windowId).toBe(10);
+
+    // Existing user group 88 in window 20 named "mock-model", holding user tabs 5 and 7.
+    tabs.set(7, { id: 7, windowId: 20, groupId: 88 });
+    tabs.get(5)!.groupId = 88;
+    groups.set(88, { id: 88, windowId: 20, title: 'mock-model', color: 'cyan' });
+
+    // Move already-placed AI tab 1 from window 10 directly into user group 88 in window 20 (via Chrome events only).
+    let changes = 0;
+    g.onChange(() => changes++);
+    tabs.get(1)!.windowId = 20;
+    setGroup(1, -1);
+    deliver();
+    setGroup(1, 88);
+    deliver();
+    g.handleAttached(1);
+    await vi.waitFor(() => expect(changes).toBeGreaterThanOrEqual(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(g.isOurs(88)).toBe(false);
+    expect(joined).toEqual([]);
+
+    await g.sync([1]);
+    deliver();
+
+    expect(g.isOurs(88)).toBe(false);
+    expect(tabs.get(1)!.groupId).toBe(88);
+    expect(tabs.get(5)!.groupId).toBe(88);
+    expect(tabs.get(7)!.groupId).toBe(88);
+    expect(joined).toEqual([]);
+    expect(left).toEqual([]);
   });
 });

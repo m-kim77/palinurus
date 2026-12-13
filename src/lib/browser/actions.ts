@@ -412,8 +412,13 @@ export class BrowserController {
     if (!r?.ok) throw new Error(r?.error ?? `ref ${ref} not found`);
     this.lastTarget = r.target;
     if (opts.submit) {
-      if (this.keepNewTabs) await exec(this.tabId, keepInTab, [ref]);
-      await sleep(50);
+      this.signal?.throwIfAborted();
+      if (this.keepNewTabs) {
+        await exec(this.tabId, keepInTab, [ref]);
+        this.signal?.throwIfAborted();
+      }
+      await sleep(50, this.signal);
+      this.signal?.throwIfAborted();
       await this.pressKey('Enter');
     }
   }
@@ -470,11 +475,12 @@ export class BrowserController {
     if (!domQuietAt || domQuietAt < netIdleAt - 100) await exec(this.tabId, waitForDomQuiet, [300, 1500]).catch(() => {});
   }
 
-  private async locate(ref: number, opts: { highlight?: boolean; scroll?: boolean } = {}): Promise<Required<Pick<ElementPoint, 'x' | 'y'>> & ElementPoint> {
+  private async locate(ref: number, opts: { highlight?: boolean; scroll?: boolean } = {}, signal = this.signal): Promise<Required<Pick<ElementPoint, 'x' | 'y'>> & ElementPoint> {
+    signal?.throwIfAborted();
     const p = await exec(this.tabId, locateRef, [ref, opts.highlight ?? true, opts.scroll ?? true]);
     if (!p?.ok) throw new Error(p?.error ?? `ref ${ref} not found`);
     this.lastTarget = p.target;
-    if (opts.scroll !== false) await sleep(60);
+    if (opts.scroll !== false) await sleep(60, signal);
     return p as any;
   }
 
@@ -555,11 +561,17 @@ export class BrowserController {
       modifiers,
       ...(commands ? { commands } : {}),
     };
-    await debuggerManager.send(this.tabId, 'Input.dispatchKeyEvent', {
-      type: spec.text ? 'keyDown' : 'rawKeyDown',
-      ...base,
-      ...(spec.text ? { text: spec.text, unmodifiedText: spec.text } : {}),
-    });
+    await debuggerManager.send(
+      this.tabId,
+      'Input.dispatchKeyEvent',
+      {
+        type: spec.text ? 'keyDown' : 'rawKeyDown',
+        ...base,
+        ...(spec.text ? { text: spec.text, unmodifiedText: spec.text } : {}),
+      },
+      undefined,
+      this.signal,
+    );
     await debuggerManager.send(this.tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
   }
 
@@ -567,41 +579,64 @@ export class BrowserController {
    * Where [ref] is, after the AI's cursor glided there: found again once it arrives, so an element
    * that moved meanwhile (a carousel, a layout shift) is pressed where it is now.
    */
-  private async locateWithGlide(ref: number, click: boolean) {
-    const p = await this.locate(ref);
-    if (!(await glide(this.tabId, p.x, p.y, click))) return p;
-    return this.locate(ref, { highlight: false });
+  private async locateWithGlide(ref: number, click: boolean, signal = this.signal) {
+    signal?.throwIfAborted();
+    const p = await this.locate(ref, {}, signal);
+    signal?.throwIfAborted();
+    const glided = await glide(this.tabId, p.x, p.y, click, signal);
+    signal?.throwIfAborted();
+    if (!glided) return p;
+    const moved = await this.locate(ref, { highlight: false }, signal);
+    signal?.throwIfAborted();
+    return moved;
   }
 
   async click(ref: number, double = false, signal = this.signal): Promise<string> {
     signal?.throwIfAborted();
-    const p = await this.locateWithGlide(ref, true);
+    const p = await this.locateWithGlide(ref, true, signal);
     signal?.throwIfAborted();
-    if (this.keepNewTabs) await exec(this.tabId, keepInTab, [ref]);
+    if (this.keepNewTabs) {
+      await exec(this.tabId, keepInTab, [ref]);
+      signal?.throwIfAborted();
+    }
     await this.mouseClick(p.x, p.y, 1, signal);
     if (double) await this.mouseClick(p.x, p.y, 2, signal);
     return `Clicked [${ref}] <${p.tag}>${p.covered ? ` (note: point was covered by ${p.covered}; if nothing happened, close the overlay first)` : ''}`;
   }
 
   async type(ref: number, text: string, opts: { clear?: boolean; submit?: boolean } = {}): Promise<string> {
-    const p = await this.locateWithGlide(ref, true);
+    this.signal?.throwIfAborted();
+    const p = await this.locateWithGlide(ref, true, this.signal);
+    this.signal?.throwIfAborted();
     // Typing starts with a click on the element: on a button or link that click would press it.
     if (p.kind === 'control') throw new Error(`[${ref}] is not a text field (it is <${p.tag}>): nothing was typed or clicked. Pick an input/textbox ref, or use click to press it.`);
-    await this.mouseClick(p.x, p.y);
-    await sleep(50);
+    await this.mouseClick(p.x, p.y, 1, this.signal);
+    await sleep(50, this.signal);
+    this.signal?.throwIfAborted();
     if (opts.clear !== false) {
       await exec(this.tabId, selectContents, [ref]);
-      if (!text) await this.pressKey('Backspace');
+      this.signal?.throwIfAborted();
+      if (!text) {
+        await this.pressKey('Backspace');
+        this.signal?.throwIfAborted();
+      }
     }
-    if (text) await debuggerManager.send(this.tabId, 'Input.insertText', { text });
+    if (text) {
+      await debuggerManager.send(this.tabId, 'Input.insertText', { text }, undefined, this.signal);
+      this.signal?.throwIfAborted();
+    }
     let note = '';
     if (text) {
       // Verify the text actually landed; some inputs (time/date/masked) ignore typed text.
-      await sleep(80);
+      await sleep(80, this.signal);
+      this.signal?.throwIfAborted();
       let v = await exec(this.tabId, readValue, [ref]);
+      this.signal?.throwIfAborted();
       if (v && !matches(v.value, text) && /^(date|time|datetime-local|month|week|color|range|number)$/.test(v.type)) {
         await exec(this.tabId, setInputValue, [ref, text]);
+        this.signal?.throwIfAborted();
         v = await exec(this.tabId, readValue, [ref]);
+        this.signal?.throwIfAborted();
       }
       if (v && !v.editable) throw new Error(`[${ref}] is not a text field (it is <${v.type}>). Pick an input/textbox ref.`);
       if (v && !v.value.trim()) {
@@ -615,17 +650,24 @@ export class BrowserController {
       if (v && !v.secret && !matches(v.value, text)) note = ` (field now shows ${JSON.stringify(v.value.slice(0, 80))})`;
     }
     if (opts.submit) {
-      if (this.keepNewTabs) await exec(this.tabId, keepInTab, [ref]);
-      await sleep(50);
+      if (this.keepNewTabs) {
+        await exec(this.tabId, keepInTab, [ref]);
+        this.signal?.throwIfAborted();
+      }
+      await sleep(50, this.signal);
+      this.signal?.throwIfAborted();
       await this.pressKey('Enter');
     }
     return `Typed ${JSON.stringify(text.length > 60 ? text.slice(0, 60) + '…' : text)} into [${ref}]${note}${opts.submit ? ' and pressed Enter' : ''}`;
   }
 
   async hover(ref: number): Promise<string> {
-    const p = await this.locateWithGlide(ref, false);
-    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
-    await sleep(300);
+    this.signal?.throwIfAborted();
+    const p = await this.locateWithGlide(ref, false, this.signal);
+    this.signal?.throwIfAborted();
+    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }, undefined, this.signal);
+    await sleep(300, this.signal);
+    this.signal?.throwIfAborted();
     return `Hovered over [${ref}] <${p.tag}>`;
   }
 
@@ -679,17 +721,21 @@ export class BrowserController {
   }
 
   async scroll(direction: 'up' | 'down' | 'left' | 'right', amount: number | undefined, ref?: number): Promise<string> {
+    this.signal?.throwIfAborted();
     const info = await exec(this.tabId, scrollInfo, []);
+    this.signal?.throwIfAborted();
     let { x, y } = info;
     if (ref) {
       const p = await exec(this.tabId, locateRef, [ref, false]);
+      this.signal?.throwIfAborted();
       if (p?.ok) ({ x, y } = p as { x: number; y: number });
     }
     const px = amount ?? Math.round((direction === 'up' || direction === 'down' ? info.h : info.w) * 0.8);
     const deltaX = direction === 'left' ? -px : direction === 'right' ? px : 0;
     const deltaY = direction === 'up' ? -px : direction === 'down' ? px : 0;
     await this.wheel(x, y, deltaX, deltaY);
-    await sleep(300);
+    await sleep(300, this.signal);
+    this.signal?.throwIfAborted();
     return `Scrolled ${direction} ${px}px`;
   }
 
@@ -699,12 +745,16 @@ export class BrowserController {
     let doneX = 0;
     let doneY = 0;
     for (let i = 1; i <= steps; i++) {
+      this.signal?.throwIfAborted();
       const toX = Math.round((deltaX * i) / steps);
       const toY = Math.round((deltaY * i) / steps);
-      await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: toX - doneX, deltaY: toY - doneY });
+      await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: toX - doneX, deltaY: toY - doneY }, undefined, this.signal);
       doneX = toX;
       doneY = toY;
-      if (i < steps) await sleep(gapMs);
+      if (i < steps) {
+        await sleep(gapMs, this.signal);
+        this.signal?.throwIfAborted();
+      }
     }
   }
 
@@ -739,17 +789,22 @@ export class BrowserController {
 
   async drag(fromRef: number, opts: { toRef?: number; dx?: number; dy?: number }): Promise<string> {
     this.lastDropTarget = undefined;
-    let from = await this.locateWithGlide(fromRef, false);
+    this.signal?.throwIfAborted();
+    let from = await this.locateWithGlide(fromRef, false, this.signal);
+    this.signal?.throwIfAborted();
     const fromTarget = from.target;
     let x2: number;
     let y2: number;
     let desc: string;
     if (opts.toRef != null) {
       // Read destination coordinates without scrolling first so fromRef stays at (from.x, from.y).
-      let to = await this.locate(opts.toRef, { highlight: false, scroll: false });
+      let to = await this.locate(opts.toRef, { highlight: false, scroll: false }, this.signal);
+      this.signal?.throwIfAborted();
       if (to.inView === false) {
-        to = await this.locate(opts.toRef, { highlight: false, scroll: true });
-        from = await this.locate(fromRef, { highlight: false, scroll: false });
+        to = await this.locate(opts.toRef, { highlight: false, scroll: true }, this.signal);
+        this.signal?.throwIfAborted();
+        from = await this.locate(fromRef, { highlight: false, scroll: false }, this.signal);
+        this.signal?.throwIfAborted();
       }
       // Pressing at a point off the screen hits nothing (or whatever is at the clamped point).
       if (from.inView === false) {
@@ -780,6 +835,7 @@ export class BrowserController {
       throw new Error(`Cannot drag: this drag would not move the pointer (under ${MIN_DRAG_TRAVEL_PX} px), which would only click [${fromRef}]. Use click for that, or drag farther.`);
     }
     const steps = 8;
+    this.signal?.throwIfAborted();
 
     if (from.draggable) {
       let dragData: any = { items: [], dragOperationsMask: 1 };
@@ -789,14 +845,17 @@ export class BrowserController {
         }
       });
       try {
-        await debuggerManager.send(this.tabId, 'Input.setInterceptDrags', { enabled: true }).catch(() => {});
+        await debuggerManager.send(this.tabId, 'Input.setInterceptDrags', { enabled: true }, undefined, this.signal).catch(() => {});
+        this.signal?.throwIfAborted();
         await this.withButtonDown(x1, y1, x2, y2, async () => {
           // Small movement triggers HTML5 dragstart and Input.dragIntercepted.
-          await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1 + Math.sign(x2 - x1 || 1) * 6, y: y1 + Math.sign(y2 - y1) * 6, buttons: 1 });
+          this.signal?.throwIfAborted();
+          await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1 + Math.sign(x2 - x1 || 1) * 6, y: y1 + Math.sign(y2 - y1) * 6, buttons: 1 }, undefined, this.signal);
           await sleep(80, this.signal);
-          await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragEnter', x: x2, y: y2, data: dragData });
-          await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragOver', x: x2, y: y2, data: dragData });
-          await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'drop', x: x2, y: y2, data: dragData });
+          this.signal?.throwIfAborted();
+          await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragEnter', x: x2, y: y2, data: dragData }, undefined, this.signal);
+          await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'dragOver', x: x2, y: y2, data: dragData }, undefined, this.signal);
+          await debuggerManager.send(this.tabId, 'Input.dispatchDragEvent', { type: 'drop', x: x2, y: y2, data: dragData }, undefined, this.signal);
         });
       } finally {
         unsub();
@@ -805,10 +864,12 @@ export class BrowserController {
     } else {
       await this.withButtonDown(x1, y1, x2, y2, async () => {
         for (let i = 1; i <= steps; i++) {
+          this.signal?.throwIfAborted();
           const mx = Math.round(x1 + ((x2 - x1) * i) / steps);
           const my = Math.round(y1 + ((y2 - y1) * i) / steps);
-          await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my, buttons: 1 });
+          await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my, buttons: 1 }, undefined, this.signal);
           await sleep(25, this.signal);
+          this.signal?.throwIfAborted();
         }
       });
     }
@@ -820,8 +881,9 @@ export class BrowserController {
    * fails: a page left with the button held down treats every later click as part of a drag.
    */
   private async withButtonDown(x1: number, y1: number, x2: number, y2: number, moves: () => Promise<void>) {
-    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1 });
-    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', clickCount: 1 });
+    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1 }, undefined, this.signal);
+    this.signal?.throwIfAborted();
+    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', clickCount: 1 }, undefined, this.signal);
     let moved = false;
     try {
       await moves();

@@ -5,8 +5,9 @@
  * Automation runs report nothing: they show no indicators and keep their speed.
  */
 import { t } from '../i18n';
+import { sleep } from '../timers';
 import { activityVerb, type Brand } from './brand';
-import { clearOverlay, glideCursor, paintOverlay, setOverlayHidden } from './overlay-page';
+import { cancelGlide, clearOverlay, glideCursor, paintOverlay, setOverlayHidden } from './overlay-page';
 
 export type MotionSpeed = 'normal' | 'fast';
 
@@ -67,30 +68,51 @@ function changed() {
 }
 
 const inPage = async <A extends unknown[], R>(tabId: number, func: (...args: A) => R, args: A): Promise<R | undefined> => {
-  const [res] = await chrome.scripting.executeScript({ target: { tabId }, func, args, world: 'ISOLATED' }).catch(() => []);
+  const [res] = await Promise.resolve()
+    .then(() => chrome.scripting?.executeScript({ target: { tabId }, func, args, world: 'ISOLATED' }))
+    .catch(() => []);
   return res?.result as R | undefined;
 };
-
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** How long a tool call waits for its indicators: a page still loading must not hold the call up. */
 const PAINT_WAIT_MS = 400;
 
-/** `p`, or undefined once `ms` passed. */
-const within = <T>(p: Promise<T>, ms: number): Promise<T | undefined> =>
-  Promise.race([p, new Promise<undefined>((r) => setTimeout(() => r(undefined), ms))]);
+/** `p`, or undefined once `ms` passed or `signal` aborted. */
+const within = <T>(p: Promise<T>, ms: number, signal?: AbortSignal): Promise<T | undefined> => {
+  if (signal?.aborted) return Promise.resolve(undefined);
+  return Promise.race([
+    p,
+    new Promise<undefined>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', done);
+        resolve(undefined);
+      };
+      const timer = setTimeout(done, ms);
+      signal?.addEventListener('abort', done);
+    }),
+  ]);
+};
 
 /** Tabs whose indicators this panel drew, for the background worker to clear when the panel goes away. */
 export function paintedTabs(): number[] {
   return [...painted.keys()];
 }
 
-/** Moves the AI's cursor to (x, y) before a press there, and waits until it arrives; false when it did not move (off, or nothing drawn). */
-export async function glide(tabId: number, x: number, y: number, click: boolean): Promise<boolean> {
-  if (!options.cursor || !painted.has(tabId)) return false;
+/** Moves the AI's cursor to (x, y) before a press there, and waits until it arrives; false when it did not move (off, nothing drawn, or stopped). */
+export async function glide(tabId: number, x: number, y: number, click: boolean, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted || !options.cursor || !painted.has(tabId)) return false;
   const ms = GLIDE_MS[options.speed];
-  if (!(await within(inPage(tabId, glideCursor, [Math.round(x), Math.round(y), ms, click]), PAINT_WAIT_MS))) return false;
-  await sleep(ms);
+  const started = await within(inPage(tabId, glideCursor, [Math.round(x), Math.round(y), ms, click]), PAINT_WAIT_MS, signal);
+  if (!started || signal?.aborted) {
+    if (signal?.aborted && click) void inPage(tabId, cancelGlide, []);
+    return false;
+  }
+  await sleep(ms, signal);
+  if (signal?.aborted) {
+    if (click) void inPage(tabId, cancelGlide, []);
+    return false;
+  }
   return true;
 }
 
@@ -101,12 +123,11 @@ export function scrollSteps(tabId: number): { steps: number; gapMs: number } {
 
 /** Runs `fn` (a capture) with the indicators hidden, so no picture shows them. */
 export async function withIndicatorsHidden<T>(tabId: number, fn: () => Promise<T>): Promise<T> {
-  if (!painted.has(tabId)) return fn();
-  await inPage(tabId, setOverlayHidden, [true]);
+  const hid = await inPage(tabId, setOverlayHidden, [true]);
   try {
     return await fn();
   } finally {
-    if (painted.has(tabId)) await inPage(tabId, setOverlayHidden, [false]);
+    if (hid) await inPage(tabId, setOverlayHidden, [false]);
   }
 }
 

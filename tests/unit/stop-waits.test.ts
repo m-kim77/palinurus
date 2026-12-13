@@ -164,3 +164,98 @@ it.each(['mouseMoved', 'mousePressed'])('checks Stop after %s without leaving a 
     locate.mockRestore();
   }
 });
+
+describe('Stop during cursor glide and smooth scroll', () => {
+  it('aborts glide() immediately mid-glide and cancels pending click ripples', async () => {
+    const { ActivityReporter, DEFAULT_ACTIVITY_OPTIONS, glide, setActivityOptions } = await import('../../src/lib/activity/activity');
+    setActivityOptions({ ...DEFAULT_ACTIVITY_OPTIONS, speed: 'normal' });
+    const called: string[] = [];
+    const spy = vi.spyOn(chrome.scripting, 'executeScript').mockImplementation(async ({ func }: any) => {
+      called.push(func.name);
+      return [{ result: func.name === 'paintOverlay' || func.name === 'glideCursor' ? true : undefined }];
+    });
+    const reporter = new ActivityReporter('chat', 'Sonnet 5.5', { key: 'anthropic', color: '#D97757', group: 'orange' });
+    try {
+      await reporter.step('click', 7);
+      const ctrl = new AbortController();
+      setTimeout(() => ctrl.abort(), 20);
+      const started = Date.now();
+      const moved = await glide(7, 50, 60, true, ctrl.signal);
+      expect(moved).toBe(false);
+      expect(Date.now() - started).toBeLessThan(150);
+      expect(called).toContain('cancelGlide');
+    } finally {
+      await reporter.end();
+      spy.mockRestore();
+    }
+  });
+
+  it.each(['click', 'type', 'hover', 'drag'] as const)('stops %s during glide before any pointer action or second locate', async (action) => {
+    const { ActivityReporter, DEFAULT_ACTIVITY_OPTIONS, setActivityOptions } = await import('../../src/lib/activity/activity');
+    const { BrowserController } = await import('../../src/lib/browser/actions');
+    setActivityOptions({ ...DEFAULT_ACTIVITY_OPTIONS, speed: 'normal' });
+    const ctrl = new AbortController();
+    const b = new BrowserController(7, ctrl.signal);
+    const locateCalls: unknown[][] = [];
+    const mouseEvents: string[] = [];
+    const execSpy = vi.spyOn(chrome.scripting, 'executeScript').mockImplementation(async ({ func, args }: any) => {
+      if (func.name === 'locateRef') locateCalls.push(args);
+      if (func.name === 'glideCursor') setTimeout(() => ctrl.abort(), 20);
+      if (func.name === 'paintOverlay' || func.name === 'glideCursor') return [{ result: true }];
+      return [{ frameId: 0, documentId: 'doc', result: { ok: true, x: 40, y: 50, tag: 'button', kind: 'other', viewport: { w: 800, h: 600 } } }];
+    });
+    const sendSpy = vi.spyOn(chrome.debugger, 'sendCommand').mockImplementation(async (_target, method, params) => {
+      if (method.startsWith('Input.')) mouseEvents.push(`${method}:${(params as { type?: string })?.type ?? ''}`);
+      return {};
+    });
+    const reporter = new ActivityReporter('chat', 'Sonnet 5.5', { key: 'anthropic', color: '#D97757', group: 'orange' });
+    try {
+      await reporter.step(action, 7);
+      const run =
+        action === 'click'
+          ? b.click(1)
+          : action === 'type'
+            ? b.type(1, 'hello')
+            : action === 'hover'
+              ? b.hover(1)
+              : b.drag(1, { dx: 100, dy: 0 });
+      await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+      expect(locateCalls).toHaveLength(1);
+      expect(mouseEvents).toEqual([]);
+    } finally {
+      await reporter.end();
+      sendSpy.mockRestore();
+      execSpy.mockRestore();
+    }
+  });
+
+  it('stops smooth scroll immediately when aborted between wheel steps', async () => {
+    const { ActivityReporter, DEFAULT_ACTIVITY_OPTIONS, setActivityOptions } = await import('../../src/lib/activity/activity');
+    const { BrowserController } = await import('../../src/lib/browser/actions');
+    setActivityOptions({ ...DEFAULT_ACTIVITY_OPTIONS, speed: 'normal' });
+    const ctrl = new AbortController();
+    const b = new BrowserController(7, ctrl.signal);
+    const wheels: unknown[] = [];
+    const execSpy = vi.spyOn(chrome.scripting, 'executeScript').mockImplementation(async ({ func }: any) => {
+      if (func.name === 'paintOverlay') return [{ result: true }];
+      return [{ result: { x: 100, y: 100, w: 800, h: 600 } }];
+    });
+    const sendSpy = vi.spyOn(chrome.debugger, 'sendCommand').mockImplementation(async (_target, method, params) => {
+      if (method === 'Input.dispatchMouseEvent') {
+        wheels.push(params);
+        if (wheels.length === 2) ctrl.abort();
+      }
+      return {};
+    });
+    const reporter = new ActivityReporter('chat', 'Sonnet 5.5', { key: 'anthropic', color: '#D97757', group: 'orange' });
+    try {
+      await reporter.step('scroll', 7);
+      await expect(b.scroll('down', 600)).rejects.toMatchObject({ name: 'AbortError' });
+      expect(wheels).toHaveLength(2);
+    } finally {
+      await reporter.end();
+      sendSpy.mockRestore();
+      execSpy.mockRestore();
+    }
+  });
+});
