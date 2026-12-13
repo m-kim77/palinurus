@@ -45,7 +45,7 @@ export function parseInline(text: string): Inline[] {
 
   let s = text
     .replace(/\\([\\`*_~#[\]()|>+\-.!])/g, (_, c: string) => atom({ t: 'text', text: c }))
-    .replace(/(`+)([^`\n]|[^`\n][\s\S]*?[^`])\1(?!`)/g, (_, _ticks, code: string) => atom({ t: 'code', text: code.replace(/^ (.*) $/s, '$1') }));
+    .replace(/(`+)([^`\n]|[^`\n][\s\S]*?[^`])\1(?!`)/g, (_, _ticks, code: string) => atom({ t: 'code', text: restore(code.replace(/^ (.*) $/s, '$1'), atoms, '\\') }));
   s = linkParts(s)
     .map((p) => ('url' in p ? atom({ t: 'link', text: restore(p.text, atoms), url: p.url }) : p.text))
     .join('');
@@ -53,10 +53,10 @@ export function parseInline(text: string): Inline[] {
 }
 
 /** Atoms inside a link's label go back to their plain text. */
-function restore(s: string, atoms: Inline[]): string {
+function restore(s: string, atoms: Inline[], escapePrefix = ''): string {
   return s.replace(/[-]/g, (c) => {
     const a = atoms[c.charCodeAt(0) - ATOM_BASE];
-    return a && 'text' in a ? a.text : c;
+    return a && 'text' in a ? escapePrefix + a.text : c;
   });
 }
 

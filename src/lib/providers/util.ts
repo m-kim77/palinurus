@@ -27,20 +27,10 @@ export const MAX_OUTPUT_TOKENS = 8192;
 /** True for servers on this machine or the local network (Ollama, llama.cpp, vLLM, LM Studio, Unsloth Studio…). */
 export function isLocalUrl(url: string): boolean {
   try {
-    const h = new URL(url).hostname.replace(/^\[|\]$/g, '');
-    return (
-      h === 'localhost' ||
-      h === '0.0.0.0' ||
-      h === '::1' ||
-      h.endsWith('.local') ||
-      h.endsWith('.localhost') ||
-      /^127\./.test(h) ||
-      /^10\./.test(h) ||
-      /^192\.168\./.test(h) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
-      /^fe80:/i.test(h) ||
-      /^fc|^fd/i.test(h)
-    );
+    const h = new URL(url).hostname;
+    if (h.startsWith('[')) return h === '[::1]' || /^\[(?:fe80:|f[cd])/.test(h);
+    if (!/^\d+(\.\d+){3}$/.test(h)) return h === 'localhost' || h.endsWith('.local') || h.endsWith('.localhost');
+    return h === '0.0.0.0' || /^(?:127|10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\./.test(h);
   } catch {
     return false;
   }

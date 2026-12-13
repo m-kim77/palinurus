@@ -32,32 +32,40 @@ export function normalizeTable(args: Record<string, unknown>): TableData {
   const columns = Array.isArray(cols) ? cols.map(cell).filter(Boolean) : [];
   const raw = maybeJson(args.rows ?? args.data ?? args.items);
   const list = Array.isArray(raw) ? raw.slice(0, MAX_ROWS) : [];
-  const rows = list
-    .map((r) => {
-      const row = maybeJson(r);
+  const parsed = list.map(maybeJson);
+  const inferred = !columns.length;
+  if (inferred) {
+    for (const row of parsed) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+      const keys = Object.keys(row);
+      if (!keys.length) continue;
+      columns.push(...keys);
+      break;
+    }
+  }
+  const rows = parsed
+    .map((row) => {
       if (Array.isArray(row)) return row.map(cell);
       if (row && typeof row === 'object') {
         const o = row as Record<string, unknown>;
-        return columns.map((c, i) => cell(c in o ? o[c] : Object.values(o)[i]));
+        return columns.map((c, i) => cell(Object.hasOwn(o, c) ? o[c] : inferred ? undefined : Object.values(o)[i]));
       }
       return [cell(row)];
     })
     .filter((r) => r.some((c) => c !== ''));
-  // Columns inferred from object keys when the model left them out.
-  if (!columns.length && list.length && list[0] && typeof list[0] === 'object' && !Array.isArray(list[0])) {
-    const keys = Object.keys(list[0] as object);
-    return { title: args.title ? cell(args.title) : undefined, columns: keys, rows: list.map((r) => keys.map((k) => cell((r as Record<string, unknown>)[k]))) };
-  }
   const width = Math.max(columns.length, ...rows.map((r) => r.length));
   return {
     title: args.title ? cell(args.title) : undefined,
-    columns: columns.length ? columns : Array.from({ length: width }, (_, i) => `col${i + 1}`),
+    columns: Array.from({ length: width }, (_, i) => columns[i] ?? `col${i + 1}`),
     rows: rows.map((r) => (r.length < width ? [...r, ...Array(width - r.length).fill('')] : r.slice(0, width))),
   };
 }
 
 export function toCSV(t: TableData): string {
-  const esc = (s: string) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  const esc = (value: string) => {
+    const s = /^[=+@\t\r\n-]/.test(value) ? "'" + value : value;
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
   return [t.columns, ...t.rows].map((r) => r.map(esc).join(',')).join('\r\n');
 }
 

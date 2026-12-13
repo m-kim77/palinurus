@@ -9,6 +9,7 @@ import { Info } from './Info';
 export function BridgeSection({ settings, save, bridge }: { settings: Settings; save: (s: Settings) => void; bridge?: BridgeState }) {
   const b = settings.bridge ?? {};
   const set = (patch: Partial<BridgeSettings>) => save({ ...settings, bridge: { ...b, ...patch } });
+  const [confirmToken, setConfirmToken] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const port = bridgePort(settings);
   const token = b.token ?? '';
@@ -53,8 +54,13 @@ export function BridgeSection({ settings, save, bridge }: { settings: Settings; 
               <button className="ghost" data-testid="bridge-token-copy" onClick={() => navigator.clipboard.writeText(token)}>
                 {t('복사', 'Copy')}
               </button>
-              <button className="ghost" data-testid="bridge-token-new" title={t('지금 토큰을 쓰는 MCP 설정은 다시 넣어야 합니다', 'MCP configs that use the current token must be updated')} onClick={() => set({ token: newBridgeToken() })}>
-                {t('새 토큰', 'New token')}
+              <button className="ghost" data-testid="bridge-token-new" title={t('지금 토큰을 쓰는 MCP 설정은 다시 넣어야 합니다', 'MCP configs that use the current token must be updated')} onBlur={() => setConfirmToken(false)}
+                onClick={() => {
+                  if (confirmToken) set({ token: newBridgeToken() });
+                  setConfirmToken(!confirmToken);
+                }}
+              >
+                {confirmToken ? t('기존 연결이 끊깁니다. 한 번 더 눌러 교체', 'Existing clients will disconnect. Press again to replace') : t('새 토큰', 'New token')}
               </button>
             </div>
           </label>

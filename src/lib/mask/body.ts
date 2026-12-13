@@ -13,49 +13,10 @@ export const MIN_ECHO = 4;
 const MIN_BASE64 = 16;
 /** Share of printable characters a decoded base64 body needs to count as text. */
 const PRINTABLE_SHARE = 0.9;
-const MAX_DEPTH = 4;
-
-type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
-
-function parseJson(text: string): Json | undefined {
-  const t = text.trim();
-  if (!/^[[{]/.test(t)) return undefined;
-  try {
-    return JSON.parse(t) as Json;
-  } catch {
-    return undefined;
-  }
-}
-
-/** A JSON value with credential fields replaced, also inside strings that are JSON themselves. */
-function walk(v: Json, depth: number): Json {
-  if (Array.isArray(v)) return v.map((x) => walk(x, depth));
-  if (typeof v === 'string') {
-    const inner = depth < MAX_DEPTH ? parseJson(v) : undefined;
-    return inner !== undefined && typeof inner === 'object' && inner !== null ? JSON.stringify(walk(inner, depth + 1)) : v;
-  }
-  if (!v || typeof v !== 'object') return v;
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, isSecretName(k) && x != null && typeof x !== 'object' ? REDACTED : walk(x, depth)]));
-}
 
 /** Values held by credential fields of a JSON body (nested JSON strings included) and of a form body. */
 export function heldSecrets(text: string): string[] {
   const out = new Set<string>(secretValuesInJson(text).filter((v) => v.length >= MIN_ECHO));
-  const collect = (v: Json, depth: number): void => {
-    if (Array.isArray(v)) return v.forEach((x) => collect(x, depth));
-    if (typeof v === 'string') {
-      const inner = depth < MAX_DEPTH ? parseJson(v) : undefined;
-      if (inner !== undefined) collect(inner, depth + 1);
-      return;
-    }
-    if (!v || typeof v !== 'object') return;
-    for (const [k, x] of Object.entries(v)) {
-      if (isSecretName(k) && (typeof x === 'string' || typeof x === 'number') && String(x).length >= MIN_ECHO) out.add(String(x));
-      else collect(x, depth);
-    }
-  };
-  const parsed = parseJson(text);
-  if (parsed !== undefined) collect(parsed, 0);
   for (const m of text.matchAll(/(?:^|[&?\s])([^=&\s]+)=([^&\s]+)/g)) {
     const value = safeDecode(m[2]);
     if (isSecretName(safeDecode(m[1])) && value.length >= MIN_ECHO) out.add(value).add(m[2]);
@@ -107,13 +68,8 @@ function decodeBase64Text(text: string): string | undefined {
 export function maskBodyStructure(body: string, depth = 0): string {
   const decoded = depth < 2 ? decodeBase64Text(body) : undefined;
   if (decoded !== undefined) {
-    const masked = maskBodyStructure(decoded, depth + 1);
+    const masked = hideValues(maskBodyStructure(decoded, depth + 1), heldSecrets(decoded));
     return masked === decoded ? body : `(base64 of text, decoded with credentials hidden) ${masked}`;
-  }
-  const parsed = parseJson(body);
-  if (parsed !== undefined && typeof parsed === 'object' && parsed !== null) {
-    const out = JSON.stringify(walk(parsed, 0));
-    return out === JSON.stringify(parsed) ? body : out;
   }
   return maskEscapedJson(maskLooseForm(redactBody(body)));
 }

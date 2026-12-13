@@ -125,6 +125,7 @@ async function askIfRisky(name: string, args: Record<string, unknown>, ctx: Tool
   if (!confirm) return { ok: true, note: '' };
   const b = ctx.browser;
   const risky = await riskyAction(name, args, b, !!ctx.unattended);
+  if (ctx.signal?.aborted) throw new StoppedByUser('Stopped by the user during the risk check; nothing was done.');
   if (!risky) return { ok: true, note: '' };
   const tab = await b.tab().catch(() => undefined);
   const answer = answerOf(await confirm(risky.what, risky.kind, originOfUrl(tab?.url), { url: tab?.url, tabId: b.tabId, tabTitle: tab?.title, sensitive: risky.sensitive, context: risky.context ?? '', ...(stepNote ? { step: stepNote } : {}) }));
@@ -135,6 +136,7 @@ async function performChecked(name: string, args: Record<string, unknown>, ctx: 
   const refused = await preflight(name, args, ctx);
   if (refused) return { status: 'refused', msg: refused };
   const asked = await askIfRisky(name, args, ctx, opts.stepNote);
+  if (ctx.signal?.aborted) return { status: 'aborted', msg: stoppedWhileAsking(name) };
   if (!asked.ok) return { status: 'declined', what: asked.what, msg: `The user declined "${asked.what}". The run was stopped; nothing was done.${asked.note ? ` ${asked.note}` : ''}` };
   const b = ctx.browser;
   const docBefore = opts.trackDocument ? await documentMark(b) : '';
@@ -151,6 +153,7 @@ async function performChecked(name: string, args: Record<string, unknown>, ctx: 
   b.lastTarget = undefined;
   const watching = await startBrief(b);
   try {
+    if (ctx.signal?.aborted) throw new StoppedByUser('Stopped by the user before the action; nothing was done.');
     ran = await runAction(name, args, ctx, actionId, dialog);
     if ('declined' in ran) return { status: 'declined', what: name, msg: ran.declined };
     // load_all let the network settle in every round and holds its own time limit: a short look is enough.
@@ -178,7 +181,7 @@ async function gatherExtras(ctx: ToolContext, actionId: number, startedAt: numbe
   // Text from the page belongs to the page: masked under the policy of the tab's own address.
   const pageUrl = (await b.tab().catch(() => undefined))?.url;
   const pagePolicy = policyFor(pageUrl, mctx);
-  const dialogNotes = dialogs.takeNotes(b.tabId, pagePolicy);
+  const dialogNotes = await dialogs.waitForNotes(b.tabId, pagePolicy, ctx.signal);
   const net = networkLog.summarizeAction(actionId, b.tabId);
   const js = consoleLog.summarize(b.tabId, startedAt, mctx, undefined, pageUrl);
   const opened = (await ctx.tabs?.takeOpened(mctx)) ?? [];
@@ -212,7 +215,7 @@ async function runAction(name: string, args: Record<string, unknown>, ctx: ToolC
   const b = ctx.browser;
   switch (name) {
     case 'click':
-      return click(b, args, dialog);
+      return click(b, args, dialog, ctx.signal);
     case 'type':
       return typeText(ctx, args, dialog);
     case 'fill_saved':
@@ -266,13 +269,14 @@ async function runAction(name: string, args: Record<string, unknown>, ctx: ToolC
   }
 }
 
-async function click(b: BrowserController, args: Record<string, unknown>, dialog: boolean): Promise<Ran> {
+async function click(b: BrowserController, args: Record<string, unknown>, dialog: boolean, signal?: AbortSignal): Promise<Ran> {
   const double = parseBool(args.double, false);
   const clicked = await b.describe(parseRef(args.ref)).catch(() => undefined);
   if (clicked && isIdentitySubmit((await b.tab().catch(() => undefined))?.url, clicked.name)) {
     throw new Error("This button sends an identity-verification request to the user's phone. You cannot press it with click: call fill_identity (it presses it on sites the user pre-approved), or ask the user to press it.");
   }
-  const msg = await b.click(parseRef(args.ref), double);
+  if (signal?.aborted) throw new StoppedByUser('Stopped by the user before clicking.');
+  const msg = await b.click(parseRef(args.ref), double, signal);
   return { msg, step: { action: 'click', target: b.lastTarget, double, dialog } };
 }
 

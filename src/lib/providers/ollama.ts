@@ -143,6 +143,15 @@ export function ollamaThink(thinking: Thinking | undefined): boolean | Effort {
   return depth(thinking, 'high') ?? true;
 }
 
+interface OllamaModel {
+  name?: string;
+  model?: string;
+  capabilities?: string[];
+}
+
+const modelName = (m: OllamaModel) => m.name ?? m.model ?? '';
+const canChat = (m: OllamaModel) => !m.capabilities?.length || m.capabilities.includes('completion');
+
 export class OllamaClient implements LLMClient {
   constructor(private cfg: ProviderConfig) {}
 
@@ -209,19 +218,27 @@ export class OllamaClient implements LLMClient {
     }
   }
 
-  async listModels(signal?: AbortSignal): Promise<string[]> {
+  private async installed(signal?: AbortSignal): Promise<OllamaModel[]> {
     const res = await fetchJson(`${trimSlash(this.cfg.baseUrl)}/api/tags`, { signal, timeoutMs: 5000 });
     if (!Array.isArray(res?.models)) throw new LLMError(t(`${this.cfg.baseUrl} 는 Ollama 서버가 아닙니다.`, `${this.cfg.baseUrl} is not an Ollama server.`));
-    return res.models.map((m: any) => m.name).sort();
+    return res.models;
+  }
+
+  async listModels(signal?: AbortSignal): Promise<string[]> {
+    return (await this.installed(signal)).filter(canChat).map(modelName).filter(Boolean).sort();
   }
 
   /** Installed models (/api/tags) and the ones in memory now (/api/ps). */
   async modelStatus(signal?: AbortSignal): Promise<ModelStatus> {
-    const [models, ps] = await Promise.all([
-      this.listModels(signal),
+    const [installed, ps] = await Promise.all([
+      this.installed(signal),
       fetchJson(`${trimSlash(this.cfg.baseUrl)}/api/ps`, { signal, timeoutMs: 3000 }).catch(() => null),
     ]);
-    const loaded = Array.isArray(ps?.models) ? ps.models.map((m: any) => String(m.name ?? m.model)).filter(Boolean) : null;
+    const running: OllamaModel[] | null = Array.isArray(ps?.models) ? ps.models : null;
+    const excluded = new Set([...installed, ...(running ?? [])].filter((m) => !canChat(m)).map(modelName));
+    const eligible = (name: string) => !!name && !excluded.has(name);
+    const models = installed.map(modelName).filter(eligible).sort();
+    const loaded = running?.map(modelName).filter(eligible) ?? null;
     return { models: loaded ? [...loaded.filter((m: string) => models.includes(m)), ...models.filter((m) => !loaded.includes(m))] : models, loaded };
   }
 }

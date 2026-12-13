@@ -4,6 +4,7 @@
  * so a run can be replayed without a model: exported as a Playwright test.
  */
 import type { ElementMeta } from '../browser/injected';
+import { maskedUrl } from '../mask';
 import { t } from '../i18n';
 import { vaultKeyToEnvVar } from '../vault/store';
 import { CASE_CHECK_TIMEOUT, type CaseCheck } from './case-checks';
@@ -93,6 +94,31 @@ export function applyMask(text: string, ranges: [number, number][] | undefined):
 /** text with every occurrence of the secrets (values typed into password-like fields) replaced. */
 export function maskSecrets(text: string, secrets: Iterable<string>): string {
   return applyMask(text, secretRanges(text, secrets));
+}
+
+function splitTrailingBrackets(raw: string): [url: string, trail: string] {
+  let end = raw.length;
+  while (end > 0) {
+    const ch = raw[end - 1];
+    if (ch === ')' && (raw.slice(0, end).match(/\(/g)?.length ?? 0) < (raw.slice(0, end).match(/\)/g)?.length ?? 0)) {
+      end--;
+      continue;
+    }
+    if (ch === ']' && (raw.slice(0, end).match(/\[/g)?.length ?? 0) < (raw.slice(0, end).match(/\]/g)?.length ?? 0)) {
+      end--;
+      continue;
+    }
+    break;
+  }
+  return [raw.slice(0, end), raw.slice(end)];
+}
+
+// Parse each full URL before masking it, including IPv6 hosts and fragment credentials.
+export function maskReportUrls(text: string): string {
+  return text.replace(/\bhttps?:\/\/[^\s"'<>\x60]+/gi, (match) => {
+    const [url, trail] = splitTrailingBrackets(match);
+    return `${maskedUrl(url)}${trail}`;
+  });
 }
 
 export interface ScriptCase {
@@ -325,17 +351,17 @@ export function toPlaywright(cases: ScriptCase[], meta: { model: string; url?: s
   out.push('');
   out.push(`test.describe(${q(t('Palinurus 자동화', 'Palinurus automation'))}, () => {`);
   cases.forEach((c, i) => {
-    const title = `${i + 1}. ${c.title}`.replace(/\s+/g, ' ').trim();
+    const title = `${i + 1}. ${maskReportUrls(c.title)}`.replace(/\s+/g, ' ').trim();
     const multiTab = c.steps.some((st) => st.action === 'tab' || st.action === 'close_tab');
     if (multiTab) {
       out.push(`  test(${q(title)}, async ({ page: first }) => {`);
       out.push(`    let page = first;`);
       out.push(`    const tabs: Record<string, typeof page> = { ${q(c.startTab ?? 'T1')}: page };`);
     } else out.push(`  test(${q(title)}, async ({ page }) => {`);
-    for (const line of c.text.split('\n')) out.push(`    // ${line}`);
-    out.push(`    // ${t('기록 당시 결과', 'Result when recorded')}: ${c.status}${c.verdict ? ` · ${c.verdict}` : ''}`);
+    for (const line of maskReportUrls(c.text).split('\n')) out.push(`    // ${line}`);
+    out.push(`    // ${t('기록 당시 결과', 'Result when recorded')}: ${c.status}${c.verdict ? ` · ${maskReportUrls(c.verdict)}` : ''}`);
     // A chat may have started on a new-tab or extension page; only web pages can be opened by the script.
-    if (c.startUrl && /^https?:/i.test(c.startUrl)) out.push(`    await page.goto(${q(c.startUrl)});`);
+    if (c.startUrl && /^https?:/i.test(c.startUrl)) out.push(`    await page.goto(${q(maskedUrl(c.startUrl))});`);
     if (!c.steps.length) out.push(`    // ${t('수행한 동작이 없습니다', 'no actions were performed')}`);
     for (const s of c.steps) for (const line of stepToCode(s).split('\n')) out.push(`    ${line}`);
     if (c.checks?.length) for (const check of c.checks) out.push(`    ${checkToCode(check)}`);

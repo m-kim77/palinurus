@@ -7,6 +7,7 @@
  * told what happened. Outside a run, dialogs are left to the user.
  */
 import { cut, shown, type MaskPolicy } from '../mask';
+import { within } from '../read/deadline';
 import { debuggerManager } from './debugger';
 
 /** The longest dialog message quoted to the model, counted after masking. */
@@ -16,6 +17,9 @@ interface DialogNote {
   type: string;
   message: string;
   accept: boolean;
+  completion?: Promise<void>;
+  reportedPending?: boolean;
+  status: 'pending' | 'answered' | 'failed';
 }
 
 interface RunState {
@@ -36,16 +40,24 @@ function listen() {
     const type = String(params?.type ?? 'alert');
     const message = String(params?.message ?? '').replace(/\s+/g, ' ');
     const accept = type === 'alert' || type === 'beforeunload' || run.acceptNext;
-    chrome.debugger
+    const note: DialogNote = { type, message, accept, status: 'pending' };
+    run.notes.push(note);
+    note.completion = chrome.debugger
       .sendCommand({ tabId }, 'Page.handleJavaScriptDialog', type === 'prompt' && accept ? { accept, promptText: String(params?.defaultPrompt ?? '') } : { accept })
-      .catch(() => {});
-    run.notes.push({ type, message, accept });
+      .then(
+        () => { note.status = 'answered'; },
+        () => { note.status = 'failed'; },
+      );
   });
 }
 
 /** The note for one dialog: its message masked under the tab's policy first, then cut. */
 function noteText(n: DialogNote, policy: MaskPolicy): string {
+  // A later action may be on a different site. Never re-emit the original message there.
+  if (n.reportedPending) return 'Palinurus could not answer the earlier dialog. It may still be blocking the page.';
   const message = cut(shown('text', n.message, policy), MESSAGE_CHARS, () => '…');
+  if (n.status === 'failed') return `Palinurus could not answer the ${n.type} dialog: "${message}". It may still be blocking the page.`;
+  if (n.status === 'pending') return `The ${n.type} dialog may still be open: "${message}". No answer confirmed yet.`;
   if (n.type === 'alert') return `The page showed an alert: "${message}" (closed with OK).`;
   if (n.type === 'beforeunload') return 'The page asked "leave this page?" and it was answered Leave.';
   if (n.accept) return `The page asked (${n.type}): "${message}" — answered OK.`;
@@ -66,12 +78,26 @@ export const dialogs = {
     const run = runs.get(tabId);
     if (run) run.acceptNext = accept;
   },
+  /** Give the current action a bounded chance to report the final result, even on its last step. */
+  async waitForNotes(tabId: number, policy: MaskPolicy, signal?: AbortSignal): Promise<string[]> {
+    const run = runs.get(tabId);
+    if (!run) return [];
+    const pending = run.notes.filter((n) => n.status === 'pending');
+    if (pending.length) await within(Promise.all(pending.map((n) => n.completion)), 500, signal);
+    return runs.get(tabId) === run ? dialogs.takeNotes(tabId, policy) : [];
+  },
   /** Dialogs answered since the last call, masked under the policy of the tab's address. */
   takeNotes(tabId: number, policy: MaskPolicy): string[] {
     const run = runs.get(tabId);
     if (!run) return [];
-    const notes = run.notes;
-    run.notes = [];
-    return notes.map((n) => noteText(n, policy));
+    const notes: string[] = [];
+    run.notes = run.notes.filter((n) => {
+      if (!n.reportedPending || n.status === 'failed') notes.push(noteText(n, policy));
+      if (n.status !== 'pending') return false;
+      n.reportedPending = true;
+      n.message = '';
+      return true;
+    });
+    return notes;
   },
 };

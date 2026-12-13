@@ -117,3 +117,50 @@ describe('Stop during load_all', () => {
     expect(run.reason).toBe('stopped');
   });
 });
+
+it('cancels a click when Stop arrives during risk lookup', async () => {
+  const ctrl = new AbortController();
+  const b = fakeBrowser();
+  b.pressInfo = async () => {
+    ctrl.abort();
+    return { kind: 'control' };
+  };
+  const r = await executeTool('click', { ref: 2 }, ctxFor(b, { signal: ctrl.signal, confirm: async () => true }));
+  expect(b.click).not.toHaveBeenCalled();
+  expect(r.aborted).toBe(true);
+});
+
+it('stops during the last target lookup even after approval', async () => {
+  const ctrl = new AbortController();
+  const b = fakeBrowser();
+  const confirm = async () => {
+    b.describe = async () => { ctrl.abort(); return undefined; };
+    return true;
+  };
+  const result = await executeTool('click', { ref: 1 }, ctxFor(b, { signal: ctrl.signal, confirm }));
+  expect(b.click).not.toHaveBeenCalled();
+  expect(result.aborted).toBe(true);
+});
+
+it.each(['mouseMoved', 'mousePressed'])('checks Stop after %s without leaving a pressed button', async (stopAt) => {
+  const { BrowserController } = await import('../../src/lib/browser/actions');
+  const ctrl = new AbortController();
+  const b = new BrowserController(7, ctrl.signal);
+  const events: string[] = [];
+  const locate = vi.spyOn(chrome.scripting, 'executeScript').mockImplementation(async () => [{ frameId: 0, documentId: 'doc', result: { ok: true, x: 4, y: 5 } }]);
+  const send = vi.spyOn(chrome.debugger, 'sendCommand').mockImplementation(async (_target, method, params) => {
+    if (method === 'Input.dispatchMouseEvent') {
+      const type = (params as { type: string }).type;
+      events.push(type);
+      if (type === stopAt) ctrl.abort();
+    }
+    return {};
+  });
+  try {
+    await expect(b.click(1, true)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(events).toEqual(stopAt === 'mouseMoved' ? ['mouseMoved'] : ['mouseMoved', 'mousePressed', 'mouseReleased']);
+  } finally {
+    send.mockRestore();
+    locate.mockRestore();
+  }
+});

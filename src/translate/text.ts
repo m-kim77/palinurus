@@ -55,7 +55,9 @@ const MAX_INFLIGHT = 2;
 
 interface Unit {
   el: Element;
+  /** Only nodes with words are watched and replaced. The anchor can be a trailing counter. */
   nodes: Text[];
+  anchor: Text;
   /** Node values when the paragraph was collected: to notice page edits, and to restore. */
   originals: string[];
   source: string;
@@ -253,13 +255,15 @@ export class TextTranslator {
       for (; i < texts.length && performance.now() < deadline; i++) {
         const n = texts[i];
         const v = n.nodeValue;
-        if (!v || !/\p{L}/u.test(v) || !n.isConnected) continue;
+        // Only the assembled paragraph needs letters. Inline separators are part of its source.
+        if (!v || !n.isConnected) continue;
         if (this.nodeUnit.has(n) && this.units.has(this.nodeUnit.get(n)!.el)) continue;
         const p = n.parentElement;
         if (!p || this.skipped(p)) continue;
         const block = this.blockOf(p);
         const existing = this.units.get(block);
         if (existing) {
+          if (!/\p{L}/u.test(v)) continue;
           // New text inside a paragraph we already handled: redo the paragraph.
           stale.add(existing);
           continue;
@@ -278,12 +282,21 @@ export class TextTranslator {
 
   private addUnit(el: Element, nodes: Text[]) {
     if (nodes.length > 1) nodes.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
-    const originals = nodes.map((n) => n.nodeValue ?? '');
-    const source = collapse(originals.join('')).trim();
+    // Keep spaces between words, but don't anchor the translation to indentation after a nested list.
+    const first = nodes.findIndex((n) => n.data.trim());
+    if (first < 0) return;
+    const last = nodes.findLastIndex((n) => n.data.trim());
+    const anchor = nodes[last];
+    const paragraph = nodes.slice(first, last + 1);
+    nodes = paragraph.filter((n) => /\p{L}/u.test(n.data));
+    if (!nodes.length) return;
+    const originals = nodes.map((n) => n.data);
+    // In replace mode the page retains its own counters and separators.
+    const source = collapse(this.opts.mode === 'replace' ? originals.join(' ') : paragraph.map((n) => n.data).join('')).trim();
     if (source.length < 2 || !/\p{L}/u.test(source)) return;
     if (looksLikeTarget(source, this.opts.target)) return;
     if (/^(https?:\/\/|www\.)\S+$/i.test(source) || /^\S+@\S+\.\S+$/.test(source)) return;
-    const u: Unit = { el, nodes, originals, source, order: this.order++, state: 'new', tries: 0, inline: this.isInline(el, source), visible: false };
+    const u: Unit = { el, nodes, anchor, originals, source, order: this.order++, state: 'new', tries: 0, inline: this.isInline(el, source), visible: false };
     this.units.set(el, u);
     for (const n of nodes) this.nodeUnit.set(n, u);
     this.io?.observe(el);
@@ -462,7 +475,7 @@ export class TextTranslator {
   }
 
   private anchorOf(u: Unit): Node | null {
-    let anchor: Node | null = u.nodes[u.nodes.length - 1];
+    let anchor: Node | null = u.el.contains(u.anchor) ? u.anchor : u.nodes[u.nodes.length - 1];
     while (anchor && anchor.parentNode !== u.el) anchor = anchor.parentNode;
     return anchor;
   }

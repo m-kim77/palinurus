@@ -791,6 +791,9 @@ test('a click on a pay/delete/send control waits for the user; deny stops the mo
   await page.getByTestId('chat-input').fill('결제해줘 scenario:pay');
   await page.getByTestId('send').click();
   await expect(page.getByTestId('confirm-bar')).toContainText('Pay now');
+  await page.getByTestId('tab-settings').click();
+  await expect(page.getByTestId('confirm-bar')).toBeVisible();
+  await page.getByTestId('tab-chat').click();
   const asked = llm.requests.length;
   // The answers wake up a moment after the bar appears, and Enter on "allow" never approves.
   await expect(page.getByTestId('confirm-allow')).toBeEnabled();

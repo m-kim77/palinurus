@@ -8,7 +8,7 @@ import { AutoAllowBar } from './components/autoallow/AutoAllow';
 import { autoAllow } from '../lib/autoallow/store';
 import { BridgeConfirmBar } from './components/Bridge';
 import { useBridge } from './bridge';
-import { Chat, useChat } from './components/Chat';
+import { Chat, ChatApproval, useChat } from './components/Chat';
 import { DevTools, type DevView } from './components/DevTools';
 import { InterceptBar, useInterceptGuard } from './components/devtools/InterceptView';
 import { SettingsView } from './components/Settings';
@@ -122,6 +122,7 @@ export function App() {
         )}
       </div>
       <BridgeConfirmBar bridge={bridge} />
+      {tab !== 'chat' && <ChatApproval chat={chat} />}
       <ActivityBar work={work} tabs={[...target.scope, ...(target.viewing ? [target.viewing] : [])]} />
       <InterceptBar
         onOpen={() => {

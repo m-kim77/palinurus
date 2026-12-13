@@ -1,11 +1,29 @@
 import { maskedUrl } from '../mask';
 import { t } from '../i18n';
-import { applyMask } from './steps';
+import { applyMask, maskReportUrls } from './steps';
 import type { CaseResult, CaseStatus } from './batch';
 
 /** The case text as reports and exports show it: secrets typed during the run masked. */
 export function shownText(r: Pick<CaseResult, 'text' | 'textMask'>): string {
-  return applyMask(r.text, r.textMask);
+  return maskReportUrls(applyMask(r.text, r.textMask));
+}
+
+/** Mask after applying offsets to the original text. Keep rerun data untouched. */
+function reportCase({ textMask, ...r }: CaseResult): CaseResult {
+  return {
+    ...r,
+    title: maskReportUrls(r.title),
+    verdict: maskReportUrls(r.verdict ?? ''),
+    answer: maskReportUrls(r.answer ?? ''),
+    error: r.error && maskReportUrls(r.error),
+    warning: r.warning && maskReportUrls(r.warning),
+    toolErrors: r.toolErrors.map(maskReportUrls),
+    netErrors: r.netErrors.map(maskReportUrls),
+    jsErrors: r.jsErrors.map(maskReportUrls),
+    text: shownText({ text: r.text, textMask }),
+    startUrl: r.startUrl && maskedUrl(r.startUrl),
+    endUrl: r.endUrl && maskedUrl(r.endUrl),
+  };
 }
 
 export function summarize(results: CaseResult[]) {
@@ -33,12 +51,7 @@ export function toJSON(results: CaseResult[], meta?: { model: string; url?: stri
   return JSON.stringify(
     {
       meta: meta?.url ? { ...meta, url: maskedUrl(meta.url) } : meta,
-      results: results.map(({ textMask, text, startUrl, endUrl, ...rest }) => ({
-        ...rest,
-        text: applyMask(text, textMask),
-        startUrl: startUrl && maskedUrl(startUrl),
-        endUrl: endUrl && maskedUrl(endUrl),
-      })),
+      results: results.map(reportCase),
     },
     null,
     2,
@@ -46,13 +59,14 @@ export function toJSON(results: CaseResult[], meta?: { model: string; url?: stri
 }
 
 export function toMarkdown(results: CaseResult[], meta: { model: string; url?: string; startedAt: number }, opts: { images?: boolean } = {}): string {
+  results = results.map(reportCase);
   const s = summarize(results);
   const lines = [
     t('# 자동 테스트 결과', '# Automated test results'),
     '',
     `- ${t('일시', 'Date')}: ${new Date(meta.startedAt).toLocaleString()}`,
     `- ${t('모델', 'Model')}: ${meta.model}`,
-    ...(meta.url ? [`- ${t('시작 URL', 'Start URL')}: ${meta.url}`] : []),
+    ...(meta.url ? [`- ${t('시작 URL', 'Start URL')}: ${maskedUrl(meta.url)}`] : []),
     t(`- 결과: PASS ${s.pass} · FAIL ${s.fail} · 오류/판정없음 ${s.error} · 중단 ${s.stopped}${s.skipped ? ` · 건너뜀 ${s.skipped}` : ''} (총 ${s.total})`, `- Result: PASS ${s.pass} · FAIL ${s.fail} · error/no verdict ${s.error} · stopped ${s.stopped}${s.skipped ? ` · skipped ${s.skipped}` : ''} (${s.total} total)`),
     '',
     t('| # | 결과 | 테스트 | 단계 | 시간 | 판정 |', '| # | Result | Test | Steps | Time | Verdict |'),
@@ -62,7 +76,7 @@ export function toMarkdown(results: CaseResult[], meta: { model: string; url?: s
   ];
   results.forEach((r, i) => {
     lines.push(`## ${i + 1}. ${r.title} — ${statusLabel(r.status)}`, '');
-    lines.push('```', shownText(r), '```', '');
+    lines.push('```', r.text, '```', '');
     if (r.startUrl) lines.push(`- URL: ${r.startUrl}${r.endUrl && r.endUrl !== r.startUrl ? ` → ${r.endUrl}` : ''}`);
     if (r.tools.length) lines.push(`- ${t('수행한 동작', 'Actions')} (${r.tools.length}): ${r.tools.join(' → ')}`);
     if (r.toolErrors.length) lines.push(`- ${t('동작 오류', 'Action errors')}: ${r.toolErrors.join(' / ')}`);
@@ -81,6 +95,7 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', 
 
 /** A self-contained HTML report (inline styles and screenshots) that opens anywhere and can be sent to a teammate. */
 export function toHTML(results: CaseResult[], meta: { model: string; url?: string; startedAt: number }): string {
+  results = results.map(reportCase);
   const s = summarize(results);
   const title = t('자동 테스트 결과', 'Automated test results');
   const row = (r: CaseResult, i: number) =>
@@ -89,7 +104,7 @@ export function toHTML(results: CaseResult[], meta: { model: string; url?: strin
   const section = (r: CaseResult, i: number) =>
     [
       `<section id="case-${i + 1}" class="${r.status}"><h2>${i + 1}. ${escapeHtml(r.title)} — ${escapeHtml(statusLabel(r.status))}</h2>`,
-      `<pre>${escapeHtml(shownText(r))}</pre>`,
+      `<pre>${escapeHtml(r.text)}</pre>`,
       r.startUrl ? `<p>URL: ${escapeHtml(r.startUrl)}${r.endUrl && r.endUrl !== r.startUrl ? ` → ${escapeHtml(r.endUrl)}` : ''}</p>` : '',
       list(`${t('수행한 동작', 'Actions')} (${r.tools.length})`, r.tools),
       list(t('동작 오류', 'Action errors'), r.toolErrors),
@@ -111,7 +126,7 @@ section{border-left:4px solid #bbb;padding-left:12px;margin:24px 0}section.pass{
 pre{white-space:pre-wrap;background:#f6f6f6;padding:8px;border-radius:4px}img{max-width:100%;border:1px solid #ddd;border-radius:4px}
 </style></head><body>
 <h1>${escapeHtml(title)}</h1>
-<p>${escapeHtml(t('일시', 'Date'))}: ${escapeHtml(new Date(meta.startedAt).toLocaleString())} · ${escapeHtml(t('모델', 'Model'))}: ${escapeHtml(meta.model)}${meta.url ? ` · ${escapeHtml(t('시작 URL', 'Start URL'))}: ${escapeHtml(meta.url)}` : ''}</p>
+<p>${escapeHtml(t('일시', 'Date'))}: ${escapeHtml(new Date(meta.startedAt).toLocaleString())} · ${escapeHtml(t('모델', 'Model'))}: ${escapeHtml(meta.model)}${meta.url ? ` · ${escapeHtml(t('시작 URL', 'Start URL'))}: ${escapeHtml(maskedUrl(meta.url))}` : ''}</p>
 <p><b>PASS ${s.pass} · FAIL ${s.fail} · ${escapeHtml(t('오류/판정없음', 'error/no verdict'))} ${s.error} · ${escapeHtml(t('중단', 'stopped'))} ${s.stopped}${s.skipped ? ` · ${escapeHtml(t('건너뜀', 'skipped'))} ${s.skipped}` : ''} / ${escapeHtml(t('총', 'total'))} ${s.total}</b></p>
 <table><thead><tr><th>#</th><th>${escapeHtml(t('결과', 'Result'))}</th><th>${escapeHtml(t('테스트', 'Test'))}</th><th>${escapeHtml(t('단계', 'Steps'))}</th><th>${escapeHtml(t('시간', 'Time'))}</th><th>${escapeHtml(t('판정', 'Verdict'))}</th></tr></thead>
 <tbody>${results.map(row).join('')}</tbody></table>
