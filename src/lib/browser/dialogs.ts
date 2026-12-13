@@ -16,6 +16,7 @@ interface DialogNote {
   type: string;
   message: string;
   accept: boolean;
+  status: 'pending' | 'answered' | 'failed';
 }
 
 interface RunState {
@@ -36,16 +37,22 @@ function listen() {
     const type = String(params?.type ?? 'alert');
     const message = String(params?.message ?? '').replace(/\s+/g, ' ');
     const accept = type === 'alert' || type === 'beforeunload' || run.acceptNext;
+    const note: DialogNote = { type, message, accept, status: 'pending' };
+    run.notes.push(note);
     chrome.debugger
       .sendCommand({ tabId }, 'Page.handleJavaScriptDialog', type === 'prompt' && accept ? { accept, promptText: String(params?.defaultPrompt ?? '') } : { accept })
-      .catch(() => {});
-    run.notes.push({ type, message, accept });
+      .then(
+        () => { note.status = 'answered'; },
+        () => { note.status = 'failed'; },
+      );
   });
 }
 
 /** The note for one dialog: its message masked under the tab's policy first, then cut. */
 function noteText(n: DialogNote, policy: MaskPolicy): string {
   const message = cut(shown('text', n.message, policy), MESSAGE_CHARS, () => '…');
+  if (n.status === 'failed') return `Palinurus could not answer the ${n.type} dialog: "${message}". It may still be blocking the page.`;
+  if (n.status === 'pending') return `The ${n.type} dialog may still be open: "${message}". No answer confirmed yet.`;
   if (n.type === 'alert') return `The page showed an alert: "${message}" (closed with OK).`;
   if (n.type === 'beforeunload') return 'The page asked "leave this page?" and it was answered Leave.';
   if (n.accept) return `The page asked (${n.type}): "${message}" — answered OK.`;

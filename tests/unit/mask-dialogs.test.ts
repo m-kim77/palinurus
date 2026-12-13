@@ -41,3 +41,18 @@ describe('dialog notes are masked before they reach the model', () => {
     dialogs.end(9);
   });
 });
+
+it('reports a rejected dialog command without claiming success', async () => {
+  const send = vi.spyOn(chrome.debugger, 'sendCommand').mockRejectedValueOnce(new Error('failed'));
+  dialogs.begin(10);
+  try {
+    openDialog(10, 'alert', 'hello');
+    await Promise.resolve();
+    const text = dialogs.takeNotes(10, { raw: false, mask: (s) => s }).join(' ');
+    expect(text).toContain('could not');
+    expect(text).not.toContain('closed with OK');
+  } finally {
+    dialogs.end(10);
+    send.mockRestore();
+  }
+});
