@@ -395,3 +395,11 @@ it('preserves prose footnotes while accepting a complete numeric translation', (
   expect(parseTextBatch('[20]', 1)).toEqual(['20']);
   expect(parseTextBatch('See [1,2]', 2)).toBeNull();
 });
+
+it('accepts complete numeric and mixed JSON batches but rejects citation lists in prose', () => {
+  expect(parseTextBatch('[20,30]', 2)).toEqual(['20', '30']);
+  expect(parseTextBatch('["번역",20]', 2)).toEqual(['번역', '20']);
+  expect(parseTextBatch('```json\n{"texts":[0,"zero"]}\n```', 2)).toEqual(['0', 'zero']);
+  expect(parseTextBatch('See references [20,30].', 2)).toBeNull();
+  expect(parseTextBatch('See references [20,30].', 1)).toEqual(['See references [20,30].']);
+});
