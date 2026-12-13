@@ -32,12 +32,19 @@ export function normalizeTable(args: Record<string, unknown>): TableData {
   const columns = Array.isArray(cols) ? cols.map(cell).filter(Boolean) : [];
   const raw = maybeJson(args.rows ?? args.data ?? args.items);
   const list = Array.isArray(raw) ? raw.slice(0, MAX_ROWS) : [];
-  const first = maybeJson(list[0]);
-  const inferred = !columns.length && first && typeof first === 'object' && !Array.isArray(first);
-  if (inferred) columns.push(...Object.keys(first));
-  const rows = list
-    .map((r) => {
-      const row = maybeJson(r);
+  const parsed = list.map(maybeJson);
+  const inferred = !columns.length;
+  if (inferred) {
+    for (const row of parsed) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+      const keys = Object.keys(row);
+      if (!keys.length) continue;
+      columns.push(...keys);
+      break;
+    }
+  }
+  const rows = parsed
+    .map((row) => {
       if (Array.isArray(row)) return row.map(cell);
       if (row && typeof row === 'object') {
         const o = row as Record<string, unknown>;

@@ -25,3 +25,10 @@ it('keeps mixed rows aligned with inferred object keys', () => {
   const rows = [{ a: 1, b: 2 }, null, 'note', '{"b":3}'];
   expect(normalizeTable({ rows }).rows).toEqual([['1', '2'], ['note', ''], ['', '3']]);
 });
+
+it('infers keys after empty, null or scalar rows and keeps their order', () => {
+  const table = normalizeTable({ rows: [null, {}, 'intro', '{"name":"Kim","n":2}', { n: 3 }] });
+  expect(table.columns).toEqual(['name', 'n']);
+  expect(table.rows).toEqual([['intro', ''], ['Kim', '2'], ['', '3']]);
+  expect(normalizeTable({ rows: [null, { a: 1 }] }).rows).toEqual([['1']]);
+});
