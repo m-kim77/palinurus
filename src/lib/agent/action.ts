@@ -181,7 +181,7 @@ async function gatherExtras(ctx: ToolContext, actionId: number, startedAt: numbe
   // Text from the page belongs to the page: masked under the policy of the tab's own address.
   const pageUrl = (await b.tab().catch(() => undefined))?.url;
   const pagePolicy = policyFor(pageUrl, mctx);
-  const dialogNotes = dialogs.takeNotes(b.tabId, pagePolicy);
+  const dialogNotes = await dialogs.waitForNotes(b.tabId, pagePolicy, ctx.signal);
   const net = networkLog.summarizeAction(actionId, b.tabId);
   const js = consoleLog.summarize(b.tabId, startedAt, mctx, undefined, pageUrl);
   const opened = (await ctx.tabs?.takeOpened(mctx)) ?? [];

@@ -56,3 +56,41 @@ it('reports a rejected dialog command without claiming success', async () => {
     send.mockRestore();
   }
 });
+
+it('delivers a late rejection once, without exposing the earlier page message', async () => {
+  let reject!: (error: Error) => void;
+  const delayed = new Promise<never>((_, fail) => { reject = fail; });
+  const send = vi.spyOn(chrome.debugger, 'sendCommand').mockImplementationOnce(() => delayed);
+  const policy = { raw: false, mask: (s: string) => s };
+  dialogs.begin(11);
+  try {
+    openDialog(11, 'confirm', 'token=private123');
+    expect(dialogs.takeNotes(11, policy).join(' ')).toContain('No answer confirmed');
+    expect(dialogs.takeNotes(11, policy)).toEqual([]);
+    reject(new Error('failed'));
+    await Promise.resolve();
+    const [late] = dialogs.takeNotes(11, { ...policy, raw: true });
+    expect(late).toContain('could not');
+    expect(late).not.toContain('private123');
+    expect(dialogs.takeNotes(11, policy)).toEqual([]);
+  } finally {
+    dialogs.end(11);
+    send.mockRestore();
+  }
+});
+
+it('waits for the dialog failure in the current action when possible', async () => {
+  let reject!: (error: Error) => void;
+  const delayed = new Promise<never>((_, fail) => { reject = fail; });
+  const send = vi.spyOn(chrome.debugger, 'sendCommand').mockImplementationOnce(() => delayed);
+  dialogs.begin(12);
+  try {
+    openDialog(12, 'alert', 'Retry later');
+    const result = dialogs.waitForNotes(12, { raw: false, mask: (s) => s });
+    reject(new Error('failed'));
+    expect((await result).join(' ')).toContain('could not');
+  } finally {
+    dialogs.end(12);
+    send.mockRestore();
+  }
+});
