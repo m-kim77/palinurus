@@ -40,6 +40,9 @@ const settings = {
   confirmRisky: false, // unattended: nobody is there to press Allow
 };
 
+/** A four-step plan takes a local 8B model several minutes; the helper's default 80 s is for one step. */
+const LONG_REQUEST_TIMEOUT_MS = 6 * 60_000;
+
 async function timed<T>(label: string, fn: () => Promise<T>) {
   const t0 = Date.now();
   const r = await fn();
@@ -89,6 +92,7 @@ test(`[${MODEL}] a long request is planned and done step by step`, async ({ open
     ask(
       page,
       '다음을 순서대로 해줘.\n1. Email 칸에 test@example.com, Password 칸에 hunter2 를 입력하고 Log in 버튼 누르기\n2. "Search page" 링크로 이동하기\n3. 검색창에 macbook 을 입력하고 엔터로 검색하기\n4. 로그인했을 때 나온 환영 문구와 검색 결과를 알려주기',
+      LONG_REQUEST_TIMEOUT_MS,
     ),
   );
   console.log('  plan:', (await page.getByTestId('plan').innerText().catch(() => '(none)')).replace(/\n/g, ' | '));

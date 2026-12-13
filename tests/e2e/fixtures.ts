@@ -71,11 +71,11 @@ export async function seedAptitude(panel: Page, llmUrl: string, verdict: 'autopi
   await panel.evaluate((record) => chrome.storage.local.set({ aptitude: { [record.key]: record } }), { key, version: 1, model, at: Date.now(), verdict, tasks: [] });
 }
 
-export async function ask(panel: Page, text: string) {
+export async function ask(panel: Page, text: string, timeoutMs = 80_000) {
   await panel.getByTestId('chat-input').fill(text);
   await panel.getByTestId('send').click();
   // Wait until the run finishes (send button returns).
-  await expect(panel.getByTestId('send')).toBeVisible({ timeout: 80_000 });
+  await expect(panel.getByTestId('send')).toBeVisible({ timeout: timeoutMs });
 }
 
 /** The settings group each section lives in (the same ids the panel links to). */
