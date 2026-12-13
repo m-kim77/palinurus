@@ -57,7 +57,10 @@ export function normalizeTable(args: Record<string, unknown>): TableData {
 }
 
 export function toCSV(t: TableData): string {
-  const esc = (s: string) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  const esc = (value: string) => {
+    const s = /^[=+@\t\r\n-]/.test(value) ? "'" + value : value;
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
   return [t.columns, ...t.rows].map((r) => r.map(esc).join(',')).join('\r\n');
 }
 

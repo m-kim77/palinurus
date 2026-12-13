@@ -16,3 +16,7 @@ describe('present_table normalization', () => {
     expect(toMarkdownTable(t)).toBe('**T**\n\n| name | note |\n|---|---|\n| A, Inc | say "hi" |\n| B\\|C | line break |');
   });
 });
+
+it('protects CSV headers and values from formula interpretation', () => {
+  expect(toCSV({ columns: ['=a', '+b', '-2'], rows: [['@c', '\td', '\re']] })).toBe("'=a,'+b,'-2\r\n'@c,'\td,\"'\re\"");
+});
