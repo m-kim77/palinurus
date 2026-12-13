@@ -20,3 +20,8 @@ describe('present_table normalization', () => {
 it('protects CSV headers and values from formula interpretation', () => {
   expect(toCSV({ columns: ['=a', '+b', '-2'], rows: [['@c', '\td', '\re']] })).toBe("'=a,'+b,'-2\r\n'@c,'\td,\"'\re\"");
 });
+
+it('keeps mixed rows aligned with inferred object keys', () => {
+  const rows = [{ a: 1, b: 2 }, null, 'note', '{"b":3}'];
+  expect(normalizeTable({ rows }).rows).toEqual([['1', '2'], ['note', ''], ['', '3']]);
+});

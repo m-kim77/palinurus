@@ -32,22 +32,20 @@ export function normalizeTable(args: Record<string, unknown>): TableData {
   const columns = Array.isArray(cols) ? cols.map(cell).filter(Boolean) : [];
   const raw = maybeJson(args.rows ?? args.data ?? args.items);
   const list = Array.isArray(raw) ? raw.slice(0, MAX_ROWS) : [];
+  const first = maybeJson(list[0]);
+  const inferred = !columns.length && first && typeof first === 'object' && !Array.isArray(first);
+  if (inferred) columns.push(...Object.keys(first));
   const rows = list
     .map((r) => {
       const row = maybeJson(r);
       if (Array.isArray(row)) return row.map(cell);
       if (row && typeof row === 'object') {
         const o = row as Record<string, unknown>;
-        return columns.map((c, i) => cell(c in o ? o[c] : Object.values(o)[i]));
+        return columns.map((c, i) => cell(Object.hasOwn(o, c) ? o[c] : inferred ? undefined : Object.values(o)[i]));
       }
       return [cell(row)];
     })
     .filter((r) => r.some((c) => c !== ''));
-  // Columns inferred from object keys when the model left them out.
-  if (!columns.length && list.length && list[0] && typeof list[0] === 'object' && !Array.isArray(list[0])) {
-    const keys = Object.keys(list[0] as object);
-    return { title: args.title ? cell(args.title) : undefined, columns: keys, rows: list.map((r) => keys.map((k) => cell((r as Record<string, unknown>)[k]))) };
-  }
   const width = Math.max(columns.length, ...rows.map((r) => r.length));
   return {
     title: args.title ? cell(args.title) : undefined,
