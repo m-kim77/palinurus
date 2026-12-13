@@ -150,6 +150,8 @@ test('settings: the connection is off by default; turning it on makes a token an
   await expect(page.getByTestId('bridge-mcp-json')).toContainText('"PALINURUS_TOKEN": "${PALINURUS_TOKEN}"');
   await expect(page.getByTestId('bridge-mcp-json')).toContainText('"PALINURUS_PORT": "18741"');
   await page.getByTestId('bridge-token-new').click();
+  await expect(page.getByTestId('bridge-token')).toHaveValue(token);
+  await page.getByTestId('bridge-token-new').click();
   await expect(page.getByTestId('bridge-token')).not.toHaveValue(token);
   // Off again: the token stays for next time.
   await page.getByTestId('bridge-enabled').uncheck();
@@ -288,4 +290,15 @@ test('a screenshot is refused while a frame of a site the extension may not reac
   } finally {
     await claude.close();
   }
+});
+
+test('resetting prompts needs confirmation', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', { quickPrompts: ['keep me'] });
+  await openSettings(page, 'quick');
+  const reset = page.getByRole('button', { name: '기본값으로', exact: true });
+  await reset.click();
+  await expect(page.getByRole('button', { name: '한 번 더 눌러 초기화' })).toBeVisible();
+  await expect(page.getByTestId('quick-prompts')).toHaveValue('keep me');
+  await page.getByTestId('quick-prompts-reset').click();
+  await expect(page.getByTestId('quick-prompts')).not.toHaveValue('keep me');
 });
