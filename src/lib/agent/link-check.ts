@@ -1,4 +1,5 @@
 import { t } from '../i18n';
+import { AddressRefused, chromeNetWatch, guardedFetch, type AddressGuard, type GuardedFetchDeps } from '../web/guarded-fetch';
 import { siteRefusal } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
 
@@ -9,38 +10,52 @@ interface LinkResult {
   finalUrl?: string;
   ms: number;
   ok: boolean;
+  /** Refused by the address rules (web/guarded-fetch.ts): nothing, or nothing more, was sent. */
+  refused?: boolean;
 }
 
-/** follow false (site limit): a redirect is reported, not followed, since its target may be another site. */
-async function probeLink(url: string, signal?: AbortSignal, follow = true): Promise<Omit<LinkResult, 'href' | 'text'>> {
+/** How the links are requested: the extension's fetch, and Chrome's report of each answer. */
+export type LinkCheckDeps = GuardedFetchDeps;
+
+const defaultDeps = (): LinkCheckDeps => ({ fetch: (...a: Parameters<typeof fetch>) => fetch(...a), watch: chromeNetWatch() });
+
+const PROBE_TIMEOUT_MS = 12_000;
+const WORKERS = 6;
+
+/**
+ * One link, with the user's cookies (a page behind a sign-in is checked as the user sees it), under
+ * the address rules: no private-network host of another page, redirects followed by hand with each
+ * new address checked (the site limit included) before it is requested.
+ */
+async function probeLink(url: string, guard: AddressGuard, deps: LinkCheckDeps): Promise<Omit<LinkResult, 'href' | 'text'>> {
   const t0 = Date.now();
   const attempt = async (method: 'HEAD' | 'GET') => {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 12000);
+    const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
     const onAbort = () => ctrl.abort();
-    signal?.addEventListener('abort', onAbort);
+    guard.signal?.addEventListener('abort', onAbort);
     try {
-      const res = await fetch(url, { method, redirect: follow ? 'follow' : 'manual', credentials: 'include', signal: ctrl.signal, cache: 'no-store' });
+      const res = await guardedFetch(url, { method, credentials: 'include', signal: ctrl.signal, cache: 'no-store' }, guard, deps);
       if (method === 'GET') await res.body?.cancel().catch(() => {});
       return res;
     } finally {
       clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
+      guard.signal?.removeEventListener('abort', onAbort);
     }
   };
   try {
     let res = await attempt('HEAD');
-    if (res.type === 'opaqueredirect') return { status: 'redirect (not followed)', ms: Date.now() - t0, ok: true };
     if (res.status === 405 || res.status === 501 || res.status === 403 || res.status === 400) res = await attempt('GET');
-    if (res.type === 'opaqueredirect') return { status: 'redirect (not followed)', ms: Date.now() - t0, ok: true };
-    return { status: res.status, finalUrl: res.url !== url ? res.url : undefined, ms: Date.now() - t0, ok: res.ok };
+    const finalUrl = res.url || url;
+    return { status: res.status, finalUrl: finalUrl !== url ? finalUrl : undefined, ms: Date.now() - t0, ok: res.ok };
   } catch (e) {
+    if (e instanceof AddressRefused) return { status: `not checked: ${e.message}`, ms: Date.now() - t0, ok: true, refused: true };
     const msg = (e as Error).name === 'AbortError' ? 'timeout' : (e as Error).message;
     return { status: `ERR ${msg}`.slice(0, 60), ms: Date.now() - t0, ok: false };
   }
 }
 
-export async function checkLinks(ctx: ToolContext, sameOrigin: boolean, max: number): Promise<ToolOutput> {
+export async function checkLinks(ctx: ToolContext, sameOrigin: boolean, max: number, deps: LinkCheckDeps = defaultDeps()): Promise<ToolOutput> {
   const { origin, links } = await ctx.browser.links();
   const inLimit = ctx.sites ? links.filter((l) => !siteRefusal(l.href, ctx.sites!)) : links;
   const candidates = sameOrigin ? inLimit.filter((l) => l.href.startsWith(origin + '/') || l.href === origin) : inLimit;
@@ -50,16 +65,19 @@ export async function checkLinks(ctx: ToolContext, sameOrigin: boolean, max: num
   if (inLimit.length < links.length) notes.push(`${links.length - inLimit.length} links outside the allowed sites skipped`);
   if (inLimit.length > candidates.length) notes.push(`${inLimit.length - candidates.length} external links skipped; same_origin=false checks them too`);
   if (candidates.length > chosen.length) notes.push(`${candidates.length - chosen.length} more not checked (raise max)`);
+  const guard: AddressGuard = { pageUrl: origin, sites: ctx.sites, signal: ctx.signal };
   const results: LinkResult[] = new Array(chosen.length);
   let next = 0;
   const worker = async () => {
     while (next < chosen.length && !ctx.signal?.aborted) {
       const i = next++;
-      results[i] = { ...chosen[i], ...(await probeLink(chosen[i].href, ctx.signal, !ctx.sites)) };
+      results[i] = { ...chosen[i], ...(await probeLink(chosen[i].href, guard, deps)) };
     }
   };
-  await Promise.all(Array.from({ length: Math.min(6, chosen.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(WORKERS, chosen.length) }, worker));
   const done = results.filter(Boolean);
+  const refused = done.filter((r) => r.refused).length;
+  if (refused) notes.push(`${refused} not checked: a private-network address or a redirect the rules refuse, shown in the table`);
   const broken = done.filter((r) => !r.ok);
   const suspicious = broken.filter((r) => r.status === 403 || r.status === 429 || r.status === 401);
   const lines = [

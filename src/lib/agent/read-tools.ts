@@ -14,7 +14,7 @@ import { loadAll } from '../read/load-all';
 import { formatSearch } from '../read/search';
 import { runSearch } from '../read/search-run';
 import { loadImageBytes, type ImageSourceDeps } from '../read/image-source';
-import { chromeNetWatch } from '../read/image-fetch';
+import { chromeNetWatch } from '../web/guarded-fetch';
 import { CaptchaWithheld } from '../read/captcha';
 import { renderSheet } from '../read/sheet-render';
 import { currentReadState, hasReadState, rememberCollected, rememberImages, type ReadClient } from '../read/store';

@@ -210,10 +210,10 @@ describe('tools under a site limit', () => {
       return { status: 0, ok: false, type: 'opaqueredirect', url: u, body: null };
     });
     const r = await executeTool('check_links', { same_origin: false }, ctxFor(b, { toolGroups: { qa: true } }));
-    // Only the allowed link, and its redirect is reported rather than followed to who knows where.
+    // Only the allowed link; its redirect, whose target Chrome did not report here, is not followed.
     expect(fetched).toEqual([['https://example.com/a', 'manual']]);
-    expect(r.text).toMatch(/1 links outside the allowed sites skipped\): 0 broken/);
-    expect(r.table?.rows[0][0]).toBe('redirect (not followed)');
+    expect(r.text).toMatch(/1 links outside the allowed sites skipped; 1 not checked: .*\): 0 broken/);
+    expect(r.table?.rows[0][0]).toMatch(/^not checked: it redirects elsewhere, and where to could not be checked/);
     vi.unstubAllGlobals();
   });
 });

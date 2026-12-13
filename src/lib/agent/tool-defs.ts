@@ -259,7 +259,7 @@ const QA_TOOLS: ToolDef[] = [
   {
     name: 'check_links',
     description:
-      'Check the links on the current page for broken targets (404, 5xx, connection errors) by requesting each one in the background, without leaving the page. Much faster and more reliable than clicking links one by one. Shows the user a table of all checked links and returns the broken ones.',
+      'Check the links on the current page for broken targets (404, 5xx, connection errors) by requesting each one in the background, without leaving the page. Much faster and more reliable than clicking links one by one. Shows the user a table of all checked links and returns the broken ones. A link to a private-network address of another host, or one that redirects there or outside the allowed sites, is not requested and is marked not checked.',
     parameters: {
       type: 'object',
       properties: {

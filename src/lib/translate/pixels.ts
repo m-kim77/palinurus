@@ -2,7 +2,7 @@
 // (with the page as Referer, since comic CDNs often refuse other requests),
 // cutting out a piece, scaling it for the model, and screen captures.
 import { fitScale, type Region } from './tiles';
-import { chromeNetWatch, guardedImageFetch } from '../read/image-fetch';
+import { chromeNetWatch, guardedFetch } from '../web/guarded-fetch';
 
 export interface Piece {
   dataUrl: string;
@@ -75,7 +75,7 @@ export async function fetchBitmap(url: string, pageUrl?: string, size?: [number,
   const deps = { fetch: (...a: Parameters<typeof fetch>) => fetch(...a), watch: chromeNetWatch() };
   const download = (cache: RequestCache) =>
     withReferer(url, pageUrl, async () => {
-      const res = await guardedImageFetch(url, { credentials: 'include', cache }, guard, deps);
+      const res = await guardedFetch(url, { credentials: 'include', cache }, guard, deps);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return createImageBitmap(await res.blob());
     });

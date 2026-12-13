@@ -90,7 +90,7 @@ The model can ask for another level for one `get_page` call (`detail`); action r
 - **Right-click**: select text on any page → right-click → "Ask Palinurus about …" opens the panel with it.
 - **Export**: ⋯ above the chat saves the chat as Markdown.
 - **Playwright**: ⋯ → **Actions as Playwright** saves the clicks and typing of this chat as a `.spec.ts` that replays without a model.
-- **Link checker and accessibility audit**: `check_links` requests every link on the page in the background (no clicking around) and reports broken ones; `check_accessibility` finds missing alt text, unlabeled fields, nameless buttons, generic link text, heading gaps, low contrast, duplicate ids and more.
+- **Link checker and accessibility audit**: `check_links` requests every link on the page in the background (no clicking around) and reports broken ones (private-network addresses of another host, and redirects into them, are left unrequested); `check_accessibility` finds missing alt text, unlabeled fields, nameless buttons, generic link text, heading gaps, low contrast, duplicate ids and more.
 
 ### The tabs the AI uses
 
