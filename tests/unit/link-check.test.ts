@@ -45,7 +45,7 @@ describe('check_links holds every address to the image rules', () => {
   });
 
   it('withholds the answer of a public name that answered from a private address', async () => {
-    const url = 'https://intranet.example.net/';
+    const url = 'https://intranet.rebind-three.net/';
     const d = deps([], { [url]: { kind: 'response', url, ip: '10.0.0.5', seq: 1 } });
     const r = await checkLinks(ctxWith(PAGE, [url]), false, 10, d);
     expect(r.table?.rows[0][0]).toMatch(/^not checked: .*private-network/);

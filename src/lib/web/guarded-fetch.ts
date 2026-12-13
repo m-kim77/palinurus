@@ -4,16 +4,23 @@
  * - only http(s), and only addresses the site limit allows (when there is one);
  * - a private-network host (loopback, RFC 1918, link-local, CGNAT, IPv6 local forms, local-only
  *   names, any spelling of these) only for a page on that same host;
- * - a public name that answered from a private address is treated as that private address;
+ * - a public name that answered from a private address is treated as that private address, and its
+ *   site is remembered: later requests to any of its names are refused before they are sent (the
+ *   first one cannot be: an extension learns the address only once Chrome has connected);
+ * - an answer Chrome reported no address for is not used (Chrome's own upgrade to https excepted);
  * - redirects are followed by hand, each new address held to the same rules before it is requested;
  *   one whose target cannot be read is not followed.
  */
 import { siteRefusal, type SitePolicy } from '../agent/sites';
+import { MULTI_TENANT_HOSTS, registrableDomain } from '../browser/public-suffix';
 import { isPrivateHost, isPrivateIp } from './fetch';
 import { netWatchAvailable, proxyAddress, waitForRecord, watchNetwork, type NetRecord } from './netwatch';
 
 const MAX_REDIRECTS = 5;
 const PRIVATE = 'on a private-network address, fetched only for a page on that same host';
+const UNCHECKED = 'the address that answered could not be checked';
+/** Sites remembered at most; the oldest is forgotten first. */
+const MAX_REMEMBERED = 500;
 
 /** A refusal by these rules: its message is safe to show (it names no address). */
 export class AddressRefused extends Error {}
@@ -57,6 +64,21 @@ function hostOf(url: string): string {
   }
 }
 
+/** The site a host belongs to: its registrable domain, or the whole host under a shared cloud host. */
+function siteOfHost(host: string): string {
+  const shared = MULTI_TENANT_HOSTS.some((d) => host === d || host.endsWith(`.${d}`));
+  return shared ? host : registrableDomain(host);
+}
+
+/** Sites one of whose names answered from a private address (in this context, until it ends). */
+const answeredPrivate = new Set<string>();
+
+function rememberPrivate(host: string): void {
+  answeredPrivate.delete(siteOfHost(host));
+  answeredPrivate.add(siteOfHost(host));
+  if (answeredPrivate.size > MAX_REMEMBERED) answeredPrivate.delete(answeredPrivate.values().next().value as string);
+}
+
 /** Why this address is not requested, or undefined when it may be. */
 export function addressRefusal(url: string, guard: Pick<AddressGuard, 'pageUrl' | 'sites'>): string | undefined {
   let target: URL;
@@ -68,23 +90,35 @@ export function addressRefusal(url: string, guard: Pick<AddressGuard, 'pageUrl' 
   if (!/^https?:$/.test(target.protocol)) return 'only http(s) addresses are fetched';
   const why = guard.sites && siteRefusal(target.href, guard.sites);
   if (why) return `outside the allowed sites (${why.replace(/\.$/, '')})`;
-  if (isPrivateHost(target.hostname) && bareHost(target.hostname) !== hostOf(guard.pageUrl)) return PRIVATE;
+  const host = bareHost(target.hostname);
+  if (host === hostOf(guard.pageUrl)) return undefined;
+  if (isPrivateHost(host) || answeredPrivate.has(siteOfHost(host))) return PRIVATE;
   return undefined;
-}
-
-/** After a request: a private address answered for a name of another host, and no proxy explains it. */
-async function connectedRefusal(url: string, rec: NetRecord | undefined, guard: AddressGuard, watch: GuardNetWatch): Promise<string | undefined> {
-  const ip = rec && rec.kind !== 'error' ? rec.ip : undefined;
-  if (!ip || !isPrivateIp(ip) || hostOf(url) === hostOf(guard.pageUrl)) return undefined;
-  const proxy = await watch.proxy(guard.signal).catch(() => null);
-  return proxy && proxy === ip ? undefined : PRIVATE;
 }
 
 const isRedirect = (res: Response) => res.type === 'opaqueredirect';
 
 /**
+ * After a request to a name of another host: Chrome reported no address for the answer, or a
+ * private one that no proxy explains. A redirect without an address is Chrome's own (an HSTS
+ * upgrade): no server answered it, and where it leads is checked as the next hop.
+ */
+async function connectedRefusal(url: string, res: Response, rec: NetRecord | undefined, guard: AddressGuard, watch: GuardNetWatch): Promise<string | undefined> {
+  if (hostOf(url) === hostOf(guard.pageUrl)) return undefined;
+  const ip = rec && rec.kind !== 'error' ? rec.ip : undefined;
+  if (!ip) return isRedirect(res) && rec?.kind === 'redirect' ? undefined : UNCHECKED;
+  if (!isPrivateIp(ip)) return undefined;
+  const proxy = await watch.proxy(guard.signal).catch(() => null);
+  if (proxy && proxy === ip) return undefined;
+  rememberPrivate(hostOf(url));
+  return PRIVATE;
+}
+
+/**
  * Fetches an address under the rules above. `init` is used for every hop (its redirect mode is
- * always manual). A refusal throws AddressRefused; anything else is the fetch's own error.
+ * always manual). A refusal throws AddressRefused; anything else is the fetch's own error. Without
+ * `deps.watch` (a context with no webRequest) answers and redirect targets cannot be checked:
+ * answers are used as they come, redirects are not followed.
  */
 export async function guardedFetch(url: string, init: RequestInit, guard: AddressGuard, deps: GuardedFetchDeps): Promise<Response> {
   let at = url;
@@ -96,7 +130,7 @@ export async function guardedFetch(url: string, init: RequestInit, guard: Addres
     const mark = deps.watch?.mark() ?? 0;
     const res = await deps.fetch(at, { ...init, redirect: 'manual' });
     const rec = deps.watch ? await deps.watch.record(at, mark) : undefined;
-    const late = deps.watch && (await connectedRefusal(at, rec, guard, deps.watch));
+    const late = deps.watch && (await connectedRefusal(at, res, rec, guard, deps.watch));
     if (late) throw new AddressRefused(hop ? `it redirects, and the new address is ${late}` : late);
     if (!isRedirect(res)) return res;
     if (rec?.kind !== 'redirect') throw new AddressRefused('it redirects elsewhere, and where to could not be checked, so it is not followed');

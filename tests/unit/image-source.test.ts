@@ -76,19 +76,27 @@ describe('private hosts and the site limit on the image’s own address', () => 
     expect(d.send).not.toHaveBeenCalled();
   });
 
+  /** Chrome's reports: the record given for an address, else a public address answered. */
   function watch(records: Record<string, NetRecord>, proxy: string | null = null) {
-    return { mark: vi.fn(() => 0), record: vi.fn(async (url: string) => records[url]), proxy: vi.fn(async () => proxy) };
+    const answered = (url: string): NetRecord => records[url] ?? { kind: 'response', url, ip: '93.184.216.34', seq: 1 };
+    return { mark: vi.fn(() => 0), record: vi.fn(async (url: string) => answered(url)), proxy: vi.fn(async () => proxy) };
   }
 
   it('withholds an image whose public name answered from a private address', async () => {
-    const url = 'https://img.example.net/a.png';
+    const url = 'https://img.rebind-one.net/a.png';
     const d = deps({ watch: watch({ [url]: { kind: 'response', url, ip: '127.0.0.1', seq: 1 } }) });
     await expect(loadImageBytes(url, { tabId: 3, tabUrl: TAB }, d)).rejects.toThrow(/private-network/);
-    const ok = deps({ watch: watch({ [url]: { kind: 'response', url, ip: '93.184.216.34', seq: 1 } }) });
-    await expect(loadImageBytes(url, { tabId: 3, tabUrl: TAB }, ok)).resolves.toBeInstanceOf(Blob);
+    // Its site is remembered: the next image there is refused before it is requested.
+    const again = deps({ watch: watch({}) });
+    await expect(loadImageBytes('https://cdn.rebind-one.net/b.png', { tabId: 3, tabUrl: TAB }, again)).rejects.toThrow(/private-network/);
+    expect(again.fetch).not.toHaveBeenCalled();
+    const okUrl = 'https://img.public-one.net/a.png';
+    const ok = deps({ watch: watch({ [okUrl]: { kind: 'response', url: okUrl, ip: '93.184.216.34', seq: 1 } }) });
+    await expect(loadImageBytes(okUrl, { tabId: 3, tabUrl: TAB }, ok)).resolves.toBeInstanceOf(Blob);
     // Behind a proxy at a private address every answer comes from the proxy.
-    const proxied = deps({ watch: watch({ [url]: { kind: 'response', url, ip: '10.0.0.8', seq: 1 } }, '10.0.0.8') });
-    await expect(loadImageBytes(url, { tabId: 3, tabUrl: TAB }, proxied)).resolves.toBeInstanceOf(Blob);
+    const proxiedUrl = 'https://img.proxied-one.net/a.png';
+    const proxied = deps({ watch: watch({ [proxiedUrl]: { kind: 'response', url: proxiedUrl, ip: '10.0.0.8', seq: 1 } }, '10.0.0.8') });
+    await expect(loadImageBytes(proxiedUrl, { tabId: 3, tabUrl: TAB }, proxied)).resolves.toBeInstanceOf(Blob);
   });
 
   it('follows a redirect by hand, holding each address to the same rules', async () => {
