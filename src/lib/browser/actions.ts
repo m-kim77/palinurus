@@ -537,7 +537,10 @@ export class BrowserController {
     const { spec } = parsed;
     let { modifiers } = parsed;
     let commands: string[] | undefined;
-    const edit = modifiers & 2 && !(modifiers & 4) ? EDIT_COMMANDS[spec.key.toLowerCase()] : undefined;
+    const shortcut = modifiers & 7; // Alt, Ctrl and Meta, excluding Shift.
+    const editing = shortcut === 2 || (IS_MAC && shortcut === 4);
+    const key = spec.key.toLowerCase();
+    const edit = editing ? (key === 'z' && modifiers & 8 ? 'redo' : EDIT_COMMANDS[key]) : undefined;
     if (edit) {
       commands = [edit];
       if (IS_MAC) modifiers = (modifiers & ~2) | 4; // Control+A means ⌘A here
