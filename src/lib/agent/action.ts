@@ -215,7 +215,7 @@ async function runAction(name: string, args: Record<string, unknown>, ctx: ToolC
   const b = ctx.browser;
   switch (name) {
     case 'click':
-      return click(b, args, dialog);
+      return click(b, args, dialog, ctx.signal);
     case 'type':
       return typeText(ctx, args, dialog);
     case 'fill_saved':
@@ -269,13 +269,14 @@ async function runAction(name: string, args: Record<string, unknown>, ctx: ToolC
   }
 }
 
-async function click(b: BrowserController, args: Record<string, unknown>, dialog: boolean): Promise<Ran> {
+async function click(b: BrowserController, args: Record<string, unknown>, dialog: boolean, signal?: AbortSignal): Promise<Ran> {
   const double = parseBool(args.double, false);
   const clicked = await b.describe(parseRef(args.ref)).catch(() => undefined);
   if (clicked && isIdentitySubmit((await b.tab().catch(() => undefined))?.url, clicked.name)) {
     throw new Error("This button sends an identity-verification request to the user's phone. You cannot press it with click: call fill_identity (it presses it on sites the user pre-approved), or ask the user to press it.");
   }
-  const msg = await b.click(parseRef(args.ref), double);
+  if (signal?.aborted) throw new StoppedByUser('Stopped by the user before clicking.');
+  const msg = await b.click(parseRef(args.ref), double, signal);
   return { msg, step: { action: 'click', target: b.lastTarget, double, dialog } };
 }
 

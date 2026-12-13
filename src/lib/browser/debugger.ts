@@ -169,8 +169,9 @@ class DebuggerManager {
     }
   }
 
-  async send<T = any>(tabId: number, method: string, params?: object, timeoutMs?: number): Promise<T> {
+  async send<T = any>(tabId: number, method: string, params?: object, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
     await this.attach(tabId);
+    signal?.throwIfAborted();
     try {
       return await this.command<T>(tabId, method, params, timeoutMs);
     } catch (e) {
@@ -180,6 +181,7 @@ class DebuggerManager {
       this.attached.delete(tabId);
       this.changed();
       await this.attach(tabId);
+      signal?.throwIfAborted();
       return await this.command<T>(tabId, method, params, timeoutMs);
     }
   }

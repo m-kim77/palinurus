@@ -526,9 +526,11 @@ export class BrowserController {
     return (await exec(this.tabId, secretFieldNear, [ref]).catch(() => true)) ?? true;
   }
 
-  private async mouseClick(x: number, y: number, clickCount = 1) {
-    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
-    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount });
+  private async mouseClick(x: number, y: number, clickCount = 1, signal = this.signal) {
+    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, undefined, signal);
+    signal?.throwIfAborted();
+    await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount }, undefined, signal);
+    // A press already sent must be released, even if Stop arrived during the press.
     await debuggerManager.send(this.tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount });
   }
 
@@ -571,11 +573,13 @@ export class BrowserController {
     return this.locate(ref, { highlight: false });
   }
 
-  async click(ref: number, double = false): Promise<string> {
+  async click(ref: number, double = false, signal = this.signal): Promise<string> {
+    signal?.throwIfAborted();
     const p = await this.locateWithGlide(ref, true);
+    signal?.throwIfAborted();
     if (this.keepNewTabs) await exec(this.tabId, keepInTab, [ref]);
-    await this.mouseClick(p.x, p.y, 1);
-    if (double) await this.mouseClick(p.x, p.y, 2);
+    await this.mouseClick(p.x, p.y, 1, signal);
+    if (double) await this.mouseClick(p.x, p.y, 2, signal);
     return `Clicked [${ref}] <${p.tag}>${p.covered ? ` (note: point was covered by ${p.covered}; if nothing happened, close the overlay first)` : ''}`;
   }
 
