@@ -117,3 +117,15 @@ describe('Stop during load_all', () => {
     expect(run.reason).toBe('stopped');
   });
 });
+
+it('cancels a click when Stop arrives during risk lookup', async () => {
+  const ctrl = new AbortController();
+  const b = fakeBrowser();
+  b.pressInfo = async () => {
+    ctrl.abort();
+    return { kind: 'control' };
+  };
+  const r = await executeTool('click', { ref: 2 }, ctxFor(b, { signal: ctrl.signal, confirm: async () => true }));
+  expect(b.click).not.toHaveBeenCalled();
+  expect(r.aborted).toBe(true);
+});
