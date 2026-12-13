@@ -25,7 +25,7 @@ export function sameModel(a: string, b: string): boolean {
 /** The model to use instead of cfg.model, or null to keep it. */
 export function pickServed(cfg: Pick<ProviderConfig, 'kind' | 'model'>, status: ModelStatus): string | null {
   // Ollama lists embedding and reranking models alongside chat models in both tags and ps.
-  const canChat = (name: string) => cfg.kind !== 'ollama' || !/embed|rerank|\bbge\b|minilm|all-mpnet/i.test(name);
+  const canChat = (name: string) => cfg.kind !== 'ollama' || !/embed|rerank|\bbge(?:m3)?\b|\be5\b|minilm|all-mpnet/i.test(name.replaceAll('_', '-'));
   const models = status.models.filter(canChat);
   const loaded = status.loaded?.filter(canChat);
   const want = cfg.model.trim();

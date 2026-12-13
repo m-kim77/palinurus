@@ -209,3 +209,17 @@ it('never switches an Ollama chat to a loaded or installed embedding model', () 
   expect(pickServed(cfg, { models: [embed], loaded: [] })).toBeNull();
   expect(pickServed(cfg, { models: [embed, 'other'], loaded: [embed, 'other'] })).toBe('other');
 });
+
+it.each(['bge_m3', 'org/BGE_M3:latest', 'bge-m3:latest', 'bgeM3', 'multilingual_e5_large'])('does not follow Ollama vector model %s', (name) => {
+  const cfg = { kind: 'ollama' as const, model: 'chat' };
+  expect(pickServed(cfg, { models: [name, 'chat'], loaded: [name] })).toBeNull();
+  expect(pickServed(cfg, { models: [name, 'other'], loaded: [name, 'other'] })).toBe('other');
+  expect(pickServed(cfg, { models: [name], loaded: [] })).toBeNull();
+});
+
+it('uses Ollama metadata to exclude a renamed vector model from both lists', async () => {
+  const vector = { name: 'custom-vector', capabilities: ['embedding'] };
+  vi.stubGlobal('fetch', async (url: string) => json({ models: url.endsWith('/api/ps') ? [vector] : [{ name: 'chat' }, vector] }));
+  const status = await new OllamaClient({ id: 'o', name: 'Ollama', kind: 'ollama', baseUrl: 'http://localhost:11434', model: 'chat' }).modelStatus();
+  expect(status).toEqual({ models: ['chat'], loaded: [] });
+});
