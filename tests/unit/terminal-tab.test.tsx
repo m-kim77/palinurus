@@ -214,6 +214,25 @@ describe('TerminalTab', () => {
     expect(agentSelect().options[1].textContent).toContain('실험');
   });
 
+  it('blocks assistant start and resume while risky confirmations are off, even with a developer workspace selected', async () => {
+    const { ctrl } = makeTerminalMock({ exited: { session_id: 'ended', workspace_id: 'w-assist', agent: 'claude', code: 0 } });
+    const adapter = makeFakeAdapter(96, 30);
+    const saveSettings = vi.fn(async () => {});
+    const settings: Settings = { ...DEFAULT_SETTINGS, confirmRisky: false, terminal: { enabled: true } };
+    act(() => root.render(<TerminalTab active settings={settings} saveSettings={saveSettings} terminal={ctrl}
+      bridge={makeBridgeMock()} openSettings={vi.fn()} isMac terminalFactory={() => adapter} />));
+    const start = host.querySelector<HTMLButtonElement>('[data-testid="terminal-start"]')!;
+    const resume = host.querySelector<HTMLButtonElement>('[data-testid="terminal-resume"]')!;
+    expect(start.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="terminal-confirm-required"]')).not.toBeNull();
+    act(() => setSelectValue(host.querySelector<HTMLSelectElement>('[data-testid="terminal-workspace-select"]')!, 'w-dev'));
+    expect(resume.disabled).toBe(true);
+    act(() => resume.click());
+    expect(ctrl.startSession).not.toHaveBeenCalled();
+    await act(async () => start.click());
+    expect(ctrl.startSession).toHaveBeenCalledWith(expect.objectContaining({ workspace_id: 'w-dev' }));
+  });
+
   it('auto-enables MCP bridge on start and forwards start with cols/rows and MCP port/token', async () => {
     const { ctrl } = makeTerminalMock();
     const adapter = makeFakeAdapter(96, 30);
