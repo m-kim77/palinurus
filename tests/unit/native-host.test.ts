@@ -196,6 +196,31 @@ describe('NativeHostManager', () => {
     expect(nativePorts[0].posted.at(-1)).toMatchObject({ type: 'audit', action: 'third' });
   });
 
+  it('queues an audit event a panel sends while the helper is absent and delivers it after connect', async () => {
+    const { host } = setup();
+    const panelPort = makePort('terminal');
+    host.attachPanelPort(panelPort as unknown as chrome.runtime.Port);
+    panelPort.emitMessage({ kind: 'audit', event: { type: 'audit', action: 'risky_action', details: { decision: 'approved', kind: 'click' } } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(panelPort.posted.some((m) => (m as { kind: string }).kind === 'error')).toBe(false);
+    expect(connectNative).not.toHaveBeenCalled();
+
+    permissionGranted = true;
+    await host.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const sent = nativePorts[0].posted.filter((m) => (m as { type: string }).type === 'audit');
+    expect(sent).toEqual([expect.objectContaining({ action: 'risky_action', details: { decision: 'approved', kind: 'click' } })]);
+  });
+
+  it('ignores a panel audit message whose event is not an audit', async () => {
+    const { host } = setup();
+    const panelPort = makePort('terminal');
+    host.attachPanelPort(panelPort as unknown as chrome.runtime.Port);
+    panelPort.emitMessage({ kind: 'audit', event: { type: 'stop', session_id: 's1' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(localStore['nativeAuditQueue']).toBeUndefined();
+  });
+
   it('drops pty_output events while the panel is closed and relays them when a panel port is connected', async () => {
     permissionGranted = true;
     const { host } = setup();

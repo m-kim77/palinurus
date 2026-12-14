@@ -127,3 +127,38 @@ func TestNilLogIsNoop(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestKeepsExtensionRiskyAndPersonalKeys(t *testing.T) {
+	l, path := newLog(t)
+	_ = l.Record(Entry{Source: SourceExtension, Action: "risky_action", Details: map[string]any{
+		"decision": "auto_allowed", "kind": "click", "site": "https://a.com", "client": "Claude Code", "rule": "balanced:pay",
+		"text": "Pay $900", "url": "https://a.com/cart?x=1",
+	}})
+	_ = l.Record(Entry{Source: SourceExtension, Action: "ask_user_info", Details: map[string]any{
+		"labels": []any{"Phone", "City"}, "field_id": "phone", "tool": []any{"x"},
+	}})
+	_ = l.Record(Entry{Source: SourceExtension, Action: "ask_user_info", Details: map[string]any{"labels": []any{"ok", map[string]any{"v": "secret"}}}})
+	lines := readLines(t, path)
+	risky := lines[0]["details"].(map[string]any)
+	for _, key := range []string{"decision", "kind", "site", "client", "rule"} {
+		if _, ok := risky[key]; !ok {
+			t.Fatalf("%s lost: %v", key, risky)
+		}
+	}
+	if _, ok := risky["text"]; ok {
+		t.Fatalf("button text kept: %v", risky)
+	}
+	if _, ok := risky["url"]; ok {
+		t.Fatalf("url kept: %v", risky)
+	}
+	personal := lines[1]["details"].(map[string]any)
+	if labels, ok := personal["labels"].([]any); !ok || len(labels) != 2 || personal["field_id"] != "phone" {
+		t.Fatalf("personal details wrong: %v", personal)
+	}
+	if _, ok := personal["tool"]; ok {
+		t.Fatalf("a list under another key was kept: %v", personal)
+	}
+	if _, ok := lines[2]["details"]; ok {
+		t.Fatalf("a list holding a non-string was kept: %v", lines[2])
+	}
+}

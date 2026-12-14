@@ -119,7 +119,9 @@ export type PanelToSwMessage =
   | { kind: 'connect' }
   | { kind: 'disconnect' }
   | { kind: 'status' }
-  | { kind: 'helper'; message: ExtToHelperMessage };
+  | { kind: 'helper'; message: ExtToHelperMessage }
+  /** An audit event: the service worker queues it in storage and sends it once the helper is connected. */
+  | { kind: 'audit'; event: Extract<ExtToHelperMessage, { type: 'audit' }> };
 
 export type SwToPanelMessage =
   | { kind: 'helper'; message: HelperToExtMessage }
@@ -455,6 +457,10 @@ export function parsePanelMessage(raw: unknown): PanelToSwMessage | null {
     case 'helper': {
       const message = parseExtMessage(raw.message);
       return message ? { kind: 'helper', message } : null;
+    }
+    case 'audit': {
+      const event = parseExtMessage(raw.event);
+      return event?.type === 'audit' ? { kind: 'audit', event } : null;
     }
     default:
       return null;

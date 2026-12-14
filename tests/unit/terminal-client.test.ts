@@ -214,7 +214,7 @@ describe('TerminalClient', () => {
     expect(client.getSnapshot().activity).toBe('busy');
 
     client.auditPersonal({ action: 'fill_personal', field_id: 'test-id', site: 'https://example.com' });
-    expect(port.posted).toContainEqual({ kind: 'helper', message: {
+    expect(port.posted).toContainEqual({ kind: 'audit', event: {
       type: 'audit', action: 'fill_personal', session_id: 's2', workspace_id: 'w1',
       details: { field_id: 'test-id', site: 'https://example.com' },
     } });
@@ -418,6 +418,16 @@ describe('TerminalClient', () => {
     expect(client.getSnapshot().lastError).toBe('Could not initialize the workspace folder.');
     client.clearError();
     expect(client.getSnapshot().lastError).toBeUndefined();
+    client.dispose();
+  });
+});
+
+describe('TerminalClient audit without a session', () => {
+  it('posts the event through the audit queue path without ids when no session runs', () => {
+    const port = makeFakePort();
+    const client = new TerminalClient({ autoConnect: false, connectPort: () => port as unknown as chrome.runtime.Port });
+    client.auditPersonal({ action: 'ask_user_info', labels: ['Phone'] });
+    expect(port.posted).toContainEqual({ kind: 'audit', event: { type: 'audit', action: 'ask_user_info', details: { labels: ['Phone'] } } });
     client.dispose();
   });
 });

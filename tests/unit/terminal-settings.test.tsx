@@ -38,6 +38,7 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}): Terminal
     openFolder: vi.fn(),
     startSession: vi.fn(),
     auditPersonal: vi.fn(),
+    audit: vi.fn(),
     sendInput: vi.fn(),
     sendResize: vi.fn(),
     requestReplay: vi.fn(),

@@ -199,6 +199,9 @@ export class NativeHostManager {
         case 'status':
           this.postToPanel(port, this.buildStatusMessage());
           break;
+        case 'audit':
+          void this.recordAudit(msg.event);
+          break;
         case 'helper': {
           const sent = this.sendToHelper(msg.message);
           if (!sent) {

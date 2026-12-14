@@ -5,13 +5,15 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityReporter } from '../lib/activity/activity';
 import { brandOf } from '../lib/activity/brand';
 import { clientLabel, DEFAULT_PORT, type CallResult } from '../../mcp-bridge/src/protocol';
-import { autoAllow } from '../lib/autoallow/store';
-import { allowingConfirm, allowingUpload, newSessionAllowance, type AskKind, type AskOffer, type SessionAllowance } from '../lib/agent/allow';
+import { autoAllow, type PressedAction } from '../lib/autoallow/store';
+import { allowingConfirm, allowingUpload, newSessionAllowance, type AskKind, type AskOffer, type RiskyOutcome, type SessionAllowance } from '../lib/agent/allow';
 import { runLock } from '../lib/agent/runlock';
 import { describeCall, executeTool, type ToolContext } from '../lib/agent/tools';
 import { MASK } from '../lib/agent/steps';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
 import { bridgeToolDefs, bridgeVault, personalSession, IMAGE_TOOLS } from '../lib/bridge/tools';
+import { confirmRiskyInForce } from '../lib/bridge/terminal-mode';
+import { riskyAuditEvent } from '../lib/bridge/risky-audit';
 import type { SnapshotMemo } from '../lib/browser/delta';
 import { endClient, forgetClient } from '../lib/read/store';
 import { MAX_AGENT_TABS } from '../lib/browser/agent-tabs';
@@ -267,6 +269,12 @@ export function useBridge(
     });
     try {
       await scope.begin();
+      // Each risky press by this client ends in one audit event, queued until the helper is there.
+      const autoHook = {
+        by: client,
+        check: (action: PressedAction) => autoAllow.check(action),
+        record: (outcome: RiskyOutcome) => latest.current.terminal?.audit(riskyAuditEvent(outcome, client)),
+      };
       const ctx: ToolContext = {
         browser: scope.browser(),
         tabs: scope,
@@ -314,11 +322,11 @@ export function useBridge(
         activeSecrets: own.secrets,
         turnSecrets,
         confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
-        confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, { by: client, check: (action) => autoAllow.check(action) }),
+        confirm: !confirmRiskyInForce(settings.confirmRisky, latest.current.terminal) ? undefined : allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, autoHook),
         // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
-        confirmResend: allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, { by: client, check: (action) => autoAllow.check(action) }),
+        confirmResend: allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, autoHook),
         // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
-        confirmUpload: allowingUpload((what) => ask(what, 'upload', client, signal).then((c) => c !== 'deny'), { by: client, check: (action) => autoAllow.check(action) }),
+        confirmUpload: allowingUpload((what) => ask(what, 'upload', client, signal).then((c) => c !== 'deny'), autoHook),
         activity: work.reporter,
       };
       const out = await executeTool(call.name, call.args, ctx);

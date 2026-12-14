@@ -1,4 +1,5 @@
 import type { PersonalAudit } from '../lib/agent/personal-tools';
+import type { AuditEvent } from '../lib/native/audit-queue';
 /**
  * Side panel terminal client: connects to the Service Worker's 'terminal' runtime port,
  * relays Native Messaging helper messages, decodes base64 PTY output, and exposes React state.
@@ -283,13 +284,23 @@ export class TerminalClient {
   }
 
   auditPersonal(event: PersonalAudit): void {
-    const session = this.snapshot.session;
-    if (!session) return;
-    const { session_id, workspace_id } = session;
     const details = event.action === 'fill_personal'
       ? { field_id: event.field_id, site: event.site }
       : { labels: event.labels };
-    this.sendHelper({ type: 'audit', action: event.action, session_id, workspace_id, details });
+    this.audit({ type: 'audit', action: event.action, details });
+  }
+
+  /**
+   * Sends an audit event through the service worker's queue, so it is kept while the helper is away.
+   * The running session's ids are added when there is one.
+   */
+  audit(event: AuditEvent): void {
+    const session = this.snapshot.session;
+    this.attach();
+    this.post({
+      kind: 'audit',
+      event: session ? { ...event, session_id: session.session_id, workspace_id: session.workspace_id } : event,
+    });
   }
 
   sendInput(data: string): void {
@@ -567,6 +578,7 @@ export interface TerminalController extends TerminalSnapshot {
   openFolder: (workspaceId: string) => void;
   startSession: (opts: StartSessionOptions) => void;
   auditPersonal: (event: PersonalAudit) => void;
+  audit: (event: AuditEvent) => void;
   sendInput: (data: string) => void;
   sendResize: (cols: number, rows: number) => void;
   requestReplay: (sessionId?: string) => void;
@@ -615,6 +627,7 @@ export function useTerminal(enabled: boolean): TerminalController {
       openFolder: (workspaceId: string) => client.openFolder(workspaceId),
       startSession: (opts: StartSessionOptions) => client.startSession(opts),
       auditPersonal: (event: PersonalAudit) => client.auditPersonal(event),
+      audit: (event: AuditEvent) => client.audit(event),
       sendInput: (data: string) => client.sendInput(data),
       sendResize: (cols: number, rows: number) => client.sendResize(cols, rows),
       requestReplay: (sessionId?: string) => client.requestReplay(sessionId),

@@ -32,7 +32,12 @@ var allowedDetails = map[string]bool{
 	"task_id": true, "status": true, "tool": true, "id": true, "site": true,
 	"item_id": true, "item_name": true, "request_id": true, "agent": true,
 	"mode": true, "decision": true, "exit_code": true, "reason": true,
+	// Sent by the extension: risky-action outcomes and personal-information requests.
+	"kind": true, "client": true, "rule": true, "field_id": true, "labels": true, // labels: a list
 }
+
+// maxListItems bounds a list of short strings such as the labels of a personal-information request.
+const maxListItems = 30
 
 type Entry struct {
 	Source      string
@@ -120,6 +125,9 @@ func filterDetails(in map[string]any) map[string]any {
 			continue
 		}
 		clean, ok := scalar(value)
+		if !ok && key == "labels" {
+			clean, ok = stringList(value)
+		}
 		if !ok {
 			continue
 		}
@@ -150,4 +158,21 @@ func truncate(s string) string {
 		cut--
 	}
 	return s[:cut]
+}
+
+// stringList keeps a short list of strings (item labels); any other element type drops the whole list.
+func stringList(v any) (any, bool) {
+	items, ok := v.([]any)
+	if !ok || len(items) > maxListItems {
+		return nil, false
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		text, isString := item.(string)
+		if !isString {
+			return nil, false
+		}
+		out = append(out, truncate(text))
+	}
+	return out, true
 }
