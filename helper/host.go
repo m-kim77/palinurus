@@ -66,18 +66,19 @@ func serve(parent context.Context, input io.ReadCloser, output io.WriteCloser, c
 }
 
 type request struct {
-	Type        string `json:"type"`
-	Version     string `json:"version"`
-	WorkspaceID string `json:"workspace_id"`
-	SessionID   string `json:"session_id"`
-	Agent       string `json:"agent"`
-	Mode        string `json:"mode"`
-	Name        string `json:"name"`
-	TaskID      string `json:"task_id"`
-	Resume      bool   `json:"resume"`
-	Cols        uint16 `json:"cols"`
-	Rows        uint16 `json:"rows"`
-	Data        string `json:"data"`
+	MCP         session.MCPConfig `json:"mcp"`
+	Type        string            `json:"type"`
+	Version     string            `json:"version"`
+	WorkspaceID string            `json:"workspace_id"`
+	SessionID   string            `json:"session_id"`
+	Agent       string            `json:"agent"`
+	Mode        string            `json:"mode"`
+	Name        string            `json:"name"`
+	TaskID      string            `json:"task_id"`
+	Resume      bool              `json:"resume"`
+	Cols        uint16            `json:"cols"`
+	Rows        uint16            `json:"rows"`
+	Data        string            `json:"data"`
 }
 
 type detectedAgent struct {
@@ -208,7 +209,7 @@ func (h *host) start(req request) {
 	}
 
 	active, err := h.sessions.Start(session.StartRequest{
-		WorkspaceID: record.ID, Mode: record.Mode, Dir: record.Path, Agent: req.Agent,
+		MCP: req.MCP, WorkspaceID: record.ID, Mode: record.Mode, Dir: record.Path, Agent: req.Agent,
 		TaskID: req.TaskID, Resume: req.Resume, Cols: req.Cols, Rows: req.Rows,
 	}, adapter)
 	if err != nil {
@@ -253,6 +254,20 @@ func activityState(status session.Status) string {
 
 func (h *host) onEvent(event session.Event) {
 	switch event.Kind {
+	case session.Control:
+		e := event.Control
+		switch e.Type {
+		case "task_changed":
+			h.send(map[string]string{"type": e.Type, "session_id": event.SessionID, "task_id": e.TaskID, "title": e.Title, "status": e.Status})
+		case "browser_waiting", "browser_resumed":
+			reply := map[string]string{"type": e.Type, "session_id": event.SessionID, "request_id": e.RequestID}
+			if e.Tool != "" {
+				reply["tool"] = e.Tool
+			}
+			h.send(reply)
+		case "audit":
+			// Reserved for the host audit log, never forwarded to the extension.
+		}
 	case session.Started:
 		h.send(map[string]string{
 			"type": "started", "session_id": event.SessionID, "workspace_id": event.WorkspaceID, "agent": event.Agent,

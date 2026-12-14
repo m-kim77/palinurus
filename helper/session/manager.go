@@ -3,11 +3,14 @@ package session
 import (
 	"crypto/rand"
 	"sync"
+
+	"github.com/m-kim77/palinurus/helper/control"
 )
 
 type EventKind string
 
 const (
+	Control   EventKind = "control"
 	Started   EventKind = "started"
 	PTYOutput EventKind = "pty_output"
 	Activity  EventKind = "activity"
@@ -15,6 +18,7 @@ const (
 )
 
 type Event struct {
+	Control     control.Event
 	Kind        EventKind
 	SessionID   string
 	WorkspaceID string
@@ -25,6 +29,7 @@ type Event struct {
 }
 
 type StartRequest struct {
+	MCP         MCPConfig
 	WorkspaceID string
 	Mode        string
 	Dir         string
@@ -87,12 +92,18 @@ func (m *AgentManager) Start(request StartRequest, adapter Adapter) (*Session, e
 		status:       Running,
 		output:       newOutputRing(),
 	}
+	ctl, err := listenControl()
+	if err != nil {
+		return nil, err
+	}
+	s.ctl = ctl
 	launch := adapter.Start
 	if request.Resume {
 		launch = func(s *Session) (LaunchSpec, error) { return adapter.Resume(s, "") }
 	}
 	spec, err := launch(s)
 	if err != nil {
+		ctl.end()
 		removeTempFiles(spec.TempFiles)
 		return nil, err
 	}
@@ -102,6 +113,7 @@ func (m *AgentManager) Start(request StartRequest, adapter Adapter) (*Session, e
 	}
 	cmd, err := s.launch(spec)
 	if err != nil {
+		ctl.end()
 		removeTempFiles(spec.TempFiles)
 		return nil, err
 	}
