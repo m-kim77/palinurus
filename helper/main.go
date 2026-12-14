@@ -11,6 +11,7 @@ import (
 
 	"github.com/m-kim77/palinurus/helper/preset"
 	"github.com/m-kim77/palinurus/helper/workspace"
+	"github.com/m-kim77/palinurus/helper/workspace/template"
 )
 
 func main() {
@@ -32,6 +33,11 @@ func run(args []string) error {
 			return errors.New("mcp is not implemented")
 		case "install-manifest":
 			return installCurrentManifest(args[1:])
+		case "guard":
+			if len(args) != 1 {
+				return errors.New("usage: palinurus-helper guard")
+			}
+			return template.RunGuard(os.Stdin, os.Stdout)
 		default:
 			// Chrome passes the extension origin as the host's only argument on macOS.
 			if len(args) != 1 || !strings.HasPrefix(args[0], "chrome-extension://") {
