@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -141,17 +140,9 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 		return session.LaunchSpec{}, err
 	}
 
-	serverEnv := make(map[string]string, len(params.MCPEnv))
-	for k, v := range params.MCPEnv {
-		if v != "" {
-			serverEnv[k] = v
-		}
-	}
-	if serverEnv["PALINURUS_TOKEN"] == "" {
-		return session.LaunchSpec{}, errors.New("palinurus MCP token is required")
-	}
-	if port, err := strconv.Atoi(serverEnv["PALINURUS_PORT"]); err != nil || port < 1 || port > 65535 {
-		return session.LaunchSpec{}, errors.New("palinurus MCP port must be between 1 and 65535")
+	serverEnv, err := cleanMCPEnv(params.MCPEnv)
+	if err != nil {
+		return session.LaunchSpec{}, err
 	}
 
 	mcpJSON, err := json.MarshalIndent(claudeMCPFile{
