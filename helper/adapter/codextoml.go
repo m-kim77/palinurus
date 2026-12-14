@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"errors"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -75,13 +76,30 @@ func classify(st tomlStatement, table *[]string, skipping *bool) (bool, error) {
 		return *skipping, nil
 	case tomlKeyValue:
 		full := append(append([]string{}, *table...), st.path...)
-		if len(full) == 1 && full[0] == codexServersKey && strings.Contains(strings.ToLower(st.rawValue), codexServerName) {
+		if len(full) == 1 && full[0] == codexServersKey && mentionsPalinurus(st.rawValue) {
 			return false, errCodexConfigConflict
 		}
 		return *skipping || isPalinurusPath(full), nil
 	default:
 		return *skipping, nil
 	}
+}
+
+// tomlUnicodeEscape matches the escapes that could spell a key out of sight.
+var tomlUnicodeEscape = regexp.MustCompile(`\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})`)
+
+// mentionsPalinurus reports whether an inline table value names palinurus in
+// any key form: bare, quoted, or spelled with \u escapes. It errs toward yes.
+func mentionsPalinurus(raw string) bool {
+	decoded := tomlUnicodeEscape.ReplaceAllStringFunc(raw, func(escape string) string {
+		code, err := strconv.ParseUint(escape[2:], 16, 32)
+		if err != nil {
+			return escape
+		}
+		return string(rune(code))
+	})
+	return strings.Contains(strings.ToLower(raw), codexServerName) ||
+		strings.Contains(strings.ToLower(decoded), codexServerName)
 }
 
 func isPalinurusPath(path []string) bool {

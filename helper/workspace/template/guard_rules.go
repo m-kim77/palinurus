@@ -278,14 +278,18 @@ func analyzeSimpleCommand(argv []string, redirs []redirSpec, fromPipe bool, stat
 		return ""
 	}
 
-	if strings.HasPrefix(argv[0], "$") || strings.HasPrefix(argv[0], "`") {
+	if strings.ContainsAny(argv[0], "$`") {
 		return "command name cannot be resolved statically and is blocked: " + argv[0]
 	}
 	cmd := strings.ToLower(filepath.Base(argv[0]))
 	args := argv[1:]
 
+	if reason := checkInlineInterpreter(cmd, args); reason != "" {
+		return reason
+	}
+
 	switch cmd {
-	case "sudo", "su", "doas":
+	case "sudo", "su", "doas", "pkexec", "sudoedit":
 		return "privileged command " + cmd + " is blocked in assistant mode"
 
 	case "sqlite3", "sqlite":
@@ -364,26 +368,28 @@ func analyzeSimpleCommand(argv []string, redirs []redirSpec, fromPipe bool, stat
 		return analyzeWget(args, cmdState)
 
 	case "tar":
-		for i := 0; i < len(args); i++ {
-			if (args[i] == "-C" || args[i] == "--directory") && i+1 < len(args) {
-				if reason := cmdState.checkWritePath(args[i+1], false); reason != "" {
-					return reason
-				}
-				i++
-			}
-		}
-		return ""
+		return analyzeTar(args, cmdState)
 
 	case "unzip":
-		for i := 0; i < len(args); i++ {
-			if args[i] == "-d" && i+1 < len(args) {
-				if reason := cmdState.checkWritePath(args[i+1], false); reason != "" {
-					return reason
-				}
-				i++
-			}
-		}
-		return ""
+		return analyzeUnzip(args, cmdState)
+
+	case "ditto":
+		return analyzeDitto(args, cmdState)
+
+	case "cpio":
+		return analyzeCpio(args, cmdState)
+
+	case "gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz", "zstd", "unzstd":
+		return analyzeCompressor(args, cmdState)
+
+	case "patch":
+		return analyzePatch(args, cmdState)
+
+	case "vi", "vim", "nvim", "vimdiff", "ex", "ed", "nano", "pico", "emacs":
+		return analyzeEditor(args, cmdState)
+
+	case "rsync":
+		return analyzeRsync(args, cmdState)
 	}
 
 	return ""

@@ -142,34 +142,7 @@ func analyzeGit(args []string, state *guardState) string {
 
 	subcmd := args[i]
 	subArgs := args[i+1:]
-	if subcmd == "push" {
-		endOpts := false
-		for _, a := range subArgs {
-			if !endOpts && a == "--" {
-				endOpts = true
-				continue
-			}
-			if !endOpts && strings.HasPrefix(a, "--") {
-				if a == "--force" ||
-					a == "--force-with-lease" || strings.HasPrefix(a, "--force-with-lease=") ||
-					a == "--force-if-includes" || a == "--mirror" {
-					return "git push --force is blocked in assistant mode"
-				}
-				continue
-			}
-			if !endOpts && strings.HasPrefix(a, "-") && len(a) > 1 {
-				if strings.ContainsRune(a[1:], 'f') {
-					return "git push -f is blocked in assistant mode"
-				}
-				continue
-			}
-			// A leading '+' on a refspec forces non-fast-forward pushes.
-			if strings.HasPrefix(a, "+") && len(a) > 1 {
-				return "forced git push refspec (" + a + ") is blocked in assistant mode"
-			}
-		}
-	}
-	return ""
+	return checkGitSubcommand(subcmd, subArgs)
 }
 
 func analyzePermChange(cmd string, args []string, state *guardState) string {

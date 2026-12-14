@@ -89,7 +89,10 @@ func Init(opts Options) error {
 			return err
 		}
 	}
-	return Verify(opts.Dir)
+	if err := refreshGeneratedGuard(opts.Dir, helperPath); err != nil {
+		return err
+	}
+	return Verify(opts.Dir, helperPath)
 }
 
 func ensureDirNoSymlink(root, relDir string) error {

@@ -8,6 +8,7 @@ import (
 	"log"
 	"runtime"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -41,6 +42,12 @@ type host struct {
 
 	// folderDialogOpen allows one native folder dialog at a time.
 	folderDialogOpen atomic.Bool
+	// startInFlight allows one start to be prepared at a time.
+	startInFlight atomic.Bool
+	// sessionMu is held from before sessions.Start until `started` is queued,
+	// and while hello snapshots the session and queues its reply, so hello
+	// and started/exit are ordered consistently.
+	sessionMu sync.Mutex
 }
 
 // inlineWait is how long the message loop waits for slow work before moving
@@ -206,6 +213,7 @@ func (h *host) hello(extensionVersion string) {
 			})
 		}
 	}
+	h.sessionMu.Lock()
 	if active := h.sessions.Current(); active != nil {
 		hello.Session = &runningSession{
 			SessionID: active.ID, WorkspaceID: active.WorkspaceID, Agent: active.Agent,
@@ -213,6 +221,7 @@ func (h *host) hello(extensionVersion string) {
 		}
 	}
 	h.send(hello)
+	h.sessionMu.Unlock()
 	if extensionVersion != "" && extensionVersion != version {
 		h.protocolError("version_mismatch", "Update the Palinurus extension and helper to matching versions.", "")
 	}
@@ -228,6 +237,11 @@ func (h *host) preset(id string) (agentPreset, bool) {
 }
 
 func (h *host) start(req request) {
+	if !h.startInFlight.CompareAndSwap(false, true) {
+		h.protocolError("start_in_progress", "Another agent is still starting. Wait a moment, then try again.", "")
+		return
+	}
+	defer h.startInFlight.Store(false)
 	record, err := h.workspaces.Lookup(req.WorkspaceID)
 	if err != nil {
 		h.workspaceError(err)
@@ -242,7 +256,7 @@ func (h *host) start(req request) {
 		h.protocolError("unsupported_workspace_mode", agentName(agent)+" cannot run in a "+record.Mode+" workspace. Choose another agent or workspace.", "")
 		return
 	}
-	if record.Mode == "assistant" && template.Verify(record.Path) != nil {
+	if record.Mode == "assistant" && template.Verify(record.Path, "") != nil {
 		h.protocolError("workspace_not_initialized", msgWorkspaceNotProtected, "")
 		return
 	}
@@ -251,10 +265,12 @@ func (h *host) start(req request) {
 		return
 	}
 
+	h.sessionMu.Lock()
 	active, err := h.sessions.Start(session.StartRequest{
 		MCP: req.MCP, WorkspaceID: record.ID, Mode: record.Mode, Dir: record.Path, Agent: req.Agent,
 		TaskID: req.TaskID, Resume: req.Resume, Cols: req.Cols, Rows: req.Rows,
 	}, agent.adapter)
+	h.sessionMu.Unlock()
 	if err != nil {
 		h.startFailed(err)
 		return

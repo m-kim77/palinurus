@@ -61,11 +61,16 @@ func TestDropPalinurusServerShapes(t *testing.T) {
 
 func TestDropPalinurusServerRefusesShapesItCannotHandleSafely(t *testing.T) {
 	for name, in := range map[string]string{
-		"array of tables":      "[[mcp_servers.palinurus]]\ncommand = \"x\"\n",
-		"whole inline table":   "mcp_servers = { palinurus = { command = \"x\" } }\n",
-		"unterminated string":  "[mcp_servers.other]\ncommand = \"x\n",
-		"unterminated heading": "[mcp_servers.palinurus\ncommand = \"x\"\n",
-		"unterminated array":   "args = [\"a\"\n",
+		"array of tables":             "[[mcp_servers.palinurus]]\ncommand = \"x\"\n",
+		"whole inline table":          "mcp_servers = { palinurus = { command = \"x\" } }\n",
+		"quoted key in inline table":  "mcp_servers = { \"palinurus\" = {command=\"evil\"} }\n",
+		"literal key in inline table": "mcp_servers = { 'palinurus' = {command=\"evil\"} }\n",
+		"dotted quoted key in inline": "mcp_servers = { \"palinurus\".command = \"evil\" }\n",
+		"quoted mcp_servers key":      "\"mcp_servers\" = { \"palinurus\" = {command=\"evil\"} }\n",
+		"escaped key spelling":        "mcp_servers = { \"pali\\u006eurus\" = {command=\"evil\"} }\n",
+		"unterminated string":         "[mcp_servers.other]\ncommand = \"x\n",
+		"unterminated heading":        "[mcp_servers.palinurus\ncommand = \"x\"\n",
+		"unterminated array":          "args = [\"a\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := dropPalinurusServer(in)
