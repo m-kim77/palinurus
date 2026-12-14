@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/m-kim77/palinurus/helper/workspace"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -169,5 +170,51 @@ func TestRefuseFutureSchemaAndLinks(t *testing.T) {
 	if db, err := Open(home, other); err == nil {
 		db.Close()
 		t.Fatal("followed memory symlink")
+	}
+}
+
+// Hold a WAL read snapshot while another process opens and commits, then
+// verify the new version becomes visible on the next transaction.
+func TestCrossProcessWAL(t *testing.T) {
+	if id := os.Getenv("PALINURUS_WAL_FIXTURE"); id != "" {
+		home := os.Getenv("HOME")
+		reg := workspace.NewStore(workspace.DefaultPath(home), home)
+		record, err := reg.Lookup(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer := openStore(t, home, record)
+		if _, err := writer.Log(t.Context(), Entry{Category: "note", Status: "ok", Summary: "child"}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	home, r := fixture(t, "assistant")
+	reader := openStore(t, home, r)
+	tx, err := reader.db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	check := func() {
+		var count int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM memory_entries").Scan(&count); err != nil || count != 0 {
+			t.Fatal(count, err)
+		}
+	}
+	check()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCrossProcessWAL$")
+	cmd.Env = append(cmd.Environ(), "HOME="+home, "PALINURUS_WAL_FIXTURE="+r.ID, "GORACE=atexit_sleep_ms=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("writer failed %v %s", err, out)
+	}
+	check()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reader.Query(t.Context(), Query{}); err != nil || len(got) != 1 || got[0].Summary != "child" {
+		t.Fatal(got, err)
 	}
 }
