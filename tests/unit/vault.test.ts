@@ -1011,7 +1011,10 @@ describe('personal masking', () => {
     snap();
     expect(fillSavedDirect(1, '서울', false, ['https://app.example.com'], true).ok).toBe(true);
     first.setAttribute('value', first.value);
+    first.setAttribute('aria-label', 'Recipient ' + first.value);
+    first.setAttribute('data-testid', first.value);
     expect(snap().elements.map(e => e.value)).toEqual(['••••', '서울']);
+    expect(JSON.stringify(snap().elements[0])).not.toContain('서울');
     expect(JSON.stringify(collectHtml([1], 0, 2))).not.toContain('서울');
     maskDomSecrets([]);
     expect(first.value).toBe('서울');

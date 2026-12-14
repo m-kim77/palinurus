@@ -332,13 +332,14 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
       if (rect.width < 1 || rect.height < 1) continue;
       const st = (doc.defaultView ?? window).getComputedStyle(el);
       if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+      if (W.__bpPersonalEls?.has(el)) continue;
       const name = nameOf(el);
       const { hint, hintAttr } = hintOf(el);
       // Credential-named query and fragment values are not searched: hits would spell them out.
       // A credential in the address (user-info or a credential-named parameter) is never searched.
       const href = (el.getAttribute('href') ?? '').replace(/^([a-z][\w+.-]*:\/\/)[^/?#@]*@/i, '$1').replace(CREDENTIAL_PARAM, '$1');
       // A field filled from the vault, or a password field (also one switched to text), is never searched by value.
-      const hidden = isPasswordLike(el) || !!W.__bpSecretEls?.has(el) || !!W.__bpPersonalEls?.has(el);
+      const hidden = isPasswordLike(el) || !!W.__bpSecretEls?.has(el);
       const val = isInput(el) && !hidden ? ((el as HTMLInputElement).value ?? '') : '';
       const hay = `${name} ${hint ?? ''} ${href} ${val}`.toLowerCase();
       if (!hay.includes(q)) continue;

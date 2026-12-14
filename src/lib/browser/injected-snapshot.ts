@@ -366,9 +366,11 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     refs.push(new WeakRef(el));
     const ref = refs.length;
     const role = roleOf(el);
-    const entry: SnapshotElement = { ref, role, name: nameOf(el), inView };
+    // A framework can echo the current value into aria-label or data-* on the same element.
+    const personal = !!W.__bpPersonalEls?.has(el);
+    const entry: SnapshotElement = { ref, role, name: personal ? '••••' : nameOf(el), inView };
     const tag = el.tagName.toLowerCase();
-    const hp = hintPair(el);
+    const hp = personal ? undefined : hintPair(el);
     const path = framePath(el);
     meta.push({ role, name: entry.name, tag, hint: hp?.value, hintAttr: hp?.attr, inputType: tag === 'input' ? (el as HTMLInputElement).type.toLowerCase() : undefined, ...(path.length ? { frames: path } : {}) });
     if (tag === 'input' || tag === 'textarea') {
@@ -377,7 +379,7 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
       if (tag === 'input' && !['text', 'search', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image'].includes(t)) entry.inputType = t;
       if (input.type === 'checkbox' || input.type === 'radio') entry.checked = input.checked;
       else if (!['button', 'submit', 'reset', 'image', 'file'].includes(input.type)) {
-        const isSecretEl = (tag === 'input' && passwordLike(input)) || !!secretEls?.has(el) || !!W.__bpPersonalEls?.has(el);
+        const isSecretEl = (tag === 'input' && passwordLike(input)) || !!secretEls?.has(el) || personal;
         entry.value = isSecretEl ? (input.value ? '••••' : '') : clean(input.value, 60);
       }
     } else if (tag === 'select') {
@@ -397,7 +399,7 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
       const href = el.getAttribute('href') || '';
       if (href && !href.startsWith('javascript:') && !href.startsWith('#')) entry.href = clean(href, 50);
     }
-    const attrs = opts.extras ? attrHint(el) : undefined;
+    const attrs = opts.extras && !personal ? attrHint(el) : undefined;
     if (attrs) entry.hint = attrs;
     else if (!entry.name || entry.name.length <= 2 || /^\d+$/.test(entry.name)) {
       const h = hintOf(el);
@@ -534,7 +536,7 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
             action = raw ?? '';
           }
           const hiddenEls = Array.from(f.querySelectorAll('input[type=hidden]')) as HTMLInputElement[];
-          const hidden = hiddenEls.slice(0, 20).map((h) => ({ name: h.name || h.id || '(unnamed)', value: h.value.slice(0, 4000) }));
+          const hidden = hiddenEls.slice(0, 20).map((h) => ({ name: h.name || h.id || '(unnamed)', value: W.__bpPersonalEls?.has(h) ? '••••' : h.value.slice(0, 4000) }));
           return { action, method: (f.getAttribute('method') || 'GET').toUpperCase(), hidden, ...(hiddenEls.length > hidden.length ? { moreHidden: hiddenEls.length - hidden.length } : {}) };
         }),
       }
