@@ -30,6 +30,8 @@ func run(args []string) error {
 			return preset.RunEcho(os.Stdin, os.Stdout)
 		case "mcp":
 			return errors.New("mcp is not implemented")
+		case "install-manifest":
+			return installCurrentManifest(args[1:])
 		default:
 			// Chrome passes the extension origin as the host's only argument on macOS.
 			if len(args) != 1 || !strings.HasPrefix(args[0], "chrome-extension://") {
