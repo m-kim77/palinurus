@@ -26,12 +26,19 @@ const instructions = `Palinurus lets you see and operate Chrome tabs through the
 type config struct {
 	port                      int
 	token, session, workspace string
+	path, secret              string
+	grace, progress, timeout  time.Duration
 }
 
 func log(msg string) { fmt.Fprintln(os.Stderr, "[palinurus-mcp]", msg) }
 
 func environment() config {
-	c := config{port: 18741, token: strings.TrimSpace(os.Getenv("PALINURUS_TOKEN")), session: os.Getenv("PALINURUS_SESSION_ID"), workspace: os.Getenv("PALINURUS_WORKSPACE_ID")}
+	c := config{
+		port: 18741, token: strings.TrimSpace(os.Getenv("PALINURUS_TOKEN")),
+		session: os.Getenv("PALINURUS_SESSION_ID"), workspace: os.Getenv("PALINURUS_WORKSPACE_ID"),
+		path: os.Getenv("PALINURUS_CTL"), secret: os.Getenv("PALINURUS_CTL_SECRET"),
+		grace: 8 * time.Second, progress: 15 * time.Second, timeout: 10 * time.Minute,
+	}
 	if raw := strings.TrimSpace(os.Getenv("PALINURUS_PORT")); raw != "" {
 		if n, err := strconv.ParseFloat(raw, 64); err == nil && n >= 1024 && n <= 65535 && n == float64(int(n)) {
 			c.port = int(n)
@@ -89,6 +96,12 @@ func serve(parent context.Context, c config, version string, transport mcp.Trans
 //go:embed tools.json
 var fallback []byte
 
+var waitTool = bridge.Message{
+	"name":        "wait_user",
+	"description": "Wait for a closed side panel to reconnect. Pass the request_id from the previous result. Only read-only calls can resume automatically.",
+	"inputSchema": bridge.Message{"type": "object", "properties": bridge.Message{"request_id": bridge.Message{"type": "string"}}, "required": []string{"request_id"}},
+}
+
 // The SDK registry indexes handlers by name. Serve the panel's ordered
 // snapshot, including future tool fields unknown to the SDK.
 type toolList struct {
@@ -115,12 +128,18 @@ func (s *server) update(raw []bridge.Message) {
 	}
 	tools := make([]bridge.Message, 0, len(raw))
 	for _, t := range raw {
+		if t["name"] == "wait_user" {
+			continue
+		}
 		tool := maps.Clone(t)
 		schema := maps.Clone(t["parameters"].(bridge.Message))
 		schema["type"] = "object"
 		delete(tool, "parameters")
 		tool["inputSchema"] = schema
 		tools = append(tools, tool)
+	}
+	if s.path != "" {
+		tools = append(tools, waitTool)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

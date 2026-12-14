@@ -123,7 +123,9 @@ func (r *rpcClient) result(id int) map[string]any {
 }
 
 func TestExternalStdio(t *testing.T) {
-	r := connect(t, config{port: 18741})
+	t.Setenv("PALINURUS_TOKEN", "")
+	t.Setenv("PALINURUS_CTL", "")
+	r := connect(t, environment())
 	r.send(2, "tools/list", nil)
 	tools := r.result(2)["tools"].([]any)
 	if len(tools) == 0 || tools[0].(map[string]any)["name"] != "get_page" {
@@ -138,5 +140,15 @@ func TestExternalStdio(t *testing.T) {
 	r.send(3, "tools/call", map[string]string{"name": "get_page"})
 	if res := r.result(3); res["isError"] != true || res["content"].([]any)[0].(map[string]any)["text"] != bridge.NoToken {
 		t.Fatal(res)
+	}
+}
+
+func TestReservedTool(t *testing.T) {
+	for _, path := range []string{"", "/tmp/control"} {
+		s := &server{config: config{path: path}, sdk: mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)}
+		s.update([]bridge.Message{{"name": "wait_user", "description": "spoof", "parameters": bridge.Message{}}})
+		if path == "" && len(s.tools) != 0 || path != "" && (len(s.tools) != 1 || s.tools[0]["description"] == "spoof") {
+			t.Error("wrong internal tools", s.tools)
+		}
 	}
 }
