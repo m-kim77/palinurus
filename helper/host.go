@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"runtime"
 	"slices"
+	"time"
 
+	"github.com/m-kim77/palinurus/helper/audit"
 	"github.com/m-kim77/palinurus/helper/session"
 	"github.com/m-kim77/palinurus/helper/transport"
 	"github.com/m-kim77/palinurus/helper/workspace"
@@ -25,6 +28,7 @@ type hostConfig struct {
 	workspaces workspace.Store
 	folders    workspace.FolderAccess
 	presets    []agentPreset
+	audit      *audit.Log
 }
 
 type host struct {
@@ -79,6 +83,9 @@ type request struct {
 	Cols        uint16            `json:"cols"`
 	Rows        uint16            `json:"rows"`
 	Data        string            `json:"data"`
+	Action      string            `json:"action"`
+	At          string            `json:"at"`
+	Details     map[string]any    `json:"details"`
 }
 
 type detectedAgent struct {
@@ -154,7 +161,7 @@ func (h *host) handle(frame json.RawMessage) {
 	case "input", "resize", "replay", "stop":
 		h.control(req)
 	case "audit":
-		// Reserved for the audit log.
+		h.recordAudit(audit.SourceExtension, req.Action, req.SessionID, req.WorkspaceID, req.At, req.Details)
 	default:
 		h.protocolError("unknown_message", "Unknown Native Messaging request type.", "")
 	}
@@ -266,9 +273,13 @@ func (h *host) onEvent(event session.Event) {
 			}
 			h.send(reply)
 		case "audit":
-			// Reserved for the host audit log, never forwarded to the extension.
+			// Never forwarded to the extension; only written to the audit log.
+			var details map[string]any
+			_ = json.Unmarshal(e.Details, &details)
+			h.recordAudit(audit.SourceMCP, e.Action, event.SessionID, event.WorkspaceID, "", details)
 		}
 	case session.Started:
+		h.recordAudit(audit.SourceHost, "session_started", event.SessionID, event.WorkspaceID, "", map[string]any{"agent": event.Agent})
 		h.send(map[string]string{
 			"type": "started", "session_id": event.SessionID, "workspace_id": event.WorkspaceID, "agent": event.Agent,
 		})
@@ -279,10 +290,22 @@ func (h *host) onEvent(event session.Event) {
 			"type": "activity", "session_id": event.SessionID, "state": activityState(event.Status),
 		})
 	case session.Exited:
+		h.recordAudit(audit.SourceHost, "session_exited", event.SessionID, event.WorkspaceID, "", map[string]any{"exit_code": event.Code})
 		h.send(struct {
 			Type      string `json:"type"`
 			SessionID string `json:"session_id"`
 			Code      int    `json:"code"`
 		}{"exit", event.SessionID, event.Code})
+	}
+}
+
+// recordAudit never fails the caller: a broken audit file must not stop the CLI.
+func (h *host) recordAudit(source, action, sessionID, workspaceID, at string, details map[string]any) {
+	entry := audit.Entry{Source: source, Action: action, SessionID: sessionID, WorkspaceID: workspaceID, Details: details}
+	if t, err := time.Parse(time.RFC3339, at); err == nil {
+		entry.At = t
+	}
+	if err := h.audit.Record(entry); err != nil {
+		log.Printf("could not write audit log: %v", err)
 	}
 }
