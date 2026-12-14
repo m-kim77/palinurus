@@ -565,22 +565,23 @@ export function useTerminal(enabled: boolean): TerminalController {
     };
   }, [client]);
 
-  return useMemo(
+  const actions = useMemo(
     () => ({
-      ...snap,
       connect: () => client.connect(),
       disconnect: () => client.disconnect(),
       listWorkspaces: () => client.listWorkspaces(),
-      addWorkspace: (mode, name) => client.addWorkspace(mode, name),
-      openFolder: (workspaceId) => client.openFolder(workspaceId),
-      startSession: (opts) => client.startSession(opts),
-      sendInput: (data) => client.sendInput(data),
-      sendResize: (cols, rows) => client.sendResize(cols, rows),
-      requestReplay: (sessionId) => client.requestReplay(sessionId),
+      addWorkspace: (mode: WorkspaceMode, name: string) => client.addWorkspace(mode, name),
+      openFolder: (workspaceId: string) => client.openFolder(workspaceId),
+      startSession: (opts: StartSessionOptions) => client.startSession(opts),
+      sendInput: (data: string) => client.sendInput(data),
+      sendResize: (cols: number, rows: number) => client.sendResize(cols, rows),
+      requestReplay: (sessionId?: string) => client.requestReplay(sessionId),
       stopSession: () => client.stopSession(),
-      subscribeOutput: (fn) => client.subscribeOutput(fn),
+      subscribeOutput: (fn: OutputListener) => client.subscribeOutput(fn),
       clearError: () => client.clearError(),
     }),
-    [snap, client],
+    [client],
   );
+
+  return useMemo(() => ({ ...snap, ...actions }), [snap, actions]);
 }

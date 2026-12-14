@@ -112,6 +112,11 @@ function Record({ r }: { r: BridgeRecord }) {
   );
 }
 
+/** True while the MCP broker has any waiting approval / identity / vault / CAPTCHA card. */
+export function hasBridgeWaitingCard(bridge?: BridgeState): boolean {
+  return !!(bridge?.pending || bridge?.identityPending || bridge?.unlockPending || bridge?.captchaPending);
+}
+
 /** Shown above every tab while an MCP client waits for the user's yes or no. */
 export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
   const p = bridge.pending;
