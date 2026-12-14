@@ -8,6 +8,7 @@
  */
 import type { BadgeController } from '../badge';
 import type { NotificationController } from './notifications';
+import { enqueueAudit, flushAuditQueue, type AuditEvent } from './audit-queue';
 import {
   NATIVE_HOST_NAME,
   hasNativeMessagingPermission,
@@ -128,7 +129,19 @@ export class NativeHostManager {
     this.broadcastStatus();
     const version = chrome.runtime.getManifest?.().version ?? '0.0.0';
     this.sendToHelper({ type: 'hello', version });
+    void this.flushAudit();
     return true;
+  }
+
+  /** Queues an audit event and sends it now if the helper is connected; otherwise it waits for the next connection. */
+  async recordAudit(event: AuditEvent): Promise<void> {
+    await enqueueAudit(event);
+    await this.flushAudit();
+  }
+
+  private async flushAudit(): Promise<void> {
+    if (!this.nativePort) return;
+    await flushAuditQueue((event) => this.sendToHelper(event)).catch(() => 0);
   }
 
   /** Intentionally disconnects from the native helper and cancels any pending reconnects. */
