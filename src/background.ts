@@ -5,6 +5,10 @@ import { BadgeController } from './lib/badge';
 import { applyFixedHeaders, loadFixedHeaders } from './lib/browser/fixed-headers';
 import { chatKey } from './lib/chat-session';
 import { setLang, t, type LangSetting } from './lib/i18n';
+import { NativeHostManager } from './lib/native/host';
+import { NotificationController } from './lib/native/notifications';
+import { TERMINAL_PORT_NAME } from './lib/native/protocol';
+import { ensureTrustedSessionAccess } from './lib/native/session-values';
 import { RESEND_RULE_ID } from './lib/resend/request';
 import { loadSettings, normalizeSettings } from './lib/settings-store';
 import { broadcastView, sendTranslate, translateView } from './lib/translate/control';
@@ -17,9 +21,10 @@ chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => 
 // processes, so the extension's storage is closed to them; the translation script is sent the
 // few display options it needs instead (TranslateView).
 chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
-// Session storage holds each panel's chat, with what the AI read and typed (chatStore.ts). Closed to
-// content scripts is Chrome's default there; it is set anyway so a later change cannot open it by accident.
-chrome.storage.session.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
+// Session storage holds each panel's chat, with what the AI read and typed (chatStore.ts), and
+// session-only values for users without a vault. Closed to content scripts is Chrome's default
+// there; it is set explicitly anyway so a later change cannot open it by accident.
+ensureTrustedSessionAccess().catch(() => {});
 
 // Ollama (and some other local servers) reject requests whose Origin header is
 // a chrome-extension:// URL with 403. Strip Origin from requests made by this
@@ -53,6 +58,27 @@ loadFixedHeaders()
   .catch((e) => console.error('[palinurus] fixed headers not applied', e));
 startTranslateService();
 const badge = new BadgeController();
+/** Open panels (one per window). */
+let panels = 0;
+let nativeHost!: NativeHostManager;
+const notifications = new NotificationController({
+  isPanelOpen: () => panels > 0 || nativeHost.hasPanelPorts(),
+});
+nativeHost = new NativeHostManager({ badge, notifications });
+
+chrome.windows?.getLastFocused?.()
+  .then((w) => notifications.setLastWindowId(w?.id))
+  .catch(() => {});
+chrome.windows?.onFocusChanged?.addListener((windowId) => notifications.setLastWindowId(windowId));
+chrome.notifications?.onClicked?.addListener((id) => {
+  void notifications.handleNotificationClick(id);
+});
+chrome.permissions?.onAdded?.addListener((perms) => {
+  void nativeHost.handlePermissionAdded(perms);
+});
+chrome.permissions?.onRemoved?.addListener((perms) => {
+  void nativeHost.handlePermissionRemoved(perms);
+});
 /** The UI language picked in Settings (or the browser's), so menu titles match the panel. */
 async function applyLanguage() {
   const { settings } = await chrome.storage.local.get('settings').catch(() => ({ settings: undefined }));
@@ -118,11 +144,14 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 // debugger to. When the panel closes the port disconnects and we detach, so
 // Chrome's "started debugging this browser" banner goes away. The panel can't
 // do this itself: it is torn down before an async detach call goes through.
-/** Open panels (one per window). */
-let panels = 0;
 chrome.runtime.onConnect.addListener((port) => {
+  if (port.name === TERMINAL_PORT_NAME) {
+    nativeHost.attachPanelPort(port);
+    return;
+  }
   if (port.name !== 'sidepanel') return;
   panels += 1;
+  void notifications.clearAllWaiting();
   let tabs: number[] = [];
   // Background tabs web_search opened for Google; closed here if the panel goes away mid-search.
   let searchTabs: number[] = [];
