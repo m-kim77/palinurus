@@ -148,7 +148,7 @@ func (s *Session) stream(output <-chan []byte, exited <-chan int, emit func(Even
 		select {
 		case e := <-events:
 			e.SessionID = s.ID
-			emit(Event{Kind: Control, SessionID: s.ID, Control: e})
+			emit(Event{Kind: Control, SessionID: s.ID, WorkspaceID: s.WorkspaceID, Control: e})
 		case <-timer.C:
 			activity(Idle)
 		case data, ok := <-output:
