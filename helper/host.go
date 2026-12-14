@@ -8,6 +8,7 @@ import (
 	"log"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/m-kim77/palinurus/helper/audit"
@@ -37,6 +38,31 @@ type host struct {
 	sessions session.AgentManager
 	ctx      context.Context
 	out      chan transport.Outbound
+
+	// folderDialogOpen allows one native folder dialog at a time.
+	folderDialogOpen atomic.Bool
+}
+
+// inlineWait is how long the message loop waits for slow work before moving
+// on; quick work finishes inside it and so keeps its reply in order.
+const inlineWait = 100 * time.Millisecond
+
+// offLoop runs slow work (a folder dialog, CLI detection) on its own goroutine
+// so the message loop keeps draining the input queue. Its reply is sent when
+// the work is done. Everything it touches is safe for concurrent use.
+func (h *host) offLoop(work func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		work()
+	}()
+	wait := time.NewTimer(inlineWait)
+	defer wait.Stop()
+	select {
+	case <-done:
+	case <-wait.C:
+	case <-h.ctx.Done():
+	}
 }
 
 func serve(parent context.Context, input io.ReadCloser, output io.WriteCloser, config hostConfig) error {
@@ -143,7 +169,7 @@ func (h *host) handle(frame json.RawMessage) {
 	}
 	switch req.Type {
 	case "hello":
-		h.hello(req.Version)
+		h.offLoop(func() { h.hello(req.Version) })
 	case "list_workspaces":
 		h.sendWorkspaces("")
 	case "add_workspace":
@@ -160,7 +186,7 @@ func (h *host) handle(frame json.RawMessage) {
 	case "init_workspace":
 		h.initWorkspace(req)
 	case "start":
-		h.start(req)
+		h.offLoop(func() { h.start(req) })
 	case "input", "resize", "replay", "stop":
 		h.control(req)
 	case "audit":
@@ -192,43 +218,74 @@ func (h *host) hello(extensionVersion string) {
 	}
 }
 
+func (h *host) preset(id string) (agentPreset, bool) {
+	for _, agent := range h.presets {
+		if agent.id == id {
+			return agent, true
+		}
+	}
+	return agentPreset{}, false
+}
+
 func (h *host) start(req request) {
 	record, err := h.workspaces.Lookup(req.WorkspaceID)
 	if err != nil {
 		h.workspaceError(err)
 		return
 	}
-	var adapter session.Adapter
-	for _, agent := range h.presets {
-		if agent.id == req.Agent {
-			adapter = agent.adapter
-			break
-		}
-	}
-	if adapter == nil {
+	agent, ok := h.preset(req.Agent)
+	if !ok {
 		h.protocolError("unknown_agent", "Unknown agent preset.", "")
 		return
 	}
-	if detection, err := adapter.Detect(); err != nil || !detection.Installed {
-		h.protocolError("unknown_agent", "Agent preset is unavailable.", "")
+	if !slices.Contains(agent.adapter.Capabilities().Modes, record.Mode) {
+		h.protocolError("unsupported_workspace_mode", agentName(agent)+" cannot run in a "+record.Mode+" workspace. Choose another agent or workspace.", "")
 		return
 	}
-	if !slices.Contains(adapter.Capabilities().Modes, record.Mode) {
-		h.protocolError("unsupported_workspace_mode", "This agent does not support the workspace mode.", "")
+	if record.Mode == "assistant" && template.Verify(record.Path) != nil {
+		h.protocolError("workspace_not_initialized", msgWorkspaceNotProtected, "")
+		return
+	}
+	if detection, err := agent.adapter.Detect(); err != nil || !detection.Installed {
+		h.protocolError("cli_not_installed", agentName(agent)+" is not installed or could not be found. Install it, then try again.", "")
 		return
 	}
 
 	active, err := h.sessions.Start(session.StartRequest{
 		MCP: req.MCP, WorkspaceID: record.ID, Mode: record.Mode, Dir: record.Path, Agent: req.Agent,
 		TaskID: req.TaskID, Resume: req.Resume, Cols: req.Cols, Rows: req.Rows,
-	}, adapter)
+	}, agent.adapter)
 	if err != nil {
-		h.protocolError("start_failed", "Could not start the selected agent.", "")
+		h.startFailed(err)
 		return
 	}
 	if err := h.workspaces.MarkUsed(record.ID); err != nil {
 		h.protocolError("workspace_save_failed", "Could not update the workspace registry.", active.ID)
 	}
+}
+
+// msgWorkspaceNotProtected names files relative to the workspace only.
+const msgWorkspaceNotProtected = "This folder's Claude settings were not created by Palinurus or are missing its protection " +
+	"(.claude/settings.json, .claude/hooks/guard). Pick an empty folder, or remove those files and try again."
+
+func agentName(agent agentPreset) string {
+	if agent.name != "" {
+		return agent.name
+	}
+	return "The selected agent"
+}
+
+// startFailed reports a start error. Only errors that carry a safe message
+// are explained; anything else stays generic so nothing internal leaks.
+func (h *host) startFailed(err error) {
+	if errors.Is(err, session.ErrManagerClosed) {
+		return
+	}
+	if userErr, ok := session.AsUserError(err); ok {
+		h.protocolError(userErr.Code, userErr.Message, "")
+		return
+	}
+	h.protocolError("start_failed", "Could not start the selected agent.", "")
 }
 
 func (h *host) control(req request) {
@@ -293,7 +350,7 @@ func (h *host) onEvent(event session.Event) {
 			"type": "activity", "session_id": event.SessionID, "state": activityState(event.Status),
 		})
 	case session.Exited:
-		h.recordAudit(audit.SourceHost, "session_exited", event.SessionID, event.WorkspaceID, "", map[string]any{"exit_code": event.Code})
+		h.recordAudit(audit.SourceHost, "session_exited", event.SessionID, event.WorkspaceID, "", map[string]any{"agent": event.Agent, "exit_code": event.Code})
 		h.send(struct {
 			Type      string `json:"type"`
 			SessionID string `json:"session_id"`
@@ -324,6 +381,8 @@ func (h *host) initWorkspace(req request) {
 	err = template.Init(template.Options{Dir: record.Path, Mode: record.Mode, Tools: req.Tools})
 	switch {
 	case err == nil:
+	case errors.Is(err, template.ErrNotProtected):
+		h.protocolError("workspace_not_initialized", msgWorkspaceNotProtected, "")
 	case errors.Is(err, template.ErrInvalidTools):
 		h.protocolError("invalid_tools", "The tool list is invalid.", "")
 	case errors.Is(err, workspace.ErrFolder):

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -151,5 +152,55 @@ func TestBatchingPreservesOrder(t *testing.T) {
 	}
 	if stream.Len() != 0 {
 		t.Fatal("unexpected extra frames")
+	}
+}
+
+func TestReadMessagesWaitsForAFullQueueInsteadOfFailing(t *testing.T) {
+	var wire bytes.Buffer
+	for i := range 8 {
+		if err := Write(&wire, map[string]int{"n": i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue := make(chan json.RawMessage, 2)
+	result := make(chan error, 1)
+	go func() { result <- ReadMessages(context.Background(), &wire, queue) }()
+
+	time.Sleep(50 * time.Millisecond) // the reader is now blocked on a full queue
+	select {
+	case err := <-result:
+		t.Fatalf("reader ended with a full queue: %v", err)
+	default:
+	}
+	for i := range 8 {
+		want := fmt.Sprintf(`{"n":%d}`, i)
+		if got := string(<-queue); got != want {
+			t.Fatalf("frame %d = %s; want %s", i, got, want)
+		}
+	}
+	if err := <-result; !errors.Is(err, io.EOF) {
+		t.Fatalf("err = %v; want EOF after the last frame", err)
+	}
+}
+
+func TestReadMessagesStopsWhenCancelledWhileBlocked(t *testing.T) {
+	var wire bytes.Buffer
+	for range 3 {
+		if err := Write(&wire, map[string]int{"n": 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { result <- ReadMessages(ctx, &wire, make(chan json.RawMessage)) }()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked reader was not released")
 	}
 }

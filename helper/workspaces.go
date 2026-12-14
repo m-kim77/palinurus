@@ -29,6 +29,18 @@ func (h *host) addWorkspace(req request) {
 		h.protocolError("workspace_name_too_long", "The workspace name is too long.", "")
 		return
 	}
+	if !h.folderDialogOpen.CompareAndSwap(false, true) {
+		h.protocolError("folder_dialog_busy", "A folder dialog is already open. Finish or close it first.", "")
+		return
+	}
+	h.offLoop(func() {
+		defer h.folderDialogOpen.Store(false)
+		h.chooseAndAdd(req)
+	})
+}
+
+// chooseAndAdd blocks on the native folder dialog, so it runs off the message loop.
+func (h *host) chooseAndAdd(req request) {
 	path, err := h.folders.Choose(h.ctx)
 	if err != nil {
 		h.protocolError("folder_selection_failed", "Could not select a workspace folder.", "")

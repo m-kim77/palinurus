@@ -60,8 +60,10 @@ func Write(w io.Writer, message any) error {
 	return nil
 }
 
-// ReadMessages returns on EOF or a malformed frame. A bounded queue lets it
-// detect disconnects while the consumer waits for a native folder dialog.
+// ReadMessages returns on EOF or a malformed frame. A full queue holds the
+// reader back (the browser's pipe applies backpressure) rather than ending the
+// connection: the consumer keeps slow work off its loop, so a burst of frames
+// is only ever a short wait. Cancelling ctx releases a blocked reader.
 func ReadMessages(ctx context.Context, r io.Reader, out chan<- json.RawMessage) error {
 	for ctx.Err() == nil {
 		frame, err := Read(r)
@@ -72,8 +74,6 @@ func ReadMessages(ctx context.Context, r io.Reader, out chan<- json.RawMessage) 
 		case out <- frame:
 		case <-ctx.Done():
 			return ctx.Err()
-		default:
-			return errors.New("Native Messaging input queue is full")
 		}
 	}
 	return ctx.Err()

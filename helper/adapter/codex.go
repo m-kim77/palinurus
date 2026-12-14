@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -20,10 +19,6 @@ const (
 	codexToolTimeoutSec = DefaultToolTimeoutMs / 1000
 	codexConfigName     = "config.toml"
 )
-
-// userPalinurusServer matches a user-defined palinurus MCP table, which would
-// make the appended table a duplicate (invalid TOML).
-var userPalinurusServer = regexp.MustCompile(`(?m)^\s*\[\s*mcp_servers\s*\.\s*["']?palinurus["']?\s*[\].]|(?m)^\s*mcp_servers\s*\.\s*["']?palinurus["']?\s*[.=]`)
 
 // Codex implements session.Adapter for the experimental Codex CLI.
 //
@@ -94,7 +89,7 @@ func (c Codex) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error) 
 			return session.LaunchSpec{}, err
 		}
 	}
-	codexPath, err := absoluteBinary("codex", c.BinaryPath, func() (string, error) {
+	codexPath, err := absoluteBinary(CodexName, c.BinaryPath, func() (string, error) {
 		det, err := c.Detect()
 		return det.Path, err
 	})
@@ -163,14 +158,16 @@ func (c Codex) knownDirs() []string {
 }
 
 // buildCodexHome creates a private CODEX_HOME whose config.toml is the user's
-// config followed by the palinurus table, and links the rest of realHome.
+// config (minus any palinurus server of its own) followed by the session's
+// palinurus table, and links the rest of realHome.
 func buildCodexHome(tempRoot, realHome, serverTable string) (string, error) {
 	userConfig, err := os.ReadFile(filepath.Join(realHome, codexConfigName))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	if userPalinurusServer.Match(userConfig) {
-		return "", errors.New("codex config already defines mcp_servers.palinurus")
+	userConfig, err = withoutPalinurusServer(userConfig)
+	if err != nil {
+		return "", err
 	}
 	entries, err := os.ReadDir(realHome)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -247,4 +244,9 @@ func tomlString(s string) string {
 // parseCodexVersion reads "codex-cli 0.177.1".
 func parseCodexVersion(raw string) string {
 	return parseClaudeVersion(raw)
+}
+
+func withoutPalinurusServer(config []byte) ([]byte, error) {
+	cleaned, err := dropPalinurusServer(string(config))
+	return []byte(cleaned), err
 }

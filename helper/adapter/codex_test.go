@@ -128,17 +128,6 @@ func TestCodexLaunchSpecKeepsSecretsOutOfArgvAndEnvAndPreservesUserConfig(t *tes
 	}
 }
 
-func TestCodexRefusesWhenUserAlreadyDefinesPalinurusServer(t *testing.T) {
-	c, realHome := newCodexFixture(t)
-	dup := existingCodexConfig + "\n[mcp_servers.palinurus]\ncommand = \"x\"\n"
-	if err := os.WriteFile(filepath.Join(realHome, "config.toml"), []byte(dup), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.BuildLaunchSpec(LaunchParams{MCPEnv: codexMCPEnv()}); err == nil {
-		t.Fatal("expected an error for a duplicate palinurus server")
-	}
-}
-
 func TestCodexWorksWithoutExistingHomeOrConfig(t *testing.T) {
 	c, _ := newCodexFixture(t)
 	c.CodexHome = filepath.Join(t.TempDir(), "missing")

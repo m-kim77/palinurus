@@ -42,6 +42,7 @@ type StartRequest struct {
 type AgentManager struct {
 	mu     sync.Mutex
 	active *Session
+	closed bool
 
 	subsMu      sync.Mutex
 	subscribers map[uint64]func(Event)
@@ -82,6 +83,9 @@ func (m *AgentManager) publish(event Event) {
 func (m *AgentManager) Start(request StartRequest, adapter Adapter) (*Session, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return nil, ErrManagerClosed
+	}
 
 	s := &Session{
 		ID:           rand.Text(),
@@ -147,6 +151,7 @@ func (m *AgentManager) Find(id string) *Session {
 func (m *AgentManager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.closed = true
 	if m.active != nil {
 		m.active.Stop()
 		m.active = nil

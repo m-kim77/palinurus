@@ -89,7 +89,7 @@ func Init(opts Options) error {
 			return err
 		}
 	}
-	return nil
+	return Verify(opts.Dir)
 }
 
 func ensureDirNoSymlink(root, relDir string) error {

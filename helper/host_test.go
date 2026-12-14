@@ -91,6 +91,7 @@ func (c testClient) send(message map[string]any) {
 type wireReply struct {
 	Type        string
 	Code        string
+	Message     string
 	SessionID   string `json:"session_id"`
 	WorkspaceID string `json:"workspace_id"`
 	Data        []byte

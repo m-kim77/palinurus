@@ -205,12 +205,8 @@ func TestInitAssistantWorkspaceCreatesTemplateAndPreservesExistingFiles(t *testi
 
 	// Existing user files must never be overwritten on subsequent Init calls.
 	customAgents := "# Custom user rules\nDo not touch.\n"
-	customSettings := "{\"custom\":true}\n"
 	customPrefs := "# My custom preferences\n"
 	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(customAgents), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".claude", "settings.json"), []byte(customSettings), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "memory", "preferences.md"), []byte(customPrefs), 0600); err != nil {
@@ -233,7 +229,7 @@ func TestInitAssistantWorkspaceCreatesTemplateAndPreservesExistingFiles(t *testi
 	if got, _ := os.ReadFile(filepath.Join(dir, "AGENTS.md")); string(got) != customAgents {
 		t.Fatalf("AGENTS.md was overwritten: %q", got)
 	}
-	if got, _ := os.ReadFile(filepath.Join(dir, ".claude", "settings.json")); string(got) != customSettings {
+	if got, _ := os.ReadFile(filepath.Join(dir, ".claude", "settings.json")); string(got) != string(rawSettings) {
 		t.Fatalf(".claude/settings.json was overwritten: %q", got)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, "memory", "preferences.md")); string(got) != customPrefs {

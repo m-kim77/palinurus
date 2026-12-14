@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -196,4 +197,30 @@ func TestActivityUsesQuietWindow(t *testing.T) {
 		exited <- 0
 		<-s.done
 	})
+}
+
+func TestExitedEventCarriesWorkspaceAndAgent(t *testing.T) {
+	manager := &AgentManager{}
+	events := captureEvents(t, manager)
+	if _, err := manager.Start(StartRequest{Dir: t.TempDir(), WorkspaceID: "ws-9", Agent: "fixture"}, shellAdapter{script: "exit 7"}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		event := nextEvent(t, events)
+		if event.Kind != Exited {
+			continue
+		}
+		if event.WorkspaceID != "ws-9" || event.Agent != "fixture" || event.Code != 7 {
+			t.Fatalf("exited event = %+v", event)
+		}
+		return
+	}
+}
+
+func TestClosedManagerRefusesToStart(t *testing.T) {
+	manager := &AgentManager{}
+	manager.Close()
+	if _, err := manager.Start(StartRequest{Dir: t.TempDir()}, shellAdapter{script: "exit 0"}); !errors.Is(err, ErrManagerClosed) {
+		t.Fatalf("err = %v; want ErrManagerClosed", err)
+	}
 }

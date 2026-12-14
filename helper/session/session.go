@@ -177,7 +177,7 @@ func (s *Session) stream(output <-chan []byte, exited <-chan int, emit func(Even
 	s.mu.Lock()
 	s.status = Done
 	s.mu.Unlock()
-	emit(Event{Kind: Exited, SessionID: s.ID, Code: code})
+	emit(Event{Kind: Exited, SessionID: s.ID, WorkspaceID: s.WorkspaceID, Agent: s.Agent, Code: code})
 }
 
 func waitProcess(cmd *exec.Cmd, stop <-chan struct{}, end func()) int {

@@ -196,7 +196,7 @@ func (c Claude) resolveBinaryPath() (string, error) {
 		return "", err
 	}
 	if !det.Installed || det.Path == "" {
-		return "", errors.New("claude CLI is not installed")
+		return "", errCLINotInstalled(ClaudeName)
 	}
 	return det.Path, nil
 }

@@ -7,7 +7,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
+
+	"github.com/m-kim77/palinurus/helper/session"
 )
 
 // lookupBinary finds a CLI by name: an explicit override first, then PATH,
@@ -34,9 +37,26 @@ func lookupBinary(name, override string, knownDirs []string) string {
 // first run; a var so tests can shorten it.
 var detectTimeout = 10 * time.Second
 
-// detectVersion runs `<path> --version` and returns the absolute path with the
-// first version-looking token. Finding the executable is what makes a CLI
-// installed: a version check that fails or times out leaves version empty.
+// versionKey identifies one build of a CLI binary; a replaced file gets a new key.
+type versionKey struct {
+	path    string
+	modTime time.Time
+	size    int64
+}
+
+type versionResult struct {
+	once    sync.Once
+	version string
+}
+
+// versionCache keeps `--version` results for the life of the helper process,
+// so detection on hello and on every start does not spawn the CLI again.
+var versionCache sync.Map // versionKey -> *versionResult
+
+// detectVersion runs `<path> --version` (once per binary build) and returns
+// the absolute path with the first version-looking token. Finding the
+// executable is what makes a CLI installed: a version check that fails or
+// times out leaves version empty.
 func detectVersion(path string, parse func(string) string) (abs, version string, ok bool) {
 	if path == "" {
 		return "", "", false
@@ -45,13 +65,24 @@ func detectVersion(path string, parse func(string) string) (abs, version string,
 	if err != nil {
 		return "", "", false
 	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", "", false
+	}
+	cached, _ := versionCache.LoadOrStore(versionKey{abs, info.ModTime(), info.Size()}, &versionResult{})
+	result := cached.(*versionResult)
+	result.once.Do(func() { result.version = parse(runVersionCommand(abs)) })
+	return abs, result.version, true
+}
+
+func runVersionCommand(abs string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), detectTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, abs, "--version")
 	// Do not wait on pipes still held by grandchildren after the kill.
 	cmd.WaitDelay = time.Second
 	out, _ := cmd.Output()
-	return abs, parse(string(out)), true
+	return string(out)
 }
 
 // homeKnownDirs lists the folders where user-level CLIs are usually installed.
@@ -86,7 +117,7 @@ func absoluteBinary(label, override string, detect func() (string, error)) (stri
 	}
 	path, err := detect()
 	if err != nil || path == "" {
-		return "", errors.New(label + " CLI is not installed")
+		return "", errCLINotInstalled(label)
 	}
 	return path, nil
 }
@@ -109,6 +140,16 @@ func helperExecutable(configured, override string) (string, error) {
 	return helperPath, nil
 }
 
+// errCLINotInstalled is safe to show: it names the CLI and no path.
+func errCLINotInstalled(name string) error {
+	return session.NewUserError("cli_not_installed",
+		name+" is not installed or could not be found. Install it, then try again.")
+}
+
+var errMCPUnavailable = session.NewUserError("mcp_unavailable",
+	"Palinurus could not give the agent its browser connection (port or token missing). "+
+		"Reload the Palinurus extension and try again.")
+
 // cleanMCPEnv drops empty values and requires the token and a valid port.
 func cleanMCPEnv(in map[string]string) (map[string]string, error) {
 	env := make(map[string]string, len(in))
@@ -118,10 +159,10 @@ func cleanMCPEnv(in map[string]string) (map[string]string, error) {
 		}
 	}
 	if env["PALINURUS_TOKEN"] == "" {
-		return nil, errors.New("palinurus MCP token is required")
+		return nil, errMCPUnavailable
 	}
 	if port, err := strconv.Atoi(env["PALINURUS_PORT"]); err != nil || port < 1 || port > 65535 {
-		return nil, errors.New("palinurus MCP port must be between 1 and 65535")
+		return nil, errMCPUnavailable
 	}
 	return env, nil
 }
