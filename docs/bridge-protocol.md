@@ -367,3 +367,23 @@ and a Go relay (against a raw hub or the Node hub). "Peer" = a raw WebSocket cli
 
 Cross-implementation matrix (design chapter 8): run the table with {Node hub, Go hub} × {Node relay, Go relay}, and with the panel as raw peer.
 For hub-succession scenarios run each combination with the hub killed (C18–C20): Node hub + Go relay, Go hub + Node relay.
+
+### Running the two implementations
+
+Run `npm ci` at the repository root with Node ≥22.18. `npm run test:bridge` runs the Node suite.
+From `helper/`, `go test -race ./...` also runs `TestBridgeInterop` (`scripts/interop.mjs`).
+Use `go test -race -count=1 -v -run TestBridgeInterop .` to force a fresh matrix run after Node changes.
+The mixed suite skips in short mode or when Node or the workspace dependencies are absent.
+
+| Scenarios | Peers exercised in each direction |
+|---|---|
+| C1–C6, C8–C17 | Each real hub with raw panel and relay sockets, including both halves of C11 |
+| C7 | Each real relay facing a fake v2 hub |
+| C8, C10–C13, C15–C17 | Both mixed stdio pairs with a fake panel. C11 metadata is checked for Go senders, since Node's relay API has no extras |
+| C18 | Close hub stdin, reconnect the panel to the sole surviving relay and complete a call |
+| C19–C20 | Kill the hub mid-call, verify the error and one winner among three relays, reconnect the panel and call through all three |
+
+The Go server uses the panel catalog in arrival order. To refresh its embedded offline copy after changing
+`mcp-bridge/src/tools.json`, run `go generate ./mcpserver` in `helper/`. Only sessions with
+`PALINURUS_CTL` add `wait_user`. The session control socket uses one JSON object per line.
+The first frame is `hello` with `secret`, `version` and `role`. Browser events carry `request_id` and `tool`.
