@@ -15,7 +15,8 @@ export type ToolCategory = 'read' | 'memory' | 'ask_user' | 'action' | 'raw' | '
 
 export interface ToolSpec {
   name: string;
-  category: ToolCategory;
+  /** The helper treats an empty category as ask. */
+  category: ToolCategory | '';
 }
 
 export type AgentTier = 'experimental' | 'full' | 'integrated';
@@ -134,6 +135,7 @@ export type SwToPanelMessage =
 
 const WORKSPACE_MODES = new Set<string>(['assistant', 'developer']);
 const TOOL_CATEGORIES = new Set<string>(['read', 'memory', 'ask_user', 'action', 'raw', 'high_risk']);
+const TOOL_NAME_RE = /^[A-Za-z0-9_-]+$/;
 const AGENT_TIERS = new Set<string>(['experimental', 'full', 'integrated']);
 const ACTIVITY_STATES = new Set<string>(['busy', 'idle']);
 const TASK_STATUSES = new Set<string>([
@@ -379,10 +381,11 @@ export function parseExtMessage(raw: unknown): ExtToHelperMessage | null {
       if (!isNonEmptyString(raw.workspace_id) || !Array.isArray(raw.tools)) return null;
       const tools: ToolSpec[] = [];
       for (const item of raw.tools) {
-        if (!isRecord(item) || !isNonEmptyString(item.name) || typeof item.category !== 'string' || !TOOL_CATEGORIES.has(item.category)) {
+        if (!isRecord(item) || typeof item.name !== 'string' || !TOOL_NAME_RE.test(item.name) || !isOptionalString(item.category)) {
           return null;
         }
-        tools.push({ name: item.name, category: item.category as ToolCategory });
+        const category = item.category !== undefined && TOOL_CATEGORIES.has(item.category) ? item.category as ToolCategory : '';
+        tools.push({ name: item.name, category });
       }
       return { type: 'init_workspace', workspace_id: raw.workspace_id, tools };
     }

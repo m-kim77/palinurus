@@ -22,6 +22,7 @@ import {
   type WorkspaceInfo,
   type WorkspaceMode,
 } from '../lib/native/protocol';
+import { WORKSPACE_TOOLS } from '../lib/native/workspace-tools';
 
 /** One-line helper installer command (Section 4.3). */
 export const HELPER_INSTALL_CMD = 'curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh';
@@ -272,6 +273,12 @@ export class TerminalClient {
     };
     if (opts.task_id) message.task_id = opts.task_id;
     if (opts.resume) message.resume = true;
+
+    const workspace = this.snapshot.workspaces.find((w) => w.workspace_id === opts.workspace_id);
+    if (workspace?.mode === 'assistant') {
+      // The helper initializes the folder synchronously and replies only on failure.
+      this.sendHelper({ type: 'init_workspace', workspace_id: workspace.workspace_id, tools: WORKSPACE_TOOLS });
+    }
     this.sendHelper(message);
   }
 
@@ -446,7 +453,6 @@ export class TerminalClient {
           task: null,
           exited: null,
           browserWaiting: false,
-          lastError: undefined,
         });
         return;
 

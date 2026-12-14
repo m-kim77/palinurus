@@ -154,7 +154,16 @@ test('Terminal tab renders xterm I/O and sends resize when the top drawer opens,
       message: { type: 'start', workspace_id: 'w1', agent: 'claude', mcp: { port, token } },
     });
 
-  const startMsg = (await posted()).find((m) => m.kind === 'helper' && m.message.type === 'start') as Extract<
+  const messages = await posted();
+  const startIndex = messages.findIndex((m) => m.kind === 'helper' && m.message.type === 'start');
+  expect(messages[startIndex - 1]).toMatchObject({
+    kind: 'helper',
+    message: {
+      type: 'init_workspace', workspace_id: 'w1',
+      tools: expect.arrayContaining([{ name: 'get_html', category: 'read' }, { name: 'get_console', category: 'raw' }]),
+    },
+  });
+  const startMsg = messages[startIndex] as Extract<
     PanelToSwMessage,
     { kind: 'helper' }
   > & { message: { cols: number; rows: number } };

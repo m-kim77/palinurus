@@ -182,6 +182,14 @@ describe('TerminalClient', () => {
     });
     client.attach();
 
+    port.emit({
+      kind: 'helper',
+      message: {
+        type: 'workspaces',
+        workspaces: [{ workspace_id: 'w1', mode: 'developer', name: 'Project', last_used: '2026-12-14T00:00:00Z' }],
+        done: true,
+      },
+    });
     client.startSession({
       workspace_id: 'w1',
       agent: 'claude',
@@ -350,7 +358,7 @@ describe('TerminalClient', () => {
     client.dispose();
   });
 
-  it.skip('BUG: TerminalClient never sends init_workspace with classified tools for assistant workspaces', () => {
+  it('sends classified workspace tools before start and surfaces initialization failures', () => {
     const client = new TerminalClient({
       connectPort: () => port as unknown as chrome.runtime.Port,
       hasPermission,
@@ -376,8 +384,40 @@ describe('TerminalClient', () => {
       mcp: { port: 18741, token: 'tok-1234567890123456' },
     });
 
-    const initMsg = port.posted.find((m) => m.kind === 'helper' && m.message.type === 'init_workspace');
-    expect(initMsg).toBeDefined();
+    expect(port.posted).toEqual([
+      {
+        kind: 'helper',
+        message: {
+          type: 'init_workspace',
+          workspace_id: 'w-assist',
+          tools: expect.arrayContaining([
+            { name: 'get_page', category: 'read' },
+            { name: 'click', category: 'action' },
+            { name: 'list_requests', category: 'raw' },
+            { name: 'evaluate_js', category: 'high_risk' },
+            { name: 'task_create', category: 'memory' },
+            { name: 'ask_user_info', category: 'ask_user' },
+          ]),
+        },
+      },
+      expect.objectContaining({
+        kind: 'helper',
+        message: expect.objectContaining({ type: 'start', workspace_id: 'w-assist', agent: 'claude' }),
+      }),
+    ]);
+
+    port.emit({
+      kind: 'helper',
+      message: { type: 'error', code: 'init_workspace_failed', message: 'Could not initialize the workspace folder.' },
+    });
+    port.emit({
+      kind: 'helper',
+      message: { type: 'started', session_id: 's-assist', workspace_id: 'w-assist', agent: 'claude' },
+    });
+    expect(client.getSnapshot().session?.session_id).toBe('s-assist');
+    expect(client.getSnapshot().lastError).toBe('Could not initialize the workspace folder.');
+    client.clearError();
+    expect(client.getSnapshot().lastError).toBeUndefined();
     client.dispose();
   });
 });
