@@ -35,12 +35,12 @@ async function until(what, fn, ms = 5000) {
   }
 }
 
-function start(t, impl, port) {
+function start(t, impl, port, { tok = token } = {}) {
   const go = impl === 'Go';
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('PALINURUS_')));
   const child = spawn(go ? process.env.PALINURUS_TEST_BINARY : process.execPath,
     go ? ['-test.run=^TestMCPProcess$'] : ['../mcp-bridge/src/index.ts'], {
-      env: { ...env, PALINURUS_PORT: String(port), PALINURUS_TOKEN: token,
+      env: { ...env, PALINURUS_PORT: String(port), PALINURUS_TOKEN: tok,
         PALINURUS_SESSION_ID: 'terminal', PALINURUS_TEST_MCP: '1', GORACE: 'atexit_sleep_ms=0' },
     });
   const exit = once(child, 'exit');
@@ -297,4 +297,72 @@ for (const [hub, relay] of [['Go', 'Node'], ['Node', 'Go']]) {
       assert.equal((await r.result(105)).content[0].text, 'back');
     }
   });
+
+  test(label + ' | wrong token and impostor hub refused by ' + relay + ' Relay', { timeout: 20000 }, async t => {
+    const port = await freePort();
+    const h = start(t, hub, port);
+    await h.init('hub');
+    const badRelay = start(t, relay, port, { tok: randomHex(32) });
+    await until('different token log', () => /different token/i.test(badRelay.log()), 8000);
+    assert.deepEqual(badRelay.roles, []);
+
+    const fake = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(fake, 'listening');
+    t.after(() => fake.close());
+    fake.on('connection', ws => {
+      ws.send(JSON.stringify({ type: 'hello', v: 1, nonce: randomHex() }));
+      ws.on('message', () => {
+        ws.send(JSON.stringify({ type: 'ready', proof: '0'.repeat(64) }));
+      });
+    });
+    const r = start(t, relay, fake.address().port);
+    await until('impostor proof refusal', () => /prove/i.test(r.log()), 8000);
+    assert.deepEqual(r.roles, []);
+  });
 }
+
+test('Go Hub direct call includes session_id and client_label; mixed Node+Go relay succession', { timeout: 30000 }, async t => {
+  const port = await freePort();
+  const h = start(t, 'Go', port);
+  await h.init('hub');
+  const nodeRelay = start(t, 'Node', port);
+  const goRelay = start(t, 'Go', port);
+  await Promise.all([nodeRelay.init('relay'), goRelay.init('relay')]);
+
+  let p = await panel(t, port);
+  // Direct call on Go Hub itself must include session_id and client_label.
+  h.call(201);
+  const direct = await p.next('call');
+  assert.equal(direct.client, call.client);
+  assert.equal(direct.session_id, 'terminal');
+  assert.equal(direct.client_label, 'Codex');
+  p.send({ type: 'result', id: direct.id, text: 'direct-ok' });
+  assert.equal((await h.result(201)).content[0].text, 'direct-ok');
+
+  // Kill Go Hub with one Node relay and one Go relay competing for succession.
+  await h.kill();
+  await p.closed();
+  const survivors = [nodeRelay, goRelay];
+  await until('mixed succession settled', () => survivors.every(r => r.roles.length >= 2), 10000);
+  assert.deepEqual(survivors.map(r => r.roles.at(-1)).sort(), ['hub', 'relay']);
+
+  p = await panel(t, port);
+  let id = 300;
+  for (const r of survivors) {
+    // Wait until tools list propagates to each survivor.
+    const deadline = Date.now() + 4000;
+    for (;;) {
+      const listId = ++id;
+      r.send(listId, 'tools/list', {});
+      const list = (await r.result(listId)).tools;
+      if (list.length === tools.length) break;
+      assert.ok(Date.now() < deadline, 'panel list did not arrive after mixed succession');
+      await sleep(10);
+    }
+    const callId = ++id;
+    r.call(callId);
+    const m = await p.next('call');
+    p.send({ type: 'result', id: m.id, text: 'mixed-ok' });
+    assert.equal((await r.result(callId)).content[0].text, 'mixed-ok');
+  }
+});
