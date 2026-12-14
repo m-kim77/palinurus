@@ -1,14 +1,12 @@
 package adapter
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/m-kim77/palinurus/helper/session"
@@ -22,9 +20,6 @@ const (
 	// Claude Code does not abort 10-minute human approval/input waits (#36).
 	DefaultToolTimeoutMs = 900_000
 )
-
-// detectTimeout bounds `--version`; a var so tests can shorten it.
-var detectTimeout = 3 * time.Second
 
 // LaunchParams carries the runtime inputs required to build Claude Code's
 // LaunchSpec without exposing Palinurus secrets to the CLI environment or argv.
@@ -57,26 +52,11 @@ func (Claude) Capabilities() session.Capabilities {
 }
 
 func (c Claude) Detect() (session.Detection, error) {
-	path := c.findBinary()
-	if path == "" {
+	path, version, ok := detectVersion(c.findBinary(), parseClaudeVersion)
+	if !ok {
 		return session.Detection{}, nil
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return session.Detection{}, nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), detectTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, abs, "--version").Output()
-	version := parseClaudeVersion(string(out))
-	if err != nil && version == "" {
-		return session.Detection{}, nil
-	}
-	return session.Detection{
-		Installed: true,
-		Path:      abs,
-		Version:   version,
-	}, nil
+	return session.Detection{Installed: true, Path: path, Version: version}, nil
 }
 
 func (c Claude) ConfigureMcp(s *session.Session) (session.LaunchSpec, error) {

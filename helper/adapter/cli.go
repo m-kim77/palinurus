@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 // lookupBinary finds a CLI by name: an explicit override first, then PATH,
@@ -29,8 +30,13 @@ func lookupBinary(name, override string, knownDirs []string) string {
 	return ""
 }
 
+// detectTimeout bounds `<cli> --version`. Node-based CLIs can be slow on the
+// first run; a var so tests can shorten it.
+var detectTimeout = 10 * time.Second
+
 // detectVersion runs `<path> --version` and returns the absolute path with the
-// first version-looking token. A binary that cannot report one is not installed.
+// first version-looking token. Finding the executable is what makes a CLI
+// installed: a version check that fails or times out leaves version empty.
 func detectVersion(path string, parse func(string) string) (abs, version string, ok bool) {
 	if path == "" {
 		return "", "", false
@@ -41,12 +47,11 @@ func detectVersion(path string, parse func(string) string) (abs, version string,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), detectTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, abs, "--version").Output()
-	version = parse(string(out))
-	if err != nil && version == "" {
-		return "", "", false
-	}
-	return abs, version, true
+	cmd := exec.CommandContext(ctx, abs, "--version")
+	// Do not wait on pipes still held by grandchildren after the kill.
+	cmd.WaitDelay = time.Second
+	out, _ := cmd.Output()
+	return abs, parse(string(out)), true
 }
 
 // homeKnownDirs lists the folders where user-level CLIs are usually installed.
