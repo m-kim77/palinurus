@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 // which runs classic scripts only: build it on its own as one self-contained file.
 export default defineConfig(({ mode }) => ({
   build: {
-    outDir: 'dist',
+    outDir: process.env.EXT_DIR || 'dist',
     emptyOutDir: false,
     sourcemap: mode === 'development' ? 'inline' : false,
     minify: mode !== 'development',

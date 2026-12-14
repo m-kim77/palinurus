@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 
+	"github.com/m-kim77/palinurus/helper/preset"
 	"github.com/m-kim77/palinurus/helper/transport"
 	"github.com/m-kim77/palinurus/helper/workspace"
 )
@@ -105,11 +107,11 @@ func smoke(binary string, tagged bool) error {
 	if err != nil {
 		return err
 	}
-	if len(hello.Agents) != 1 || hello.Agents[0].ID != "fake-echo" {
+	if !slices.Contains(hello.Agents, struct{ ID string }{ID: preset.FakeEchoID}) {
 		return errors.New("hello did not advertise fake-echo")
 	}
 	if err := send(map[string]any{
-		"type": "start", "workspace_id": project.ID, "agent": "fake-echo", "cols": 80, "rows": 24,
+		"type": "start", "workspace_id": project.ID, "agent": preset.FakeEchoID, "cols": 80, "rows": 24,
 		"mcp": map[string]any{"port": 18741, "token": "smoke-placeholder"},
 	}); err != nil {
 		return err

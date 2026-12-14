@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 export default defineConfig(({ mode }) => ({
   plugins: [react()],
   build: {
-    outDir: 'dist',
+    outDir: process.env.EXT_DIR || 'dist',
     // In watch mode the content-script build writes into the same folder; don't wipe it.
     emptyOutDir: mode !== 'development',
     sourcemap: mode === 'development',
