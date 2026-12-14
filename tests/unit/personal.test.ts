@@ -167,3 +167,26 @@ it.each([true, false])('rebuilds masks after a panel reload without copying vaul
   await restorePersonalMasks();
   expect(personalTextSecrets.size).toBe(0);
 });
+
+it.each(['password', '주민등록번호', 'card number', '계좌번호', 'OTP', 'CAPTCHA'])('refuses manual-only questions labeled %s even under a supported type', async label => {
+  const { ctx, ask } = context();
+  await expect(runPersonal('ask_user_info', { items: [{ label, type: 'text', why: 'Delivery' }] }, ctx)).rejects.toThrow(/manual/);
+  expect(ask).not.toHaveBeenCalled();
+});
+
+it('refuses off-site targets and never uses stale values after a refused unlock', async () => {
+  const { ctx, fillSaved, unlock } = context(true);
+  await setupVault(pass);
+  const field = newPersonalField(mobile);
+  await updatePersonalFields(() => [field]);
+  const fields = [{ ref: 1, field_id: field.id }];
+  await lockVault();
+  const { makeSitePolicy } = await import('../../src/lib/agent/sites');
+  ctx.sites = makeSitePolicy('other.test', '');
+  await expect(runPersonal('fill_personal', { fields }, ctx)).rejects.toThrow(/allowed sites/);
+  expect(unlock).not.toHaveBeenCalled();
+  ctx.sites = undefined;
+  unlock.mockResolvedValueOnce(false);
+  expect((await runPersonal('fill_personal', { fields }, ctx)).declined).toBe(true);
+  expect(fillSaved).not.toHaveBeenCalled();
+});

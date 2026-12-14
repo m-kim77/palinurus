@@ -58,9 +58,13 @@ function batch(value: unknown): Record<string, unknown>[] {
   return value;
 }
 
+// A supported type such as "text" must not turn a clearly sensitive prompt into a personal card.
+const MANUAL_ONLY = /passw(or)?d|passphrase|passcode|captcha|\b(otp|pin|cvv|cvc|ssn)\b|verification.?code|(?:card|bank.?account|account).?(?:number|no\b)|national.?id|비밀.?번호|카드.?번호|계좌.?번호|주민.?등록.?번호|주민.?번호|인증.?번호|인증.?코드|캡차/i;
+
 function question({ label, group = '', type, why }: Record<string, unknown>): Question {
   if (typeof label !== 'string' || !label.trim() || typeof group !== 'string' || typeof why !== 'string' || !why.trim() ||
       !PERSONAL_TYPES.includes(type as Question['type'])) throw new Error('Each item needs a label, a supported type and a reason (why).');
+  if (MANUAL_ONLY.test(label) || MANUAL_ONLY.test(why)) throw new Error('This step needs manual input from the user.');
   return { label: label.trim(), group: group.trim(), type: type as Question['type'], why: why.trim() };
 }
 
@@ -87,6 +91,7 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
   if (name === 'ask_user_info') {
     const items = batch(args.items).map(question);
     const status = await getVaultStatus();
+    check();
     access.audit({ action: 'ask_user_info', labels: items.map(i => i.label) });
     const answer = await access.ask({ items, status, defaultSave: status === 'unlocked' });
     check();
@@ -127,10 +132,11 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
   }
   check();
   const saved = needVault ? await loadPersonalFields() : null;
-  const available = [...session, ...saved ?? []];
+  const available = [...session, ...(saved ?? [])];
   const plan = targets.map(t => {
     const field = available.find(f => f.id === t.id);
     if (!field) throw new Error('Unknown or unavailable field. Call list_personal again.');
+    if (MANUAL_ONLY.test(field.label)) throw new Error('This step needs manual input from the user.');
     if (globallyMasked(field) && field.value.length < 3) throw new Error('The value is too short for safe masking.');
     return { ...t, field };
   });

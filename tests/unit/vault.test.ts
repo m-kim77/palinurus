@@ -1019,6 +1019,9 @@ describe('personal masking', () => {
     maskDomSecrets([]);
     expect(first.value).toBe('서울');
     restoreDomSecrets();
+    first.autocomplete = 'cc-number';
+    expect(fillSavedDirect(1, 'test', false, ['https://app.example.com'], true).ok).toBe(false);
+    first.autocomplete = 'off';
     first.type = 'password';
     expect(fillSavedDirect(1, 'test', false, ['https://app.example.com'], true).ok).toBe(false);
   });

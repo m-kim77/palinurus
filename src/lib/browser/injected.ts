@@ -411,6 +411,14 @@ export function fillSavedDirect(
   }
   const tag = el.tagName.toLowerCase();
   const inputType = tag === 'input' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : undefined;
+  if (personal) {
+    const autocomplete = el.getAttribute('autocomplete') ?? '';
+    const hints = ['name', 'id', 'aria-label', 'placeholder'].map(k => el.getAttribute(k) ?? '').join(' ');
+    if (W.__bpWasPassword?.has(el) || /password|one-time-code|cc-/i.test(autocomplete) ||
+        /card.?(num|no)|cc.?(num|exp|csc)|account.?(num|no)|cvc|cvv|captcha|passw(or)?d|passcode|\b(otp|pin|ssn)\b|카드.?번호|주민.?(등록.?)?번호|계좌.?번호|비밀.?번호|인증.?번호/i.test(hints)) {
+      return { ok: false, error: 'This field needs manual input from the user.' };
+    }
+  }
   if (personal && tag !== 'textarea' && (tag !== 'input' || !['text', 'tel', 'email', 'date', 'number', 'url', 'search'].includes(inputType ?? ''))) {
     return { ok: false, error: 'Personal information needs a regular input field.' };
   }
