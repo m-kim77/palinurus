@@ -205,6 +205,11 @@ describe('TerminalClient', () => {
     expect(client.getSnapshot().session?.session_id).toBe('s2');
     expect(client.getSnapshot().activity).toBe('busy');
 
+    client.auditPersonal({ action: 'fill_personal', field_id: 'test-id', site: 'https://example.com' });
+    expect(port.posted).toContainEqual({ kind: 'helper', message: {
+      type: 'audit', action: 'fill_personal', session_id: 's2', workspace_id: 'w1',
+      details: { field_id: 'test-id', site: 'https://example.com' },
+    } });
     client.sendInput('ls -la\r');
     client.sendResize(100, 30);
     expect(port.posted).toContainEqual({ kind: 'helper', message: { type: 'input', session_id: 's2', data: 'ls -la\r' } });

@@ -63,7 +63,7 @@ function context(save?: boolean) {
   }));
   const unlock = vi.fn(async () => { await unlockVault(pass); return true; });
   const ctx: ToolContext = {
-    folders: [], vision: false, personal: { sessionId: 'test', ask, current: () => true }, unlockVault: unlock,
+    folders: [], vision: false, personal: { sessionId: 'test', audit: vi.fn(), ask, current: () => true }, unlockVault: unlock,
     browser: {
       tab: async () => ({ url: 'https://example.test' }),
       refOriginInfo: async () => ({ ok: true, origin: 'https://example.test', tag: 'input', inputType: 'text' }),
@@ -100,6 +100,13 @@ it.each(['empty', 'locked', 'unlocked'] as const)('lists, asks in one batch and 
   expect(JSON.stringify(result)).not.toContain(mobile.value);
   expect(JSON.stringify(result)).not.toContain('Pat');
   expect(fillSaved).toHaveBeenCalledTimes(2);
+  const events = vi.mocked(ctx.personal!.audit).mock.calls.map(([event]) => event);
+  expect(events).toEqual([
+    { action: 'ask_user_info', labels: ['Mobile', 'Name'] },
+    ...fields.map(({ field_id }: {field_id: string}) => ({ action: 'fill_personal', field_id, site: 'https://example.test' })),
+  ]);
+  expect(JSON.stringify(events)).not.toContain(mobile.value);
+  expect(JSON.stringify(events)).not.toContain('Pat');
   expect(personalTextSecrets.has(mobile.value)).toBe(true);
   expect(personalTextSecrets.has('Pat')).toBe(false);
   expect(unlock).toHaveBeenCalledTimes(status === 'locked' ? 1 : 0);

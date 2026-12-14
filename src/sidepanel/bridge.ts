@@ -296,6 +296,9 @@ export function useBridge(
         unlockVault: vaultUnlocker(signal, setUnlockPending, client, () => notifyIdentity(client)),
         personal: personal && sessionId ? {
           sessionId,
+          audit: event => {
+            if (latest.current.personalId === sessionId) latest.current.terminal?.auditPersonal(event);
+          },
           current: () => latest.current.personalId === sessionId,
           ask: request => waitForCard<PersonalAnswer | null>(signal, null, answer => {
             setPersonalPending({ ...request, client, id: call.id, answer });

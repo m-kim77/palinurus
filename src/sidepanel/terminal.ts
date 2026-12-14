@@ -1,3 +1,4 @@
+import type { PersonalAudit } from '../lib/agent/personal-tools';
 /**
  * Side panel terminal client: connects to the Service Worker's 'terminal' runtime port,
  * relays Native Messaging helper messages, decodes base64 PTY output, and exposes React state.
@@ -272,6 +273,16 @@ export class TerminalClient {
     if (opts.task_id) message.task_id = opts.task_id;
     if (opts.resume) message.resume = true;
     this.sendHelper(message);
+  }
+
+  auditPersonal(event: PersonalAudit): void {
+    const session = this.snapshot.session;
+    if (!session) return;
+    const { session_id, workspace_id } = session;
+    const details = event.action === 'fill_personal'
+      ? { field_id: event.field_id, site: event.site }
+      : { labels: event.labels };
+    this.sendHelper({ type: 'audit', action: event.action, session_id, workspace_id, details });
   }
 
   sendInput(data: string): void {
@@ -549,6 +560,7 @@ export interface TerminalController extends TerminalSnapshot {
   addWorkspace: (mode: WorkspaceMode, name: string) => void;
   openFolder: (workspaceId: string) => void;
   startSession: (opts: StartSessionOptions) => void;
+  auditPersonal: (event: PersonalAudit) => void;
   sendInput: (data: string) => void;
   sendResize: (cols: number, rows: number) => void;
   requestReplay: (sessionId?: string) => void;
@@ -596,6 +608,7 @@ export function useTerminal(enabled: boolean): TerminalController {
       addWorkspace: (mode: WorkspaceMode, name: string) => client.addWorkspace(mode, name),
       openFolder: (workspaceId: string) => client.openFolder(workspaceId),
       startSession: (opts: StartSessionOptions) => client.startSession(opts),
+      auditPersonal: (event: PersonalAudit) => client.auditPersonal(event),
       sendInput: (data: string) => client.sendInput(data),
       sendResize: (cols: number, rows: number) => client.sendResize(cols, rows),
       requestReplay: (sessionId?: string) => client.requestReplay(sessionId),

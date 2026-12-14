@@ -40,7 +40,12 @@ export interface PersonalAnswer {
   save: boolean;
   answers: { value: string; aiVisible?: boolean }[];
 }
+export type PersonalAudit =
+  | { action: 'ask_user_info'; labels: string[] }
+  | { action: 'fill_personal'; field_id: string; site: string };
+
 export interface PersonalAccess {
+  audit: (event: PersonalAudit) => void;
   ask: (request: PersonalRequest) => Promise<PersonalAnswer | null>;
   current: () => boolean;
   sessionId: string;
@@ -82,6 +87,7 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
   if (name === 'ask_user_info') {
     const items = batch(args.items).map(question);
     const status = await getVaultStatus();
+    access.audit({ action: 'ask_user_info', labels: items.map(i => i.label) });
     const answer = await access.ask({ items, status, defaultSave: status === 'unlocked' });
     check();
     if (!answer) return declined;
@@ -140,6 +146,7 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
     } catch {
       throw new Error(`Could not fill [${ref}]. Check the page before continuing. Screenshots are not masked.`);
     }
+    access.audit({ action: 'fill_personal', field_id: field.id, site });
     lines.push(`[${ref}] ${field.label}: ${global ? 'masked in snapshots, page text, network bodies and console output' : 'masked in the filled field only'}.`);
   }
   return { text: [...lines, 'Screenshots are not masked. Read only necessary elements.'].join('\n') };
