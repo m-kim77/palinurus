@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/m-kim77/palinurus/helper/session"
 )
@@ -190,5 +191,23 @@ func TestCodexNeverUsesApprovalBypassFlags(t *testing.T) {
 	defer removeAll(got.TempFiles)
 	if len(got.Args) != 0 {
 		t.Fatalf("args = %v; want none", got.Args)
+	}
+}
+
+func TestCodexDetectKeepsInstalledWhenVersionCheckTimesOut(t *testing.T) {
+	previous := detectTimeout
+	detectTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { detectTimeout = previous })
+
+	bin := t.TempDir()
+	writeFakeCLI(t, bin, "codex", `exec sleep 5`)
+	t.Setenv("PATH", bin)
+
+	det, err := Codex{Home: t.TempDir(), SearchDirs: []string{t.TempDir()}}.Detect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !det.Installed || det.Path == "" || det.Version != "" {
+		t.Fatalf("detect with slow --version = %+v; want Installed with empty version", det)
 	}
 }

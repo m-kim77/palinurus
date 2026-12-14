@@ -427,3 +427,21 @@ exec /bin/sleep 30
 		}
 	}
 }
+
+func TestClaudeDetectKeepsInstalledWhenVersionCheckTimesOut(t *testing.T) {
+	previous := detectTimeout
+	detectTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { detectTimeout = previous })
+
+	bin := t.TempDir()
+	path := writeFakeClaude(t, bin, `exec sleep 5`)
+	t.Setenv("PATH", bin)
+
+	det, err := Claude{Home: t.TempDir(), SearchDirs: []string{t.TempDir()}}.Detect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !det.Installed || det.Path == "" || det.Version != "" {
+		t.Fatalf("detect with slow --version = %+v; want Installed with path %q and empty version", det, path)
+	}
+}
