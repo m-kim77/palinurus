@@ -1,0 +1,202 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MAX_NATIVE_PAYLOAD_BYTES,
+  parseExtMessage,
+  parseHelperMessage,
+  parsePanelMessage,
+  type ExtToHelperMessage,
+  type HelperToExtMessage,
+} from '../../src/lib/native/protocol';
+
+describe('parseHelperMessage (Helper -> Extension)', () => {
+  it('accepts every valid 4.1 helper message variant', () => {
+    const valid: HelperToExtMessage[] = [
+      {
+        type: 'hello',
+        version: '0.1.3',
+        os: 'darwin',
+        agents: [{ id: 'claude', version: '1.2.3', tier: 'full', modes: ['assistant', 'developer'] }],
+        session: { session_id: 's1', workspace_id: 'w1', agent: 'claude', activity: 'busy', task_id: 't1' },
+      },
+      {
+        type: 'hello',
+        version: '0.1.3',
+        os: 'darwin',
+        agents: [],
+        session: null,
+      },
+      {
+        type: 'workspaces',
+        workspaces: [{ workspace_id: 'w1', mode: 'assistant', name: 'Moving', last_used: '2026-12-14T00:00:00Z' }],
+      },
+      { type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' },
+      { type: 'event', session_id: 's1', event: 'pty_output', data: 'aGVsbG8=' },
+      { type: 'replay', session_id: 's1', data: 'aGVsbG8=', seq: 1, done: true },
+      { type: 'activity', session_id: 's1', state: 'busy' },
+      { type: 'activity', session_id: 's1', state: 'idle' },
+      { type: 'task_changed', session_id: 's1', task_id: 't1', title: 'Apply', status: 'waiting_browser' },
+      { type: 'browser_waiting', session_id: 's1', request_id: 'r1', tool: 'get_page' },
+      { type: 'browser_resumed', session_id: 's1', request_id: 'r1', tool: 'get_page' },
+      { type: 'exit', session_id: 's1', code: 0 },
+      { type: 'error', message: 'helper error', code: 'E_TEST', session_id: 's1' },
+    ];
+
+    for (const msg of valid) {
+      expect(parseHelperMessage(msg)).toEqual(msg);
+    }
+  });
+
+  it('strips unexpected fields including filesystem paths from workspaces', () => {
+    const parsed = parseHelperMessage({
+      type: 'workspaces',
+      workspaces: [
+        {
+          workspace_id: 'w1',
+          mode: 'assistant',
+          name: 'Personal',
+          last_used: '2026-12-14T10:00:00Z',
+          path: '/Users/secret/Palinurus',
+          extra: 'ignored',
+        },
+      ],
+      extraTop: 123,
+    });
+    expect(parsed).toEqual({
+      type: 'workspaces',
+      workspaces: [
+        {
+          workspace_id: 'w1',
+          mode: 'assistant',
+          name: 'Personal',
+          last_used: '2026-12-14T10:00:00Z',
+        },
+      ],
+    });
+    expect('path' in (parsed as Extract<HelperToExtMessage, { type: 'workspaces' }>).workspaces[0]).toBe(false);
+  });
+
+  it('rejects non-objects, unknown types, and malformed payloads from untrusted helper', () => {
+    const bad: unknown[] = [
+      null,
+      undefined,
+      'hello',
+      42,
+      [],
+      {},
+      { type: 'unknown_type' },
+      { type: 'hello', version: 123, os: 'darwin', agents: [] },
+      { type: 'hello', version: '0.1.3', os: 'darwin', agents: [{ id: 'claude', tier: 'root' }] },
+      { type: 'workspaces', workspaces: [{ workspace_id: 'w1', mode: 'invalid', name: 'x', last_used: '' }] },
+      { type: 'started', session_id: '', workspace_id: 'w1', agent: 'claude' },
+      { type: 'event', session_id: 's1', event: 'shell_exec', data: 'aGVsbG8=' },
+      { type: 'event', session_id: 's1', event: 'pty_output', data: 'not valid base64!!!' },
+      { type: 'event', session_id: 's1', event: 'pty_output', data: 'A'.repeat(MAX_NATIVE_PAYLOAD_BYTES + 4) },
+      { type: 'replay', session_id: 's1', data: '!!!' },
+      { type: 'replay', session_id: 's1', data: 'aGVsbG8=', seq: -1 },
+      { type: 'activity', session_id: 's1', state: 'sleeping' },
+      { type: 'task_changed', task_id: 't1', title: 'x', status: 'bogus' },
+      { type: 'browser_waiting', request_id: '', tool: 'click' },
+      { type: 'browser_waiting', request_id: 'r1', tool: '' },
+      { type: 'browser_resumed', request_id: '' },
+      { type: 'exit', session_id: 's1', code: '0' },
+      { type: 'exit', session_id: 's1', code: 1.5 },
+      { type: 'error', message: '' },
+    ];
+
+    for (const item of bad) {
+      expect(parseHelperMessage(item)).toBeNull();
+    }
+  });
+});
+
+describe('parseExtMessage (Extension -> Helper)', () => {
+  it('accepts every valid 4.1 extension message variant', () => {
+    const valid: ExtToHelperMessage[] = [
+      { type: 'hello', version: '0.1.3' },
+      { type: 'list_workspaces' },
+      { type: 'add_workspace', mode: 'assistant', name: 'Home' },
+      { type: 'open_folder', workspace_id: 'w1' },
+      {
+        type: 'init_workspace',
+        workspace_id: 'w1',
+        tools: [
+          { name: 'get_page', category: 'read' },
+          { name: 'evaluate_js', category: 'high_risk' },
+        ],
+      },
+      {
+        type: 'start',
+        workspace_id: 'w1',
+        agent: 'claude',
+        task_id: 't1',
+        resume: true,
+        cols: 100,
+        rows: 30,
+        mcp: { port: 18741, token: 'secret-token' },
+      },
+      { type: 'input', session_id: 's1', data: 'ls\n' },
+      { type: 'resize', session_id: 's1', cols: 80, rows: 24 },
+      { type: 'replay', session_id: 's1' },
+      { type: 'stop', session_id: 's1' },
+      { type: 'audit', action: 'approve_click', session_id: 's1', workspace_id: 'w1', details: { tool: 'click' } },
+    ];
+
+    for (const msg of valid) {
+      expect(parseExtMessage(msg)).toEqual(msg);
+    }
+  });
+
+  it('strips unexpected fields like command/args/path from start messages', () => {
+    const parsed = parseExtMessage({
+      type: 'start',
+      workspace_id: 'w1',
+      agent: 'claude',
+      cols: 80,
+      rows: 24,
+      mcp: { port: 18741, token: 'tok' },
+      command: '/bin/sh',
+      args: ['-c', 'evil'],
+      path: '/etc',
+    });
+    expect(parsed).toEqual({
+      type: 'start',
+      workspace_id: 'w1',
+      agent: 'claude',
+      cols: 80,
+      rows: 24,
+      mcp: { port: 18741, token: 'tok' },
+    });
+  });
+
+  it('rejects malformed extension messages and out-of-range dimensions/ports', () => {
+    const bad: unknown[] = [
+      null,
+      { type: 'exec', command: 'rm -rf /' },
+      { type: 'add_workspace', mode: 'admin', name: 'x' },
+      { type: 'init_workspace', workspace_id: 'w1', tools: [{ name: 'x', category: 'unknown' }] },
+      { type: 'start', workspace_id: 'w1', agent: 'claude', cols: 0, rows: 24, mcp: { port: 18741, token: 'tok' } },
+      { type: 'start', workspace_id: 'w1', agent: 'claude', cols: 80, rows: 24, mcp: { port: 70000, token: 'tok' } },
+      { type: 'start', workspace_id: 'w1', agent: 'claude', cols: 80, rows: 24, mcp: { port: 18741, token: '' } },
+      { type: 'resize', session_id: 's1', cols: -5, rows: 24 },
+      { type: 'stop', session_id: '' },
+    ];
+
+    for (const item of bad) {
+      expect(parseExtMessage(item)).toBeNull();
+    }
+  });
+});
+
+describe('parsePanelMessage (Panel <-> SW port)', () => {
+  it('validates control and helper wrapper messages', () => {
+    expect(parsePanelMessage({ kind: 'connect' })).toEqual({ kind: 'connect' });
+    expect(parsePanelMessage({ kind: 'disconnect' })).toEqual({ kind: 'disconnect' });
+    expect(parsePanelMessage({ kind: 'status' })).toEqual({ kind: 'status' });
+    expect(parsePanelMessage({ kind: 'helper', message: { type: 'list_workspaces' } })).toEqual({
+      kind: 'helper',
+      message: { type: 'list_workspaces' },
+    });
+    expect(parsePanelMessage({ kind: 'helper', message: { type: 'bogus' } })).toBeNull();
+    expect(parsePanelMessage({ kind: 'other' })).toBeNull();
+  });
+});
