@@ -40,6 +40,20 @@ export function newPersonalField(input: Pick<PersonalField, 'label' | 'group' | 
   };
 }
 
+/** A saved edit keeps the sites the user allowed only while the value itself is unchanged. */
+export function editedPersonalField(original: PersonalField | undefined, edited: PersonalField): PersonalField {
+  const next = newPersonalField(edited);
+  const kept = original && original.value === edited.value ? original.allowedOrigins : undefined;
+  return kept?.length ? { ...next, allowedOrigins: [...kept] } : next;
+}
+
+/** Switches one site back to "ask before filling". */
+export function withoutAllowedOrigin(field: PersonalField, origin: string): PersonalField {
+  const { allowedOrigins, ...rest } = field;
+  const remaining = (allowedOrigins ?? []).filter(o => o !== origin);
+  return remaining.length ? { ...rest, allowedOrigins: remaining } : rest;
+}
+
 /** Shared across clients while this panel lives. Personal masking is for text only. */
 export const personalTextSecrets = new Set<string>();
 
@@ -50,10 +64,39 @@ export function globallyMasked({ type, value }: Pick<PersonalField, 'type' | 'va
 /** Never let a page echo escape while a fresh panel cannot reconstruct an active text mask. */
 export const personalMasksByTab = new Map<number, Map<string, Set<string>>>();
 export const missingPersonalIds = new Set<string>();
-export function clearPersonalMasks() {
+/** Globally-masked variants of every value filled through fill_personal, by owning MCP session.
+ * They outlive documents: a confirmation page or a recorded POST body still holds the value.
+ * They end with the session (releasePersonalSessionMasks) or when the panel closes. */
+export const personalSessionMasks = new Map<string, Set<string>>();
+
+function rebuildTextSecrets() {
   personalTextSecrets.clear();
+  for (const variants of personalSessionMasks.values()) for (const v of variants) personalTextSecrets.add(v);
+  for (const masks of personalMasksByTab.values()) for (const variants of masks.values()) for (const v of variants) personalTextSecrets.add(v);
+}
+
+export function retainPersonalSessionMasks(owner: string, variants: Iterable<string>) {
+  personalSessionMasks.set(owner, new Set([...personalSessionMasks.get(owner) ?? [], ...variants]));
+  for (const v of variants) personalTextSecrets.add(v);
+}
+
+/** The session ended: its values stop being masked, other sessions keep theirs. */
+export function releasePersonalSessionMasks(owner: string) {
+  if (!personalSessionMasks.delete(owner)) return;
+  rebuildTextSecrets();
+}
+
+/** Forget what was learned from documents; session-lifetime masks stay. */
+export function clearDocumentMasks() {
   personalMasksByTab.clear();
   missingPersonalIds.clear();
+  rebuildTextSecrets();
+}
+
+/** Forget everything, as a closed panel does. */
+export function clearPersonalMasks() {
+  personalSessionMasks.clear();
+  clearDocumentMasks();
 }
 export const MASKS_UNAVAILABLE = 'Personal data on the page cannot be masked yet. Unlock the vault in Settings to restore protection, or close the affected tab if a field was removed.';
 

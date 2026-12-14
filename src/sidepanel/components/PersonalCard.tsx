@@ -53,6 +53,11 @@ function AnswerCard({ pending }: { pending: AnswerPending }) {
         '라벨과 그룹은 평문으로 저장되며 AI가 볼 수 있습니다. 비밀번호, 카드·계좌·주민번호, 인증 코드는 입력하지 마세요. 입력한 값은 스크린샷에 보일 수 있습니다.',
         'Labels and groups are visible to AI and stored in plain text. Never enter passwords, card, bank or national ID numbers, or verification codes. Screenshots may show filled values.',
       )}</small>
+      <small data-testid="personal-site">{pending.site
+        ? t(`계속하면 이 항목들을 ${pending.site} 에서 항상 허용합니다. 이 사이트에서는 입력 전에 다시 묻지 않습니다. 다른 사이트에서는 계속 확인합니다.`,
+          `Continuing always allows these fields on ${pending.site}: they will be filled there without asking again. Any other site still asks.`)
+        : t('사이트를 확인할 수 없어 어떤 사이트도 미리 허용하지 않습니다. 입력할 때 각 사이트마다 확인합니다.',
+          'No site could be identified, so no site is allowed in advance. Each site asks when filling.')}</small>
       {pending.items.map(({ label, group, why, type }, i) => (
         <div key={i} className="identity-confirm-body">
           <label htmlFor={`personal-answer-${i}`}><b>{[group, label].filter(Boolean).join(' · ')}</b> ({type})</label>

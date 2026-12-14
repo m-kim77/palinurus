@@ -111,8 +111,8 @@ vi.stubGlobal('chrome', {
       set: vi.fn(async (items: Record<string, unknown>) => {
         Object.assign(sessionStore, structuredClone(items));
       }),
-      remove: vi.fn(async (key: string) => {
-        delete sessionStore[key];
+      remove: vi.fn(async (key: string | string[]) => {
+        for (const k of [key].flat()) delete sessionStore[k];
       }),
     },
   },

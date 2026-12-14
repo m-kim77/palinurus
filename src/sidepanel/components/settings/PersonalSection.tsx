@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { t } from '../../../lib/i18n';
-import { newPersonalField, PERSONAL_TYPES, type PersonalField } from '../../../lib/vault/personal';
+import { editedPersonalField, newPersonalField, PERSONAL_TYPES, withoutAllowedOrigin, type PersonalField } from '../../../lib/vault/personal';
 import { loadPersonalFields, updatePersonalFields, VAULT_STORAGE_KEY } from '../../../lib/vault/store';
 
 const blank = () => newPersonalField({ label: '', type: 'text', group: '', value: '' });
@@ -23,10 +23,20 @@ export function PersonalSection() {
     try {
       const next = await updatePersonalFields(current => [
         ...current.filter(f => f.id !== id),
-        ...(replacement ? [newPersonalField(replacement)] : []),
+        ...(replacement ? [editedPersonalField(current.find(f => f.id === id), replacement)] : []),
       ]);
       setFields(next);
       setDraft(null);
+      setError(false);
+    } catch {
+      setError(true);
+    }
+  }
+
+  async function askAgain(id: string, origin: string) {
+    try {
+      const next = await updatePersonalFields(current => current.map(f => f.id === id ? withoutAllowedOrigin(f, origin) : f));
+      setFields(next);
       setError(false);
     } catch {
       setError(true);
@@ -40,12 +50,26 @@ export function PersonalSection() {
         '값은 암호화됩니다. 라벨과 그룹은 평문으로 저장되며 AI가 볼 수 있으니 민감한 내용을 쓰지 마세요. 사이트에 입력한 값은 스크린샷에 보일 수 있습니다.',
         'Values are encrypted. Labels and groups are stored in plain text and visible to AI. Keep sensitive information out of them. Screenshots may show filled values.',
       )}</p>
+      <p className="hint small">{t(
+        '“항상 허용”은 AI가 입력을 요청할 때 나타나는 확인 카드의 체크박스로 켭니다. 여기서는 사이트별로 다시 “먼저 묻기”로 되돌릴 수 있습니다.',
+        'Switch a site to “always allow” with the checkbox on the fill approval card. Here you can switch each site back to “ask first”.',
+      )}</p>
       {fields.map(field => (
-        <div key={field.id} className="card-head" data-testid="personal-entry">
-          <b className="ell grow">{[field.group, field.label].filter(Boolean).join(' · ')}</b>
-          <small>{field.type}{field.aiVisible ? ' · AI' : ''}</small>
-          <button className="ghost small-btn" onClick={() => setDraft(field)}>{t('수정', 'Edit')}</button>
-          <button className="ghost small-btn" onClick={() => void write(field.id)}>{t('삭제', 'Delete')}</button>
+        <div key={field.id} data-testid="personal-entry">
+          <div className="card-head">
+            <b className="ell grow">{[field.group, field.label].filter(Boolean).join(' · ')}</b>
+            <small>{field.type}{field.aiVisible ? ' · AI' : ''}</small>
+            <button className="ghost small-btn" onClick={() => setDraft(field)}>{t('수정', 'Edit')}</button>
+            <button className="ghost small-btn" onClick={() => void write(field.id)}>{t('삭제', 'Delete')}</button>
+          </div>
+          {field.allowedOrigins?.map(origin => (
+            <div key={origin} className="card-head" data-testid="personal-allowed-site">
+              <small className="ell grow" dir="ltr">{origin} · {t('항상 허용', 'always allowed')}</small>
+              <button className="ghost small-btn" data-testid="personal-ask-again" onClick={() => void askAgain(field.id, origin)}>
+                {t('먼저 묻기로 변경', 'Ask first')}
+              </button>
+            </div>
+          ))}
         </div>
       ))}
       {draft ? (
@@ -64,7 +88,9 @@ export function PersonalSection() {
             <input type="password" autoComplete="off" data-testid="personal-value" placeholder={t('값', 'Value')} value={draft.value} onChange={e => setDraft({ ...draft, value: e.target.value })} />
           </div>
           {!!draft.allowedOrigins?.length && <p className="hint small">
-            {t('항상 허용된 사이트 (저장하면 초기화됩니다)', 'Always allowed sites (saving clears permissions)')} {draft.allowedOrigins.join(', ')}
+            {fields.find(f => f.id === draft.id)?.value === draft.value
+              ? t('항상 허용된 사이트는 유지됩니다. 값을 바꾸면 초기화됩니다.', 'Always-allowed sites are kept. Changing the value clears them.')
+              : t('값을 바꿨으므로 저장하면 항상 허용된 사이트가 초기화됩니다.', 'The value changed, so saving clears the always-allowed sites.')}
           </p>}
           <label><input type="checkbox" checked={draft.aiVisible} onChange={e => setDraft({ ...draft, aiVisible: e.target.checked })} /> {t('AI에 값 공개', 'Share value with AI')}</label>
           <div className="row">

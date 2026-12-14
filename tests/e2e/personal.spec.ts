@@ -62,6 +62,7 @@ test('ask_user_info keeps one Go MCP call open for two minutes and fills without
     await expect(card).toBeVisible();
     await expect(card.getByTestId('personal-storage')).toHaveValue('session');
     await expect(card.getByRole('checkbox')).not.toBeChecked();
+    await expect(card.getByTestId('personal-site')).toContainText(url);
     await page.waitForTimeout(120_000);
     const privateEmail = 'private+canary@example.test';
     await card.getByTestId('personal-answer-0').fill(privateEmail);
@@ -80,9 +81,9 @@ test('ask_user_info keeps one Go MCP call open for two minutes and fills without
     const ref = Number(/\[(\d+)\] [^\n]*Delivery email/.exec(snap)?.[1]);
     expect(ref).toBeGreaterThan(0);
     const filling = client.callTool({ name: 'fill_personal', arguments: { fields: [{ field_id, ref }] } });
-    await expect(page.getByTestId('personal-fill')).toContainText(url);
-    await page.getByTestId('personal-allow').click();
+    // The ask card already granted this site: no second approval card.
     const fill = textOf(await filling);
+    await expect(page.getByTestId('personal-fill')).toHaveCount(0);
     expect(fill).toContain('Screenshots');
     expect(fill).not.toContain(privateEmail);
     await expect(target.locator('input')).toHaveValue(privateEmail);
@@ -143,13 +144,24 @@ test('create a vault in the drawer, edit its metadata, unlock during fill and de
     expect(ref).toBeGreaterThan(0);
     const fill = client.callTool({ name: 'fill_personal', arguments: { fields: [{ field_id, ref }] } });
     await unlock();
+    await expect(page.getByTestId('personal-fill')).toHaveCount(0);
+    expect(textOf(await fill)).toContain('Work mobile');
+    await expect(target.locator('input')).toHaveValue(phone);
+    // Switch the site back to "ask first" in settings: the next fill asks again.
+    await openSettings(page, 'vault');
+    await page.getByTestId('personal-ask-again').click();
+    await expect(page.getByTestId('personal-allowed-site')).toHaveCount(0);
+    await target.evaluate(() => { document.body.innerHTML = '<input aria-label="Mobile">'; });
+    const snap2 = textOf(await client.callTool({ name: 'get_page', arguments: {} }));
+    const ref2 = Number(/\[(\d+)\] [^\n]*Mobile/.exec(snap2)?.[1]);
+    const again = client.callTool({ name: 'fill_personal', arguments: { fields: [{ field_id, ref: ref2 }] } });
     const approval = page.getByTestId('personal-fill');
     await expect(approval).toContainText('Work mobile');
     await expect(approval).not.toContainText(phone);
     await page.getByTestId('personal-deny').click();
-    expect(textOf(await fill)).toContain('declined');
+    expect(textOf(await again)).toContain('declined');
     await expect(target.locator('input')).toHaveValue('');
-    const retry = () => client.callTool({ name: 'fill_personal', arguments: { fields: [{ field_id, ref }] } });
+    const retry = () => client.callTool({ name: 'fill_personal', arguments: { fields: [{ field_id, ref: ref2 }] } });
     const accepted = retry();
     await approval.getByRole('checkbox').check();
     await page.getByTestId('personal-allow').click();

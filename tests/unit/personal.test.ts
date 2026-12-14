@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getVaultStatus, lockVault, resetVault, saveVaultEntries, setupVault, unlockVault, updateVaultEntries, updateVaultProfiles, loadVaultProfiles } from '../../src/lib/vault/store';
 import { newPersonalField, PERSONAL_META_KEY } from '../../src/lib/vault/personal';
 import { loadPersonalFields, updatePersonalFields, listPersonalMetadata } from '../../src/lib/vault/store';
@@ -13,7 +13,7 @@ function area() {
     data,
     get: async (key: string | string[]) => Object.fromEntries([key].flat().map(k => [k, structuredClone(data[k])])),
     set: async (items: Record<string, unknown>) => Object.assign(data, structuredClone(items)),
-    remove: async (key: string) => { delete data[key]; },
+    remove: async (key: string | string[]) => { for (const k of [key].flat()) delete data[k]; },
   };
 }
 const local = area();
@@ -211,7 +211,11 @@ it('refuses off-site targets and never uses stale values after a refused unlock'
 it.each([false, true])('requires whole-batch approval and remembers only selected field/origin pairs (save=%s)', async save => {
   if (save) await setupVault(pass);
   const { ctx, confirmFill, fillSaved } = context(save);
-  const fields = JSON.parse((await runPersonal('ask_user_info', { items }, ctx)).text).fields
+  const browserTab = ctx.browser.tab;
+  ctx.browser.tab = (async () => ({ url: 'about:blank' })) as any; // no site to grant while asking
+  const asked = await runPersonal('ask_user_info', { items }, ctx);
+  ctx.browser.tab = browserTab;
+  const fields = JSON.parse(asked.text).fields
     .map(({ field_id }: { field_id: string }, i: number) => ({ ref: i + 1, field_id }));
   const fill = () => runPersonal('fill_personal', { fields }, ctx);
   confirmFill.mockResolvedValueOnce(null);
@@ -275,8 +279,12 @@ it.each([
   expect(collectMaskSecrets({}, 'screenshot')).toEqual([]);
 });
 
-it('retains shared masks until the last filled document navigates or closes', async () => {
+it('keeps masks for the whole session across navigation and new documents, and drops them when the session ends', async () => {
   const { restorePersonalMasks } = await import('../../src/lib/agent/personal-masks');
+  const { endPersonalSessionMasks } = await import('../../src/lib/agent/personal-masks');
+  const { releasePersonalSessionMasks } = await import('../../src/lib/vault/personal');
+  const { maskSecrets } = await import('../../src/lib/agent/steps');
+  const { collectMaskSecrets } = await import('../../src/lib/vault/store');
   const { ctx } = context(false);
   const answer = await runPersonal('ask_user_info', { items }, ctx);
   const field_id = JSON.parse(answer.text).fields[0].field_id;
@@ -285,14 +293,152 @@ it('retains shared masks until the last filled document navigates or closes', as
   documents.set(8, {});
   ctx.browser.tabId = 8;
   await fill();
-  await clearSessionValues();
+  // Submit: both tabs load new documents, the registries inside the pages are gone.
   documents.set(7, {});
-  clearPersonalMasks();
+  documents.set(8, {});
   await restorePersonalMasks();
   expect(personalTextSecrets.has(mobile.value)).toBe(true);
-  documents.delete(8);
+  expect(maskSecrets('Confirmed ' + mobile.value + ' body=' + encodeURIComponent(mobile.value), collectMaskSecrets({}))).toBe('Confirmed •••• body=••••');
+  // Tabs closing and a vault-less restore do not drop it either.
+  documents.clear();
+  await restorePersonalMasks();
+  expect(personalTextSecrets.has(mobile.value)).toBe(true);
+  expect(personalTextSecrets.has('Pat')).toBe(false);
+  // Another session ending leaves it alone; its own ending releases it.
+  releasePersonalSessionMasks('someone-else');
+  expect(personalTextSecrets.has(mobile.value)).toBe(true);
+  await endPersonalSessionMasks('test');
+  documents.set(7, {});
   await restorePersonalMasks();
   expect(personalTextSecrets.size).toBe(0);
+});
+
+describe('session masks survive a panel reopen', () => {
+  const RECORD = 'personalSessionMaskRefs';
+  async function filled(save: boolean) {
+    if (save) await setupVault(pass);
+    const { ctx } = context(save);
+    const out = await runPersonal('ask_user_info', { items }, ctx);
+    const field_id = JSON.parse(out.text).fields[0].field_id;
+    await runPersonal('fill_personal', { fields: [{ ref: 1, field_id }] }, ctx);
+    return { field_id };
+  }
+  const reopen = async () => {
+    const { restorePersonalMasks } = await import('../../src/lib/agent/personal-masks');
+    clearPersonalMasks(); // the panel's memory is gone
+    documents.set(7, {}); // the confirmation page is a new document, never filled
+    await restorePersonalMasks();
+  };
+
+  it.each([false, true])('restores the mask for a new document with the vault unlocked (save=%s)', async save => {
+    await filled(save);
+    await reopen();
+    expect(personalTextSecrets.has(mobile.value)).toBe(true);
+    expect(personalTextSecrets.has('Pat')).toBe(false);
+  });
+
+  it('withholds reads until unlock when a referenced vault field cannot be read', async () => {
+    const { missingPersonalIds } = await import('../../src/lib/vault/personal');
+    const { restorePersonalMasks } = await import('../../src/lib/agent/personal-masks');
+    await filled(true);
+    await lockVault();
+    await reopen();
+    expect(missingPersonalIds.size).toBeGreaterThan(0);
+    expect(personalTextSecrets.has(mobile.value)).toBe(false);
+    await unlockVault(pass);
+    await restorePersonalMasks();
+    expect(missingPersonalIds.size).toBe(0);
+    expect(personalTextSecrets.has(mobile.value)).toBe(true);
+  });
+
+  it('stores references only and removes the record when the session ends or releases', async () => {
+    const { endPersonalSessionMasks, restorePersonalMasks } = await import('../../src/lib/agent/personal-masks');
+    await filled(true);
+    await filled(false);
+    const stored = JSON.stringify(session.data[RECORD]);
+    expect(stored).toContain('"test"');
+    expect(stored).not.toContain(mobile.value);
+    expect(stored).not.toContain('Pat');
+    expect(stored).not.toMatch(/1234|example/);
+    expect(JSON.stringify(local.data)).not.toContain(mobile.value);
+    await clearSessionValues();
+    expect(session.data[RECORD]).toBeUndefined();
+    await reopen();
+    expect(personalTextSecrets.size).toBe(0);
+    await filled(false);
+    await endPersonalSessionMasks('test');
+    expect(session.data[RECORD]).toBeUndefined();
+    documents.set(7, {});
+    await restorePersonalMasks();
+    expect(personalTextSecrets.size).toBe(0);
+  });
+});
+
+it('tells the model exactly what is masked and for how long', async () => {
+  const { ctx } = context(false);
+  const field_id = JSON.parse((await runPersonal('ask_user_info', { items }, ctx)).text).fields[0].field_id;
+  const name_id = JSON.parse((await runPersonal('ask_user_info', { items: [items[1]] }, ctx)).text).fields[0].field_id;
+  const text = (await runPersonal('fill_personal', { fields: [{ ref: 1, field_id }, { ref: 2, field_id: name_id }] }, ctx)).text;
+  expect(text).toMatch(/\[1\] Mobile: masked in snapshots, page text, network bodies and console output on every page and tab until this AI session ends or the side panel closes/);
+  expect(text).toMatch(/\[2\] Name: masked in the filled field only, and only while this page stays loaded/);
+  expect(text).toMatch(/Screenshots are not masked/);
+});
+
+it('shows the current site on the ask card and grants only that origin to the answered fields, saved or session-only', async () => {
+  await setupVault(pass);
+  for (const save of [false, true]) {
+    const { ctx, ask, confirmFill, fillSaved } = context(save);
+    const out = await runPersonal('ask_user_info', { items }, ctx);
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ site: 'https://example.test' }));
+    const fields = JSON.parse(out.text).fields.map(({ field_id }: { field_id: string }, i: number) => ({ ref: i + 1, field_id }));
+    await runPersonal('fill_personal', { fields }, ctx);
+    expect(confirmFill).not.toHaveBeenCalled();
+    expect(fillSaved).toHaveBeenCalledTimes(2);
+    if (save) expect((await loadPersonalFields())!.map(f => f.allowedOrigins)).toEqual([['https://example.test'], ['https://example.test']]);
+    ctx.browser.refOriginInfo = async () => ({ ok: true, origin: 'https://other.test', documentId: 'doc', inputType: 'text' }) as any;
+    confirmFill.mockResolvedValueOnce(null);
+    expect((await runPersonal('fill_personal', { fields }, ctx)).declined).toBe(true);
+    expect(confirmFill.mock.calls[0][0].map(r => r.site)).toEqual(['https://other.test', 'https://other.test']);
+    await clearSessionValues();
+  }
+});
+
+it.each([
+  ['a non-web page', 'chrome://newtab/', undefined],
+  ['an insecure http page', 'http://example.test/', undefined],
+  ['no tab at all', undefined, undefined],
+  ['a page outside the site limit', 'https://example.test/', 'other.test'],
+])('shows no site and grants nothing on %s', async (_name, url, limit) => {
+  const { ctx, ask, confirmFill } = context(false);
+  ctx.browser.tab = (async () => { if (!url) throw new Error('no tab'); return { url }; }) as any;
+  if (limit) ctx.sites = (await import('../../src/lib/agent/sites')).makeSitePolicy(limit, '');
+  const out = await runPersonal('ask_user_info', { items }, ctx);
+  expect(ask.mock.calls[0][0].site).toBeUndefined();
+  ctx.browser.tab = (async () => ({ url: 'https://example.test' })) as any;
+  ctx.sites = undefined;
+  const fields = JSON.parse(out.text).fields.map(({ field_id }: { field_id: string }, i: number) => ({ ref: i + 1, field_id }));
+  confirmFill.mockResolvedValueOnce([false, false]);
+  await runPersonal('fill_personal', { fields }, ctx);
+  expect(confirmFill).toHaveBeenCalledTimes(1);
+});
+
+it('keeps allowed sites on a label edit, resets them when the value changes, and switches one site back to ask', async () => {
+  const { editedPersonalField, withoutAllowedOrigin } = await import('../../src/lib/vault/personal');
+  const field = { ...newPersonalField(mobile), allowedOrigins: ['https://a.test', 'https://b.test'] };
+  expect(editedPersonalField(field, { ...field, label: 'Phone' }).allowedOrigins).toEqual(['https://a.test', 'https://b.test']);
+  expect(editedPersonalField(field, { ...field, value: '+82-1234-0000' }).allowedOrigins).toBeUndefined();
+  expect(editedPersonalField(undefined, field).allowedOrigins).toBeUndefined();
+  const one = withoutAllowedOrigin(field, 'https://a.test');
+  expect(one.allowedOrigins).toEqual(['https://b.test']);
+  expect(field.allowedOrigins).toHaveLength(2);
+  expect('allowedOrigins' in withoutAllowedOrigin(one, 'https://b.test')).toBe(false);
+
+  await setupVault(pass);
+  await updatePersonalFields(() => [field]);
+  await updatePersonalFields(c => c.map(f => withoutAllowedOrigin(f, 'https://a.test')));
+  expect((await loadPersonalFields())![0].allowedOrigins).toEqual(['https://b.test']);
+  await lockVault();
+  await expect(updatePersonalFields(c => c.map(f => withoutAllowedOrigin(f, 'https://b.test')))).rejects.toThrow(/locked/);
 });
 
 it('allows session-only ask_user_info and fill_personal while the vault stays locked, merging cached vault metadata in list_personal', async () => {

@@ -6,6 +6,8 @@
 
 export const PERSONAL_MASK_TAB = 'personalMaskTab:';
 export const SESSION_VALUES_KEY = 'terminalSessionValues';
+/** Which fields each terminal session has masked, so a reopened panel can rebuild its masks. See personal-masks.ts. */
+export const PERSONAL_MASK_REFS_KEY = 'personalSessionMaskRefs';
 
 export type SessionFieldType = 'text' | 'name' | 'phone' | 'email' | 'address' | 'date' | 'number';
 
@@ -109,7 +111,8 @@ export async function deleteSessionValue(key: string): Promise<void> {
 /** Wipes all session-only values (called when a terminal session ends). */
 export async function clearSessionValues(): Promise<void> {
   if (!chrome.storage?.session) return;
-  await chrome.storage.session.remove(SESSION_VALUES_KEY);
+  // The mask record lives and dies with the values it points to.
+  await chrome.storage.session.remove([SESSION_VALUES_KEY, PERSONAL_MASK_REFS_KEY]);
 }
 
 /** One write for the whole drawer, scoped to the terminal that asked. */

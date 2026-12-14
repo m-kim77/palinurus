@@ -1,6 +1,7 @@
 import type { TerminalController } from './terminal';
 import type { PersonalPending } from './components/PersonalCard';
 import type { PersonalAnswer } from '../lib/agent/personal-tools';
+import { endPersonalSessionMasks } from '../lib/agent/personal-masks';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityReporter } from '../lib/activity/activity';
 import { brandOf } from '../lib/activity/brand';
@@ -97,6 +98,8 @@ export function useBridge(
   const terminalId = terminal?.session?.session_id;
   useEffect(() => () => {
     if (terminalId) link.current?.cancelTerminal(terminalId);
+    // The terminal session ended or changed: what it filled is no longer masked.
+    if (personalId) void endPersonalSessionMasks(personalId);
   }, [terminalId, personalId]);
   useEffect(() => {
     const refresh = () => {
@@ -368,7 +371,10 @@ export function useBridge(
       return;
     }
     // A new link (turned on again, other port or token): the sessions of the old one are gone.
-    for (const session of sessions.current.keys()) endClient(readClient(session));
+    for (const session of sessions.current.keys()) {
+      endClient(readClient(session));
+      void endPersonalSessionMasks(session);
+    }
     sessions.current = new Map();
     const l = new BridgeLink({
       port,
@@ -378,6 +384,7 @@ export function useBridge(
       // A client that left takes its read state (collected text, image ids) and its session with it.
       onSessionEnd: (session) => {
         endClient(readClient(session));
+        void endPersonalSessionMasks(session);
         sessions.current.delete(session);
       },
       // The bridge itself went away, and with it every client behind it.

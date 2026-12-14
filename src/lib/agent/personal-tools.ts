@@ -2,7 +2,7 @@ import { listSessionValues, setSessionValues } from '../native/session-values';
 import type { ToolCategory } from '../native/protocol';
 import type { ToolDef } from '../providers/types';
 import { globallyMasked, newPersonalField, PERSONAL_TYPES, personalMeta, type PersonalField } from '../vault/personal';
-import { getVaultStatus, isAllowedSecretOrigin, listPersonalMetadata, loadPersonalFields, touchVaultActivity, updatePersonalFields, type VaultStatus } from '../vault/store';
+import { getVaultStatus, isAllowedSecretOrigin, listPersonalMetadata, loadPersonalFields, normalizeOrigin, touchVaultActivity, updatePersonalFields, type VaultStatus } from '../vault/store';
 import { rememberPersonalMask } from './personal-masks';
 import { siteRefusal } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
@@ -31,11 +31,16 @@ export const PERSONAL_TOOLS: (ToolDef & { category: ToolCategory })[] = [
   },
 ];
 
+const GLOBAL_MASK_NOTE = 'masked in snapshots, page text, network bodies and console output on every page and tab until this AI session ends or the side panel closes.';
+const FIELD_MASK_NOTE = 'masked in the filled field only, and only while this page stays loaded; the site may show it elsewhere.';
+
 type Question = Pick<PersonalField, 'label' | 'type' | 'group'> & { why: string };
 export interface PersonalRequest {
   items: Question[];
   status: VaultStatus;
   defaultSave: boolean;
+  /** The one origin the answers will be allowed on without asking again; absent grants nothing. */
+  site?: string;
 }
 export interface PersonalAnswer {
   save: boolean;
@@ -78,6 +83,15 @@ async function sessionFields(sessionId: string): Promise<PersonalField[]> {
     ? [{ ...entry, id, label: entry.label, type: entry.type, group: entry.group ?? '' }] : []);
 }
 
+/** Origin of the client's current tab, only when a secret may be filled there and the site limit allows it. */
+async function currentSite(ctx: ToolContext): Promise<string | undefined> {
+  const url = (await Promise.resolve().then(() => ctx.browser.tab()).catch(() => undefined))?.url;
+  const origin = url ? normalizeOrigin(url) : '';
+  if (!origin || !isAllowedSecretOrigin(origin)) return undefined;
+  if (ctx.sites && siteRefusal(origin, ctx.sites)) return undefined;
+  return origin;
+}
+
 export async function runPersonal(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
   const access = ctx.personal;
   if (!access || ctx.unattended || ctx.readOnly) throw new Error('Personal information is unavailable in this run.');
@@ -97,13 +111,16 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
     const status = await getVaultStatus();
     check();
     access.audit({ action: 'ask_user_info', labels: items.map(i => i.label) });
-    const answer = await access.ask({ items, status, defaultSave: status === 'unlocked' });
+    const site = await currentSite(ctx);
+    check();
+    const answer = await access.ask({ items, status, defaultSave: status === 'unlocked', ...(site ? { site } : {}) });
     check();
     if (!answer) return declined;
     const fields = items.map((item, i) => {
       const a = answer.answers[i];
       if (!a?.value.trim()) throw new Error('Missing personal information.');
-      return newPersonalField({ ...item, value: a.value, aiVisible: a.aiVisible === true });
+      const field = newPersonalField({ ...item, value: a.value, aiVisible: a.aiVisible === true });
+      return site ? { ...field, allowedOrigins: [site] } : field;
     });
     if (answer.save) {
       const now = await getVaultStatus();
@@ -187,7 +204,7 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
     const global = globallyMasked(field);
     if (!documentId) throw new Error('The page changed. Get fresh refs.');
     if (global) {
-      await rememberPersonalMask(browser.tabId, documentId, field, session.includes(field));
+      await rememberPersonalMask(browser.tabId, documentId, field, session.includes(field), access.sessionId);
       check();
     }
     try {
@@ -196,7 +213,7 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
       throw new Error(`Could not fill [${ref}]. Check the page before continuing. Screenshots are not masked.`);
     }
     access.audit({ action: 'fill_personal', field_id: field.id, site });
-    lines.push(`[${ref}] ${field.label}: ${global ? 'masked in snapshots, page text, network bodies and console output' : 'masked in the filled field only'}.`);
+    lines.push(`[${ref}] ${field.label}: ${global ? GLOBAL_MASK_NOTE : FIELD_MASK_NOTE}`);
   }
   return { text: [...lines, 'Screenshots are not masked. Read only necessary elements.'].join('\n') };
 }
