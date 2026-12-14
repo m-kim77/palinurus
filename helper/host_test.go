@@ -172,8 +172,8 @@ func TestHostUsesOnlyRegisteredWorkspaceAndPreset(t *testing.T) {
 	if got := client.receive("error").Code; got != "unknown_agent" {
 		t.Fatalf("unknown agent code = %q", got)
 	}
-	client.send(map[string]any{"type": "init_workspace", "workspace_id": workspaceID, "tools": []string{}})
-	if got := client.receive("error").Code; got != "not_implemented" {
+	client.send(map[string]any{"type": "init_workspace", "workspace_id": workspaceID, "tools": []string{"bad"}})
+	if got := client.receive("error").Code; got != "invalid_tools" && got != "invalid_message" {
 		t.Fatalf("init_workspace code = %q", got)
 	}
 	client.send(map[string]any{
@@ -262,4 +262,41 @@ func TestStdinEOFStopsProcessGroupDuringFolderDialog(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("child %d survived process-group shutdown", pid)
+}
+
+func TestInitWorkspaceCreatesTemplateOnlyForAssistant(t *testing.T) {
+	for _, tc := range []struct {
+		mode      string
+		wantFiles bool
+	}{{"assistant", true}, {"developer", false}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			home, dir := t.TempDir(), t.TempDir()
+			client := newTestClient(t, hostConfig{
+				workspaces: workspace.NewStore(workspace.DefaultPath(home), home),
+				folders:    testFolders{dir: dir, opened: make(chan string, 1)},
+			})
+			client.send(map[string]any{"type": "add_workspace", "name": "W", "mode": tc.mode})
+			id := client.receive("workspaces").WorkspaceID
+			client.send(map[string]any{"type": "init_workspace", "workspace_id": id, "tools": []map[string]string{
+				{"name": "get_page", "category": "read"}, {"name": "evaluate_js", "category": "high_risk"},
+			}})
+			client.send(map[string]any{"type": "init_workspace", "workspace_id": "missing", "tools": []map[string]string{}})
+			if got := client.receive("error").Code; got != "unknown_workspace" {
+				t.Fatalf("code = %q", got)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(entries) > 0) != tc.wantFiles {
+				t.Fatalf("%s: %d entries in project folder", tc.mode, len(entries))
+			}
+			if tc.wantFiles {
+				data, err := os.ReadFile(filepath.Join(dir, ".claude", "settings.json"))
+				if err != nil || !strings.Contains(string(data), "mcp__palinurus__get_page") {
+					t.Fatalf("settings.json: %v %s", err, data)
+				}
+			}
+		})
+	}
 }

@@ -9,10 +9,12 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/m-kim77/palinurus/helper/adapter"
 	"github.com/m-kim77/palinurus/helper/audit"
 	"github.com/m-kim77/palinurus/helper/mcpserver"
 	"github.com/m-kim77/palinurus/helper/preset"
 	"github.com/m-kim77/palinurus/helper/workspace"
+	"github.com/m-kim77/palinurus/helper/workspace/template"
 )
 
 func main() {
@@ -39,6 +41,11 @@ func run(args []string) error {
 			return nil
 		case "install-manifest":
 			return installCurrentManifest(args[1:])
+		case "guard":
+			if len(args) != 1 {
+				return errors.New("usage: palinurus-helper guard")
+			}
+			return template.RunGuard(os.Stdin, os.Stdout)
 		default:
 			// Chrome passes the extension origin as the host's only argument on macOS.
 			if len(args) != 1 || !strings.HasPrefix(args[0], "chrome-extension://") {
@@ -58,6 +65,9 @@ func run(args []string) error {
 		workspaces: workspace.NewStore(workspace.DefaultPath(home), home),
 		folders:    workspace.Finder{Home: home},
 		audit:      audit.New(audit.DefaultPath(home)),
-		presets:    []agentPreset{{id: preset.FakeEchoID, name: "Fake Echo", adapter: preset.FakeEcho{}}},
+		presets: []agentPreset{
+			{id: preset.FakeEchoID, name: "Fake Echo", adapter: preset.FakeEcho{}},
+			{id: "claude", name: adapter.ClaudeName, adapter: adapter.Claude{}},
+		},
 	})
 }

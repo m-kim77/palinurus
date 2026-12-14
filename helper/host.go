@@ -14,6 +14,7 @@ import (
 	"github.com/m-kim77/palinurus/helper/session"
 	"github.com/m-kim77/palinurus/helper/transport"
 	"github.com/m-kim77/palinurus/helper/workspace"
+	"github.com/m-kim77/palinurus/helper/workspace/template"
 )
 
 const version = "0.1.3"
@@ -70,22 +71,24 @@ func serve(parent context.Context, input io.ReadCloser, output io.WriteCloser, c
 }
 
 type request struct {
-	MCP         session.MCPConfig `json:"mcp"`
-	Type        string            `json:"type"`
-	Version     string            `json:"version"`
-	WorkspaceID string            `json:"workspace_id"`
-	SessionID   string            `json:"session_id"`
-	Agent       string            `json:"agent"`
-	Mode        string            `json:"mode"`
-	Name        string            `json:"name"`
-	TaskID      string            `json:"task_id"`
-	Resume      bool              `json:"resume"`
-	Cols        uint16            `json:"cols"`
-	Rows        uint16            `json:"rows"`
-	Data        string            `json:"data"`
-	Action      string            `json:"action"`
-	At          string            `json:"at"`
-	Details     map[string]any    `json:"details"`
+	MCP         session.MCPEndpoint `json:"mcp"`
+	Type        string              `json:"type"`
+	Version     string              `json:"version"`
+	WorkspaceID string              `json:"workspace_id"`
+	SessionID   string              `json:"session_id"`
+	Agent       string              `json:"agent"`
+	Mode        string              `json:"mode"`
+	Name        string              `json:"name"`
+	TaskID      string              `json:"task_id"`
+	Resume      bool                `json:"resume"`
+	Cols        uint16              `json:"cols"`
+	Rows        uint16              `json:"rows"`
+	Data        string              `json:"data"`
+	Action      string              `json:"action"`
+	At          string              `json:"at"`
+	Details     map[string]any      `json:"details"`
+
+	Tools []template.ToolSpec `json:"tools"`
 }
 
 type detectedAgent struct {
@@ -155,7 +158,7 @@ func (h *host) handle(frame json.RawMessage) {
 			h.protocolError("open_folder_failed", "Could not open the workspace folder.", "")
 		}
 	case "init_workspace":
-		h.protocolError("not_implemented", "init_workspace is not implemented.", "")
+		h.initWorkspace(req)
 	case "start":
 		h.start(req)
 	case "input", "resize", "replay", "stop":
@@ -307,5 +310,25 @@ func (h *host) recordAudit(source, action, sessionID, workspaceID, at string, de
 	}
 	if err := h.audit.Record(entry); err != nil {
 		log.Printf("could not write audit log: %v", err)
+	}
+}
+
+// initWorkspace writes the assistant workspace template for a registered
+// workspace. Developer workspaces never get files in the project folder.
+func (h *host) initWorkspace(req request) {
+	record, err := h.workspaces.Lookup(req.WorkspaceID)
+	if err != nil {
+		h.workspaceError(err)
+		return
+	}
+	err = template.Init(template.Options{Dir: record.Path, Mode: record.Mode, Tools: req.Tools})
+	switch {
+	case err == nil:
+	case errors.Is(err, template.ErrInvalidTools):
+		h.protocolError("invalid_tools", "The tool list is invalid.", "")
+	case errors.Is(err, workspace.ErrFolder):
+		h.workspaceError(err)
+	default:
+		h.protocolError("init_workspace_failed", "Could not initialize the workspace folder.", "")
 	}
 }

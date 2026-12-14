@@ -29,7 +29,7 @@ type Event struct {
 }
 
 type StartRequest struct {
-	MCP         MCPConfig
+	MCP         MCPEndpoint
 	WorkspaceID string
 	Mode        string
 	Dir         string

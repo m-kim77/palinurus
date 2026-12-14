@@ -15,7 +15,7 @@ import (
 	"github.com/m-kim77/palinurus/helper/control"
 )
 
-type MCPConfig struct {
+type MCPEndpoint struct {
 	Port  int    `json:"port"`
 	Token string `json:"token"`
 }
