@@ -11,6 +11,7 @@ import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link
 import { bridgeToolDefs, bridgeVault, IMAGE_TOOLS } from '../lib/bridge/tools';
 import type { SnapshotMemo } from '../lib/browser/delta';
 import { endClient, forgetClient } from '../lib/read/store';
+import { MAX_AGENT_TABS } from '../lib/browser/agent-tabs';
 import { TabScope } from '../lib/browser/tabscope';
 import { isFolderPermissionError, type FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
@@ -19,7 +20,7 @@ import { VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
 import type { IdentityHint } from '../lib/identity/profile';
 import { loadIdentityHints } from '../lib/identity/store';
 import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from './identity-ask';
-import type { TargetTab } from './hooks';
+import type { AgentTabsController, TargetTab } from './hooks';
 import { ANSWER_WAIT_MS, attention, bridgeAsk, type BridgePending } from './bridge-ask';
 import { captchaAsker, type CaptchaPending } from './captcha-ask';
 
@@ -68,7 +69,12 @@ const BUSY =
  * of Claude Code, Codex and other MCP clients with the chat's tools, in the chat's tabs, under the
  * same site limit and with the same question before risky clicks.
  */
-export function useBridge(settings: Settings | null, target: TargetTab, folders: FolderSource[]) {
+export function useBridge(
+  settings: Settings | null,
+  target: TargetTab,
+  folders: FolderSource[],
+  agentTabs?: AgentTabsController,
+) {
   const [status, setStatus] = useState<LinkStatus>({ state: 'off' });
   const [records, setRecords] = useState<BridgeRecord[]>([]);
   const [pending, setPending] = useState<BridgePending | null>(null);
@@ -77,8 +83,8 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const [unlockPending, setUnlockPending] = useState<UnlockPending | null>(null);
   const [hasVault, setHasVault] = useState(false);
   const [identity, setIdentity] = useState<IdentityHint[]>([]);
-  const latest = useRef({ settings, target, folders });
-  latest.current = { settings, target, folders };
+  const latest = useRef({ settings, target, folders, agentTabs });
+  latest.current = { settings, target, folders, agentTabs };
   const link = useRef<BridgeLink | null>(null);
   useEffect(() => {
     const refresh = () => {
@@ -105,6 +111,34 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   const sessions = useRef(new Map<string, BridgeSession>());
   /** T1, T2… for the clients' tabs, shared by all clients while the panel is open. */
   const aliases = useRef(new Map<number, number>());
+
+  useEffect(() => {
+    if (!agentTabs) return;
+    const offRemoved = agentTabs.onRemoved((tabId) => {
+      for (const session of sessions.current.values()) {
+        session.closable.delete(tabId);
+        if (session.current === tabId) session.current = null;
+      }
+    });
+    const offReplaced = agentTabs.onReplaced((oldId, newId) => {
+      for (const session of sessions.current.values()) {
+        if (session.closable.has(oldId)) {
+          session.closable.delete(oldId);
+          session.closable.add(newId);
+        }
+        if (session.current === oldId) session.current = newId;
+      }
+      const n = aliases.current.get(oldId);
+      if (n != null) {
+        aliases.current.delete(oldId);
+        aliases.current.set(newId, n);
+      }
+    });
+    return () => {
+      offRemoved();
+      offReplaced();
+    };
+  }, [agentTabs]);
 
   const cfg = settings?.bridge;
   const enabled = !!cfg?.enabled && !!cfg.token;
@@ -173,7 +207,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   };
 
   const run = async (call: BridgeCall, signal: AbortSignal): Promise<CallResult> => {
-    const { settings, target, folders } = latest.current;
+    const { settings, target, folders, agentTabs: tabsCtrl } = latest.current;
     if (!settings) return { text: 'Palinurus is still starting.', error: true };
     const sites = sitePolicy(settings);
     // The same reading as the offered list's: a locked vault is offered, and so it is run.
@@ -201,6 +235,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     if (!session) sessions.current.set(call.session, (session = newBridgeSession()));
     const own = session;
     runLock.set(true);
+    tabsCtrl?.setRunning(true);
     // The user's CAPTCHA answer: hidden for this call only, kept nowhere, gone when it returns.
     const turnSecrets = new Set<string>();
     const work = activityOf(client);
@@ -208,10 +243,15 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       signal,
       // Its own: one client cannot close a tab another client opened.
       closable: own.closable,
+      maxAgentTabs: MAX_AGENT_TABS,
       onChange: (next, cur) => {
         latest.current.target.setScope(next);
         own.current = cur;
       },
+      onAgentTabOpened: (tabId) => latest.current.agentTabs?.register(tabId),
+      onAgentTabClosed: (tabId) => latest.current.agentTabs?.unregister(tabId),
+      onTabUsed: (tabId) => latest.current.agentTabs?.touch(tabId),
+      onTabReplaced: (oldId, newId) => latest.current.agentTabs?.replace(oldId, newId),
     });
     try {
       await scope.begin();
@@ -277,6 +317,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       }, MCP_IDLE_MS);
       scope.end();
       own.current = scope.current;
+      latest.current.agentTabs?.setRunning(false);
       runLock.set(false);
     }
   };

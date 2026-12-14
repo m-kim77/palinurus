@@ -2,18 +2,27 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { getLang, setLang, t } from '../lib/i18n';
 import { syncAllServed } from '../lib/providers/served';
 import { loadSavedRequests, type SavedRequests } from '../lib/netruns/store';
-import { useSettings } from '../lib/settings';
+import { isBackgroundTabMode, resolveBackgroundGroupStatus } from '../lib/browser/agent-tabs';
+import { terminalViewMode, useSettings } from '../lib/settings';
 import { AutomationTab } from './components/AutomationTab';
 import { AutoAllowBar } from './components/autoallow/AutoAllow';
 import { autoAllow } from '../lib/autoallow/store';
-import { BridgeConfirmBar } from './components/Bridge';
+import { BridgeConfirmBar, hasBridgeWaitingCard } from './components/Bridge';
 import { useBridge } from './bridge';
 import { Chat, ChatApproval, useChat } from './components/Chat';
 import { DevTools, type DevView } from './components/DevTools';
 import { InterceptBar, useInterceptGuard } from './components/devtools/InterceptView';
 import { SettingsView } from './components/Settings';
 import { ActivityBar } from './components/activity/ActivityBar';
-import { useActivity, useActivityDisplay, useDetachOnClose, useFolders, useScopeGroup, useTargetTab } from './hooks';
+import {
+  useActivity,
+  useActivityDisplay,
+  useAgentTabs,
+  useDetachOnClose,
+  useFolders,
+  useScopeGroup,
+  useTargetTab,
+} from './hooks';
 import { useTerminal } from './terminal';
 
 const LazyTerminalTab = lazy(() => import('./components/TerminalTab'));
@@ -37,10 +46,11 @@ export function App() {
   const [savedRequests, setSavedRequests] = useState<SavedRequests | 'missing' | null>(null);
   const [settings, saveSettings] = useSettings();
   const target = useTargetTab();
+  const agentTabs = useAgentTabs(target);
   const [folders, reloadFolders] = useFolders();
   const chat = useChat(settings, target, folders);
   // Kept by the panel, not the service worker (which Chrome stops when idle): runs while the panel is open.
-  const bridge = useBridge(settings, target, folders);
+  const bridge = useBridge(settings, target, folders, agentTabs);
   const terminal = useTerminal(!!settings?.terminal?.enabled);
   useDetachOnClose();
   // The auto-allow rule another panel (or this one, before it was closed) switched on, and its countdown.
@@ -49,9 +59,32 @@ export function App() {
     autoAllow.init().catch(() => undefined);
   }, []);
   useInterceptGuard(target.tab?.id, !!settings?.showDevtools);
-  useScopeGroup(target, !!settings && settings.groupTabs !== false);
   const work = useActivity();
-  useActivityDisplay(settings, work);
+  const chatActive = chat.running || work.some((w) => w.source === 'chat');
+  const mcpRunning = work.some((w) => w.source === 'mcp');
+  const bgModeActive = isBackgroundTabMode({
+    terminalEnabled: !!settings?.terminal?.enabled,
+    viewMode: settings ? terminalViewMode(settings) : 'background',
+    hasTerminalSession: !!terminal.session,
+    hasTerminalExited: !!terminal.exited && (agentTabs.count > 0 || target.scopeIds.length > 0),
+    terminalTabActive: chosenTab === 'terminal',
+    chatActive,
+  });
+  const backgroundStatus = bgModeActive
+    ? resolveBackgroundGroupStatus({
+        hasWaitingCard: hasBridgeWaitingCard(bridge),
+        terminalSession: terminal.session,
+        terminalActivity: terminal.activity,
+        terminalTaskStatus: terminal.task?.status ?? null,
+        terminalExited: !!terminal.exited,
+        mcpRunning,
+        browserWaiting: !!terminal.browserWaiting,
+      })
+    : null;
+  const { collapseDeferred } = useScopeGroup(target, !!settings && settings.groupTabs !== false, bgModeActive, (id) =>
+    agentTabs.unregister(id),
+  );
+  useActivityDisplay(settings, work, backgroundStatus);
   // Local servers serve what is loaded in their own app (Unsloth Studio, LM Studio, Ollama):
   // the connections follow it when the panel opens and whenever the user comes back to it.
   useEffect(() => {
@@ -166,6 +199,8 @@ export function App() {
                 saveSettings={saveSettings}
                 terminal={terminal}
                 bridge={bridge}
+                agentTabs={agentTabs}
+                collapseDeferred={collapseDeferred}
                 openSettings={openSettingsAt}
               />
             </Suspense>

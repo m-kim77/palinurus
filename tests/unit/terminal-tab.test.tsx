@@ -3,8 +3,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLang } from '../../src/lib/i18n';
+import { MAX_AGENT_TABS } from '../../src/lib/browser/agent-tabs';
 import { DEFAULT_SETTINGS, type Settings } from '../../src/lib/settings-store';
 import type { BridgeState } from '../../src/sidepanel/bridge';
+import type { AgentTabsController } from '../../src/sidepanel/hooks';
 import type { OutputListener, TerminalController } from '../../src/sidepanel/terminal';
 import type { TerminalAdapter } from '../../src/sidepanel/components/TerminalCanvas';
 
@@ -68,6 +70,24 @@ function makeBridgeMock(overrides: Partial<BridgeState> = {}): BridgeState {
     captchaPending: null,
     port: 18741,
     clear: vi.fn(),
+    ...overrides,
+  };
+}
+
+function makeAgentTabsMock(overrides: Partial<AgentTabsController> = {}): AgentTabsController {
+  return {
+    ids: [],
+    count: 0,
+    max: MAX_AGENT_TABS,
+    discardedCount: 0,
+    register: vi.fn(),
+    touch: vi.fn(),
+    unregister: vi.fn(),
+    replace: vi.fn(),
+    setRunning: vi.fn(),
+    onRemoved: vi.fn(() => () => {}),
+    onReplaced: vi.fn(() => () => {}),
+    cleanup: vi.fn(async () => ({ closed: [], ungrouped: [] })),
     ...overrides,
   };
 }
@@ -481,5 +501,193 @@ describe('TerminalTab', () => {
     } finally {
       vi.stubGlobal('ResizeObserver', origRO);
     }
+  });
+
+  it('shows agent tab count with discarded count and runs batch cleanup from the top button', async () => {
+    const { ctrl } = makeTerminalMock({
+      session: { session_id: 's1', workspace_id: 'w-assist', agent: 'claude', activity: 'busy' },
+      activity: 'busy',
+    });
+    const agentTabs = makeAgentTabsMock({ ids: [10, 11, 12], count: 3, max: 6, discardedCount: 1 });
+    const adapter = makeFakeAdapter(80, 24);
+
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, viewMode: 'background' } }}
+          saveSettings={vi.fn(async () => {})}
+          terminal={ctrl}
+          bridge={makeBridgeMock()}
+          agentTabs={agentTabs}
+          collapseDeferred={true}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => adapter}
+        />,
+      ),
+    );
+
+    expect(host.querySelector('[data-testid="terminal-agent-tabs-status"]')?.textContent).toBe(
+      '에이전트 탭 3 / 6 (쉬는 탭 1개 비움)',
+    );
+    expect(host.querySelector('[data-testid="terminal-collapse-notice"]')?.textContent).toContain(
+      '다른 탭으로 이동하면 자동으로 접힙니다',
+    );
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="terminal-cleanup-tabs"]')!.click();
+    });
+    expect(agentTabs.cleanup).toHaveBeenCalledTimes(1);
+
+    // Hide collapse notice when in view mode or when collapse is no longer deferred
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, viewMode: 'view' } }}
+          saveSettings={vi.fn(async () => {})}
+          terminal={ctrl}
+          bridge={makeBridgeMock()}
+          agentTabs={makeAgentTabsMock({ ids: [10, 11], count: 2, max: 6, discardedCount: 0 })}
+          collapseDeferred={true}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => adapter}
+        />,
+      ),
+    );
+    expect(host.querySelector('[data-testid="terminal-agent-tabs-status"]')?.textContent).toBe('에이전트 탭 2 / 6');
+    expect(host.querySelector('[data-testid="terminal-collapse-notice"]')).toBeNull();
+  });
+
+  it('asks clean up vs keep (with remember option) on Stop when agent tabs exist, and honors remembered policy', async () => {
+    const adapter = makeFakeAdapter(80, 24);
+    const baseSession = { session_id: 's1', workspace_id: 'w-assist', agent: 'claude', activity: 'busy' as const };
+
+    // 1) Ask policy -> choose cleanup + remember
+    const { ctrl: ctrl1 } = makeTerminalMock({ session: baseSession, activity: 'busy' });
+    const agentTabs1 = makeAgentTabsMock({ ids: [10, 11], count: 2, max: 6, discardedCount: 0 });
+    const saveSettings1 = vi.fn(async () => {});
+
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, closeTabsOnStop: 'ask' } }}
+          saveSettings={saveSettings1}
+          terminal={ctrl1}
+          bridge={makeBridgeMock()}
+          agentTabs={agentTabs1}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => adapter}
+        />,
+      ),
+    );
+
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop"]')!.click();
+    });
+    expect(ctrl1.stopSession).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="terminal-stop-cleanup-prompt"]')).not.toBeNull();
+
+    // Check remember and click clean up
+    act(() => {
+      host.querySelector<HTMLInputElement>('[data-testid="terminal-stop-remember"]')!.click();
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop-cleanup"]')!.click();
+    });
+    expect(saveSettings1).toHaveBeenCalledWith(
+      expect.objectContaining({ terminal: expect.objectContaining({ closeTabsOnStop: 'cleanup' }) }),
+    );
+    expect(agentTabs1.cleanup).toHaveBeenCalledTimes(1);
+    expect(ctrl1.stopSession).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[data-testid="terminal-stop-cleanup-prompt"]')).toBeNull();
+
+    // 2) Ask policy -> choose keep + remember
+    const { ctrl: ctrl2 } = makeTerminalMock({ session: baseSession, activity: 'busy' });
+    const agentTabs2 = makeAgentTabsMock({ ids: [10], count: 1, max: 6, discardedCount: 0 });
+    const saveSettings2 = vi.fn(async () => {});
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          saveSettings={saveSettings2}
+          terminal={ctrl2}
+          bridge={makeBridgeMock()}
+          agentTabs={agentTabs2}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => adapter}
+        />,
+      ),
+    );
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop"]')!.click();
+    });
+    act(() => {
+      host.querySelector<HTMLInputElement>('[data-testid="terminal-stop-remember"]')!.click();
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop-keep"]')!.click();
+    });
+    expect(saveSettings2).toHaveBeenCalledWith(
+      expect.objectContaining({ terminal: expect.objectContaining({ closeTabsOnStop: 'keep' }) }),
+    );
+    expect(agentTabs2.cleanup).not.toHaveBeenCalled();
+    expect(ctrl2.stopSession).toHaveBeenCalledTimes(1);
+
+    // 3) Remembered 'cleanup' policy -> stops and cleans up immediately without prompting
+    const { ctrl: ctrl3 } = makeTerminalMock({ session: baseSession, activity: 'busy' });
+    const agentTabs3 = makeAgentTabsMock({ ids: [10], count: 1, max: 6, discardedCount: 0 });
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, closeTabsOnStop: 'cleanup' } }}
+          saveSettings={vi.fn(async () => {})}
+          terminal={ctrl3}
+          bridge={makeBridgeMock()}
+          agentTabs={agentTabs3}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => adapter}
+        />,
+      ),
+    );
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop"]')!.click();
+    });
+    expect(host.querySelector('[data-testid="terminal-stop-cleanup-prompt"]')).toBeNull();
+    expect(agentTabs3.cleanup).toHaveBeenCalledTimes(1);
+    expect(ctrl3.stopSession).toHaveBeenCalledTimes(1);
+
+    // 4) Remembered 'keep' policy -> stops immediately without cleaning up or prompting
+    const { ctrl: ctrl4 } = makeTerminalMock({ session: baseSession, activity: 'busy' });
+    const agentTabs4 = makeAgentTabsMock({ ids: [10], count: 1, max: 6, discardedCount: 0 });
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, closeTabsOnStop: 'keep' } }}
+          saveSettings={vi.fn(async () => {})}
+          terminal={ctrl4}
+          bridge={makeBridgeMock()}
+          agentTabs={agentTabs4}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => adapter}
+        />,
+      ),
+    );
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop"]')!.click();
+    });
+    expect(host.querySelector('[data-testid="terminal-stop-cleanup-prompt"]')).toBeNull();
+    expect(agentTabs4.cleanup).not.toHaveBeenCalled();
+    expect(ctrl4.stopSession).toHaveBeenCalledTimes(1);
   });
 });

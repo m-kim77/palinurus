@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { formatAgentTabStatus, MAX_AGENT_TABS } from '../../lib/browser/agent-tabs';
 import { t } from '../../lib/i18n';
 import type { WorkspaceMode } from '../../lib/native/protocol';
 import {
   bridgePort,
   newBridgeToken,
+  terminalCloseTabsPolicy,
   terminalViewMode,
   type Settings,
+  type TerminalCloseTabsPolicy,
   type TerminalViewMode,
 } from '../../lib/settings';
 import type { BridgeState } from '../bridge';
+import type { AgentTabsController } from '../hooks';
 import {
   HELPER_INSTALL_CMD,
   agentTierLabel,
@@ -26,6 +30,9 @@ export interface TerminalTabProps {
   saveSettings: (s: Settings) => Promise<void>;
   terminal: TerminalController;
   bridge: BridgeState;
+  agentTabs?: AgentTabsController;
+  /** True when background mode wants to collapse the Pilot group, but the user's active tab is inside it. */
+  collapseDeferred?: boolean;
   openSettings: (section?: string) => void;
   /** Optional override for tests; defaults to navigator platform detection. */
   isMac?: boolean;
@@ -33,12 +40,29 @@ export interface TerminalTabProps {
   terminalFactory?: () => TerminalAdapter;
 }
 
+const EMPTY_AGENT_TABS: AgentTabsController = {
+  ids: [],
+  count: 0,
+  max: MAX_AGENT_TABS,
+  discardedCount: 0,
+  register: () => {},
+  touch: () => {},
+  unregister: () => {},
+  replace: () => {},
+  setRunning: () => {},
+  onRemoved: () => () => {},
+  onReplaced: () => () => {},
+  cleanup: async () => ({ closed: [], ungrouped: [] }),
+};
+
 export function TerminalTab({
   active,
   settings,
   saveSettings,
   terminal,
   bridge,
+  agentTabs = EMPTY_AGENT_TABS,
+  collapseDeferred = false,
   openSettings,
   isMac = isMacPlatform(),
   terminalFactory,
@@ -49,11 +73,15 @@ export function TerminalTab({
   const [newWsName, setNewWsName] = useState('');
   const [newWsMode, setNewWsMode] = useState<WorkspaceMode>('assistant');
   const [starting, setStarting] = useState(false);
+  const [cleaningUp, setCleaningUp] = useState(false);
+  const [stopPromptOpen, setStopPromptOpen] = useState(false);
+  const [rememberStopChoice, setRememberStopChoice] = useState(false);
 
   const termSizeRef = useRef<{ cols: number; rows: number }>({ cols: 80, rows: 24 });
   const lastAutoSelectedRef = useRef<string | undefined>(undefined);
 
   const viewMode = terminalViewMode(settings);
+  const closeTabsPolicy = terminalCloseTabsPolicy(settings);
   const drawerOpen = hasBridgeWaitingCard(bridge);
   const workspaces = terminal.workspaces;
   const detectedAgents = terminal.hello?.agents ?? [];
@@ -138,6 +166,7 @@ export function TerminalTab({
     const agentId = resume ? (terminal.exited?.agent || effectiveAgentId) : effectiveAgentId;
     if (!wsId || !agentId) return;
 
+    setStopPromptOpen(false);
     setStarting(true);
     try {
       const port = bridgePort(settings);
@@ -165,6 +194,43 @@ export function TerminalTab({
     }
   };
 
+  const handleCleanupTabs = async () => {
+    if (cleaningUp || agentTabs.count === 0) return;
+    setCleaningUp(true);
+    try {
+      await agentTabs.cleanup();
+    } finally {
+      setCleaningUp(false);
+    }
+  };
+
+  const finishStop = async (choice: Exclude<TerminalCloseTabsPolicy, 'ask'>, remember: boolean) => {
+    setStopPromptOpen(false);
+    if (remember) {
+      await saveSettings({
+        ...settings,
+        terminal: { ...settings.terminal, closeTabsOnStop: choice },
+      });
+    }
+    if (choice === 'cleanup' && agentTabs.count > 0) {
+      await handleCleanupTabs();
+    }
+    terminal.stopSession();
+  };
+
+  const handleStopClick = () => {
+    if (agentTabs.count === 0) {
+      terminal.stopSession();
+      return;
+    }
+    if (closeTabsPolicy === 'cleanup' || closeTabsPolicy === 'keep') {
+      void finishStop(closeTabsPolicy, false);
+      return;
+    }
+    setRememberStopChoice(false);
+    setStopPromptOpen(true);
+  };
+
   const connected = terminal.connectionState === 'connected' && !!terminal.hello;
   const session = terminal.session;
   const activeAgentObj = detectedAgents.find((a) => a.id === (session?.agent ?? effectiveAgentId));
@@ -172,6 +238,8 @@ export function TerminalTab({
   const statusModeLabel = activeWorkspace ? workspaceModeLabel(activeWorkspace.mode) : t('작업 공간 없음', 'No workspace');
   const statusWsLabel = activeWorkspace?.name ?? (session?.workspace_id ?? '—');
   const statusTaskLabel = terminal.task ? terminal.task.title : '—';
+  const agentTabStatusText = formatAgentTabStatus(agentTabs.count, agentTabs.max, agentTabs.discardedCount);
+  const showCollapseNotice = viewMode === 'background' && collapseDeferred && (!!session || !!terminal.exited);
 
   return (
     <div className="terminal-tab" data-testid="terminal-tab">
@@ -205,12 +273,80 @@ export function TerminalTab({
           <button
             className="danger small-btn"
             data-testid="terminal-stop"
-            onClick={() => terminal.stopSession()}
+            onClick={handleStopClick}
           >
             {t('끝내기', 'Stop')}
           </button>
         )}
       </div>
+
+      {(session || agentTabs.count > 0) && (
+        <div className="terminal-tabs-bar" data-testid="terminal-tabs-bar">
+          <span className="small muted grow ell" data-testid="terminal-agent-tabs-status">
+            {agentTabStatusText}
+          </span>
+          <button
+            className="ghost small-btn"
+            data-testid="terminal-cleanup-tabs"
+            disabled={cleaningUp || agentTabs.count === 0}
+            onClick={() => void handleCleanupTabs()}
+          >
+            {t('에이전트 탭 정리', 'Clean up agent tabs')}
+          </button>
+        </div>
+      )}
+
+      {showCollapseNotice && (
+        <div className="terminal-collapse-notice" data-testid="terminal-collapse-notice" role="status">
+          <span className="small">
+            {t('다른 탭으로 이동하면 자동으로 접힙니다', 'Will collapse automatically when you switch to another tab')}
+          </span>
+        </div>
+      )}
+
+      {stopPromptOpen && session && (
+        <div className="terminal-stop-prompt" data-testid="terminal-stop-cleanup-prompt" role="alertdialog">
+          <span className="small">
+            {t(
+              `이 세션에서 에이전트가 연 탭 ${agentTabs.count}개를 어떻게 할까요?`,
+              `What should we do with the ${agentTabs.count} agent-opened tabs from this session?`,
+            )}
+          </span>
+          <label className="terminal-stop-remember small">
+            <input
+              type="checkbox"
+              data-testid="terminal-stop-remember"
+              checked={rememberStopChoice}
+              onChange={(e) => setRememberStopChoice(e.target.checked)}
+            />
+            <span>{t('이 선택 기억하기', 'Remember this choice')}</span>
+          </label>
+          <div className="row tight">
+            <button
+              className="danger small-btn"
+              data-testid="terminal-stop-cleanup"
+              disabled={cleaningUp}
+              onClick={() => void finishStop('cleanup', rememberStopChoice)}
+            >
+              {t('에이전트 탭 정리', 'Clean up tabs')}
+            </button>
+            <button
+              className="ghost small-btn"
+              data-testid="terminal-stop-keep"
+              onClick={() => void finishStop('keep', rememberStopChoice)}
+            >
+              {t('남겨 두기', 'Keep tabs')}
+            </button>
+            <button
+              className="ghost small-btn"
+              data-testid="terminal-stop-cancel"
+              onClick={() => setStopPromptOpen(false)}
+            >
+              {t('취소', 'Cancel')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {!connected && (
         <div className="terminal-setup terminal-disconnected" data-testid="terminal-disconnected">
