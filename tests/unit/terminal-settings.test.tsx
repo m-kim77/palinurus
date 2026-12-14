@@ -1,0 +1,193 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLang } from '../../src/lib/i18n';
+import { DEFAULT_SETTINGS, type Settings } from '../../src/lib/settings-store';
+import { HELPER_INSTALL_CMD, type TerminalController } from '../../src/sidepanel/terminal';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const requestPerm = vi.fn<() => Promise<boolean>>();
+const removePerm = vi.fn<() => Promise<boolean>>();
+const containsPerm = vi.fn<() => Promise<boolean>>();
+
+vi.stubGlobal('chrome', {
+  permissions: {
+    request: requestPerm,
+    remove: removePerm,
+    contains: containsPerm,
+  },
+});
+
+const { TerminalSection } = await import('../../src/sidepanel/components/settings/TerminalSection');
+
+function makeTerminalMock(overrides: Partial<TerminalController> = {}): TerminalController {
+  return {
+    connectionState: 'disconnected',
+    workspaces: [],
+    workspacesLoaded: false,
+    session: null,
+    activity: null,
+    task: null,
+    exited: null,
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+    listWorkspaces: vi.fn(),
+    addWorkspace: vi.fn(),
+    openFolder: vi.fn(),
+    startSession: vi.fn(),
+    sendInput: vi.fn(),
+    sendResize: vi.fn(),
+    requestReplay: vi.fn(),
+    stopSession: vi.fn(),
+    subscribeOutput: vi.fn(() => () => {}),
+    clearError: vi.fn(),
+    ...overrides,
+  };
+}
+
+describe('TerminalSection (Settings -> Terminal Beta)', () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    setLang('ko');
+    requestPerm.mockReset();
+    removePerm.mockReset();
+    containsPerm.mockReset();
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+
+  it('requests nativeMessaging permission when toggled on, stays off when denied, and revokes when toggled off', async () => {
+    let current: Settings = { ...DEFAULT_SETTINGS };
+    const save = vi.fn(async (next: Settings) => {
+      current = next;
+    });
+    const terminal = makeTerminalMock();
+
+    const render = () =>
+      act(() => root.render(<TerminalSection settings={current} save={save} terminal={terminal} isMac={true} />));
+
+    render();
+    const toggle = () => host.querySelector<HTMLInputElement>('[data-testid="terminal-enabled"]')!;
+
+    // Denied permission -> does not enable or connect
+    requestPerm.mockResolvedValueOnce(false);
+    await act(async () => {
+      toggle().click();
+    });
+    expect(requestPerm).toHaveBeenCalledWith({ permissions: ['nativeMessaging'] });
+    expect(terminal.connect).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="terminal-permission-error"]')).not.toBeNull();
+
+    // Granted permission -> enables and connects
+    requestPerm.mockResolvedValueOnce(true);
+    await act(async () => {
+      toggle().click();
+    });
+    expect(requestPerm).toHaveBeenCalledTimes(2);
+    expect(terminal.connect).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ terminal: expect.objectContaining({ enabled: true }) }));
+
+    // Re-render with enabled: true, then toggle off -> revokes permission and disconnects
+    render();
+    removePerm.mockResolvedValueOnce(true);
+    await act(async () => {
+      toggle().click();
+    });
+    expect(removePerm).toHaveBeenCalledWith({ permissions: ['nativeMessaging'] });
+    expect(terminal.disconnect).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ terminal: expect.objectContaining({ enabled: false }) }));
+  });
+
+  it('shows install.sh one-liner when helper is not connected', () => {
+    const settings: Settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
+    const terminal = makeTerminalMock({ connectionState: 'not_installed' });
+
+    act(() => root.render(<TerminalSection settings={settings} save={vi.fn()} terminal={terminal} isMac={true} />));
+
+    const cmd = host.querySelector('[data-testid="terminal-install-cmd"]');
+    expect(cmd?.textContent).toBe(HELPER_INSTALL_CMD);
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-testid="terminal-reconnect"]')!.click();
+    });
+    expect(terminal.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows helper version, detected agents, workspaces, and saves default agent and view mode', () => {
+    const save = vi.fn();
+    const settings: Settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true, viewMode: 'background' } };
+    const terminal = makeTerminalMock({
+      connectionState: 'connected',
+      hello: {
+        type: 'hello',
+        version: '0.1.3',
+        os: 'darwin',
+        agents: [
+          { id: 'claude', name: 'Claude Code', version: '1.2.3', tier: 'full' },
+          { id: 'codex', name: 'Codex', version: '0.4.0', tier: 'experimental' },
+        ],
+      },
+      workspaces: [
+        { workspace_id: 'w1', mode: 'assistant', name: '이사 준비', last_used: '2026-12-14T00:00:00Z' },
+        { workspace_id: 'w2', mode: 'developer', name: 'palinurus', last_used: '2026-12-14T01:00:00Z' },
+      ],
+      workspacesLoaded: true,
+    });
+
+    act(() => root.render(<TerminalSection settings={settings} save={save} terminal={terminal} isMac={true} />));
+
+    expect(host.querySelector('[data-testid="terminal-helper-status"]')?.textContent).toContain('0.1.3');
+    const agentsText = host.querySelector('[data-testid="terminal-detected-agents"]')?.textContent ?? '';
+    expect(agentsText).toContain('Claude Code');
+    expect(agentsText).toContain('완전');
+    expect(agentsText).toContain('Codex');
+    expect(agentsText).toContain('실험');
+
+    // Open folder button sends open_folder
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-testid="terminal-open-folder-w1"]')!.click();
+    });
+    expect(terminal.openFolder).toHaveBeenCalledWith('w1');
+
+    // Add workspace form sends add_workspace
+    const nameInput = host.querySelector<HTMLInputElement>('[data-testid="terminal-ws-name"]')!;
+    const modeSelect = host.querySelector<HTMLSelectElement>('[data-testid="terminal-ws-mode"]')!;
+    const setNativeValue = (el: HTMLInputElement | HTMLSelectElement, val: string) => {
+      const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, val);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    act(() => {
+      setNativeValue(nameInput, '새 작업');
+      setNativeValue(modeSelect, 'developer');
+    });
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-testid="terminal-ws-add"]')!.click();
+    });
+    expect(terminal.addWorkspace).toHaveBeenCalledWith('developer', '새 작업');
+
+    // Change default agent and view mode
+    const agentSelect = host.querySelector<HTMLSelectElement>('[data-testid="terminal-default-agent"]')!;
+    act(() => {
+      setNativeValue(agentSelect, 'claude');
+    });
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ terminal: expect.objectContaining({ defaultAgent: 'claude' }) }));
+
+    const viewSelect = host.querySelector<HTMLSelectElement>('[data-testid="terminal-view-mode"]')!;
+    act(() => {
+      setNativeValue(viewSelect, 'view');
+    });
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ terminal: expect.objectContaining({ viewMode: 'view' }) }));
+  });
+});

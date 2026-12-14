@@ -1,0 +1,257 @@
+import { useState } from 'react';
+import { t } from '../../../lib/i18n';
+import { disableNativeMessaging, enableNativeMessaging } from '../../../lib/native/permissions';
+import type { WorkspaceMode } from '../../../lib/native/protocol';
+import { terminalViewMode, type Settings, type TerminalSettings, type TerminalViewMode } from '../../../lib/settings';
+import {
+  HELPER_INSTALL_CMD,
+  agentTierLabel,
+  isMacPlatform,
+  workspaceModeLabel,
+  type TerminalController,
+} from '../../terminal';
+import { CopyBlock } from '../Bridge';
+import { Check } from './fields';
+import { Info } from './Info';
+
+interface TerminalSectionProps {
+  settings: Settings;
+  save: (s: Settings) => void | Promise<void>;
+  terminal?: TerminalController;
+  /** Optional override for tests; defaults to navigator platform detection. */
+  isMac?: boolean;
+}
+
+export function TerminalSection({ settings, save, terminal, isMac = isMacPlatform() }: TerminalSectionProps) {
+  const cfg = settings.terminal ?? {};
+  const enabled = !!cfg.enabled;
+  const viewMode = terminalViewMode(settings);
+  const [busy, setBusy] = useState(false);
+  const [permError, setPermError] = useState<string | null>(null);
+  const [wsName, setWsName] = useState('');
+  const [wsMode, setWsMode] = useState<WorkspaceMode>('assistant');
+
+  const patch = (next: Partial<TerminalSettings>) => save({ ...settings, terminal: { ...cfg, ...next } });
+
+  const onToggle = async (next: boolean) => {
+    setBusy(true);
+    setPermError(null);
+    try {
+      if (next) {
+        const granted = await enableNativeMessaging(() => terminal?.connect());
+        if (!granted) {
+          setPermError(
+            t(
+              '기본 앱과 통신(nativeMessaging) 권한이 허용되지 않아 터미널을 켜지 못했습니다.',
+              'The optional nativeMessaging permission was not granted, so Terminal was not enabled.',
+            ),
+          );
+          return;
+        }
+        await patch({ enabled: true });
+      } else {
+        await disableNativeMessaging(() => terminal?.disconnect());
+        await patch({ enabled: false });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddWorkspace = () => {
+    const trimmed = wsName.trim();
+    if (!trimmed || !terminal) return;
+    terminal.addWorkspace(wsMode, trimmed);
+    setWsName('');
+  };
+
+  const detectedAgents = terminal?.hello?.agents ?? [];
+  const savedAgentMissing = !!cfg.defaultAgent && !detectedAgents.some((a) => a.id === cfg.defaultAgent);
+
+  return (
+    <section id="set-terminal" data-testid="terminal-settings">
+      <h3>
+        {t('터미널 (베타)', 'Terminal (Beta)')}
+        <Info>
+          {t(
+            '사이드 패널에서 Claude Code, Codex 등 로컬 AI CLI를 실행하고 Palinurus MCP를 자동으로 연결합니다. 확장은 임의 명령을 보내지 않으며, 사용자가 고른 작업 공간과 등록된 에이전트 ID만 로컬 헬퍼로 전달합니다.',
+            'Run local AI CLIs such as Claude Code or Codex in the side panel with Palinurus MCP connected automatically. The extension never sends arbitrary commands—only your chosen workspace and preset agent ID to the local helper.',
+          )}
+        </Info>
+      </h3>
+      <Check
+        testId="terminal-enabled"
+        checked={enabled}
+        disabled={busy}
+        onChange={(on) => {
+          void onToggle(on);
+        }}
+        label={t('사이드 패널 터미널 탭 켜기', 'Enable the side panel Terminal tab')}
+        desc={t(
+          '로컬 도우미 프로그램과 통신해 선택한 AI CLI를 실행합니다. 켤 때 선택 권한(nativeMessaging)을 요청하고, 끄면 즉시 반납합니다.',
+          'Communicates with the local helper to run AI CLIs you choose. Requests the optional nativeMessaging permission when turned on and revokes it immediately when turned off.',
+        )}
+      />
+      {permError && (
+        <div className="status bad" data-testid="terminal-permission-error">
+          {permError}
+        </div>
+      )}
+      {!isMac && (
+        <p className="hint small" data-testid="terminal-platform-note">
+          {t(
+            '터미널 기능은 현재 macOS만 지원합니다. Windows와 Linux는 곧 지원할 예정입니다.',
+            'Terminal currently supports macOS only. Windows and Linux support is coming soon.',
+          )}
+        </p>
+      )}
+      {enabled && terminal && (
+        <>
+          <div className="terminal-settings-block">
+            <div className="row tight">
+              <span
+                className={terminal.connectionState === 'connected' && terminal.hello ? 'status ok grow' : 'status grow'}
+                data-testid="terminal-helper-status"
+              >
+                {terminal.connectionState === 'connected' && terminal.hello
+                  ? t(`● 연결됨 · 헬퍼 ${terminal.hello.version}`, `● Connected · Helper ${terminal.hello.version}`)
+                  : terminal.connectionState === 'connecting'
+                    ? t('헬퍼에 연결하는 중…', 'Connecting to helper…')
+                    : terminal.connectionState === 'not_installed'
+                      ? t('헬퍼가 설치되어 있지 않습니다', 'Helper is not installed')
+                      : t('헬퍼에 연결되지 않음', 'Helper not connected')}
+              </span>
+              {terminal.connectionState !== 'connected' && (
+                <button className="ghost small-btn" data-testid="terminal-reconnect" onClick={() => terminal.connect()}>
+                  {t('다시 연결', 'Reconnect')}
+                </button>
+              )}
+            </div>
+
+            {terminal.connectionState === 'connected' && terminal.hello ? (
+              <div className="terminal-agent-list" data-testid="terminal-detected-agents">
+                <span className="small muted">{t('찾은 에이전트', 'Detected agents')}:</span>
+                {detectedAgents.length === 0 ? (
+                  <span className="small muted"> {t('없음', 'None')}</span>
+                ) : (
+                  <div className="row">
+                    {detectedAgents.map((agent) => (
+                      <span key={agent.id} className="pill plain">
+                        {agent.name ?? agent.id}
+                        {agent.version ? ` ${agent.version}` : ''}
+                        {' · '}
+                        {agentTierLabel(agent.tier)}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="terminal-install-box" data-testid="terminal-install-guide">
+                <p className="hint small">
+                  {t(
+                    'macOS 터미널에서 아래 한 줄을 실행해 로컬 헬퍼를 설치한 뒤 "다시 연결"을 누르세요.',
+                    'Run this one-line command in your macOS terminal to install the local helper, then press Reconnect.',
+                  )}
+                </p>
+                <CopyBlock wrap testId="terminal-install-cmd" text={HELPER_INSTALL_CMD} />
+              </div>
+            )}
+          </div>
+
+          <div className="terminal-settings-block" data-testid="terminal-workspaces">
+            <div className="row tight">
+              <span className="small muted grow">{t('작업 공간', 'Workspaces')}</span>
+              <button
+                className="ghost small-btn"
+                data-testid="terminal-ws-refresh"
+                disabled={terminal.connectionState !== 'connected'}
+                onClick={() => terminal.listWorkspaces()}
+              >
+                {t('새로고침', 'Refresh')}
+              </button>
+            </div>
+            {terminal.workspaces.length === 0 ? (
+              <p className="hint small">
+                {t('등록된 작업 공간이 없습니다. 아래에서 폴더를 추가하세요.', 'No workspaces yet. Add one below.')}
+              </p>
+            ) : (
+              <ul className="terminal-ws-list">
+                {terminal.workspaces.map((ws) => (
+                  <li key={ws.workspace_id} className="terminal-ws-row" data-testid="terminal-workspace-row">
+                    <span className="ell grow">{ws.name}</span>
+                    <span className="tag">{workspaceModeLabel(ws.mode)}</span>
+                    <button
+                      className="ghost small-btn"
+                      data-testid={`terminal-open-folder-${ws.workspace_id}`}
+                      onClick={() => terminal.openFolder(ws.workspace_id)}
+                    >
+                      {t('폴더 열기', 'Open folder')}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="row tight terminal-ws-add-row">
+              <input
+                type="text"
+                data-testid="terminal-ws-name"
+                value={wsName}
+                onChange={(e) => setWsName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleAddWorkspace();
+                }}
+                placeholder={t('새 작업 공간 이름', 'New workspace name')}
+              />
+              <select
+                data-testid="terminal-ws-mode"
+                value={wsMode}
+                onChange={(e) => setWsMode(e.target.value as WorkspaceMode)}
+              >
+                <option value="assistant">{t('비서', 'Assistant')}</option>
+                <option value="developer">{t('개발자', 'Developer')}</option>
+              </select>
+              <button
+                className="ghost"
+                data-testid="terminal-ws-add"
+                disabled={terminal.connectionState !== 'connected' || !wsName.trim()}
+                onClick={handleAddWorkspace}
+              >
+                {t('추가', 'Add')}
+              </button>
+            </div>
+          </div>
+
+          <label className="field">
+            <span>{t('기본 에이전트', 'Default agent')}</span>
+            <select
+              data-testid="terminal-default-agent"
+              value={cfg.defaultAgent ?? ''}
+              onChange={(e) => void patch({ defaultAgent: e.target.value || undefined })}
+            >
+              <option value="">{t('자동 (첫 번째 사용 가능)', 'Auto (first available)')}</option>
+              {savedAgentMissing && <option value={cfg.defaultAgent}>{cfg.defaultAgent}</option>}
+              {detectedAgents.map((agent) => (
+                <option key={agent.id} value={agent.id}>
+                  {agent.name ?? agent.id} ({agentTierLabel(agent.tier)})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="field">
+            <span>{t('에이전트 탭 보기 방식', 'Agent tab view mode')}</span>
+            <select
+              data-testid="terminal-view-mode"
+              value={viewMode}
+              onChange={(e) => void patch({ viewMode: e.target.value as TerminalViewMode })}
+            >
+              <option value="background">{t('백그라운드 모드 (접힌 탭 그룹)', 'Background mode (collapsed tab group)')}</option>
+              <option value="view">{t('보기 모드 (작업 탭을 앞에 표시)', 'View mode (bring working tab to front)')}</option>
+            </select>
+          </label>
+        </>
+      )}
+    </section>
+  );
+}

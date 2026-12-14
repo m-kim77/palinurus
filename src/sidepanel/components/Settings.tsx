@@ -6,6 +6,7 @@ import { levelText } from '../../lib/autoallow/rules';
 import { activeProvider, effectiveQuickPrompts, sitePolicy, webEnabled, type Settings } from '../../lib/settings';
 import type { BridgeState } from '../bridge';
 import type { TargetTab } from '../hooks';
+import type { TerminalController } from '../terminal';
 import { Files } from './Files';
 import { Translate } from './Translate';
 import { AutonomySection, useAutoAllow } from './autoallow/AutoAllow';
@@ -18,6 +19,7 @@ import { ProviderForm } from './settings/ProviderForm';
 import { SiteLimitSection } from './settings/SiteLimitSection';
 import { UsageSection } from './settings/UsageSection';
 import { StorageSection } from './settings/StorageSection';
+import { TerminalSection } from './settings/TerminalSection';
 import { VaultSection } from './settings/VaultSection';
 import { WebSearchSection } from './settings/WebSearchSection';
 import { Info } from './settings/Info';
@@ -38,6 +40,7 @@ const SECTION_GROUP: Record<string, SettingsGroup> = {
   translate: 'tools',
   web: 'tools',
   files: 'tools',
+  terminal: 'tools',
   mcp: 'tools',
   dev: 'tools',
   usage: 'data',
@@ -53,6 +56,7 @@ interface SettingsViewProps {
   settings: Settings;
   save: (s: Settings) => Promise<void>;
   bridge?: BridgeState;
+  terminal?: TerminalController;
   target?: TargetTab;
   folders?: FolderSource[];
   reloadFolders?: () => Promise<void>;
@@ -101,7 +105,7 @@ function groupTitle(g: SettingsGroup): string {
   }
 }
 
-export function SettingsView({ settings, save, bridge, target, folders = [], reloadFolders, initialSection, onSectionScrolled }: SettingsViewProps) {
+export function SettingsView({ settings, save, bridge, terminal, target, folders = [], reloadFolders, initialSection, onSectionScrolled }: SettingsViewProps) {
   const [screen, setScreen] = useState<Screen>('home');
   const [editing, setEditing] = useState<ProviderConfig | null>(null);
   const [autoDetect, setAutoDetect] = useState(false);
@@ -163,7 +167,13 @@ export function SettingsView({ settings, save, bridge, target, folders = [], rel
     ]
       .filter(Boolean)
       .join(' · ');
-    const toolsDesc = [t('번역', 'translate'), webEnabled(settings) ? t('웹 검색 켜짐', 'web search on') : t('웹 검색', 'web search'), t('로컬 폴더', 'local folders'), settings.bridge?.enabled ? t('MCP 켜짐', 'MCP on') : 'MCP'].join(' · ');
+    const toolsDesc = [
+      settings.terminal?.enabled ? t('터미널 켜짐', 'Terminal on') : t('터미널', 'Terminal'),
+      t('번역', 'translate'),
+      webEnabled(settings) ? t('웹 검색 켜짐', 'web search on') : t('웹 검색', 'web search'),
+      t('로컬 폴더', 'local folders'),
+      settings.bridge?.enabled ? t('MCP 켜짐', 'MCP on') : 'MCP',
+    ].join(' · ');
     const lang = settings.language === 'ko' ? '한국어' : settings.language === 'en' ? 'English' : t('언어 자동', 'language: auto');
     return (
       <div className="settings home" data-testid="settings-home">
@@ -225,6 +235,7 @@ export function SettingsView({ settings, save, bridge, target, folders = [], rel
 
         {screen === 'tools' && (
           <>
+            <TerminalSection settings={settings} save={save} terminal={terminal} />
             <WebSearchSection settings={settings} save={save} />
             {reloadFolders && (
               <section id="set-files" data-testid="settings-files">
