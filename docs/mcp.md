@@ -95,6 +95,40 @@ Run the client **with the side panel open** in Chrome. When it connects, the **M
 | "The bridge has a different token" | Copy the token from Settings again, put it in the client's config and restart the client. After **New token**, every client needs the new one. |
 | It worked, then dropped | Closing the side panel ends the connection. Open the panel again and it resumes. |
 
+## Use right in the terminal
+
+Instead of wiring a client up by hand, you can run an AI command-line tool you already use **in a Terminal tab of the side panel**. The terminal is optional and off by default. The tool starts with Palinurus already connected, so there is no token to copy.
+
+It needs a small local program, the **helper** (`palinurus-helper`), which starts the tool, passes its screen to the panel and serves the browser tools to it. It runs on your computer only; Palinurus runs no server.
+
+1. **Install the helper** (macOS). Paste this into a terminal:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh
+   ```
+
+   It downloads the helper for your Mac, checks the SHA-256 checksum and the signature, and registers it with Chrome. `sh install.sh --uninstall` removes the helper and its registration (your workspace folders, `workspaces.json` and the audit log are kept).
+2. **Turn the terminal on**: Settings → **Terminal (Beta)** → **Enable the side panel Terminal tab**. Chrome asks to let the extension talk to a native app; this is the optional `nativeMessaging` permission, asked for only now and only for this. Without the helper, every other feature works as before.
+3. **Pick a workspace.** A workspace is one folder, and each has its own mode and its own memory and tasks, which do not mix. Add a folder in Settings → Terminal → **Workspaces**, then choose a workspace, an agent and a view mode (**Background**: the agent's tabs sit in a collapsed tab group; **View**: the working tab is brought to the front) in the Terminal tab.
+
+   | | Assistant mode | Developer mode |
+   |---|---|---|
+   | Folder | Any folder; it holds the rules, memory and tasks the assistant uses | Your project folder; nothing is added to it |
+   | Personal info cards | On | Off |
+   | Network and console raw-text tools | Ask each time | On |
+   | Shell | Asks each time | As the tool's own approvals say |
+   | Agents | Claude Code | Claude Code, Codex (experimental) |
+
+4. **Ask for something.** Claude Code is connected automatically for this session only, and anything you registered with it yourself stays as it was. **Codex** is experimental, developer mode only: it is connected the same way, but its permission rules are not set up for you. Palinurus never starts a tool in a mode that skips its approvals.
+
+Closing the side panel does not stop the tool. A browser call made while the panel is closed waits, the toolbar badge shows `!`, and opening the panel carries on. **End** (or quitting Chrome) stops everything. The browser tools follow the same rules as everywhere else: the AI tabs, the site limit and Allow / Deny before risky clicks. Actions are recorded in a local audit log that holds no values. Only one session is active at a time.
+
+## Use from an outside IDE with `palinurus-helper mcp`
+
+An editor or a terminal that is not the panel's can use the same helper as its MCP server instead of `mcp-bridge/`. Register the command `palinurus-helper mcp` (installed at `~/Library/Application Support/Palinurus/bin/palinurus-helper`) with the token and port from step 1 above, as the `node …/index.ts` command is registered in step 2. It speaks the same protocol as the Node bridge ([bridge protocol](bridge-protocol.md)), shares port 18741 with it and needs no Node.js.
+
+Outside the panel's terminal you get **the browser tools only**. The `Task` and memory tools (`task_*`, the workspace memory) and the personal-info tools exist only in a terminal session started from the panel, because they need that session's workspace.
+
 ## More
 
 **Both at once.** Every client starts its own bridge process. The first one opens the port and becomes the hub. Later ones find the port taken and join the hub as relays with the same token. Claude Code and Codex, or several sessions of either, therefore run at the same time on one port and one side panel. When the client that holds the port exits, another bridge takes it over within a second and the panel reconnects. Give every client the same token and port.
