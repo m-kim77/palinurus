@@ -201,11 +201,30 @@ func TestHumanTimeoutCancelsOriginal(t *testing.T) {
 	if err := ws.ReadJSON(&call); err != nil {
 		t.Fatal(err)
 	}
-	if got := text(r.result(4)); !strings.Contains(got, "no response") {
+	if got := text(r.result(4)); !strings.Contains(got, "Nothing was confirmed") || !strings.Contains(got, "get_page") {
 		t.Fatal(got)
 	}
 	if err := ws.ReadJSON(&cancel); err != nil || cancel["type"] != "cancel" || cancel["id"] != call["id"] {
 		t.Fatal(cancel, err)
+	}
+}
+
+func TestPanelAnswerInsideGraceWins(t *testing.T) {
+	c := testConfig(t)
+	c.timeout = 100 * time.Millisecond
+	c.answerGrace = 2 * time.Second
+	r, _, _ := terminal(t, c, "hub")
+	ws := panel(t, c)
+	r.read()
+	r.send(4, "tools/call", bridge.Message{"name": "click", "_meta": bridge.Message{"progressToken": 1}})
+	var call bridge.Message
+	if err := ws.ReadJSON(&call); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * c.timeout)
+	ws.WriteJSON(bridge.Message{"type": "result", "id": call["id"], "text": "the user did not answer, nothing was done"})
+	if got := text(r.result(4)); got != "the user did not answer, nothing was done" {
+		t.Fatal(got)
 	}
 }
 

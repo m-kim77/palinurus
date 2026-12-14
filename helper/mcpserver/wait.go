@@ -150,7 +150,7 @@ func (s *server) resume(ctx context.Context, id string) bridge.Message {
 }
 
 func (s *server) invoke(parent context.Context, req *mcp.CallToolRequest, call bridge.Message) bridge.Message {
-	ctx, cancel := context.WithTimeout(parent, s.timeout)
+	ctx, cancel := context.WithTimeout(parent, s.timeout+s.answerGrace)
 	defer cancel()
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer stop()
@@ -192,7 +192,7 @@ func (s *server) invoke(parent context.Context, req *mcp.CallToolRequest, call b
 	}
 	result := s.bridge.Call(ctx, call)
 	if ctx.Err() == context.DeadlineExceeded && result["text"] == "Cancelled." {
-		return bridge.Failure("Timed out: no response from the side panel. Check state with get_page before retrying.")
+		return bridge.Failure("Timed out: the side panel never answered. Nothing was confirmed as done; check state with get_page before retrying.")
 	}
 	// A disconnect mid-call is ambiguous. Only a definite no-panel response
 	// creates a resumable request. Never replay HUB_LEFT or PANEL_LEFT.

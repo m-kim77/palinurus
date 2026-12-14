@@ -53,13 +53,36 @@ func (s *server) openHistory(c *control.Client) (*history, error) {
 	if err := store.Refresh(s.ctx); err != nil {
 		log("could not refresh active tasks")
 	}
-	if s.task != "" {
-		if t, err := store.Task(s.ctx, s.task); err == nil {
-			h.active = t.ID
-			h.changed(t)
+	h.adopt(s.ctx, s.task)
+	return h, nil
+}
+
+// adopt makes the task named by PALINURUS_TASK active. A paused or queued
+// task is set running the same way task_update would, so wait transitions
+// work. Finished, missing or deleted tasks are ignored.
+func (h *history) adopt(ctx context.Context, id string) {
+	if id == "" {
+		return
+	}
+	t, err := h.store.Task(ctx, id)
+	if err != nil || t.Status == "completed" || t.Status == "failed" {
+		return
+	}
+	if t.Status == "paused" || t.Status == "queued" {
+		t, err = h.store.EditTask(ctx, id, func(t *memory.Task) error {
+			t.Status, t.PendingRequestID = "running", ""
+			return nil
+		})
+		if err != nil {
+			log("could not resume the task named by PALINURUS_TASK")
+			return
+		}
+		if err := h.store.Refresh(ctx); err != nil {
+			log("could not refresh active tasks")
 		}
 	}
-	return h, nil
+	h.active = t.ID
+	h.changed(t)
 }
 
 func (s *server) history(ctx context.Context) *history {

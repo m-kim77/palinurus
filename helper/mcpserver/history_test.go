@@ -252,7 +252,7 @@ func TestTaskTimeout(t *testing.T) {
 	ws := panel(t, c)
 	r.read()
 	result := r.tool("click", bridge.Message{})
-	if !strings.Contains(text(result), "no response") {
+	if got := text(result); !strings.Contains(got, "Nothing was confirmed") || !strings.Contains(got, "get_page") {
 		t.Fatal(result)
 	}
 	changed(t, d, id, "waiting_approval")
@@ -394,4 +394,89 @@ func TestWaitingApprovalAndUserInputReturnToRunningOnSuccess(t *testing.T) {
 		t.Fatalf("task_handoff warned on verified irreversible step: %s", got)
 	}
 	changed(t, d, id, "running")
+}
+
+func TestHumanWaitTools(t *testing.T) {
+	cases := map[string]string{
+		"evaluate_js": "waiting_approval", "upload_file": "waiting_approval", "resend_request": "waiting_approval",
+		"click": "waiting_approval", "press_key": "waiting_approval", "run_steps": "waiting_approval", "fill_form": "waiting_approval",
+		"fill_saved": "waiting_approval", "fill_identity": "waiting_approval", "fill_personal": "waiting_approval",
+		"ask_user_info": "waiting_user_input",
+		"get_page":      "", "type": "", "list_personal": "", "compare_access": "", "wait_user": "",
+	}
+	for name, want := range cases {
+		if got := humanWait(name); got != want {
+			t.Errorf("humanWait(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestStartHintAdoptsResumableTask(t *testing.T) {
+	for _, status := range []string{"paused", "queued"} {
+		t.Run(status, func(t *testing.T) {
+			c, record := withWorkspace(t, "assistant")
+			db, err := memory.Open(os.Getenv("HOME"), record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			task, err := db.Create(t.Context(), memory.Task{Title: "form", Status: status, UserRequest: "submit", CompletedSteps: []memory.Step{{Summary: "paid", Irreversible: true}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			db.Close()
+			c.task = task.ID
+			r, _, d := terminal(t, c, "hub")
+			changed(t, d, task.ID, "running")
+			if got := r.ok("task_get", bridge.Message{"task_id": task.ID}); !strings.HasPrefix(got, verifyFirst) || !strings.Contains(got, `"status":"running"`) {
+				t.Fatal(got)
+			}
+			if data, err := os.ReadFile(filepath.Join(record.Path, "memory", "active.md")); err != nil || !strings.Contains(string(data), "[running] "+task.ID) {
+				t.Fatal("active.md not refreshed", err)
+			}
+			ws := panel(t, c)
+			r.read()
+			r.send(50, "tools/call", bridge.Message{"name": "click", "arguments": bridge.Message{}})
+			var call bridge.Message
+			if err := ws.ReadJSON(&call); err != nil {
+				t.Fatal(err)
+			}
+			changed(t, d, task.ID, "waiting_approval")
+			ws.WriteJSON(bridge.Message{"type": "result", "id": call["id"], "text": "ok"})
+			r.result(50)
+			changed(t, d, task.ID, "running")
+		})
+	}
+}
+
+func TestStartHintIgnoresFinishedAndMissingTasks(t *testing.T) {
+	for _, kind := range []string{"completed", "failed", "missing"} {
+		t.Run(kind, func(t *testing.T) {
+			c, record := withWorkspace(t, "assistant")
+			db, err := memory.Open(os.Getenv("HOME"), record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old, err := db.Create(t.Context(), memory.Task{Title: "form", Status: "completed", UserRequest: "submit"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "failed" {
+				old, err = db.EditTask(t.Context(), old.ID, func(t *memory.Task) error { t.Status = kind; return nil })
+			}
+			db.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.task = old.ID
+			if kind == "missing" {
+				c.task = "tsk_missing"
+			}
+			r, _, d := terminal(t, c, "hub")
+			next := r.createTask()
+			changed(t, d, next, "running")
+			if got := r.ok("task_get", bridge.Message{"task_id": old.ID}); kind != "missing" && !strings.Contains(got, `"status":"`+kind+`"`) {
+				t.Fatal(got)
+			}
+		})
+	}
 }

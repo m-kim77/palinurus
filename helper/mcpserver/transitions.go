@@ -13,9 +13,16 @@ import (
 // need approval when sending them, but cannot observe a card opening.
 func humanWait(name string) string {
 	switch name {
+	// The extension asks the user for details and returns the answers.
 	case "ask_user_info":
 		return "waiting_user_input"
-	case "click", "press_key", "run_steps", "fill_form", "fill_saved", "fill_identity", "fill_personal", "upload_file", "resend_request":
+	// Always an approval card: arbitrary code in the page, a local file sent
+	// to a site, an identity or personal fill, a vault login.
+	case "evaluate_js", "upload_file", "fill_saved", "fill_identity", "fill_personal":
+		return "waiting_approval"
+	// Asks when the target reads as paying, deleting or sending, or (resend
+	// and run_steps) when the request or step is not harmless.
+	case "click", "press_key", "run_steps", "fill_form", "resend_request":
 		return "waiting_approval"
 	}
 	return ""
