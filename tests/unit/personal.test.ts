@@ -237,3 +237,25 @@ it('does not fill or grant a field edited while waiting for approval', async () 
   expect(fillSaved).not.toHaveBeenCalled();
   expect((await loadPersonalFields())![0].allowedOrigins).toBeUndefined();
 });
+
+it.each([
+  ['phone', '010-1234-5678', ['01012345678', '010 1234 5678', '010.1234.5678', '+821012345678', '+82 10-1234-5678', '+82-10-1234-5678', '821012345678']],
+  ['phone', '+82 10 1234 5678', ['01012345678', '010-1234-5678', '+82.10.1234.5678']],
+  ['phone', '+82-2-123-5678', ['021235678', '02.123.5678', '02-123-5678']],
+  ['email', 'Te.St+Label@Example.Org', ['te.st+label@example.org', 'TE.ST+LABEL@EXAMPLE.ORG', 'Te.sT+label@Example.org']],
+] as const)('masks reformatted %s echoes of %s including form bodies', async (type, value, echoes) => {
+  const { maskSecrets } = await import('../../src/lib/agent/steps');
+  const { collectMaskSecrets } = await import('../../src/lib/vault/store');
+  const { ctx, ask } = context(false);
+  ask.mockResolvedValueOnce({ save: false, answers: [{ value }] });
+  const result = await runPersonal('ask_user_info', { items: [{ label: 'Contact', why: 'Delivery', type }] }, ctx);
+  const field_id = JSON.parse(result.text).fields[0].field_id;
+  await runPersonal('fill_personal', { fields: [{ ref: 1, field_id }] }, ctx);
+  const secrets = collectMaskSecrets({});
+  for (const echo of echoes) {
+    expect(maskSecrets('prefix ' + echo, secrets)).toBe('prefix ••••');
+    expect(maskSecrets(encodeURIComponent(echo), secrets)).toBe('••••');
+  }
+  expect(maskSecrets('010 1234 8888', secrets)).toBe('010 1234 8888');
+  expect(collectMaskSecrets({}, 'screenshot')).toEqual([]);
+});

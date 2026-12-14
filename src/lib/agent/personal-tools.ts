@@ -1,7 +1,7 @@
 import { listSessionValues, maskedFieldIds, rememberMaskedField, setSessionValues } from '../native/session-values';
 import type { ToolCategory } from '../native/protocol';
 import type { ToolDef } from '../providers/types';
-import { globallyMasked, missingPersonalIds, restoredPersonalIds, newPersonalField, PERSONAL_TYPES, personalMeta, personalTextSecrets, type PersonalField } from '../vault/personal';
+import { globallyMasked, missingPersonalIds, restoredPersonalIds, newPersonalField, PERSONAL_TYPES, personalMeta, personalMaskVariants, personalTextSecrets, type PersonalField } from '../vault/personal';
 import { getVaultStatus, isAllowedSecretOrigin, listPersonalMetadata, loadPersonalFields, touchVaultActivity, updatePersonalFields, type VaultStatus } from '../vault/store';
 import { siteRefusal } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
@@ -187,7 +187,7 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
     if (global) {
       await rememberMaskedField(field.id, check);
       check();
-      personalTextSecrets.add(field.value);
+      for (const variant of personalMaskVariants(field)) personalTextSecrets.add(variant);
       restoredPersonalIds.add(field.id);
       missingPersonalIds.delete(field.id);
     }
@@ -212,7 +212,7 @@ export async function restorePersonalMasks(): Promise<void> {
   for (const id of ids) {
     const field = session[id] ?? vault?.find(f => f.id === id);
     if (field?.value && missingPersonalIds.delete(id)) {
-      personalTextSecrets.add(field.value);
+      for (const variant of personalMaskVariants(field)) personalTextSecrets.add(variant);
       restoredPersonalIds.add(id);
     }
   }

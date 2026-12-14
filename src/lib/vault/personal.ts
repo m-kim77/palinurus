@@ -56,3 +56,32 @@ export function clearPersonalMasks() {
   missingPersonalIds.clear();
 }
 export const MASKS_UNAVAILABLE = 'Personal data on the page cannot be masked yet. Unlock the vault in Settings to restore protection, or end the terminal session if a field was removed.';
+
+/** Include common display and transport formats before URL/JSON/snapshot expansion. */
+export function personalMaskVariants({ value, type }: { value: string; type?: SessionFieldType }): Set<string> {
+  const variants = new Set([value]);
+  const raw = value.trim();
+  if (type === 'email') variants.add(raw.toLowerCase());
+  if (type !== 'phone') return variants;
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 7) return variants;
+  variants.add(digits);
+  const separators = ['-', ' ', '.'];
+  const groups = raw.split(/[\s.()-]+/).filter(Boolean);
+  for (const sep of separators) variants.add(groups.join(sep));
+
+  // Korean domestic numbers drop the trunk zero after the country code.
+  const local = digits.replace(/^820?(?=[1-9]\d{7,9}$)/, '0');
+  const prefix = local.startsWith('02') ? 2 : 3;
+  if (!local.startsWith('0') || ![7, 8].includes(local.length - prefix)) return variants;
+  const parts = [local.slice(0, prefix), local.slice(prefix, -4), local.slice(-4)];
+  for (const sep of ['', ...separators]) {
+    const national = parts.join(sep);
+    variants.add(national);
+    for (const countrySep of ['', ' ', sep]) {
+      variants.add('+82' + countrySep + national.slice(1));
+      variants.add('82' + countrySep + national.slice(1));
+    }
+  }
+  return variants;
+}
