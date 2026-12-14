@@ -149,3 +149,21 @@ it('keeps session fields isolated after a panel remount and stops when the sessi
   await clearSessionValues();
   expect((await runPersonal('list_personal', {}, context().ctx)).text).toBe('[]');
 });
+
+it.each([true, false])('rebuilds masks after a panel reload without copying vault plaintext to session storage (save=%s)', async save => {
+  const { restorePersonalMasks } = await import('../../src/lib/agent/personal-tools');
+  const { ctx } = context(save);
+  if (save) await setupVault(pass);
+  const result = await runPersonal('ask_user_info', { items }, ctx);
+  const field_id = JSON.parse(result.text).fields[0].field_id;
+  await runPersonal('fill_personal', { fields: [{ ref: 1, field_id }] }, ctx);
+  if (save) expect(JSON.stringify(session.data)).not.toContain(mobile.value);
+  personalTextSecrets.clear();
+  await restorePersonalMasks();
+  expect(personalTextSecrets.has(mobile.value)).toBe(true);
+  expect(personalTextSecrets.has('Pat')).toBe(false);
+  await clearSessionValues();
+  personalTextSecrets.clear();
+  await restorePersonalMasks();
+  expect(personalTextSecrets.size).toBe(0);
+});

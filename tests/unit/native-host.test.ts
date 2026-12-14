@@ -284,11 +284,14 @@ describe('NativeHostManager', () => {
     await host.connect();
     expect(nativePorts).toHaveLength(1);
 
+    nativePorts[0].emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    await setSessionValue('phone', 'test-mobile');
     // Unexpected crash -> schedules reconnect after 1000ms
     nativePorts[0].emitDisconnect('Native host has exited.');
     expect(host.getStatus().state).toBe('connecting');
 
     await vi.advanceTimersByTimeAsync(999);
+    expect(await getSessionValue('phone')).toBeUndefined();
     expect(connectNative).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(1);

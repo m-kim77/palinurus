@@ -1,4 +1,4 @@
-import { listSessionValues, setSessionValues } from '../native/session-values';
+import { listSessionValues, maskedFieldIds, rememberMaskedField, setSessionValues } from '../native/session-values';
 import type { ToolCategory } from '../native/protocol';
 import type { ToolDef } from '../providers/types';
 import { globallyMasked, newPersonalField, PERSONAL_TYPES, personalMeta, personalTextSecrets, type PersonalField } from '../vault/personal';
@@ -140,7 +140,11 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
     if (ctx.sites && siteRefusal((await browser.tab()).url ?? '', ctx.sites)) throw new Error('The page is outside the allowed sites.');
     check();
     const global = globallyMasked(field);
-    if (global) personalTextSecrets.add(field.value);
+    if (global) {
+      await rememberMaskedField(field.id, check);
+      check();
+      personalTextSecrets.add(field.value);
+    }
     try {
       await browser.fillSaved(ref, field.value, { requirePassword: false, allowedOrigins: [site], personal: true });
     } catch {
@@ -150,4 +154,16 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
     lines.push(`[${ref}] ${field.label}: ${global ? 'masked in snapshots, page text, network bodies and console output' : 'masked in the filled field only'}.`);
   }
   return { text: [...lines, 'Screenshots are not masked. Read only necessary elements.'].join('\n') };
+}
+
+/** Rehydrate only previously filled text masks, without touching the vault idle timer. */
+export async function restorePersonalMasks(): Promise<void> {
+  const ids = await maskedFieldIds();
+  if (!ids.length) return;
+  const session = await listSessionValues();
+  const vault = ids.some(id => !session[id]) ? await loadPersonalFields() : null;
+  for (const id of ids) {
+    const field = session[id] ?? vault?.find(f => f.id === id);
+    if (field?.value) personalTextSecrets.add(field.value);
+  }
 }
