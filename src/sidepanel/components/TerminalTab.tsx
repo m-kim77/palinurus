@@ -161,10 +161,14 @@ export function TerminalTab({
     setAddingWs(false);
   };
 
+  const requiresConfirmation = (id: string) =>
+    settings.confirmRisky === false && workspaces.find(w => w.workspace_id === id)?.mode !== 'developer';
+  const resumeWsId = terminal.exited?.workspace_id || effectiveWsId;
+
   const handleStart = async (resume = false) => {
-    const wsId = resume ? (terminal.exited?.workspace_id || effectiveWsId) : effectiveWsId;
+    const wsId = resume ? resumeWsId : effectiveWsId;
     const agentId = resume ? (terminal.exited?.agent || effectiveAgentId) : effectiveAgentId;
-    if (!wsId || !agentId) return;
+    if (!wsId || !agentId || requiresConfirmation(wsId)) return;
 
     setStopPromptOpen(false);
     setStarting(true);
@@ -371,6 +375,12 @@ export function TerminalTab({
 
       {connected && !session && (
         <div className="terminal-setup" data-testid="terminal-setup">
+          {(requiresConfirmation(effectiveWsId) || (terminal.exited && requiresConfirmation(resumeWsId))) && (
+            <div className="warn-box" role="alert" data-testid="terminal-confirm-required">
+              {t('비서 모드를 시작하거나 이어서 하려면 설정에서 위험한 동작 확인을 켜세요.', 'Enable risky action confirmations in Settings before starting or resuming assistant mode.')}
+              <button className="ghost small-btn" onClick={() => openSettings('confirm')}>{t('확인 설정', 'Confirmation settings')}</button>
+            </div>
+          )}
           {terminal.exited && (
             <div className="terminal-exited-bar" data-testid="terminal-exited">
               <span className="small grow">
@@ -379,7 +389,7 @@ export function TerminalTab({
               <button
                 className="small-btn"
                 data-testid="terminal-resume"
-                disabled={starting}
+                disabled={starting || requiresConfirmation(resumeWsId)}
                 onClick={() => void handleStart(true)}
               >
                 {t('이어서 하기', 'Resume')}
@@ -481,7 +491,7 @@ export function TerminalTab({
             <button
               className="small-btn"
               data-testid="terminal-start"
-              disabled={starting || !effectiveWsId || !effectiveAgentId}
+              disabled={starting || !effectiveWsId || !effectiveAgentId || requiresConfirmation(effectiveWsId)}
               onClick={() => void handleStart(false)}
             >
               {t('시작', 'Start')}
@@ -499,7 +509,7 @@ export function TerminalTab({
         </div>
       )}
 
-      {drawerOpen && (
+      {active && drawerOpen && (
         <div className="terminal-drawer" data-testid="terminal-drawer">
           <BridgeConfirmBar bridge={bridge} />
         </div>

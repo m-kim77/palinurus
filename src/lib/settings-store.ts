@@ -60,6 +60,8 @@ export type TerminalCloseTabsPolicy = 'ask' | 'cleanup' | 'keep';
 
 /** Side panel terminal (beta): runs a local CLI agent via the native helper. */
 export interface TerminalSettings {
+  /** Developer workspaces explicitly granted personal tools. */
+  personalWorkspaces?: string[];
   /** Show the Terminal tab and keep nativeMessaging connected (default off). */
   enabled?: boolean;
   /** Default agent preset id when opening a new terminal session. */
@@ -365,6 +367,7 @@ function normalizeTerminal(v: unknown): TerminalSettings | undefined {
   const lastWorkspaceId = str(v.lastWorkspaceId)?.trim();
   return compact({
     enabled: bool(v.enabled),
+    personalWorkspaces: Array.isArray(v.personalWorkspaces) ? v.personalWorkspaces.filter((id): id is string => typeof id === 'string') : undefined,
     defaultAgent: defaultAgent || undefined,
     viewMode: oneOf(v.viewMode, ['background', 'view'] as const),
     lastWorkspaceId: lastWorkspaceId || undefined,

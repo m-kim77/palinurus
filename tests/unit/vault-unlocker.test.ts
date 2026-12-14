@@ -64,3 +64,19 @@ describe('vaultUnlocker', () => {
     expect(shown.at(-1)).toBeNull();
   });
 });
+
+it('expires a locked vault card after ten minutes', async () => {
+  vi.useFakeTimers();
+  try {
+    const shown = vi.fn();
+    const result = vaultUnlocker(new AbortController().signal, shown, 'MCP', undefined, async () => true)();
+    await Promise.resolve();
+    expect(shown).toHaveBeenCalledTimes(1);
+    const check = expect(result).rejects.toThrow(/응답 없음/);
+    vi.advanceTimersByTime(600_000);
+    expect(shown).toHaveBeenLastCalledWith(null);
+    await check;
+  } finally {
+    vi.useRealTimers();
+  }
+});

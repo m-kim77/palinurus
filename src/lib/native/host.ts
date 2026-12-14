@@ -337,6 +337,7 @@ export class NativeHostManager {
 
     this.nativePort = null;
     this.hello = undefined;
+    if (this.session) void clearSessionValues().catch(() => {});
     this.session = null;
     this.badge.clearTerminalState();
 

@@ -37,6 +37,7 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}): Terminal
     addWorkspace: vi.fn(),
     openFolder: vi.fn(),
     startSession: vi.fn(),
+    auditPersonal: vi.fn(),
     sendInput: vi.fn(),
     sendResize: vi.fn(),
     requestReplay: vi.fn(),
@@ -147,6 +148,10 @@ describe('TerminalSection (Settings -> Terminal Beta)', () => {
     act(() => root.render(<TerminalSection settings={settings} save={save} terminal={terminal} isMac={true} />));
 
     expect(host.querySelector('[data-testid="terminal-helper-status"]')?.textContent).toContain('0.1.3');
+    const personal = host.querySelector<HTMLInputElement>('[data-testid="terminal-personal-w2"]')!;
+    expect(personal.checked).toBe(false);
+    act(() => personal.click());
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ terminal: expect.objectContaining({ personalWorkspaces: ['w2'] }) }));
     const agentsText = host.querySelector('[data-testid="terminal-detected-agents"]')?.textContent ?? '';
     expect(agentsText).toContain('Claude Code');
     expect(agentsText).toContain('완전');

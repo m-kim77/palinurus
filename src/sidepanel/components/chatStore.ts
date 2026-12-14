@@ -2,6 +2,9 @@
 // It lives in chrome.storage.session: in memory only, so what was typed or read in the chat
 // (passwords included) never reaches the disk, and it ends with the browser, as the tab ids it
 // refers to do.
+import { maskAny } from '../../lib/chats/store';
+import { personalTextSecrets } from '../../lib/vault/personal';
+import { expandSecretVariants } from '../../lib/vault/store';
 import { pruneHistory } from '../../lib/agent/history';
 import { interruptedTurn, type PlanStep } from '../../lib/agent/split';
 import { chatKey, type ChatSurface } from '../../lib/chat-session';
@@ -81,6 +84,7 @@ function pack(chat: ChatSnapshot, detailChars: number, dropImages: boolean): Sav
 
 /** The chat as it is saved, shrunk to fit maxBytes; null when even the smallest form does not fit. */
 export function packChat(chat: ChatSnapshot, maxBytes = MAX_CHAT_BYTES): SavedChat | null {
+  if (personalTextSecrets.size) chat = maskAny(chat, expandSecretVariants(personalTextSecrets)) as ChatSnapshot;
   const roomy = pack(chat, DETAIL_CHARS, false);
   if (byteSize(roomy) <= maxBytes) return roomy;
   const small = pack(chat, SMALL_DETAIL_CHARS, true);

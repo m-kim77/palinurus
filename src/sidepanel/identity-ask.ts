@@ -1,3 +1,4 @@
+import { waitForCard } from './bridge-ask';
 import type { IdentityApprovalRequest, IdentityConfirm, IdentityDecision } from '../lib/identity/fill';
 import type { UnlockReason, VaultUnlock } from '../lib/agent/saved-fill';
 import { getVaultStatus } from '../lib/vault/store';
@@ -16,19 +17,10 @@ export interface IdentityPending {
  */
 export function identityAsker(signal: AbortSignal, setPending: (p: IdentityPending | null) => void, client?: string, onShown?: (request: IdentityApprovalRequest) => () => void): IdentityConfirm {
   return (request) =>
-    new Promise<IdentityDecision>((resolve) => {
-      if (signal.aborted) return resolve({ choice: 'deny' });
-      let hide: (() => void) | undefined;
-      const done = (d: IdentityDecision) => {
-        setPending(null);
-        signal.removeEventListener('abort', onAbort);
-        hide?.();
-        resolve(d);
-      };
-      const onAbort = () => done({ choice: 'deny' });
-      signal.addEventListener('abort', onAbort);
-      setPending({ request, client, answer: done });
-      hide = onShown?.(request);
+    waitForCard<IdentityDecision>(signal, { choice: 'deny' }, answer => {
+      setPending({ request, client, answer });
+      const hide = onShown?.(request);
+      return () => { setPending(null); hide?.(); };
     });
 }
 
@@ -50,21 +42,11 @@ export interface UnlockPending {
  */
 export function vaultUnlocker(signal: AbortSignal, setPending: (p: UnlockPending | null) => void, client?: string, onShown?: () => () => void, isLocked: () => Promise<boolean> = vaultIsLocked): VaultUnlock {
   return async (why = 'identity', site) => {
-    if (signal.aborted || !(await isLocked())) return false;
-    return new Promise<boolean>((resolve) => {
-      // Stopped while the vault's state was being read: no card.
-      if (signal.aborted) return resolve(false);
-      let hide: (() => void) | undefined;
-      const done = (unlocked: boolean) => {
-        setPending(null);
-        signal.removeEventListener('abort', onAbort);
-        hide?.();
-        resolve(unlocked);
-      };
-      const onAbort = () => done(false);
-      signal.addEventListener('abort', onAbort);
-      setPending({ why, site, client, answer: done });
-      hide = onShown?.();
+    if (signal.aborted || (why !== 'setup' && !(await isLocked()))) return false;
+    return waitForCard<boolean>(signal, false, answer => {
+      setPending({ why, site, client, answer });
+      const hide = onShown?.();
+      return () => { setPending(null); hide?.(); };
     });
   };
 }

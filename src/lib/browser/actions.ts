@@ -407,8 +407,8 @@ export class BrowserController {
   }
 
   /** Atomically validates origin, overlay coverage and password-field requirement, then sets value directly on [ref]. */
-  async fillSaved(ref: number, value: string, opts: { requirePassword: boolean; allowedOrigins: string[]; submit?: boolean }): Promise<void> {
-    const r = await exec(this.tabId, fillSavedDirect, [ref, value, opts.requirePassword, opts.allowedOrigins]);
+  async fillSaved(ref: number, value: string, opts: { requirePassword: boolean; allowedOrigins: string[]; submit?: boolean; personal?: boolean }): Promise<void> {
+    const r = await exec(this.tabId, fillSavedDirect, [ref, value, opts.requirePassword, opts.allowedOrigins, !!opts.personal]);
     if (!r?.ok) throw new Error(r?.error ?? `ref ${ref} not found`);
     this.lastTarget = r.target;
     if (opts.submit) {

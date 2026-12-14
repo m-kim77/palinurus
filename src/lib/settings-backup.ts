@@ -71,6 +71,8 @@ function normalizeBridge(b: Settings['bridge']) {
  */
 export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: unknown): BackupImportReview {
   const incoming = validSettingsFields(rawIncoming);
+  // Personal access belongs to the local workspaces. An imported backup cannot grant it.
+  if (incoming.terminal) incoming.terminal.personalWorkspaces = current.terminal?.personalWorkspaces;
   const providers = [...current.providers];
   const safeProviders = [...current.providers];
   const securityChanges: BackupSecurityChange[] = [];

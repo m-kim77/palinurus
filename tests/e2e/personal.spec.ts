@@ -1,0 +1,142 @@
+import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { test, expect, openSettings, type Panel } from './fixtures';
+import { freePort, textOf } from './mcp-client';
+import { startSite } from './servers';
+
+type OpenPanel = (targetUrl: string, settings?: object) => Promise<Panel>;
+
+async function withTerminal(openPanel: OpenPanel, run: (panel: Panel, client: Client, url: string) => Promise<void>) {
+  const site = await startSite();
+  const port = await freePort();
+  const token = randomBytes(32).toString('hex');
+  const client = new Client({ name: 'personal-e2e', version: '1' });
+  try {
+    const panel = await openPanel(site.url + '/', { terminal: { enabled: true }, bridge: { enabled: true, port, token } });
+    const { page } = panel;
+    // Only the native terminal port is simulated. MCP stdio, WebSocket, panel, vault and page are real.
+    await page.addInitScript(() => {
+      const connect = chrome.runtime.connect.bind(chrome.runtime);
+      chrome.runtime.connect = ((info?: chrome.runtime.ConnectInfo) => {
+        if (info?.name !== 'terminal') return connect(info!);
+        return {
+          onMessage: { addListener(fn: (m: unknown) => void) {
+            queueMicrotask(() => {
+              fn({ kind: 'helper', message: { type: 'hello', version: '0.1.3', os: 'darwin', agents: [], session: { session_id: 'test', workspace_id: 'w', agent: 'claude' } } });
+              fn({ kind: 'helper', message: { type: 'workspaces', workspaces: [{ workspace_id: 'w', mode: 'assistant', name: 'Test', last_used: '' }] } });
+            });
+          }, removeListener() {} },
+          onDisconnect: { addListener() {}, removeListener() {} },
+          postMessage(msg: { message?: { type: string } }) {
+            if (msg.message?.type === 'audit') (window as any).__audit = msg.message;
+          }, disconnect() {},
+        } as unknown as chrome.runtime.Port;
+      }) as typeof chrome.runtime.connect;
+    });
+    await page.reload();
+    await page.getByTestId('tab-terminal').click();
+    await client.connect(new StdioClientTransport({
+      command: 'go', args: ['run', '.', 'mcp'], cwd: join(import.meta.dirname, '../../helper'),
+      env: { ...getDefaultEnvironment(), PALINURUS_TOKEN: token, PALINURUS_PORT: String(port), PALINURUS_SESSION_ID: 'test' },
+    }));
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 30_000 });
+    await expect.poll(async () => (await client.listTools()).tools.map(t => t.name)).toContain('ask_user_info');
+    await run(panel, client, site.url);
+  } finally {
+    await client.close();
+    await site.close();
+  }
+}
+
+test('ask_user_info keeps one Go MCP call open for two minutes and fills without disclosing the answer', async ({ openPanel }) => {
+  test.setTimeout(200_000);
+  await withTerminal(openPanel, async ({ page, target }, client, url) => {
+    const progress: number[] = [];
+    const start = Date.now();
+    const call = client.callTool({ name: 'ask_user_info', arguments: { items: [{ label: 'Email', type: 'email', why: 'Delivery updates' }] } },
+      undefined, { timeout: 60_000, resetTimeoutOnProgress: true, onprogress: p => progress.push(p.progress) });
+    const card = page.getByTestId('terminal-drawer').getByTestId('personal-card');
+    await expect(card).toBeVisible();
+    await expect(card.getByTestId('personal-storage')).toHaveValue('session');
+    await expect(card.getByRole('checkbox')).not.toBeChecked();
+    await page.waitForTimeout(120_000);
+    const privateEmail = 'private+canary@example.test';
+    await card.getByTestId('personal-answer-0').fill(privateEmail);
+    await card.getByTestId('personal-continue').click();
+    const answer = textOf(await call);
+    expect(Date.now() - start).toBeGreaterThanOrEqual(120_000);
+    expect(progress.length).toBeGreaterThanOrEqual(7);
+    expect(answer).not.toContain(privateEmail);
+    const field_id = JSON.parse(answer).fields[0].field_id;
+    await expect(card).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    expect(textOf(await client.callTool({ name: 'list_personal', arguments: {} }))).toContain(field_id);
+    await target.evaluate(() => { document.body.innerHTML = '<input aria-label="Delivery email">'; });
+    const snap = textOf(await client.callTool({ name: 'get_page', arguments: {} }));
+    const ref = Number(/\[(\d+)\] [^\n]*Delivery email/.exec(snap)?.[1]);
+    expect(ref).toBeGreaterThan(0);
+    const fill = textOf(await client.callTool({ name: 'fill_personal', arguments: { fields: [{ field_id, ref }] } }));
+    expect(fill).toContain('Screenshots');
+    expect(fill).not.toContain(privateEmail);
+    await expect(target.locator('input')).toHaveValue(privateEmail);
+    expect(await page.evaluate(() => (window as any).__audit)).toEqual({
+      type: 'audit', action: 'fill_personal', workspace_id: 'w', session_id: 'test', details: { field_id, site: url },
+    });
+    expect(textOf(await client.callTool({ name: 'get_page', arguments: {} }))).not.toContain(privateEmail);
+    const closing = client.callTool({ name: 'ask_user_info', arguments: { items: [{ label: 'Name', type: 'name', why: 'Delivery' }] } });
+    await expect(page.getByTestId('personal-card')).toBeVisible();
+    await page.close();
+    expect(textOf(await closing)).toContain('패널 닫힘');
+  });
+});
+
+test('create a vault in the drawer, edit its metadata, unlock during fill and delete the field', async ({ openPanel }) => {
+  await withTerminal(openPanel, async ({ page, target }, client) => {
+    const ask = client.callTool({ name: 'ask_user_info', arguments: { items: [{ label: 'Mobile', type: 'phone', why: 'Delivery' }] } });
+    const phone = '010-1234-6754';
+    await page.getByTestId('personal-answer-0').fill(phone);
+    await page.getByTestId('personal-storage').selectOption('vault');
+    await page.getByTestId('personal-continue').click();
+    const unlock = async () => {
+      await page.getByTestId('bridge-vault-unlock-password').fill('vault-test-password');
+      await page.getByTestId('bridge-vault-unlock-submit').click();
+    };
+    await unlock();
+    const answer = textOf(await ask);
+    expect(answer).not.toContain(phone);
+    const field_id = JSON.parse(answer).fields[0].field_id;
+    await openSettings(page, 'vault');
+    const row = page.getByTestId('personal-entry');
+    await expect(row).toContainText('Mobile');
+    await row.getByText('수정').click();
+    await page.getByTestId('personal-label').fill('Work mobile');
+    await page.getByTestId('personal-save').click();
+    await expect(row).toContainText('Work mobile');
+    await page.getByTestId('vault-lock-btn').click();
+    await expect(page.getByTestId('vault-unlock-btn')).toBeVisible();
+    const list = textOf(await client.callTool({ name: 'list_personal', arguments: {} }));
+    expect(list).toContain('Work mobile');
+    expect(list).not.toContain(phone);
+    await target.evaluate(() => { document.body.innerHTML = '<input aria-label="Mobile">'; });
+    const snap = textOf(await client.callTool({ name: 'get_page', arguments: {} }));
+    const ref = Number(/\[(\d+)\] [^\n]*Mobile/.exec(snap)?.[1]);
+    expect(ref).toBeGreaterThan(0);
+    const fill = client.callTool({ name: 'fill_personal', arguments: { fields: [{ field_id, ref }] } });
+    await unlock();
+    expect(textOf(await fill)).toContain('Work mobile');
+    await expect(target.locator('input')).toHaveValue(phone);
+    await target.evaluate(() => { document.body.append(document.querySelector('input')!.value); });
+    await page.reload();
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    const echo = textOf(await client.callTool({ name: 'get_page_text', arguments: {} }));
+    expect(echo).not.toContain(phone);
+    expect(echo).toContain('••••');
+    await openSettings(page, 'vault');
+    await row.getByText('삭제').click();
+    await expect(row).toHaveCount(0);
+    expect(textOf(await client.callTool({ name: 'list_personal', arguments: {} }))).toBe('[]');
+  });
+});

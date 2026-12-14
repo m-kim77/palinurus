@@ -1114,5 +1114,92 @@
         }
       }
     }
+  },
+  {
+    "name": "list_personal",
+    "category": "read",
+    "description": "List the user’s personal field metadata (id, label, group, type and aiVisible), including this session. No values. Use id as field_id.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "fill_personal",
+    "category": "action",
+    "description": "Fill personal fields directly into regular inputs without submitting or returning values. Use current refs and IDs from list_personal or ask_user_info. Screenshots may reveal values.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "fields"
+      ],
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "ref",
+              "field_id"
+            ],
+            "properties": {
+              "ref": {
+                "type": "integer"
+              },
+              "field_id": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "ask_user_info",
+    "category": "ask_user",
+    "description": "Ask once in the side panel for ALL missing personal details, explaining why each is needed. Returns field IDs for fill_personal. Never ask for passwords, payment, account or national ID numbers, CAPTCHA or verification codes.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "type",
+              "why"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "name",
+                  "phone",
+                  "email",
+                  "address",
+                  "date",
+                  "number"
+                ]
+              },
+              "group": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
   }
 ]
