@@ -1063,3 +1063,29 @@ describe('personal masking', () => {
     }
   });
 });
+
+it('withholds reads after panel restart if previously used masks are still locked, leaving metadata available', async () => {
+  const { newPersonalField, clearPersonalMasks } = await import('../../src/lib/vault/personal');
+  const { updatePersonalFields } = await import('../../src/lib/vault/store');
+  const { restorePersonalMasks } = await import('../../src/lib/agent/personal-tools');
+  const { rememberMaskedField } = await import('../../src/lib/native/session-values');
+  const field = newPersonalField({ label: 'Contact', group: '', type: 'email', value: 'private@masked.example' });
+  const pass = 'vault-password';
+  await setupVault(pass);
+  await updatePersonalFields(() => [field]);
+  await rememberMaskedField(field.id, () => {});
+  await lockVault();
+  clearPersonalMasks();
+  await restorePersonalMasks();
+  const browser = { tabId: 7, snapshotText: async () => field.value } as any;
+  const ctx = { browser, folders: [], vision: false };
+  const read = await executeTool('get_page', {}, ctx);
+  expect(read.text).not.toContain(field.value);
+  expect(read.text).toMatch(/unlock/i);
+  const turn = await buildUserTurn({ ...ctx, tabUrl: 'https://app.example.com', attachPage: true, attachments: [], text: 'Check the form' });
+  expect(turn.content).not.toContain(field.value);
+  await unlockVault(pass);
+  await restorePersonalMasks();
+  expect((await executeTool('get_page', {}, ctx)).text).toContain('••••');
+  clearPersonalMasks();
+});

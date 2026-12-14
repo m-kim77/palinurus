@@ -1,3 +1,4 @@
+import { missingPersonalIds, MASKS_UNAVAILABLE } from '../vault/personal';
 import { PERSONAL_TOOLS, runPersonal, type PersonalAccess } from './personal-tools';
 import { formatConsole } from '../browser/net-copy';
 import type { ActivityReporter } from '../activity/activity';
@@ -281,6 +282,10 @@ async function savedConsole(run: string, level: 'all' | 'error' | 'warning', que
 const optionalText = (v: unknown): string | undefined => (v == null ? undefined : String(v));
 
 export async function executeTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  if (missingPersonalIds.size && !PERSONAL_TOOLS.some(t => t.name === name) &&
+      !['list_files', 'read_file', 'present_table', 'web_search', 'finish_item'].includes(name)) {
+    return { text: MASKS_UNAVAILABLE, error: true };
+  }
   const t0 = Date.now();
   // Indicators are a courtesy: a page that cannot show them does not stop the call.
   await ctx.activity?.step(name, ctx.browser.tabId).catch(() => undefined);

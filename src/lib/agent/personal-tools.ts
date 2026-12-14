@@ -1,7 +1,7 @@
 import { listSessionValues, maskedFieldIds, rememberMaskedField, setSessionValues } from '../native/session-values';
 import type { ToolCategory } from '../native/protocol';
 import type { ToolDef } from '../providers/types';
-import { globallyMasked, newPersonalField, PERSONAL_TYPES, personalMeta, personalTextSecrets, type PersonalField } from '../vault/personal';
+import { globallyMasked, missingPersonalIds, restoredPersonalIds, newPersonalField, PERSONAL_TYPES, personalMeta, personalTextSecrets, type PersonalField } from '../vault/personal';
 import { getVaultStatus, isAllowedSecretOrigin, listPersonalMetadata, loadPersonalFields, touchVaultActivity, updatePersonalFields, type VaultStatus } from '../vault/store';
 import { siteRefusal } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
@@ -150,6 +150,8 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
       await rememberMaskedField(field.id, check);
       check();
       personalTextSecrets.add(field.value);
+      restoredPersonalIds.add(field.id);
+      missingPersonalIds.delete(field.id);
     }
     try {
       await browser.fillSaved(ref, field.value, { requirePassword: false, allowedOrigins: [site], personal: true });
@@ -164,12 +166,16 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
 
 /** Rehydrate only previously filled text masks, without touching the vault idle timer. */
 export async function restorePersonalMasks(): Promise<void> {
-  const ids = await maskedFieldIds();
+  const ids = (await maskedFieldIds()).filter(id => !restoredPersonalIds.has(id));
   if (!ids.length) return;
+  for (const id of ids) missingPersonalIds.add(id);
   const session = await listSessionValues();
   const vault = ids.some(id => !session[id]) ? await loadPersonalFields() : null;
   for (const id of ids) {
     const field = session[id] ?? vault?.find(f => f.id === id);
-    if (field?.value) personalTextSecrets.add(field.value);
+    if (field?.value && missingPersonalIds.delete(id)) {
+      personalTextSecrets.add(field.value);
+      restoredPersonalIds.add(id);
+    }
   }
 }

@@ -3,7 +3,7 @@ import { getVaultStatus, lockVault, resetVault, saveVaultEntries, setupVault, un
 import { newPersonalField, PERSONAL_META_KEY } from '../../src/lib/vault/personal';
 import { loadPersonalFields, updatePersonalFields, listPersonalMetadata } from '../../src/lib/vault/store';
 import { clearSessionValues } from '../../src/lib/native/session-values';
-import { personalTextSecrets } from '../../src/lib/vault/personal';
+import { clearPersonalMasks, personalTextSecrets } from '../../src/lib/vault/personal';
 import { runPersonal, type PersonalAccess } from '../../src/lib/agent/personal-tools';
 import type { ToolContext } from '../../src/lib/agent/tools';
 
@@ -20,6 +20,7 @@ const local = area();
 const session = area();
 vi.stubGlobal('chrome', { storage: { local, session } });
 beforeEach(() => {
+  clearPersonalMasks();
   for (const a of [local, session]) for (const k of Object.keys(a.data)) delete a.data[k];
 });
 const pass = 'correct horse battery';
@@ -158,12 +159,12 @@ it.each([true, false])('rebuilds masks after a panel reload without copying vaul
   const field_id = JSON.parse(result.text).fields[0].field_id;
   await runPersonal('fill_personal', { fields: [{ ref: 1, field_id }] }, ctx);
   if (save) expect(JSON.stringify(session.data)).not.toContain(mobile.value);
-  personalTextSecrets.clear();
+  clearPersonalMasks();
   await restorePersonalMasks();
   expect(personalTextSecrets.has(mobile.value)).toBe(true);
   expect(personalTextSecrets.has('Pat')).toBe(false);
   await clearSessionValues();
-  personalTextSecrets.clear();
+  clearPersonalMasks();
   await restorePersonalMasks();
   expect(personalTextSecrets.size).toBe(0);
 });

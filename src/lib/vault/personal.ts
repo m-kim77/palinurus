@@ -45,3 +45,13 @@ export const personalTextSecrets = new Set<string>();
 export function globallyMasked({ type, value }: Pick<PersonalField, 'type' | 'value'>): boolean {
   return type === 'phone' || type === 'email' || ((type === 'address' || type === 'text') && Array.from(value).length >= 8);
 }
+
+/** Never let a page echo escape while a fresh panel cannot reconstruct an active text mask. */
+export const restoredPersonalIds = new Set<string>();
+export const missingPersonalIds = new Set<string>();
+export function clearPersonalMasks() {
+  personalTextSecrets.clear();
+  restoredPersonalIds.clear();
+  missingPersonalIds.clear();
+}
+export const MASKS_UNAVAILABLE = 'Personal data on the page cannot be masked yet. Unlock the vault in Settings to restore protection, or end the terminal session if a field was removed.';

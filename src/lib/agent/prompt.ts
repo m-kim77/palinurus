@@ -1,3 +1,4 @@
+import { missingPersonalIds, MASKS_UNAVAILABLE } from '../vault/personal';
 import { isControllableUrl, type BrowserController } from '../browser/actions';
 import { typedSecretMask } from '../mask/context';
 import { rememberSnapshot, type SnapshotMemo } from '../browser/delta';
@@ -47,13 +48,14 @@ export async function buildUserTurn(opts: {
 }): Promise<{ content: string; images: string[] }> {
   const parts: string[] = [];
   const images: string[] = [];
-  if (opts.tabs && opts.tabs.size > 1) {
+  if (missingPersonalIds.size) parts.push(MASKS_UNAVAILABLE);
+  else if (opts.tabs && opts.tabs.size > 1) {
     parts.push(`Your tabs (the only ones you can use; the page below is the current one):\n${TabScope.describe(await opts.tabs.list(), { rawSites: opts.rawSites ?? [], mask: typedSecretMask({ activeSecrets: opts.activeSecrets, turnSecrets: opts.turnSecrets, vault: opts.vault }) })}`);
   }
   const vaultHint = vaultHintsForUrl(opts.vault, opts.tabUrl);
   if (vaultHint) parts.push(vaultHint);
   else if (opts.vaultLocked) parts.push(lockedVaultHint());
-  if (opts.attachPage) {
+  if (opts.attachPage && !missingPersonalIds.size) {
     if (isControllableUrl(opts.tabUrl)) {
       try {
         const detail = opts.detail ?? DEFAULT_PAGE_DETAIL;
