@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/m-kim77/palinurus/helper/adapter"
 	"github.com/m-kim77/palinurus/helper/preset"
 	"github.com/m-kim77/palinurus/helper/workspace"
 	"github.com/m-kim77/palinurus/helper/workspace/template"
@@ -56,6 +57,9 @@ func run(args []string) error {
 	return serve(ctx, os.Stdin, os.Stdout, hostConfig{
 		workspaces: workspace.NewStore(workspace.DefaultPath(home), home),
 		folders:    workspace.Finder{Home: home},
-		presets:    []agentPreset{{id: preset.FakeEchoID, name: "Fake Echo", adapter: preset.FakeEcho{}}},
+		presets: []agentPreset{
+			{id: preset.FakeEchoID, name: "Fake Echo", adapter: preset.FakeEcho{}},
+			{id: "claude", name: adapter.ClaudeName, adapter: adapter.Claude{}},
+		},
 	})
 }
