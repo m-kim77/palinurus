@@ -1,6 +1,6 @@
 # Privacy Policy
 
-_Last updated: 2026-12-13_ · [한국어는 아래에 있습니다](#개인정보처리방침)
+_Last updated: 2026-12-15_ · [한국어는 아래에 있습니다](#개인정보처리방침)
 
 Palinurus is a Chrome extension that lets an AI model **you choose** read and operate your browser tabs, run test cases, and translate pages and images. The extension's developer runs **no server** for it: no account, no analytics, no advertising, and no data is sent to the developer.
 
@@ -17,7 +17,8 @@ Data leaves your computer only when you use a feature that needs it, and only to
 | The site's cookies and local/session storage, the scripts it loaded, its WebSocket and server-sent event messages (secret-looking values hidden unless you opened that site up) | You turned on the optional Recon tools (off by default) and the AI or an MCP client uses them | The model server you configured, or the MCP client |
 | A recorded request, changed and sent again, optionally with the cookies of an identity you captured | Recon tools are on and the AI or an MCP client resends a request; anything but GET/HEAD/OPTIONS waits for your approval | Only the same site the request was recorded on, within your site limit |
 | A saved login or other saved value | You press fill, or the AI fills it while the vault is unlocked (a locked vault is opened only by you) | Only the field on a site you allowed for that value |
-| Results of tool calls | The MCP connection is turned on and a local MCP client (e.g. Claude Code, Codex) calls a tool | That client on your computer, which may pass them to its own AI provider |
+| Results of tool calls | The MCP connection is turned on and a local MCP client (e.g. Claude Code, Codex) calls a tool, or you use the optional terminal and the AI tool you started there calls a tool | That client or AI tool on your computer, which may pass them to its own AI provider |
+| What you type in the optional terminal, and what the AI tool prints | You turn on the terminal (off by default) and run an AI command-line tool you already use | That tool on your computer, which may send it to **its own** AI provider under that provider's terms. Palinurus does not send it anywhere |
 
 **The model server is your choice.** With a local model (Ollama, LM Studio, llama.cpp, …) the data stays on your computer or network. With an API provider (OpenAI, Anthropic, Google Gemini, OpenRouter, xAI, DeepSeek, Groq, Mistral, …) the data is sent to that company and handled under **its** privacy policy and terms; you supply your own API key.
 
@@ -32,6 +33,17 @@ If you save logins (ID and password) or other values such as tokens, e-mail addr
 
 If you use the Recon tools to capture an identity (the cookies and authorization header of an account you are signed in to, for comparing what two accounts can see on a site you test), it is kept only in memory (`chrome.storage.session`), never written to disk or to backups, and is gone when the browser closes. The AI model and MCP clients get only its name; its values are sent only to the site it was captured on.
 
+## The optional terminal and the local helper
+
+The terminal is off by default. When you turn it on, Chrome asks for the optional `nativeMessaging` permission, and the extension talks to the **helper**, a small program you install on your computer (`install.sh`, from our public GitHub repository). The helper runs the AI command-line tool you chose and passes its screen to the side panel. It does not download or run remote code, and the extension cannot give it a command string, only an id.
+
+- **Stays on your computer.** The helper, your workspaces (folders you pick), the tasks and history database, and the audit log are all on your computer. **Nothing is sent to Palinurus's own servers (there are none).**
+- **The AI tool's provider.** What the AI tool you started receives, and the results of the browser tools it calls, **may be sent to the AI provider that tool uses**, under that provider's privacy policy. This is the same principle as the "Results of tool calls" row above.
+- **Personal info cards.** They are encrypted in the vault. The list (label, group, kind) is stored unencrypted so it can be shown while the vault is locked. Only items you marked as visible to the AI have their values passed to the AI, and a value that was filled can reach the AI through later page reads.
+- **Audit log.** The helper keeps a local log of what the tool did (what happened, when, in which session and workspace). It records no page contents and no values.
+
+Removing the extension does not remove the helper: run `install.sh --uninstall`. Your workspace folders, `workspaces.json` and the audit log are kept until you delete them.
+
 ## What the extension does not do
 
 - It does not sell or share data with third parties beyond the services you configure.
@@ -40,7 +52,7 @@ If you use the Recon tools to capture an identity (the cookies and authorization
 
 ## Permissions
 
-Chrome permissions are used only for the features above: reading and controlling the tab you ask about (`debugger`, `scripting`, `tabs`, `tabGroups`, `<all_urls>`), the side panel, local storage, right-click menu entries, notifications (a test run finished, or a local MCP client asks for a risky click), removing the `Origin` header on the extension's own requests to local model servers and setting `Referer` when downloading images for translation (`declarativeNetRequest`), and checking which address a web search page was fetched from so pages on your local network are never returned, and reading the HTTP status of a test run's start page (`webRequest`).
+Chrome permissions are used only for the features above: reading and controlling the tab you ask about (`debugger`, `scripting`, `tabs`, `tabGroups`, `<all_urls>`), the side panel, local storage, right-click menu entries, notifications (a test run finished, or a local MCP client asks for a risky click), removing the `Origin` header on the extension's own requests to local model servers and setting `Referer` when downloading images for translation (`declarativeNetRequest`), and checking which address a web search page was fetched from so pages on your local network are never returned, and reading the HTTP status of a test run's start page (`webRequest`). The optional `nativeMessaging` permission is requested only when you turn on the terminal, to talk to the helper you installed.
 
 ## Contact
 
@@ -52,7 +64,7 @@ Changes to this policy will be published at this address with a new date.
 
 # 개인정보처리방침
 
-_최종 수정: 2026-12-13_
+_최종 수정: 2026-12-15_
 
 Palinurus는 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조작하고, 테스트 케이스를 실행하고, 페이지와 이미지를 번역하게 해 주는 크롬 확장 프로그램입니다. 개발자는 이 확장을 위한 **서버를 운영하지 않습니다.** 계정, 분석 도구, 광고가 없으며 어떤 데이터도 개발자에게 전송되지 않습니다.
 
@@ -69,7 +81,8 @@ Palinurus는 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조
 | 사이트의 쿠키와 로컬·세션 저장소, 사이트가 불러온 스크립트, WebSocket·서버 전송 이벤트 메시지(비밀값으로 보이는 값은 그 사이트를 열어 두지 않은 한 가림) | 선택 기능인 Recon 도구(기본 꺼짐)를 켜고 AI나 MCP 클라이언트가 그 도구를 쓸 때 | 사용자가 설정한 모델 서버 또는 MCP 클라이언트 |
 | 기록된 요청을 고쳐 다시 보낸 것(사용자가 캡처한 계정의 쿠키를 붙일 수 있음) | Recon 도구를 켜고 AI나 MCP 클라이언트가 요청을 다시 보낼 때. GET/HEAD/OPTIONS 외에는 사용자 승인 후에만 전송 | 요청이 기록된 같은 사이트로만, 사이트 제한 안에서 |
 | 저장한 로그인이나 저장한 값 | 채우기 버튼을 누를 때, 또는 보관함이 열려 있는 동안 AI가 채울 때(잠긴 보관함은 사용자만 열 수 있음) | 그 값에 허용한 사이트의 입력란으로만 |
-| 도구 실행 결과 | MCP 연결을 켜고 로컬 MCP 클라이언트(예: Claude Code, Codex)가 도구를 호출할 때 | 사용자 컴퓨터의 해당 클라이언트(그 클라이언트가 자신의 AI 제공자에게 전달할 수 있음) |
+| 도구 실행 결과 | MCP 연결을 켜고 로컬 MCP 클라이언트(예: Claude Code, Codex)가 도구를 호출할 때, 또는 선택 기능인 터미널에서 시작한 AI 도구가 도구를 호출할 때 | 사용자 컴퓨터의 해당 클라이언트나 AI 도구(그 도구가 자신의 AI 제공자에게 전달할 수 있음) |
+| 선택 기능인 터미널에 입력한 글, AI 도구가 출력한 글 | 터미널을 켜고(기본 꺼짐) 이미 쓰는 AI 명령줄 도구를 실행할 때 | 사용자 컴퓨터의 그 도구(그 도구가 **자신의** AI 제공자에게 그 제공자의 약관에 따라 보낼 수 있음). Palinurus는 어디로도 보내지 않습니다 |
 
 **모델 서버는 사용자가 고릅니다.** 로컬 모델(Ollama, LM Studio, llama.cpp 등)을 쓰면 데이터는 사용자 컴퓨터나 네트워크 밖으로 나가지 않습니다. API 제공자(OpenAI, Anthropic, Google Gemini, OpenRouter, xAI, DeepSeek, Groq, Mistral 등)를 쓰면 데이터가 그 회사로 전송되며 **그 회사의** 개인정보처리방침과 약관이 적용됩니다. API 키는 사용자가 직접 입력합니다.
 
@@ -84,6 +97,17 @@ Palinurus는 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조
 
 Recon 도구로 계정 정보(테스트하는 사이트에서 두 계정이 볼 수 있는 것을 비교하려고, 로그인된 계정의 쿠키와 인증 헤더를 캡처한 것)를 저장하면 메모리 전용 저장소(`chrome.storage.session`)에만 보관되고, 디스크나 백업에 쓰이지 않으며 브라우저를 닫으면 사라집니다. AI 모델과 MCP 클라이언트에는 이름만 전달되고, 값은 캡처한 사이트로만 전송됩니다.
 
+## 선택 기능: 터미널과 로컬 헬퍼
+
+터미널은 기본 꺼짐입니다. 켜면 Chrome이 선택 권한 `nativeMessaging`을 묻고, 확장은 사용자가 컴퓨터에 설치한 작은 프로그램인 **헬퍼**와 통신합니다(`install.sh`, 공개 GitHub 저장소). 헬퍼는 사용자가 고른 AI 명령줄 도구를 실행하고 그 화면을 사이드 패널에 전달합니다. 원격 코드를 받거나 실행하지 않으며, 확장은 헬퍼에 명령 문자열이 아니라 id만 보낼 수 있습니다.
+
+- **사용자 컴퓨터 안에 있는 것.** 헬퍼, 작업 공간(사용자가 고른 폴더), 업무·이력 DB, 감사 로그는 모두 사용자 컴퓨터에 있습니다. **Palinurus 자체 서버로는 아무것도 보내지 않습니다(서버가 없습니다).**
+- **AI 도구의 제공자.** 사용자가 시작한 AI 도구가 받는 내용과 그 도구가 부른 브라우저 도구의 반환값은 **그 도구가 쓰는 AI 제공자에게 전송될 수 있으며**, 그 제공자의 개인정보처리방침이 적용됩니다. 위 "도구 실행 결과" 행과 같은 원칙입니다.
+- **개인 정보 카드.** 볼트 안에서 암호화됩니다. 목록(라벨, 그룹, 종류)은 보관함이 잠겨 있어도 보이도록 암호화하지 않고 저장합니다. AI에게 보이도록 켠 항목만 값이 AI에 전달되며, 채운 값이 이후 페이지 읽기로 AI에 전달될 수 있습니다.
+- **감사 로그.** 헬퍼는 도구가 한 일(무슨 일이, 언제, 어느 세션·작업 공간에서)을 로컬 로그로 남깁니다. 페이지 내용과 값은 기록하지 않습니다.
+
+확장을 삭제해도 헬퍼는 지워지지 않습니다. `install.sh --uninstall`을 실행하세요. 작업 공간 폴더, `workspaces.json`, 감사 로그는 직접 지울 때까지 남습니다.
+
 ## 하지 않는 것
 
 - 사용자가 설정한 서비스 외의 제3자에게 데이터를 판매하거나 공유하지 않습니다.
@@ -92,7 +116,7 @@ Recon 도구로 계정 정보(테스트하는 사이트에서 두 계정이 볼 
 
 ## 권한
 
-Chrome 권한은 위 기능에만 사용합니다. 사용자가 요청한 탭을 읽고 조작(`debugger`, `scripting`, `tabs`, `tabGroups`, `<all_urls>`), 사이드 패널, 로컬 저장소, 오른쪽 클릭 메뉴, 알림(테스트 실행이 끝났을 때, 로컬 MCP 클라이언트가 위험한 클릭을 요청할 때), 로컬 모델 서버로 보내는 확장 자신의 요청에서 `Origin` 헤더 제거와 번역할 이미지를 받을 때 `Referer` 설정(`declarativeNetRequest`), 웹 검색으로 읽은 페이지의 접속 주소를 확인해 사용자의 내부 네트워크 페이지가 결과로 나오지 않게 하고 자동화 실행의 시작 페이지 HTTP 상태를 읽는 데(`webRequest`) 씁니다.
+Chrome 권한은 위 기능에만 사용합니다. 사용자가 요청한 탭을 읽고 조작(`debugger`, `scripting`, `tabs`, `tabGroups`, `<all_urls>`), 사이드 패널, 로컬 저장소, 오른쪽 클릭 메뉴, 알림(테스트 실행이 끝났을 때, 로컬 MCP 클라이언트가 위험한 클릭을 요청할 때), 로컬 모델 서버로 보내는 확장 자신의 요청에서 `Origin` 헤더 제거와 번역할 이미지를 받을 때 `Referer` 설정(`declarativeNetRequest`), 웹 검색으로 읽은 페이지의 접속 주소를 확인해 사용자의 내부 네트워크 페이지가 결과로 나오지 않게 하고 자동화 실행의 시작 페이지 HTTP 상태를 읽는 데(`webRequest`) 씁니다. 선택 권한 `nativeMessaging`은 터미널을 켤 때만 요청하며, 설치한 헬퍼와 통신하는 데 씁니다.
 
 ## 문의
 
