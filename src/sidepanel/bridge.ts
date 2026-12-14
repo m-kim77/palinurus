@@ -300,6 +300,11 @@ export function useBridge(
             if (latest.current.personalId === sessionId) latest.current.terminal?.auditPersonal(event);
           },
           current: () => latest.current.personalId === sessionId,
+          confirmFill: rows => waitForCard<boolean[] | null>(signal, null, answer => {
+            setPersonalPending({ rows, client, id: call.id, answer });
+            const hide = attention(`bridge-fill-${uid++}`, t('개인 정보를 입력할 사이트를 확인하세요.', 'Review the site requesting personal information.'));
+            return () => { setPersonalPending(null); hide(); };
+          }),
           ask: request => waitForCard<PersonalAnswer | null>(signal, null, answer => {
             setPersonalPending({ ...request, client, id: call.id, answer });
             const hide = attention(`bridge-personal-${uid++}`, t('사이드 패널에서 개인 정보 요청을 확인하세요.', 'Check the personal information request in the side panel.'));

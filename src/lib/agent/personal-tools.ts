@@ -44,7 +44,10 @@ export type PersonalAudit =
   | { action: 'ask_user_info'; labels: string[] }
   | { action: 'fill_personal'; field_id: string; site: string };
 
+export type FillPrompt = Pick<PersonalField, 'label' | 'group'> & { site: string };
 export interface PersonalAccess {
+  /** Null declines the batch. Each true remembers that row's field/origin pair. */
+  confirmFill: (rows: FillPrompt[]) => Promise<boolean[] | null>;
   audit: (event: PersonalAudit) => void;
   ask: (request: PersonalRequest) => Promise<PersonalAnswer | null>;
   current: () => boolean;
@@ -140,6 +143,41 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
     if (globallyMasked(field) && field.value.length < 3) throw new Error('The value is too short for safe masking.');
     return { ...t, field };
   });
+  const pending = plan.filter(({ field, site }) => !field.allowedOrigins?.includes(site));
+  check();
+  if (pending.length) {
+    const remember = await access.confirmFill(pending.map(({ field: { label, group }, site }) => ({ label, group, site })));
+    check();
+    if (!remember) return { error: true, declined: true, text: 'The user declined. No personal fields were filled.' };
+
+    // Revalidate after the human wait. A grant must never follow an edit, deletion or session change.
+    const grants = new Map<string, string[]>();
+    pending.forEach(({ id, site }, i) => {
+      if (remember[i]) grants.set(id, [...grants.get(id) ?? [], site]);
+    });
+    const verify = (current: PersonalField[], previous: PersonalField[]) => {
+      check();
+      for (const { field } of plan) {
+        if (!previous.includes(field)) continue;
+        const now = current.find(f => f.id === field.id);
+        if (!now || now.updatedAt !== field.updatedAt || now.value !== field.value || now.label !== field.label ||
+            now.type !== field.type || now.group !== field.group || JSON.stringify(now.allowedOrigins) !== JSON.stringify(field.allowedOrigins)) {
+          throw new Error('Personal information changed. Request approval again.');
+        }
+      }
+    };
+    const grant = (f: PersonalField) => grants.has(f.id)
+      ? { ...f, allowedOrigins: [...new Set([...(f.allowedOrigins ?? []), ...grants.get(f.id)!])] } : f;
+    const fresh = await sessionFields(access.sessionId);
+    verify(fresh, session);
+    if (saved) {
+      if (saved.some(f => grants.has(f.id))) {
+        await updatePersonalFields(current => { verify(current, saved); return current.map(grant); });
+      } else verify(await loadPersonalFields() ?? [], saved);
+    }
+    const updates = fresh.filter(f => grants.has(f.id)).map(grant);
+    if (updates.length) await setSessionValues(updates, access.sessionId, check);
+  }
   if (saved) await touchVaultActivity();
   const lines = [];
   for (const { ref, site, field } of plan) {

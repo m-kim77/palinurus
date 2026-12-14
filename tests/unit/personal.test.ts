@@ -58,20 +58,21 @@ it('keeps personal values encrypted across login and identity writes, exposing o
 
 const items = [{ label: 'Mobile', type: 'phone', why: 'Delivery' }, { label: 'Name', type: 'name', why: 'Contact' }];
 function context(save?: boolean) {
+  const confirmFill = vi.fn<PersonalAccess["confirmFill"]>(async () => []);
   const fillSaved = vi.fn(async () => {});
   const ask = vi.fn<PersonalAccess['ask']>(async request => ({
     save: save ?? request.defaultSave, answers: [{ value: mobile.value }, { value: 'Pat', aiVisible: true }],
   }));
   const unlock = vi.fn(async () => { await unlockVault(pass); return true; });
   const ctx: ToolContext = {
-    folders: [], vision: false, personal: { sessionId: 'test', audit: vi.fn(), ask, current: () => true }, unlockVault: unlock,
+    folders: [], vision: false, personal: { confirmFill, sessionId: 'test', audit: vi.fn(), ask, current: () => true }, unlockVault: unlock,
     browser: {
       tab: async () => ({ url: 'https://example.test' }),
       refOriginInfo: async () => ({ ok: true, origin: 'https://example.test', tag: 'input', inputType: 'text' }),
       fillSaved,
     } as any,
   };
-  return { ctx, ask, fillSaved, unlock };
+  return { ctx, ask, fillSaved, unlock, confirmFill };
 }
 
 it.each(['empty', 'locked', 'unlocked'] as const)('lists, asks in one batch and fills in the same call when %s', async status => {
@@ -190,4 +191,49 @@ it('refuses off-site targets and never uses stale values after a refused unlock'
   unlock.mockResolvedValueOnce(false);
   expect((await runPersonal('fill_personal', { fields }, ctx)).declined).toBe(true);
   expect(fillSaved).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('requires whole-batch approval and remembers only selected field/origin pairs (save=%s)', async save => {
+  if (save) await setupVault(pass);
+  const { ctx, confirmFill, fillSaved } = context(save);
+  const fields = JSON.parse((await runPersonal('ask_user_info', { items }, ctx)).text).fields
+    .map(({ field_id }: { field_id: string }, i: number) => ({ ref: i + 1, field_id }));
+  const fill = () => runPersonal('fill_personal', { fields }, ctx);
+  confirmFill.mockResolvedValueOnce(null);
+  expect(await fill()).toMatchObject({ declined: true, text: expect.stringMatching(/declined/i) });
+  expect(fillSaved).not.toHaveBeenCalled();
+  expect(confirmFill.mock.calls[0][0]).toEqual([
+    { label: 'Mobile', group: '', site: 'https://example.test' },
+    { label: 'Name', group: '', site: 'https://example.test' },
+  ]);
+  confirmFill.mockResolvedValueOnce([true, false]);
+  await fill();
+  expect(fillSaved).toHaveBeenCalledTimes(2);
+  expect(fillSaved).toHaveBeenCalledWith(1, mobile.value, expect.objectContaining({ allowedOrigins: ['https://example.test'] }));
+  confirmFill.mockResolvedValueOnce(null);
+  expect((await fill()).declined).toBe(true);
+  expect(confirmFill.mock.calls[2][0]).toEqual([{ label: 'Name', group: '', site: 'https://example.test' }]);
+  expect(fillSaved).toHaveBeenCalledTimes(2);
+  const one = () => runPersonal('fill_personal', { fields: fields.slice(0, 1) }, ctx);
+  await one();
+  expect(confirmFill).toHaveBeenCalledTimes(3);
+  expect((await runPersonal('list_personal', {}, ctx)).text).not.toContain('example.test');
+  ctx.browser.refOriginInfo = async () => ({ ok: true, origin: 'https://example.test:444' });
+  confirmFill.mockResolvedValueOnce(null);
+  expect((await one()).declined).toBe(true);
+  expect(fillSaved).toHaveBeenCalledTimes(3);
+});
+
+it('does not fill or grant a field edited while waiting for approval', async () => {
+  await setupVault(pass);
+  const { ctx, confirmFill, fillSaved } = context(true);
+  const field = newPersonalField(mobile);
+  await updatePersonalFields(() => [field]);
+  confirmFill.mockImplementationOnce(async () => {
+    await updatePersonalFields(() => [{ ...field, value: 'changed' }]);
+    return [true];
+  });
+  await expect(runPersonal('fill_personal', { fields: [{ ref: 1, field_id: field.id }] }, ctx)).rejects.toThrow(/changed/);
+  expect(fillSaved).not.toHaveBeenCalled();
+  expect((await loadPersonalFields())![0].allowedOrigins).toBeUndefined();
 });

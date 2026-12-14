@@ -12,6 +12,7 @@ export interface PersonalMeta {
 }
 
 export interface PersonalField extends PersonalMeta {
+  allowedOrigins?: string[];
   value: string;
   updatedAt: string;
 }

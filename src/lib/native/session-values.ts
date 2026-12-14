@@ -18,6 +18,7 @@ export interface SessionValueMeta {
 
 export interface SessionValueEntry {
   owner?: string;
+  allowedOrigins?: string[];
   value: string;
   label?: string;
   group?: string;
