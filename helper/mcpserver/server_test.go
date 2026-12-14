@@ -152,3 +152,38 @@ func TestReservedTool(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalStdioRejectsInternalToolsAndNeverParksWithoutControl(t *testing.T) {
+	c := testConfig(t)
+	c.path, c.secret = "", ""
+	r := connect(t, c)
+
+	for i, name := range []string{"memory_log", "task_create", "task_list", "wait_user"} {
+		r.send(10+i, "tools/call", map[string]any{"name": name, "arguments": map[string]any{}})
+		for {
+			m := r.read()
+			if m["method"] != nil {
+				continue
+			}
+			if m["id"] != float64(10+i) {
+				t.Fatalf("unexpected response id: %v", m)
+			}
+			// Must be rejected either as JSON-RPC error (unknown tool) or MCP tool isError.
+			if m["error"] == nil {
+				res := m["result"].(map[string]any)
+				if res["isError"] != true {
+					t.Fatalf("external stdio unexpectedly executed %s: %v", name, res)
+				}
+			}
+			break
+		}
+	}
+
+	// Without PALINURUS_CTL, a browser call with no panel connected returns NotConnected directly, never wait_user.
+	r.send(20, "tools/call", map[string]any{"name": "get_page", "arguments": map[string]any{}})
+	res := r.result(20)
+	got := res["content"].([]any)[0].(map[string]any)["text"].(string)
+	if res["isError"] != true || got != bridge.NotConnected || strings.Contains(got, "wait_user") {
+		t.Fatalf("external call without panel = %v; want NotConnected error without wait_user", res)
+	}
+}

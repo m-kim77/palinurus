@@ -101,3 +101,170 @@ func TestControlSocket(t *testing.T) {
 		t.Fatal("socket directory remained")
 	}
 }
+
+type tempFileCapturePreset struct {
+	testPreset
+	launch chan session.LaunchSpec
+}
+
+func (p tempFileCapturePreset) Start(s *session.Session) (session.LaunchSpec, error) {
+	spec, err := p.testPreset.Start(s)
+	if err != nil {
+		return spec, err
+	}
+	f, err := os.CreateTemp("", "palinurus-temp-cfg-*")
+	if err != nil {
+		return spec, err
+	}
+	if err := f.Chmod(0600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return spec, err
+	}
+	_ = f.Close()
+	spec.TempFiles = append(spec.TempFiles, f.Name())
+	s.PrepareMCP(&spec)
+	p.launch <- spec
+	return spec, nil
+}
+
+func TestControlSocketRejectsNonHelloAndCleansUpOnNaturalExit(t *testing.T) {
+	home := t.TempDir()
+	store := workspace.NewStore(workspace.DefaultPath(home), home)
+	record, err := store.Add(t.TempDir(), "developer", "project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := make(chan session.LaunchSpec, 1)
+	preset := tempFileCapturePreset{
+		testPreset: testPreset{script: "printf 'ready\n'; IFS= read -r _; exit 0"},
+		launch:     launch,
+	}
+	c := newTestClient(t, hostConfig{workspaces: store, presets: []agentPreset{{id: "test", adapter: preset}}})
+	c.send(map[string]any{"type": "start", "workspace_id": record.ID, "agent": "test", "mcp": map[string]any{"port": 18747, "token": "pair"}})
+	id := c.receive("started").SessionID
+	c.receive("activity")
+	c.collect("ready\r\n")
+
+	spec := <-launch
+	sockPath := spec.MCPEnv["PALINURUS_CTL"]
+	secret := spec.MCPEnv["PALINURUS_CTL_SECRET"]
+	tempFile := spec.TempFiles[0]
+
+	// Non-hello first frame and malformed JSON must both be rejected immediately.
+	for _, payload := range []string{`{"type":"audit","action":"spoof"}` + "\n", "not-json\n"} {
+		bad, err := net.Dial("unix", sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = bad.SetDeadline(time.Now().Add(2 * time.Second))
+		_, _ = bad.Write([]byte(payload))
+		if _, err := bad.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
+			_ = bad.Close()
+			t.Fatalf("payload %q was not rejected: %v", payload, err)
+		}
+		_ = bad.Close()
+	}
+
+	// Valid client receives session_ending when the CLI exits naturally.
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := json.NewEncoder(conn).Encode(map[string]string{
+		"type": "hello", "version": version, "role": "hub", "secret": secret,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	c.send(map[string]any{"type": "input", "session_id": id, "data": "bye\n"})
+	var end map[string]string
+	if err := json.NewDecoder(conn).Decode(&end); err != nil || end["type"] != "session_ending" {
+		t.Fatalf("natural exit control event = %v, %v; want session_ending", end, err)
+	}
+	for {
+		frame, err := transport.Read(c.out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(frame, &reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.Type == "exit" {
+			break
+		}
+	}
+	if _, err := os.Stat(filepath.Dir(sockPath)); !os.IsNotExist(err) {
+		t.Fatalf("socket dir remained after natural exit: %v", err)
+	}
+	if _, err := os.Stat(tempFile); !os.IsNotExist(err) {
+		t.Fatalf("temp config file remained after natural exit: %v", err)
+	}
+}
+
+func TestControlSocketReceivesSessionEndingAndCleansUpOnStdinEOF(t *testing.T) {
+	home := t.TempDir()
+	store := workspace.NewStore(workspace.DefaultPath(home), home)
+	record, err := store.Add(t.TempDir(), "developer", "project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := make(chan session.LaunchSpec, 1)
+	preset := tempFileCapturePreset{
+		testPreset: testPreset{script: "printf 'alive\n'; exec /bin/sleep 30"},
+		launch:     launch,
+	}
+	c := newTestClient(t, hostConfig{workspaces: store, presets: []agentPreset{{id: "test", adapter: preset}}})
+	c.send(map[string]any{"type": "start", "workspace_id": record.ID, "agent": "test", "mcp": map[string]any{"port": 18747, "token": "pair"}})
+	c.receive("started")
+	c.receive("activity")
+	c.collect("alive\r\n")
+
+	spec := <-launch
+	sockPath := spec.MCPEnv["PALINURUS_CTL"]
+	secret := spec.MCPEnv["PALINURUS_CTL_SECRET"]
+	tempFile := spec.TempFiles[0]
+
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := json.NewEncoder(conn).Encode(map[string]string{
+		"type": "hello", "version": version, "role": "hub", "secret": secret,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Give the control socket goroutine a moment to complete handshake before stdin EOF.
+	if err := json.NewEncoder(conn).Encode(map[string]string{"type": "browser_waiting", "request_id": "r-eof", "tool": "get_page"}); err != nil {
+		t.Fatal(err)
+	}
+	c.receive("browser_waiting")
+
+	_ = c.in.Close()
+	var end map[string]string
+	if err := json.NewDecoder(conn).Decode(&end); err != nil || end["type"] != "session_ending" {
+		t.Fatalf("stdin EOF control event = %v, %v; want session_ending", end, err)
+	}
+	select {
+	case err := <-c.done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("host did not exit on stdin EOF")
+	}
+	if _, err := os.Stat(filepath.Dir(sockPath)); !os.IsNotExist(err) {
+		t.Fatalf("socket dir remained after stdin EOF: %v", err)
+	}
+	if _, err := os.Stat(tempFile); !os.IsNotExist(err) {
+		t.Fatalf("temp config file remained after stdin EOF: %v", err)
+	}
+}

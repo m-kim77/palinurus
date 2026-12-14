@@ -280,6 +280,18 @@ describe('tab tools', () => {
       navSpy.mockRestore();
     }
   });
+
+  it('refuses close_tab on the last remaining tab in scope even if it is closable (last-tab exception)', async () => {
+    const closable = new Set<number>([1]);
+    const scope = new TabScope([1], 1, new Map(), { closable });
+    const ctx = ctxFor(scope);
+    expect(scope.canClose(1)).toBe(false);
+    const out = await executeTool('close_tab', { tab: 'T1' }, ctx);
+    expect(out.error).toBe(true);
+    expect(out.text).toMatch(/last remaining tab/i);
+    expect(scope.all()).toEqual([1]);
+    expect(open.has(1)).toBe(true);
+  });
 });
 
 describe('tab steps in the Playwright export', () => {

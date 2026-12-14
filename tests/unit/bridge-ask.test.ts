@@ -21,7 +21,7 @@ vi.stubGlobal('chrome', {
   },
 });
 const { BADGE_MSG } = await import('../../src/lib/badge');
-const { ANSWER_WAIT_MS, MCP_RULE_NAME_MAX, attention, bridgeAsk } = await import('../../src/sidepanel/bridge-ask');
+const { ANSWER_WAIT_MS, MCP_RULE_NAME_MAX, attention, bridgeAsk, waitForCard, waitingCards } = await import('../../src/sidepanel/bridge-ask');
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -154,5 +154,53 @@ describe('bridgeAsk and the rule choice', () => {
     expect(card.offerRule).toBe(false);
     card.answer('rule');
     await expect(asked).resolves.toBe('once');
+  });
+});
+
+describe('waitForCard (shared broker for ask_user_info, confirmFill, unlock, identity)', () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+  afterEach(() => vi.useRealTimers());
+
+  it('tracks active signals in waitingCards, expires at 10 minutes with 응답 없음, and cancels on pagehide with 패널 닫힘', async () => {
+    const panel = new EventTarget();
+    vi.stubGlobal('window', panel);
+    try {
+      // 1) 10-minute timeout
+      const ctrl1 = new AbortController();
+      const hide1 = vi.fn();
+      let answer1!: (v: string | null) => void;
+      const p1 = waitForCard<string | null>(ctrl1.signal, null, (done) => {
+        answer1 = done;
+        return hide1;
+      });
+      expect(waitingCards.has(ctrl1.signal)).toBe(true);
+      const exec1 = vi.fn();
+      const check1 = expect(p1.then(exec1)).rejects.toThrow(/응답 없음/);
+      vi.advanceTimersByTime(ANSWER_WAIT_MS);
+      await check1;
+      answer1('late');
+      expect(exec1).not.toHaveBeenCalled();
+      expect(hide1).toHaveBeenCalledTimes(1);
+      expect(waitingCards.has(ctrl1.signal)).toBe(false);
+
+      // 2) Panel close (pagehide) cancels immediately with 패널 닫힘 without executing
+      const ctrl2 = new AbortController();
+      const hide2 = vi.fn();
+      let answer2!: (v: string | null) => void;
+      const p2 = waitForCard<string | null>(ctrl2.signal, null, (done) => {
+        answer2 = done;
+        return hide2;
+      });
+      expect(waitingCards.has(ctrl2.signal)).toBe(true);
+      const exec2 = vi.fn();
+      panel.dispatchEvent(new Event('pagehide'));
+      answer2('late-after-close');
+      await expect(p2.then(exec2)).rejects.toThrow(/패널 닫힘/);
+      expect(exec2).not.toHaveBeenCalled();
+      expect(hide2).toHaveBeenCalledTimes(1);
+      expect(waitingCards.has(ctrl2.signal)).toBe(false);
+    } finally {
+      vi.stubGlobal('window', undefined);
+    }
   });
 });
