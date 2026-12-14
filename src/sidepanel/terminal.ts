@@ -122,6 +122,7 @@ export interface TerminalSnapshot {
   activity: ActivityState | null;
   task: TerminalTaskInfo | null;
   exited: ExitedSessionInfo | null;
+  versionMismatch?: string;
   lastError?: string;
 }
 
@@ -352,7 +353,7 @@ export class TerminalClient {
       session: nextSession,
       activity: nextSession ? (nextSession.activity ?? this.snapshot.activity ?? 'busy') : null,
       ...(nextSession ? { exited: null } : {}),
-      ...(msg.state !== 'connected' ? { workspaces: [], workspacesLoaded: false, lastAddedWorkspaceId: undefined } : {}),
+      ...(msg.state !== 'connected' ? { workspaces: [], workspacesLoaded: false, lastAddedWorkspaceId: undefined, versionMismatch: undefined } : {}),
     });
 
     if (msg.state === 'disconnected' && this.autoConnect && !this.autoConnectAttempted) {
@@ -480,6 +481,10 @@ export class TerminalClient {
       }
 
       case 'error':
+        if (msg.code === 'version_mismatch') {
+          this.update({ versionMismatch: msg.message });
+          return;
+        }
         this.update({ lastError: msg.message });
         return;
 

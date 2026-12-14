@@ -190,4 +190,29 @@ describe('TerminalSection (Settings -> Terminal Beta)', () => {
     });
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ terminal: expect.objectContaining({ viewMode: 'view' }) }));
   });
+
+  it('shows a readable notice on version_mismatch without breaking helper status or workspaces', () => {
+    const settings: Settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
+    const terminal = makeTerminalMock({
+      connectionState: 'connected',
+      hello: {
+        type: 'hello',
+        version: '0.1.3',
+        os: 'darwin',
+        agents: [{ id: 'claude', name: 'Claude Code', tier: 'full' }],
+      },
+      workspaces: [{ workspace_id: 'w1', mode: 'assistant', name: 'Personal', last_used: '' }],
+      workspacesLoaded: true,
+      versionMismatch: 'extension 0.1.2 differs from helper 0.1.3',
+    });
+
+    act(() => root.render(<TerminalSection settings={settings} save={vi.fn()} terminal={terminal} isMac={true} />));
+
+    const notice = host.querySelector('[data-testid="terminal-version-mismatch"]');
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain('extension 0.1.2 differs from helper 0.1.3');
+    // Agents and workspaces are still shown and usable
+    expect(host.querySelector('[data-testid="terminal-detected-agents"]')?.textContent).toContain('Claude Code');
+    expect(host.querySelectorAll('[data-testid="terminal-workspace-row"]')).toHaveLength(1);
+  });
 });

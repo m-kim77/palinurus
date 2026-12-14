@@ -270,4 +270,53 @@ describe('TerminalClient', () => {
     expect(client.getSnapshot().lastAddedWorkspaceId).toBe('w2');
     client.dispose();
   });
+
+  it('records version_mismatch errors as a non-fatal notice without breaking connection or session flow', () => {
+    const client = new TerminalClient({
+      connectPort: () => port as unknown as chrome.runtime.Port,
+      hasPermission,
+      autoConnect: false,
+    });
+    client.attach();
+
+    port.emit({
+      kind: 'helper',
+      message: {
+        type: 'hello',
+        version: '0.1.3',
+        os: 'darwin',
+        agents: [{ id: 'claude', name: 'Claude Code', tier: 'full' }],
+      },
+    });
+    port.emit({
+      kind: 'helper',
+      message: {
+        type: 'error',
+        code: 'version_mismatch',
+        message: 'extension 0.1.2 differs from helper 0.1.3',
+      },
+    });
+
+    const snap = client.getSnapshot();
+    expect(snap.connectionState).toBe('connected');
+    expect(snap.hello?.version).toBe('0.1.3');
+    expect(snap.versionMismatch).toBe('extension 0.1.2 differs from helper 0.1.3');
+    expect(snap.lastError).toBeUndefined();
+
+    // Starting a session still works normally
+    client.startSession({
+      workspace_id: 'w1',
+      agent: 'claude',
+      cols: 80,
+      rows: 24,
+      mcp: { port: 18741, token: 'tok-1234567890123456' },
+    });
+    expect(port.posted).toContainEqual(
+      expect.objectContaining({
+        kind: 'helper',
+        message: expect.objectContaining({ type: 'start', workspace_id: 'w1', agent: 'claude' }),
+      }),
+    );
+    client.dispose();
+  });
 });

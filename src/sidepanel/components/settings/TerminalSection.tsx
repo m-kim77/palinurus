@@ -128,6 +128,19 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
               )}
             </div>
 
+            {terminal.versionMismatch && (
+              <div className="warn-box" data-testid="terminal-version-mismatch" role="status">
+                <b>{t('확장과 헬퍼 버전이 다릅니다', 'Extension and helper versions differ')}</b>
+                <p className="small">{terminal.versionMismatch}</p>
+                <p className="small">
+                  {t(
+                    '터미널 기능은 그대로 사용할 수 있으며, 업데이트 후 버전이 맞춰집니다.',
+                    'You can continue using the terminal; updating will bring them in sync.',
+                  )}
+                </p>
+              </div>
+            )}
+
             {terminal.connectionState === 'connected' && terminal.hello ? (
               <div className="terminal-agent-list" data-testid="terminal-detected-agents">
                 <span className="small muted">{t('찾은 에이전트', 'Detected agents')}:</span>
