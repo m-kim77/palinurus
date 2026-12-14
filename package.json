@@ -1,6 +1,6 @@
 {
   "name": "palinurus",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "Chrome extension that lets a local LLM see and operate the current tab, with a network log.",
   "type": "module",
