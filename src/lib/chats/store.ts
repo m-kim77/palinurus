@@ -1,5 +1,6 @@
 import { pruneHistory } from '../agent/history';
 import { MASK, maskSecrets } from '../agent/steps';
+import { personalTextSecrets } from '../vault/personal';
 import { expandSecretVariants, sessionActiveSecrets } from '../vault/store';
 import type { ChatMessage, ToolCall } from '../providers/types';
 import type { UIItem } from '../../sidepanel/components/chatItems';
@@ -56,7 +57,7 @@ function trimWebContent(content: string, maxInner = WEB_SAVED_CHARS): string {
   );
 }
 
-function maskAny(value: unknown, secretList: string[]): unknown {
+export function maskAny(value: unknown, secretList: string[]): unknown {
   if (!secretList.length) return value;
   if (typeof value === 'string') return maskSecrets(value, secretList);
   if (typeof value === 'number') {
@@ -287,6 +288,7 @@ function fitSessionBytes(session: StoredChatSession, maxBytes: number): StoredCh
 /** Prepares a chat session for persistent storage: strips images/tabs/secrets and masks sensitive values. */
 export function prepareSessionForSave(input: SaveSessionInput, now = Date.now(), maxBytes = MAX_CHAT_BYTES): StoredChatSession {
   const rawSecrets = new Set<string>(sessionActiveSecrets);
+  for (const s of personalTextSecrets) rawSecrets.add(s);
   if (input.secrets) for (const s of input.secrets) if (s) rawSecrets.add(s);
   const secretList = expandSecretVariants(rawSecrets);
   const items = input.items

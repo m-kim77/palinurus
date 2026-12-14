@@ -377,7 +377,7 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
       if (tag === 'input' && !['text', 'search', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image'].includes(t)) entry.inputType = t;
       if (input.type === 'checkbox' || input.type === 'radio') entry.checked = input.checked;
       else if (!['button', 'submit', 'reset', 'image', 'file'].includes(input.type)) {
-        const isSecretEl = (tag === 'input' && passwordLike(input)) || !!secretEls?.has(el);
+        const isSecretEl = (tag === 'input' && passwordLike(input)) || !!secretEls?.has(el) || !!W.__bpPersonalEls?.has(el);
         entry.value = isSecretEl ? (input.value ? '••••' : '') : clean(input.value, 60);
       }
     } else if (tag === 'select') {

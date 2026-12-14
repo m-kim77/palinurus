@@ -341,7 +341,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'endpoint_map') return await reconSource(args, ctx, (entries) => endpointMapTool(args, entries));
     if (name === 'check_security_headers') return await reconSource({}, ctx, async (entries) => securityHeadersTool(args, entries, (await b.tab().catch(() => undefined))?.url ?? '', maskContextOf(ctx)));
     if (RECON_DEEP_TOOLS.has(name)) return await reconDeepTool(name, args, ctx);
-    if (name === 'screenshot') return await screenshotTool(b, args, collectMaskSecrets(ctx));
+    if (name === 'screenshot') return await screenshotTool(b, args, collectMaskSecrets(ctx, 'screenshot'));
     if (name === 'present_table') {
       const table = normalizeTable(args);
       if (!table.rows.length) return { text: 'present_table needs at least one row (rows: array of arrays of cell texts, columns: array of headers).', error: true };
@@ -582,7 +582,7 @@ async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean, d
     pageUrl = /^URL:\s*(.+)$/m.exec(snap)?.[1]?.trim() ?? '';
   }
   const maskList = collectMaskSecrets(ctx);
-  const shot = ctx.vision ? await pageShot(ctx.browser, maskList) : {};
+  const shot = ctx.vision ? await pageShot(ctx.browser, collectMaskSecrets(ctx, 'screenshot')) : {};
   const images = ctx.vision ? [shot.image ?? ''].filter(Boolean) : undefined;
   const memo = ctx.memo;
   // Store raw unmasked snapshot in memo so future diff baselines stay accurate; mask only what goes to the model.

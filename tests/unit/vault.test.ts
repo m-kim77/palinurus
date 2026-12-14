@@ -995,3 +995,65 @@ describe('a saved login ID stays out of run records and labels', () => {
     expect(label).not.toContain('SSSSSSS');
   });
 });
+
+describe('personal masking', () => {
+  it('hides a short value only in its own field across new snapshots and HTML reads', async () => {
+    const { collectHtml } = await import('../../src/lib/read/injected-html');
+    (window as any).happyDOM.setURL('https://app.example.com/');
+    document.body.innerHTML = '<input aria-label="First" style="opacity:1"><input aria-label="Other" style="opacity:1" value="서울">';
+    const [first] = document.querySelectorAll('input');
+    for (const input of document.querySelectorAll('input')) {
+      input.scrollIntoView = () => {};
+      input.getBoundingClientRect = () => new DOMRect(10, 10, 100, 30);
+    }
+    document.elementFromPoint = () => first;
+    const snap = () => domSnapshot({ maxElements: 50, maxOffscreen: 10, maxText: 1000 });
+    snap();
+    expect(fillSavedDirect(1, '서울', false, ['https://app.example.com'], true).ok).toBe(true);
+    first.setAttribute('value', first.value);
+    expect(snap().elements.map(e => e.value)).toEqual(['••••', '서울']);
+    expect(JSON.stringify(collectHtml([1], 0, 2))).not.toContain('서울');
+    maskDomSecrets([]);
+    expect(first.value).toBe('서울');
+    restoreDomSecrets();
+    first.type = 'password';
+    expect(fillSavedDirect(1, 'test', false, ['https://app.example.com'], true).ok).toBe(false);
+  });
+
+  it('masks identifiable values in other clients, raw sites, snapshots, text, console, network and saved chat', async () => {
+    const { personalTextSecrets, globallyMasked } = await import('../../src/lib/vault/personal');
+    const { prepareSessionForSave } = await import('../../src/lib/chats/store');
+    const { packChat } = await import('../../src/sidepanel/components/chatStore');
+    const value = 'canary+private@example.test';
+    const encoded = encodeURIComponent(value);
+    const echo = value + ' ' + encoded;
+    for (const type of ['phone', 'email', 'address', 'text'] as const) expect(globallyMasked({ type, value })).toBe(true);
+    for (const type of ['name', 'date', 'number'] as const) expect(globallyMasked({ type, value })).toBe(false);
+    expect(globallyMasked({ type: 'text', value: '1234567' })).toBe(false);
+    expect(globallyMasked({ type: 'address', value: '12345678' })).toBe(true);
+    personalTextSecrets.add(value);
+    try {
+      const browser = {
+        tabId: 7, tab: async () => ({ url: 'https://app.example.com/' }),
+        snapshotText: async () => echo, fullText: async () => ({ text: echo, total: echo.length }),
+        screenshot: vi.fn(async () => 'image'),
+      };
+      const ctx = { browser: browser as any, folders: [], vision: true, toolGroups: { qa: true }, rawRequestSites: ['app.example.com'] };
+      consoleLog.entries.push({ id: 1, tabId: 7, at: Date.now(), level: 'error', source: 'console', text: echo });
+      networkLog.entries.push({ key: '7:test', tabId: 7, requestId: 'test', startedAt: Date.now(), method: 'POST', url: 'https://app.example.com/echo', resourceType: 'Fetch', requestHeaders: {}, postData: encoded, responseBody: value, status: 200 });
+      for (const name of ['get_page', 'get_page_text', 'get_console', 'inspect_request']) {
+        const result = await executeTool(name, name === 'inspect_request' ? { query: '/echo' } : {}, ctx);
+        expect(result.text, name).toContain('••••');
+        expect(JSON.stringify(result)).not.toContain(value);
+        expect(JSON.stringify(result)).not.toContain(encoded);
+      }
+      expect(browser.screenshot).toHaveBeenCalledWith([]);
+      const chat = { items: [{ id: 1, kind: 'user' as const, text: echo, attachments: [] }], history: [{ role: 'assistant' as const, content: echo, reasoning: echo }] };
+      const both = [prepareSessionForSave(chat), packChat({ ...chat, lastTabId: null, aliases: [], secrets: [], scope: { ids: [], by: 'user' } })];
+      expect(JSON.stringify(both)).not.toContain(value);
+      expect(JSON.stringify(both)).not.toContain(encoded);
+    } finally {
+      personalTextSecrets.clear();
+    }
+  });
+});

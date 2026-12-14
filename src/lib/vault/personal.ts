@@ -38,3 +38,10 @@ export function newPersonalField(input: Pick<PersonalField, 'label' | 'group' | 
     updatedAt: new Date(now).toISOString(),
   };
 }
+
+/** Shared across clients while this panel lives. Personal masking is for text only. */
+export const personalTextSecrets = new Set<string>();
+
+export function globallyMasked({ type, value }: Pick<PersonalField, 'type' | 'value'>): boolean {
+  return type === 'phone' || type === 'email' || ((type === 'address' || type === 'text') && Array.from(value).length >= 8);
+}

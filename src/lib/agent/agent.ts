@@ -311,7 +311,7 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
           } catch {
             /* keep going even if the current page is temporarily uncontrollable */
           }
-          const img = ctx.vision ? await ctx.browser.screenshot(maskList).catch(() => '') : '';
+          const img = ctx.vision ? await ctx.browser.screenshot(collectMaskSecrets(ctx, 'screenshot')).catch(() => '') : '';
           const note = pausedResult.note?.trim();
           const extra = ['[User paused and resumed]', note ? `User note: ${note}` : '', snap].filter(Boolean).join('\n\n');
           appendToLastTool(history, extra, img || undefined, !!snap);

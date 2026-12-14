@@ -7,7 +7,7 @@
  *   so closing the browser or pressing Lock forgets it immediately.
  */
 
-import { PERSONAL_META_KEY, personalMeta, type PersonalField, type PersonalMeta } from './personal';
+import { PERSONAL_META_KEY, personalTextSecrets, personalMeta, type PersonalField, type PersonalMeta } from './personal';
 
 export const VAULT_STORAGE_KEY = 'vault';
 export const VAULT_SESSION_KEY = 'vaultSessionKey';
@@ -106,8 +106,9 @@ export function expandSecretVariants(secrets: Iterable<string>): string[] {
 }
 
 /** Collects all active secret values (session-wide, per-run, this turn's, and unlocked vault secrets) expanded into masking variants. */
-export function collectMaskSecrets(ctx: { activeSecrets?: Iterable<string>; turnSecrets?: Iterable<string>; vault?: readonly VaultEntry[] }): string[] {
+export function collectMaskSecrets(ctx: { activeSecrets?: Iterable<string>; turnSecrets?: Iterable<string>; vault?: readonly VaultEntry[] }, output: 'text' | 'screenshot' = 'text'): string[] {
   const all = new Set<string>(sessionActiveSecrets);
+  if (output === 'text') for (const s of personalTextSecrets) all.add(s);
   if (ctx.activeSecrets) for (const s of ctx.activeSecrets) all.add(s);
   if (ctx.turnSecrets) for (const s of ctx.turnSecrets) all.add(s);
   if (ctx.vault) for (const e of ctx.vault) if (e.kind === 'secret' && e.value) all.add(e.value);

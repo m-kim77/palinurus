@@ -66,7 +66,7 @@ export async function buildUserTurn(opts: {
         if (opts.memo) rememberSnapshot(opts.memo, opts.browser.tabId, snap, detail);
         if (opts.vision) {
           // No picture while a CAPTCHA is shown (or secrets could not be hidden): the model is told why.
-          const shot = await pageShot(opts.browser, maskList);
+          const shot = await pageShot(opts.browser, collectMaskSecrets(opts, 'screenshot'));
           if (shot.image) images.push(shot.image);
           if (shot.note) parts.push(shot.note);
         }
