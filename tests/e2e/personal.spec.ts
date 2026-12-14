@@ -2,18 +2,20 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { test, expect } from './fixtures';
+import { test, expect, openSettings, type Panel } from './fixtures';
 import { freePort, textOf } from './mcp-client';
 import { startSite } from './servers';
 
-test('ask_user_info keeps one Go MCP call open for two minutes and fills without disclosing the answer', async ({ openPanel }) => {
-  test.setTimeout(200_000);
+type OpenPanel = (targetUrl: string, settings?: object) => Promise<Panel>;
+
+async function withTerminal(openPanel: OpenPanel, run: (panel: Panel, client: Client, url: string) => Promise<void>) {
   const site = await startSite();
   const port = await freePort();
   const token = randomBytes(32).toString('hex');
   const client = new Client({ name: 'personal-e2e', version: '1' });
   try {
-    const { page, target } = await openPanel(site.url + '/', { terminal: { enabled: true }, bridge: { enabled: true, port, token } });
+    const panel = await openPanel(site.url + '/', { terminal: { enabled: true }, bridge: { enabled: true, port, token } });
+    const { page } = panel;
     // Only the native terminal port is simulated. MCP stdio, WebSocket, panel, vault and page are real.
     await page.addInitScript(() => {
       const connect = chrome.runtime.connect.bind(chrome.runtime);
@@ -41,6 +43,16 @@ test('ask_user_info keeps one Go MCP call open for two minutes and fills without
     }));
     await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 30_000 });
     await expect.poll(async () => (await client.listTools()).tools.map(t => t.name)).toContain('ask_user_info');
+    await run(panel, client, site.url);
+  } finally {
+    await client.close();
+    await site.close();
+  }
+}
+
+test('ask_user_info keeps one Go MCP call open for two minutes and fills without disclosing the answer', async ({ openPanel }) => {
+  test.setTimeout(200_000);
+  await withTerminal(openPanel, async ({ page, target }, client, url) => {
     const progress: number[] = [];
     const start = Date.now();
     const call = client.callTool({ name: 'ask_user_info', arguments: { items: [{ label: 'Email', type: 'email', why: 'Delivery updates' }] } },
@@ -71,15 +83,60 @@ test('ask_user_info keeps one Go MCP call open for two minutes and fills without
     expect(fill).not.toContain(privateEmail);
     await expect(target.locator('input')).toHaveValue(privateEmail);
     expect(await page.evaluate(() => (window as any).__audit)).toEqual({
-      type: 'audit', action: 'fill_personal', workspace_id: 'w', session_id: 'test', details: { field_id, site: site.url },
+      type: 'audit', action: 'fill_personal', workspace_id: 'w', session_id: 'test', details: { field_id, site: url },
     });
     expect(textOf(await client.callTool({ name: 'get_page', arguments: {} }))).not.toContain(privateEmail);
     const closing = client.callTool({ name: 'ask_user_info', arguments: { items: [{ label: 'Name', type: 'name', why: 'Delivery' }] } });
     await expect(page.getByTestId('personal-card')).toBeVisible();
     await page.close();
     expect(textOf(await closing)).toContain('패널 닫힘');
-  } finally {
-    await client.close();
-    await site.close();
-  }
+  });
+});
+
+test('create a vault in the drawer, edit its metadata, unlock during fill and delete the field', async ({ openPanel }) => {
+  await withTerminal(openPanel, async ({ page, target }, client) => {
+    const ask = client.callTool({ name: 'ask_user_info', arguments: { items: [{ label: 'Mobile', type: 'phone', why: 'Delivery' }] } });
+    const phone = '010-1234-6754';
+    await page.getByTestId('personal-answer-0').fill(phone);
+    await page.getByTestId('personal-storage').selectOption('vault');
+    await page.getByTestId('personal-continue').click();
+    const unlock = async () => {
+      await page.getByTestId('bridge-vault-unlock-password').fill('vault-test-password');
+      await page.getByTestId('bridge-vault-unlock-submit').click();
+    };
+    await unlock();
+    const answer = textOf(await ask);
+    expect(answer).not.toContain(phone);
+    const field_id = JSON.parse(answer).fields[0].field_id;
+    await openSettings(page, 'vault');
+    const row = page.getByTestId('personal-entry');
+    await expect(row).toContainText('Mobile');
+    await row.getByText('수정').click();
+    await page.getByTestId('personal-label').fill('Work mobile');
+    await page.getByTestId('personal-save').click();
+    await expect(row).toContainText('Work mobile');
+    await page.getByTestId('vault-lock-btn').click();
+    await expect(page.getByTestId('vault-unlock-btn')).toBeVisible();
+    const list = textOf(await client.callTool({ name: 'list_personal', arguments: {} }));
+    expect(list).toContain('Work mobile');
+    expect(list).not.toContain(phone);
+    await target.evaluate(() => { document.body.innerHTML = '<input aria-label="Mobile">'; });
+    const snap = textOf(await client.callTool({ name: 'get_page', arguments: {} }));
+    const ref = Number(/\[(\d+)\] [^\n]*Mobile/.exec(snap)?.[1]);
+    expect(ref).toBeGreaterThan(0);
+    const fill = client.callTool({ name: 'fill_personal', arguments: { fields: [{ field_id, ref }] } });
+    await unlock();
+    expect(textOf(await fill)).toContain('Work mobile');
+    await expect(target.locator('input')).toHaveValue(phone);
+    await target.evaluate(() => { document.body.append(document.querySelector('input')!.value); });
+    await page.reload();
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    const echo = textOf(await client.callTool({ name: 'get_page_text', arguments: {} }));
+    expect(echo).not.toContain(phone);
+    expect(echo).toContain('••••');
+    await openSettings(page, 'vault');
+    await row.getByText('삭제').click();
+    await expect(row).toHaveCount(0);
+    expect(textOf(await client.callTool({ name: 'list_personal', arguments: {} }))).toBe('[]');
+  });
 });
