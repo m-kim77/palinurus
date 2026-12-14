@@ -509,7 +509,7 @@ export function TerminalTab({
         </div>
       )}
 
-      {drawerOpen && (
+      {active && drawerOpen && (
         <div className="terminal-drawer" data-testid="terminal-drawer">
           <BridgeConfirmBar bridge={bridge} />
         </div>
