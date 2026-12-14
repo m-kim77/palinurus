@@ -12,6 +12,7 @@ import (
 
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 )
 
 const (
@@ -51,6 +52,12 @@ func (s *Session) launch(spec LaunchSpec) (*exec.Cmd, error) {
 		return nil, err
 	}
 	defer slave.Close()
+	if spec.RawTerminal {
+		if _, err := term.MakeRaw(int(slave.Fd())); err != nil {
+			_ = master.Close()
+			return nil, err
+		}
+	}
 
 	// Wrap the nonblocking descriptor so Go can interrupt reads and writes.
 	// The original master opened by creack/pty is blocking on macOS.

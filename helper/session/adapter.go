@@ -24,10 +24,11 @@ type Capabilities struct {
 }
 
 type LaunchSpec struct {
-	Path      string
-	Args      []string
-	Env       []string
-	TempFiles []string
+	Path        string
+	Args        []string
+	Env         []string
+	TempFiles   []string
+	RawTerminal bool
 }
 
 type Status string
