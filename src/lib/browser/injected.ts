@@ -520,7 +520,35 @@ export function fillSavedDirect(
   } else {
     (el as HTMLElement).textContent = value;
   }
-  if (personal) (W.__bpPersonalEls ??= new WeakSet<Element>()).add(el);
+  if (personal) {
+    // Some forms replace the node synchronously on input. Re-identify only a unique
+    // field within the original document/shadow root, never by its personal value.
+    const selectors: WeakMap<Node, Set<string>> = W.__bpPersonalSelectors ??= new WeakMap();
+    const protectedFields: WeakSet<Element> = W.__bpPersonalEls ??= new class extends WeakSet<Element> {
+      override has(candidate: Element) {
+        if (super.has(candidate)) return true;
+        if (!['INPUT', 'TEXTAREA'].includes(candidate.tagName)) return false;
+        const root = candidate.getRootNode() as Document | ShadowRoot;
+        for (const selector of selectors.get(root) ?? []) {
+          if (candidate.matches(selector) && root.querySelectorAll(selector).length === 1) {
+            this.add(candidate);
+            return true;
+          }
+        }
+        return false;
+      }
+    }();
+    protectedFields.add(el);
+    const root = el.getRootNode() as Document | ShadowRoot;
+    for (const attr of ['id', 'data-testid', 'name', 'aria-label']) {
+      const key = el.getAttribute(attr);
+      if (!key || !/^[\p{L}\p{N}_.:@ -]{1,128}$/u.test(key)) continue;
+      const selector = `${tag}[${attr}="${key}"]`;
+      if (root.querySelectorAll(selector).length !== 1) continue;
+      selectors.set(root, (selectors.get(root) ?? new Set()).add(selector));
+      break;
+    }
+  }
   if (requirePassword) {
     const secretEls: WeakSet<Element> = W.__bpSecretEls ?? (W.__bpSecretEls = new WeakSet<Element>());
     secretEls.add(el);

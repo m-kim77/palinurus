@@ -8,7 +8,7 @@ import { setLang, t, type LangSetting } from './lib/i18n';
 import { NativeHostManager } from './lib/native/host';
 import { NotificationController } from './lib/native/notifications';
 import { TERMINAL_PORT_NAME } from './lib/native/protocol';
-import { ensureTrustedSessionAccess } from './lib/native/session-values';
+import { ensureTrustedSessionAccess, PERSONAL_MASK_TAB } from './lib/native/session-values';
 import { RESEND_RULE_ID } from './lib/resend/request';
 import { loadSettings, normalizeSettings } from './lib/settings-store';
 import { broadcastView, sendTranslate, translateView } from './lib/translate/control';
@@ -195,6 +195,7 @@ chrome.windows.onRemoved.addListener((id) => {
   chrome.storage.session.remove(chatKey({ kind: 'window', id })).catch(() => {});
 });
 chrome.tabs.onRemoved.addListener((id) => {
+  chrome.storage.session.remove(PERSONAL_MASK_TAB + id).catch(() => {});
   chrome.storage.session.remove(chatKey({ kind: 'tab', id })).catch(() => {});
 });
 

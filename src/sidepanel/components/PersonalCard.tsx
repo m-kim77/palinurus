@@ -1,14 +1,49 @@
 import { useState } from 'react';
-import type { PersonalAnswer, PersonalRequest } from '../../lib/agent/personal-tools';
+import type { FillPrompt, PersonalAnswer, PersonalRequest } from '../../lib/agent/personal-tools';
 import { t } from '../../lib/i18n';
 
-export interface PersonalPending extends PersonalRequest {
+interface AnswerPending extends PersonalRequest {
   id: string;
   client: string;
   answer: (result: PersonalAnswer | null) => void;
 }
 
+interface FillPending {
+  id: string;
+  client: string;
+  rows: FillPrompt[];
+  answer: (result: boolean[] | null) => void;
+}
+
+export type PersonalPending = AnswerPending | FillPending;
+
 export function PersonalCard({ pending }: { pending: PersonalPending }) {
+  return 'rows' in pending ? <FillCard pending={pending} /> : <AnswerCard pending={pending} />;
+}
+
+function FillCard({ pending }: { pending: FillPending }) {
+  const [remember, setRemember] = useState(() => pending.rows.map(() => false));
+  return (
+    <div className="confirm-bar personal-card" data-testid="personal-fill" role="alertdialog">
+      <b>{t(`${pending.client}의 개인 정보 입력을 허용할까요?`, `Allow ${pending.client} to fill personal information?`)}</b>
+      <small>{t('입력 즉시 사이트에서 값을 읽을 수 있습니다.', 'The site can read each value immediately, before submission.')}</small>
+      {pending.rows.map(({ label, group, site }, i) => (
+        <div key={i} className="identity-confirm-body">
+          <bdi>{[group, label].filter(Boolean).join(' · ')}</bdi>
+          <strong dir="ltr">{site}</strong>
+          <label><input type="checkbox" checked={remember[i]} onChange={e => setRemember(remember.map((v, j) => j === i ? e.target.checked : v))} />
+            {t('이 사이트에서 이 항목 항상 허용', 'Always allow this field on this site')}</label>
+        </div>
+      ))}
+      <div className="row tight">
+        <button className="ghost" data-testid="personal-deny" onClick={() => pending.answer(null)}>{t('거절', 'Decline')}</button>
+        <button data-testid="personal-allow" onClick={() => pending.answer(remember)}>{t('입력 허용', 'Allow fill')}</button>
+      </div>
+    </div>
+  );
+}
+
+function AnswerCard({ pending }: { pending: AnswerPending }) {
   const [save, setSave] = useState(pending.defaultSave);
   const [answers, setAnswers] = useState(() => pending.items.map(() => ({ value: '', aiVisible: false })));
   return (

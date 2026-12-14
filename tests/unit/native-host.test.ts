@@ -260,16 +260,40 @@ describe('NativeHostManager', () => {
     ]);
   });
 
+  it.each(['hello', 'started', 'disconnect'])('clears orphaned session data on %s after a worker restart', async event => {
+    await setSessionValue('email', 'old@example.test');
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    if (event === 'disconnect') native.emitDisconnect('Native host has exited.');
+    else if (event === 'hello') native.emitMessage({ type: 'hello', version: '0.1.3', os: 'darwin', agents: [] });
+    else native.emitMessage({ type: 'started', session_id: 'fresh', workspace_id: 'w1', agent: 'claude' });
+    expect(await getSessionValue('email')).toBeUndefined();
+  });
+
+  it('keeps the live session on reconnect and duplicate starts but wipes it on a different start', async () => {
+    await setSessionValue('email', 'live@example.test');
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const session = { session_id: 'live', workspace_id: 'w1', agent: 'claude' };
+    nativePorts[0].emitMessage({ type: 'hello', version: '0.1.3', os: 'darwin', agents: [], session });
+    nativePorts[0].emitMessage({ type: 'started', ...session });
+    expect(await getSessionValue('email')).toBe('live@example.test');
+    nativePorts[0].emitMessage({ type: 'started', ...session, session_id: 'next' });
+    expect(await getSessionValue('email')).toBeUndefined();
+  });
+
   it('updates badge, notifies when closed on browser_waiting, and clears session values on exit', async () => {
     permissionGranted = true;
     const { badge, host } = setup();
     await host.connect();
     const native = nativePorts[0];
 
-    await setSessionValue('email', 'user@example.com');
-
     // Session starts -> busy dot
     native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    await setSessionValue('email', 'user@example.com');
     await badge.flush();
     expect(badgeText).toBe(BADGE_TEXT.dot);
     expect(badgeColor).toBe(BADGE_COLORS.busy);

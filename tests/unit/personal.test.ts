@@ -11,16 +11,26 @@ function area() {
   const data: Record<string, unknown> = {};
   return {
     data,
-    get: async (key: string) => ({ [key]: structuredClone(data[key]) }),
+    get: async (key: string | string[]) => Object.fromEntries([key].flat().map(k => [k, structuredClone(data[k])])),
     set: async (items: Record<string, unknown>) => Object.assign(data, structuredClone(items)),
     remove: async (key: string) => { delete data[key]; },
   };
 }
 const local = area();
 const session = area();
-vi.stubGlobal('chrome', { storage: { local, session } });
+const documents = new Map<number, Record<string, unknown>>();
+vi.stubGlobal('chrome', {
+  storage: { local, session },
+  tabs: { query: async () => [...documents.keys()].map(id => ({ id })) },
+  scripting: { executeScript: async ({ target, func, args }: any) => {
+    vi.stubGlobal('window', documents.get(target.tabId));
+    return [{ result: func(...args ?? []), documentId: 'doc' }];
+  } },
+});
 beforeEach(() => {
   clearPersonalMasks();
+  documents.clear();
+  documents.set(7, {});
   for (const a of [local, session]) for (const k of Object.keys(a.data)) delete a.data[k];
 });
 const pass = 'correct horse battery';
@@ -58,20 +68,22 @@ it('keeps personal values encrypted across login and identity writes, exposing o
 
 const items = [{ label: 'Mobile', type: 'phone', why: 'Delivery' }, { label: 'Name', type: 'name', why: 'Contact' }];
 function context(save?: boolean) {
+  const confirmFill = vi.fn<PersonalAccess["confirmFill"]>(async () => []);
   const fillSaved = vi.fn(async () => {});
   const ask = vi.fn<PersonalAccess['ask']>(async request => ({
     save: save ?? request.defaultSave, answers: [{ value: mobile.value }, { value: 'Pat', aiVisible: true }],
   }));
   const unlock = vi.fn(async () => { await unlockVault(pass); return true; });
   const ctx: ToolContext = {
-    folders: [], vision: false, personal: { sessionId: 'test', audit: vi.fn(), ask, current: () => true }, unlockVault: unlock,
+    folders: [], vision: false, personal: { confirmFill, sessionId: 'test', audit: vi.fn(), ask, current: () => true }, unlockVault: unlock,
     browser: {
+      tabId: 7,
       tab: async () => ({ url: 'https://example.test' }),
-      refOriginInfo: async () => ({ ok: true, origin: 'https://example.test', tag: 'input', inputType: 'text' }),
+      refOriginInfo: async () => ({ ok: true, origin: 'https://example.test', documentId: 'doc', tag: 'input', inputType: 'text' }),
       fillSaved,
     } as any,
   };
-  return { ctx, ask, fillSaved, unlock };
+  return { ctx, ask, fillSaved, unlock, confirmFill };
 }
 
 it.each(['empty', 'locked', 'unlocked'] as const)('lists, asks in one batch and fills in the same call when %s', async status => {
@@ -152,7 +164,7 @@ it('keeps session fields isolated after a panel remount and stops when the sessi
 });
 
 it.each([true, false])('rebuilds masks after a panel reload without copying vault plaintext to session storage (save=%s)', async save => {
-  const { restorePersonalMasks } = await import('../../src/lib/agent/personal-tools');
+  const { restorePersonalMasks } = await import('../../src/lib/agent/personal-masks');
   const { ctx } = context(save);
   if (save) await setupVault(pass);
   const result = await runPersonal('ask_user_info', { items }, ctx);
@@ -164,7 +176,11 @@ it.each([true, false])('rebuilds masks after a panel reload without copying vaul
   expect(personalTextSecrets.has(mobile.value)).toBe(true);
   expect(personalTextSecrets.has('Pat')).toBe(false);
   await clearSessionValues();
+  expect(JSON.stringify(session.data)).not.toContain(mobile.value);
   clearPersonalMasks();
+  await restorePersonalMasks();
+  expect(personalTextSecrets.has(mobile.value)).toBe(true);
+  documents.set(7, {}); // a new document, even if the URL is unchanged
   await restorePersonalMasks();
   expect(personalTextSecrets.size).toBe(0);
 });
@@ -190,4 +206,91 @@ it('refuses off-site targets and never uses stale values after a refused unlock'
   unlock.mockResolvedValueOnce(false);
   expect((await runPersonal('fill_personal', { fields }, ctx)).declined).toBe(true);
   expect(fillSaved).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('requires whole-batch approval and remembers only selected field/origin pairs (save=%s)', async save => {
+  if (save) await setupVault(pass);
+  const { ctx, confirmFill, fillSaved } = context(save);
+  const fields = JSON.parse((await runPersonal('ask_user_info', { items }, ctx)).text).fields
+    .map(({ field_id }: { field_id: string }, i: number) => ({ ref: i + 1, field_id }));
+  const fill = () => runPersonal('fill_personal', { fields }, ctx);
+  confirmFill.mockResolvedValueOnce(null);
+  expect(await fill()).toMatchObject({ declined: true, text: expect.stringMatching(/declined/i) });
+  expect(fillSaved).not.toHaveBeenCalled();
+  expect(confirmFill.mock.calls[0][0]).toEqual([
+    { label: 'Mobile', group: '', site: 'https://example.test' },
+    { label: 'Name', group: '', site: 'https://example.test' },
+  ]);
+  confirmFill.mockResolvedValueOnce([true, false]);
+  await fill();
+  expect(fillSaved).toHaveBeenCalledTimes(2);
+  expect(fillSaved).toHaveBeenCalledWith(1, mobile.value, expect.objectContaining({ allowedOrigins: ['https://example.test'] }));
+  confirmFill.mockResolvedValueOnce(null);
+  expect((await fill()).declined).toBe(true);
+  expect(confirmFill.mock.calls[2][0]).toEqual([{ label: 'Name', group: '', site: 'https://example.test' }]);
+  expect(fillSaved).toHaveBeenCalledTimes(2);
+  const one = () => runPersonal('fill_personal', { fields: fields.slice(0, 1) }, ctx);
+  await one();
+  expect(confirmFill).toHaveBeenCalledTimes(3);
+  expect((await runPersonal('list_personal', {}, ctx)).text).not.toContain('example.test');
+  ctx.browser.refOriginInfo = async () => ({ ok: true, origin: 'https://example.test:444', documentId: 'doc' });
+  confirmFill.mockResolvedValueOnce(null);
+  expect((await one()).declined).toBe(true);
+  expect(fillSaved).toHaveBeenCalledTimes(3);
+});
+
+it('does not fill or grant a field edited while waiting for approval', async () => {
+  await setupVault(pass);
+  const { ctx, confirmFill, fillSaved } = context(true);
+  const field = newPersonalField(mobile);
+  await updatePersonalFields(() => [field]);
+  confirmFill.mockImplementationOnce(async () => {
+    await updatePersonalFields(() => [{ ...field, value: 'changed' }]);
+    return [true];
+  });
+  await expect(runPersonal('fill_personal', { fields: [{ ref: 1, field_id: field.id }] }, ctx)).rejects.toThrow(/changed/);
+  expect(fillSaved).not.toHaveBeenCalled();
+  expect((await loadPersonalFields())![0].allowedOrigins).toBeUndefined();
+});
+
+it.each([
+  ['phone', '010-1234-5678', ['01012345678', '010 1234 5678', '010.1234.5678', '+821012345678', '+82 10-1234-5678', '+82-10-1234-5678', '821012345678']],
+  ['phone', '+82 10 1234 5678', ['01012345678', '010-1234-5678', '+82.10.1234.5678']],
+  ['phone', '+82-2-123-5678', ['021235678', '02.123.5678', '02-123-5678']],
+  ['email', 'Te.St+Label@Example.Org', ['te.st+label@example.org', 'TE.ST+LABEL@EXAMPLE.ORG', 'Te.sT+label@Example.org']],
+] as const)('masks reformatted %s echoes of %s including form bodies', async (type, value, echoes) => {
+  const { maskSecrets } = await import('../../src/lib/agent/steps');
+  const { collectMaskSecrets } = await import('../../src/lib/vault/store');
+  const { ctx, ask } = context(false);
+  ask.mockResolvedValueOnce({ save: false, answers: [{ value }] });
+  const result = await runPersonal('ask_user_info', { items: [{ label: 'Contact', why: 'Delivery', type }] }, ctx);
+  const field_id = JSON.parse(result.text).fields[0].field_id;
+  await runPersonal('fill_personal', { fields: [{ ref: 1, field_id }] }, ctx);
+  const secrets = collectMaskSecrets({});
+  for (const echo of echoes) {
+    expect(maskSecrets('prefix ' + echo, secrets)).toBe('prefix ••••');
+    expect(maskSecrets(encodeURIComponent(echo), secrets)).toBe('••••');
+  }
+  expect(maskSecrets('010 1234 8888', secrets)).toBe('010 1234 8888');
+  expect(collectMaskSecrets({}, 'screenshot')).toEqual([]);
+});
+
+it('retains shared masks until the last filled document navigates or closes', async () => {
+  const { restorePersonalMasks } = await import('../../src/lib/agent/personal-masks');
+  const { ctx } = context(false);
+  const answer = await runPersonal('ask_user_info', { items }, ctx);
+  const field_id = JSON.parse(answer.text).fields[0].field_id;
+  const fill = () => runPersonal('fill_personal', { fields: [{ ref: 1, field_id }] }, ctx);
+  await fill();
+  documents.set(8, {});
+  ctx.browser.tabId = 8;
+  await fill();
+  await clearSessionValues();
+  documents.set(7, {});
+  clearPersonalMasks();
+  await restorePersonalMasks();
+  expect(personalTextSecrets.has(mobile.value)).toBe(true);
+  documents.delete(8);
+  await restorePersonalMasks();
+  expect(personalTextSecrets.size).toBe(0);
 });

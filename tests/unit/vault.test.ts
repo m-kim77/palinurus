@@ -1026,6 +1026,28 @@ describe('personal masking', () => {
     expect(fillSavedDirect(1, 'test', false, ['https://app.example.com'], true).ok).toBe(false);
   });
 
+  it('re-masks a replacement input with the same stable selector without matching its neighbors', async () => {
+    const { collectHtml } = await import('../../src/lib/read/injected-html');
+    (window as any).happyDOM.setURL('https://app.example.com/');
+    document.body.innerHTML = '<input name="recipient" style="opacity:1"><input name="other" style="opacity:1" value="서울">';
+    const first = document.querySelector('input')!;
+    const snap = () => domSnapshot({ maxElements: 50, maxOffscreen: 10, maxText: 1000 });
+    const size = () => {
+      for (const input of document.querySelectorAll('input')) {
+        input.scrollIntoView = () => {};
+        input.getBoundingClientRect = () => new DOMRect(10, 10, 100, 30);
+      }
+    };
+    size();
+    document.elementFromPoint = () => first;
+    snap();
+    expect(fillSavedDirect(1, '서울', false, ['https://app.example.com'], true).ok).toBe(true);
+    first.outerHTML = '<input name="recipient" value="서울" style="opacity:1">';
+    size();
+    expect(snap().elements.map(e => e.value)).toEqual(['••••', '서울']);
+    expect(JSON.stringify(collectHtml([1], 0, 2))).not.toContain('서울');
+  });
+
   it('masks identifiable values in other clients, raw sites, snapshots, text, console, network and saved chat', async () => {
     const { personalTextSecrets, globallyMasked } = await import('../../src/lib/vault/personal');
     const { prepareSessionForSave } = await import('../../src/lib/chats/store');
@@ -1067,13 +1089,16 @@ describe('personal masking', () => {
 it('withholds reads after panel restart if previously used masks are still locked, leaving metadata available', async () => {
   const { newPersonalField, clearPersonalMasks } = await import('../../src/lib/vault/personal');
   const { updatePersonalFields } = await import('../../src/lib/vault/store');
-  const { restorePersonalMasks } = await import('../../src/lib/agent/personal-tools');
-  const { rememberMaskedField } = await import('../../src/lib/native/session-values');
+  const { restorePersonalMasks, rememberPersonalMask } = await import('../../src/lib/agent/personal-masks');
+  Object.assign(chrome.tabs, { query: async () => [{ id: 7 }] });
+  Object.assign(chrome, { scripting: { executeScript: async ({ func, args }: any) => [{ result: func(...args) }] } });
+  vi.mocked(chrome.storage.session.get).mockImplementation(async (keys: any) =>
+    Object.fromEntries([keys].flat().map(k => [k, sessionMem.get(k)])));
   const field = newPersonalField({ label: 'Contact', group: '', type: 'email', value: 'private@masked.example' });
   const pass = 'vault-password';
   await setupVault(pass);
   await updatePersonalFields(() => [field]);
-  await rememberMaskedField(field.id, () => {});
+  await rememberPersonalMask(7, 'doc', field, false);
   await lockVault();
   clearPersonalMasks();
   await restorePersonalMasks();

@@ -4,7 +4,7 @@
  * and is restricted to TRUSTED_CONTEXTS (extension pages and service worker only).
  */
 
-export const PERSONAL_MASK_IDS = 'terminalPersonalMaskIds';
+export const PERSONAL_MASK_TAB = 'personalMaskTab:';
 export const SESSION_VALUES_KEY = 'terminalSessionValues';
 
 export type SessionFieldType = 'text' | 'name' | 'phone' | 'email' | 'address' | 'date' | 'number';
@@ -18,6 +18,7 @@ export interface SessionValueMeta {
 
 export interface SessionValueEntry {
   owner?: string;
+  allowedOrigins?: string[];
   value: string;
   label?: string;
   group?: string;
@@ -108,7 +109,7 @@ export async function deleteSessionValue(key: string): Promise<void> {
 /** Wipes all session-only values (called when a terminal session ends). */
 export async function clearSessionValues(): Promise<void> {
   if (!chrome.storage?.session) return;
-  await Promise.all([chrome.storage.session.remove(SESSION_VALUES_KEY), chrome.storage.session.remove(PERSONAL_MASK_IDS)]);
+  await chrome.storage.session.remove(SESSION_VALUES_KEY);
 }
 
 /** One write for the whole drawer, scoped to the terminal that asked. */
@@ -118,16 +119,4 @@ export async function setSessionValues(fields: readonly (SessionValueEntry & { i
   for (const { id, ...entry } of fields) map[id] = { ...entry, owner };
   check();
   await chrome.storage.session.set({ [SESSION_VALUES_KEY]: map });
-}
-
-/** Keep only field IDs for rebuilding the panel's masks. Vault values stay inside the ciphertext. */
-export async function maskedFieldIds(): Promise<string[]> {
-  const ids = (await chrome.storage.session.get(PERSONAL_MASK_IDS))[PERSONAL_MASK_IDS];
-  return Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : [];
-}
-
-export async function rememberMaskedField(id: string, check: () => void): Promise<void> {
-  const ids = await maskedFieldIds();
-  check();
-  if (!ids.includes(id)) await chrome.storage.session.set({ [PERSONAL_MASK_IDS]: [...ids, id] });
 }

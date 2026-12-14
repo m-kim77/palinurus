@@ -1,8 +1,9 @@
-import { listSessionValues, maskedFieldIds, rememberMaskedField, setSessionValues } from '../native/session-values';
+import { listSessionValues, setSessionValues } from '../native/session-values';
 import type { ToolCategory } from '../native/protocol';
 import type { ToolDef } from '../providers/types';
-import { globallyMasked, missingPersonalIds, restoredPersonalIds, newPersonalField, PERSONAL_TYPES, personalMeta, personalTextSecrets, type PersonalField } from '../vault/personal';
+import { globallyMasked, newPersonalField, PERSONAL_TYPES, personalMeta, type PersonalField } from '../vault/personal';
 import { getVaultStatus, isAllowedSecretOrigin, listPersonalMetadata, loadPersonalFields, touchVaultActivity, updatePersonalFields, type VaultStatus } from '../vault/store';
+import { rememberPersonalMask } from './personal-masks';
 import { siteRefusal } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
 
@@ -44,7 +45,10 @@ export type PersonalAudit =
   | { action: 'ask_user_info'; labels: string[] }
   | { action: 'fill_personal'; field_id: string; site: string };
 
+export type FillPrompt = Pick<PersonalField, 'label' | 'group'> & { site: string };
 export interface PersonalAccess {
+  /** Null declines the batch. Each true remembers that row's field/origin pair. */
+  confirmFill: (rows: FillPrompt[]) => Promise<boolean[] | null>;
   audit: (event: PersonalAudit) => void;
   ask: (request: PersonalRequest) => Promise<PersonalAnswer | null>;
   current: () => boolean;
@@ -125,7 +129,7 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
     const info = await browser.refOriginInfo(request.ref);
     if (!info?.ok || !info.origin || !isAllowedSecretOrigin(info.origin) || info.inputType === 'password') throw new Error('Use an ordinary field on a secure page.');
     if (ctx.sites && siteRefusal(info.origin, ctx.sites)) throw new Error('The target is outside the allowed sites.');
-    targets.push({ ...request, site: info.origin });
+    targets.push({ ...request, site: info.origin, documentId: info.documentId });
   }
   if (needVault && await getVaultStatus() === 'locked') {
     if (!(await ctx.unlockVault?.('personal', [...new Set(targets.map(t => t.site))].join(', ')))) return declined;
@@ -140,21 +144,54 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
     if (globallyMasked(field) && field.value.length < 3) throw new Error('The value is too short for safe masking.');
     return { ...t, field };
   });
+  const pending = plan.filter(({ field, site }) => !field.allowedOrigins?.includes(site));
+  check();
+  if (pending.length) {
+    const remember = await access.confirmFill(pending.map(({ field: { label, group }, site }) => ({ label, group, site })));
+    check();
+    if (!remember) return { error: true, declined: true, text: 'The user declined. No personal fields were filled.' };
+
+    // Revalidate after the human wait. A grant must never follow an edit, deletion or session change.
+    const grants = new Map<string, string[]>();
+    pending.forEach(({ id, site }, i) => {
+      if (remember[i]) grants.set(id, [...grants.get(id) ?? [], site]);
+    });
+    const verify = (current: PersonalField[], previous: PersonalField[]) => {
+      check();
+      for (const { field } of plan) {
+        if (!previous.includes(field)) continue;
+        const now = current.find(f => f.id === field.id);
+        if (!now || now.updatedAt !== field.updatedAt || now.value !== field.value || now.label !== field.label ||
+            now.type !== field.type || now.group !== field.group || JSON.stringify(now.allowedOrigins) !== JSON.stringify(field.allowedOrigins)) {
+          throw new Error('Personal information changed. Request approval again.');
+        }
+      }
+    };
+    const grant = (f: PersonalField) => grants.has(f.id)
+      ? { ...f, allowedOrigins: [...new Set([...(f.allowedOrigins ?? []), ...grants.get(f.id)!])] } : f;
+    const fresh = await sessionFields(access.sessionId);
+    verify(fresh, session);
+    if (saved) {
+      if (saved.some(f => grants.has(f.id))) {
+        await updatePersonalFields(current => { verify(current, saved); return current.map(grant); });
+      } else verify(await loadPersonalFields() ?? [], saved);
+    }
+    const updates = fresh.filter(f => grants.has(f.id)).map(grant);
+    if (updates.length) await setSessionValues(updates, access.sessionId, check);
+  }
   if (saved) await touchVaultActivity();
   const lines = [];
-  for (const { ref, site, field } of plan) {
+  for (const { ref, site, field, documentId } of plan) {
     if (ctx.sites && siteRefusal((await browser.tab()).url ?? '', ctx.sites)) throw new Error('The page is outside the allowed sites.');
     check();
     const global = globallyMasked(field);
+    if (!documentId) throw new Error('The page changed. Get fresh refs.');
     if (global) {
-      await rememberMaskedField(field.id, check);
+      await rememberPersonalMask(browser.tabId, documentId, field, session.includes(field));
       check();
-      personalTextSecrets.add(field.value);
-      restoredPersonalIds.add(field.id);
-      missingPersonalIds.delete(field.id);
     }
     try {
-      await browser.fillSaved(ref, field.value, { requirePassword: false, allowedOrigins: [site], personal: true });
+      await browser.fillSaved(ref, field.value, { requirePassword: false, allowedOrigins: [site], personal: true, documentId });
     } catch {
       throw new Error(`Could not fill [${ref}]. Check the page before continuing. Screenshots are not masked.`);
     }
@@ -162,20 +199,4 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
     lines.push(`[${ref}] ${field.label}: ${global ? 'masked in snapshots, page text, network bodies and console output' : 'masked in the filled field only'}.`);
   }
   return { text: [...lines, 'Screenshots are not masked. Read only necessary elements.'].join('\n') };
-}
-
-/** Rehydrate only previously filled text masks, without touching the vault idle timer. */
-export async function restorePersonalMasks(): Promise<void> {
-  const ids = (await maskedFieldIds()).filter(id => !restoredPersonalIds.has(id));
-  if (!ids.length) return;
-  for (const id of ids) missingPersonalIds.add(id);
-  const session = await listSessionValues();
-  const vault = ids.some(id => !session[id]) ? await loadPersonalFields() : null;
-  for (const id of ids) {
-    const field = session[id] ?? vault?.find(f => f.id === id);
-    if (field?.value && missingPersonalIds.delete(id)) {
-      personalTextSecrets.add(field.value);
-      restoredPersonalIds.add(id);
-    }
-  }
 }

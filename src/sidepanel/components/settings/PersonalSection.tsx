@@ -63,6 +63,9 @@ export function PersonalSection() {
             </datalist>
             <input type="password" autoComplete="off" data-testid="personal-value" placeholder={t('값', 'Value')} value={draft.value} onChange={e => setDraft({ ...draft, value: e.target.value })} />
           </div>
+          {!!draft.allowedOrigins?.length && <p className="hint small">
+            {t('항상 허용된 사이트 (저장하면 초기화됩니다)', 'Always allowed sites (saving clears permissions)')} {draft.allowedOrigins.join(', ')}
+          </p>}
           <label><input type="checkbox" checked={draft.aiVisible} onChange={e => setDraft({ ...draft, aiVisible: e.target.checked })} /> {t('AI에 값 공개', 'Share value with AI')}</label>
           <div className="row">
             <button data-testid="personal-save" disabled={!draft.label.trim() || !draft.value.trim()} onClick={() => void write(draft.id, draft)}>{t('저장', 'Save')}</button>

@@ -78,7 +78,10 @@ test('ask_user_info keeps one Go MCP call open for two minutes and fills without
     const snap = textOf(await client.callTool({ name: 'get_page', arguments: {} }));
     const ref = Number(/\[(\d+)\] [^\n]*Delivery email/.exec(snap)?.[1]);
     expect(ref).toBeGreaterThan(0);
-    const fill = textOf(await client.callTool({ name: 'fill_personal', arguments: { fields: [{ field_id, ref }] } }));
+    const filling = client.callTool({ name: 'fill_personal', arguments: { fields: [{ field_id, ref }] } });
+    await expect(page.getByTestId('personal-fill')).toContainText(url);
+    await page.getByTestId('personal-allow').click();
+    const fill = textOf(await filling);
     expect(fill).toContain('Screenshots');
     expect(fill).not.toContain(privateEmail);
     await expect(target.locator('input')).toHaveValue(privateEmail);
@@ -86,6 +89,19 @@ test('ask_user_info keeps one Go MCP call open for two minutes and fills without
       type: 'audit', action: 'fill_personal', workspace_id: 'w', session_id: 'test', details: { field_id, site: url },
     });
     expect(textOf(await client.callTool({ name: 'get_page', arguments: {} }))).not.toContain(privateEmail);
+    // Simulate the native host's session wipe, then reopen the panel on the same document.
+    await target.evaluate(() => {
+      document.body.append(document.querySelector('input')!.value.toUpperCase());
+      history.pushState({}, '', '#delivery');
+    });
+    expect(await target.evaluate(() => (window as any).__bpPersonalMasks)).toBeUndefined();
+    await page.evaluate(() => chrome.storage.session.remove('terminalSessionValues'));
+    await page.reload();
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    expect(textOf(await client.callTool({ name: 'list_personal', arguments: {} }))).toBe('[]');
+    const echoed = textOf(await client.callTool({ name: 'get_page_text', arguments: {} }));
+    expect(echoed.toLowerCase()).not.toContain(privateEmail);
+    expect(echoed).toContain('••••');
     const closing = client.callTool({ name: 'ask_user_info', arguments: { items: [{ label: 'Name', type: 'name', why: 'Delivery' }] } });
     await expect(page.getByTestId('personal-card')).toBeVisible();
     await page.close();
@@ -126,7 +142,18 @@ test('create a vault in the drawer, edit its metadata, unlock during fill and de
     expect(ref).toBeGreaterThan(0);
     const fill = client.callTool({ name: 'fill_personal', arguments: { fields: [{ field_id, ref }] } });
     await unlock();
-    expect(textOf(await fill)).toContain('Work mobile');
+    const approval = page.getByTestId('personal-fill');
+    await expect(approval).toContainText('Work mobile');
+    await expect(approval).not.toContainText(phone);
+    await page.getByTestId('personal-deny').click();
+    expect(textOf(await fill)).toContain('declined');
+    await expect(target.locator('input')).toHaveValue('');
+    const retry = () => client.callTool({ name: 'fill_personal', arguments: { fields: [{ field_id, ref }] } });
+    const accepted = retry();
+    await approval.getByRole('checkbox').check();
+    await page.getByTestId('personal-allow').click();
+    expect(textOf(await accepted)).toContain('Work mobile');
+    expect(textOf(await retry())).toContain('Work mobile');
     await expect(target.locator('input')).toHaveValue(phone);
     await target.evaluate(() => { document.body.append(document.querySelector('input')!.value); });
     await page.reload();
