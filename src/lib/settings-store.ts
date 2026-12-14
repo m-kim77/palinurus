@@ -56,6 +56,7 @@ export interface BridgeSettings {
 }
 
 export type TerminalViewMode = 'background' | 'view';
+export type TerminalCloseTabsPolicy = 'ask' | 'cleanup' | 'keep';
 
 /** Side panel terminal (beta): runs a local CLI agent via the native helper. */
 export interface TerminalSettings {
@@ -67,10 +68,16 @@ export interface TerminalSettings {
   viewMode?: TerminalViewMode;
   /** Last selected workspace id in the Terminal tab. */
   lastWorkspaceId?: string;
+  /** What to do with agent-opened tabs when stopping a terminal session (default 'ask'). */
+  closeTabsOnStop?: TerminalCloseTabsPolicy;
 }
 
 export function terminalViewMode(s: Settings): TerminalViewMode {
   return s.terminal?.viewMode ?? 'background';
+}
+
+export function terminalCloseTabsPolicy(s: Settings): TerminalCloseTabsPolicy {
+  return s.terminal?.closeTabsOnStop ?? 'ask';
 }
 
 /** A new pairing token: 32 random bytes in hex. */
@@ -361,6 +368,7 @@ function normalizeTerminal(v: unknown): TerminalSettings | undefined {
     defaultAgent: defaultAgent || undefined,
     viewMode: oneOf(v.viewMode, ['background', 'view'] as const),
     lastWorkspaceId: lastWorkspaceId || undefined,
+    closeTabsOnStop: oneOf(v.closeTabsOnStop, ['ask', 'cleanup', 'keep'] as const),
   });
 }
 

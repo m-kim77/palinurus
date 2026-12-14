@@ -2,7 +2,14 @@ import { useState } from 'react';
 import { t } from '../../../lib/i18n';
 import { disableNativeMessaging, enableNativeMessaging } from '../../../lib/native/permissions';
 import type { WorkspaceMode } from '../../../lib/native/protocol';
-import { terminalViewMode, type Settings, type TerminalSettings, type TerminalViewMode } from '../../../lib/settings';
+import {
+  terminalCloseTabsPolicy,
+  terminalViewMode,
+  type Settings,
+  type TerminalCloseTabsPolicy,
+  type TerminalSettings,
+  type TerminalViewMode,
+} from '../../../lib/settings';
 import {
   HELPER_INSTALL_CMD,
   agentTierLabel,
@@ -26,6 +33,7 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
   const cfg = settings.terminal ?? {};
   const enabled = !!cfg.enabled;
   const viewMode = terminalViewMode(settings);
+  const closeTabsPolicy = terminalCloseTabsPolicy(settings);
   const [busy, setBusy] = useState(false);
   const [permError, setPermError] = useState<string | null>(null);
   const [wsName, setWsName] = useState('');
@@ -261,6 +269,19 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
             >
               <option value="background">{t('백그라운드 모드 (접힌 탭 그룹)', 'Background mode (collapsed tab group)')}</option>
               <option value="view">{t('보기 모드 (작업 탭을 앞에 표시)', 'View mode (bring working tab to front)')}</option>
+            </select>
+          </label>
+
+          <label className="field">
+            <span>{t('세션 끝낼 때 에이전트 탭 처리', 'When stopping a session with agent tabs')}</span>
+            <select
+              data-testid="terminal-close-tabs-policy"
+              value={closeTabsPolicy}
+              onChange={(e) => void patch({ closeTabsOnStop: e.target.value as TerminalCloseTabsPolicy })}
+            >
+              <option value="ask">{t('매번 묻기', 'Ask every time')}</option>
+              <option value="cleanup">{t('에이전트 탭 정리', 'Clean up agent tabs')}</option>
+              <option value="keep">{t('남겨 두기', 'Keep tabs open')}</option>
             </select>
           </label>
         </>

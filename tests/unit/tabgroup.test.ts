@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // A fake tab strip: tabs with a window and a group, and groups with a title.
-type FakeTab = { id: number; windowId: number; groupId: number; pinned?: boolean };
+type FakeTab = { id: number; windowId: number; groupId: number; pinned?: boolean; active?: boolean };
 const tabs = new Map<number, FakeTab>();
-const groups = new Map<number, { id: number; windowId: number; title?: string; color?: string }>();
+const groups = new Map<number, { id: number; windowId: number; title?: string; color?: string; collapsed?: boolean }>();
+const groupUpdates: Array<[number, Record<string, unknown>]> = [];
 let nextGroup = 500;
 /** Chrome refuses tab edits while the user drags a tab. */
 let dragging = false;
@@ -47,7 +48,10 @@ vi.stubGlobal('chrome', {
       if (!x) throw new Error('No group');
       return x;
     },
-    update: async (g: number, p: object) => Object.assign(groups.get(g)!, p),
+    update: async (g: number, p: Record<string, unknown>) => {
+      groupUpdates.push([g, { ...p }]);
+      return Object.assign(groups.get(g)!, p);
+    },
   },
 });
 const { ScopeGroup, GROUP_TITLE } = await import('../../src/lib/browser/tabgroup');
@@ -57,6 +61,7 @@ beforeEach(() => {
   midSync = null;
   tabs.clear();
   groups.clear();
+  groupUpdates.length = 0;
   events.length = 0;
   tabs.set(1, { id: 1, windowId: 10, groupId: -1 });
   tabs.set(2, { id: 2, windowId: 10, groupId: -1 });
@@ -353,5 +358,80 @@ describe('ScopeGroup', () => {
     expect(tabs.get(7)!.groupId).toBe(88);
     expect(joined).toEqual([]);
     expect(left).toEqual([]);
+  });
+
+  it('calls chrome.tabGroups.update only when label or color transitions (no blinking)', async () => {
+    const { g, deliver } = make();
+    g.setLabel('🤖 Pilot ●', 'purple');
+    await g.sync([1]);
+    deliver();
+    const gid = tabs.get(1)!.groupId;
+    expect(groups.get(gid)).toMatchObject({ title: '🤖 Pilot ●', color: 'purple' });
+    groupUpdates.length = 0;
+
+    // Repeated calls with the same static state must NOT call chrome.tabGroups.update.
+    g.setLabel('🤖 Pilot ●', 'purple');
+    g.setLabel('🤖 Pilot ●', 'purple');
+    await Promise.resolve();
+    expect(groupUpdates).toEqual([]);
+
+    // Transition to waiting updates title and color once.
+    g.setLabel('🤖 Pilot !', 'yellow');
+    await Promise.resolve();
+    expect(groupUpdates).toEqual([[gid, { title: '🤖 Pilot !', color: 'yellow' }]]);
+
+    // Repeated waiting calls do nothing.
+    g.setLabel('🤖 Pilot !', 'yellow');
+    await Promise.resolve();
+    expect(groupUpdates).toHaveLength(1);
+
+    // Transition to done updates once.
+    g.setLabel('🤖 Pilot ✓', 'green');
+    await Promise.resolve();
+    expect(groupUpdates).toEqual([
+      [gid, { title: '🤖 Pilot !', color: 'yellow' }],
+      [gid, { title: '🤖 Pilot ✓', color: 'green' }],
+    ]);
+  });
+
+  it('collapses the group in background mode when no tab in the group is active', async () => {
+    tabs.get(1)!.active = false;
+    tabs.get(2)!.active = true;
+    const { g, deliver } = make();
+    g.setCollapsed(true);
+    await g.sync([1]);
+    deliver();
+    const gid = tabs.get(1)!.groupId;
+    expect(groups.get(gid)?.collapsed).toBe(true);
+    expect(g.isCollapseDeferred()).toBe(false);
+
+    // Switching back to view mode expands the group.
+    await g.setCollapsed(false);
+    expect(groups.get(gid)?.collapsed).toBe(false);
+    expect(g.isCollapseDeferred()).toBe(false);
+  });
+
+  it('defers collapsing while the user is viewing a tab inside the group and collapses once they switch away', async () => {
+    tabs.get(1)!.active = true;
+    tabs.get(2)!.active = false;
+    const { g, deliver } = make();
+    g.setCollapsed(true);
+    await g.sync([1]);
+    deliver();
+    const gid = tabs.get(1)!.groupId;
+    expect(groups.get(gid)?.collapsed).not.toBe(true);
+    expect(g.isCollapseDeferred()).toBe(true);
+
+    // User switches to tab 2 (outside the group).
+    tabs.get(1)!.active = false;
+    tabs.get(2)!.active = true;
+    await g.handleActivated(2, 10);
+    expect(groups.get(gid)?.collapsed).toBe(true);
+    expect(g.isCollapseDeferred()).toBe(false);
+
+    // Activating another outside tab does NOT issue redundant update calls when already collapsed.
+    groupUpdates.length = 0;
+    await g.handleActivated(2, 10);
+    expect(groupUpdates).toEqual([]);
   });
 });

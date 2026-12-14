@@ -6,6 +6,7 @@
  * still means the same tab later.
  */
 import { BrowserController, isControllableUrl, webUrl } from './actions';
+import { MAX_AGENT_TABS } from './agent-tabs';
 import { debuggerManager } from './debugger';
 import { policyFor, shown, type MaskContext } from '../mask';
 import { dialogs } from './dialogs';
@@ -40,17 +41,29 @@ export class TabScope {
   private openedByPage: number[] = [];
   /** Tabs opened by the AI (open_tab) or by a page during the run; only these may be closed via close_tab. */
   private closable: Set<number>;
+  /** Concurrent limit on agent-opened (closable) tabs in this scope. */
+  private readonly maxAgentTabs: number;
   private onReplaced = (added: number, removed: number) => this.replace(removed, added);
 
   constructor(
     ids: number[],
     current: number,
     private aliases: Map<number, number>,
-    private opts: { signal?: AbortSignal; closable?: Set<number>; onChange?: (ids: number[], current: number) => void } = {},
+    private opts: {
+      signal?: AbortSignal;
+      closable?: Set<number>;
+      maxAgentTabs?: number;
+      onChange?: (ids: number[], current: number) => void;
+      onAgentTabOpened?: (tabId: number) => void;
+      onAgentTabClosed?: (tabId: number) => void;
+      onTabUsed?: (tabId: number) => void;
+      onTabReplaced?: (oldId: number, newId: number) => void;
+    } = {},
   ) {
     this.ids = [...new Set(ids)];
     this.current = this.ids.includes(current) ? current : this.ids[0];
     this.closable = opts.closable ?? new Set<number>();
+    this.maxAgentTabs = opts.maxAgentTabs ?? MAX_AGENT_TABS;
     for (const id of this.ids) aliasFor(aliases, id);
   }
 
@@ -93,6 +106,7 @@ export class TabScope {
   switchTo(id: number) {
     if (!this.has(id)) throw new Error(`Tab ${id} is not one of this chat's tabs.`);
     this.current = id;
+    this.opts.onTabUsed?.(id);
     this.changed();
   }
 
@@ -113,6 +127,11 @@ export class TabScope {
     this.changed();
   }
 
+  /** Agent-opened (closable) tabs currently in this scope. */
+  closableIds(): number[] {
+    return this.ids.filter((id) => this.closable.has(id));
+  }
+
   /** Whether `id` was opened by the AI or a page (and is therefore allowed to be closed by close_tab). */
   canClose(id: number): boolean {
     return this.has(id) && this.closable.has(id) && this.ids.length > 1;
@@ -125,6 +144,7 @@ export class TabScope {
     if (!this.closable.has(id)) throw new Error('Cannot close that tab: only tabs this conversation opened (with open_tab, or a page during its calls) can be closed, never one the user picked or another MCP client opened.');
     if (this.guarded.has(id)) this.unguard(id);
     this.remove(id);
+    this.opts.onAgentTabClosed?.(id);
     await chrome.tabs.remove(id).catch(() => {});
   }
 
@@ -152,6 +172,7 @@ export class TabScope {
       this.unguard(oldId);
       void this.guard(newId);
     }
+    this.opts.onTabReplaced?.(oldId, newId);
     this.changed();
   }
 
@@ -175,16 +196,37 @@ export class TabScope {
     return tabs.map((t) => `${t.alias} "${t.title ? shown('text', t.title, policyFor(t.url, ctx)) : '(no title)'}" — ${t.url ? shown('url', t.url, policyFor(t.url, ctx)) : '(empty)'}${t.current ? ' (current)' : ''}${isControllableUrl(t.url) ? '' : ' (cannot be controlled; navigate it to a web page first)'}`).join('\n');
   }
 
+  /** Counts still-open agent-opened (closable) tabs in scope, pruning any closed externally. */
+  private async countAliveClosable(): Promise<number> {
+    let alive = 0;
+    for (const id of this.closableIds()) {
+      const tab = await chrome.tabs.get(id).catch(() => null);
+      if (!tab) {
+        this.remove(id);
+        this.opts.onAgentTabClosed?.(id);
+        continue;
+      }
+      alive += 1;
+    }
+    return alive;
+  }
+
   /** Opens url in a new background tab next to the current one; the tab joins the scope and becomes current. */
   async open(url: string): Promise<number> {
     // Checked before the tab exists, so a refused address leaves no empty tab behind.
     url = webUrl(url);
+    if (Number.isFinite(this.maxAgentTabs) && (await this.countAliveClosable()) >= this.maxAgentTabs) {
+      throw new Error(
+        `Agent tab limit reached (${this.maxAgentTabs} tabs open). Close an unused tab and try again.`,
+      );
+    }
     const near = await chrome.tabs.get(this.current).catch(() => null);
     // No openerTabId: newTabs would otherwise report it as a tab the page opened.
     const tab = await chrome.tabs.create({ url: 'about:blank', active: false, ...(near ? { windowId: near.windowId, index: near.index + 1 } : {}) });
     if (tab.id == null) throw new Error('Chrome did not open the tab.');
     this.add(tab.id);
     this.closable.add(tab.id);
+    this.opts.onAgentTabOpened?.(tab.id);
     this.switchTo(tab.id);
     await this.browser(tab.id).navigate(url);
     return tab.id;
@@ -195,6 +237,7 @@ export class TabScope {
     if (!this.running || this.has(id)) return;
     this.add(id);
     this.closable.add(id);
+    this.opts.onAgentTabOpened?.(id);
     this.openedByPage.push(id);
   }
 
@@ -215,6 +258,7 @@ export class TabScope {
   /** Sets every tab up for a run; tabs that join later are set up when they join. */
   async begin() {
     this.running = true;
+    this.opts.onTabUsed?.(this.current);
     chrome.tabs.onReplaced.addListener(this.onReplaced);
     await Promise.all(this.ids.map((id) => this.guard(id)));
   }

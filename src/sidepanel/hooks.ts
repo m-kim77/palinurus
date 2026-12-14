@@ -2,10 +2,17 @@ import { activityEntries, onActivityChange, paintedTabs, setActivityOptions, typ
 import { connectionWorker } from '../lib/activity/brand';
 import { isLocalUrl } from '../lib/providers/util';
 import { activeProvider, activityOptionsOf, type Settings } from '../lib/settings';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { searchTabs } from '../lib/web/tab';
 import { debuggerManager } from '../lib/browser/debugger';
 import { loadFolders, type FolderSource } from '../lib/files/store';
+import {
+  AgentTabTracker,
+  backgroundGroupLabel,
+  type AgentTabSnapshot,
+  type BackgroundGroupStatus,
+  type CleanupResult,
+} from '../lib/browser/agent-tabs';
 import { GROUP_TITLE, ScopeGroup } from '../lib/browser/tabgroup';
 
 export interface TargetTab {
@@ -119,13 +126,112 @@ export function useTargetTab(): TargetTab {
 let panelGroup: ScopeGroup | null = null;
 const groupListeners = new Set<() => void>();
 
+export interface AgentTabsController extends AgentTabSnapshot {
+  register: (tabId: number) => void;
+  touch: (tabId: number) => void;
+  unregister: (tabId: number) => void;
+  replace: (oldId: number, newId: number) => void;
+  setRunning: (running: boolean) => void;
+  onRemoved: (fn: (tabId: number) => void) => () => void;
+  onReplaced: (fn: (oldId: number, newId: number) => void) => () => void;
+  cleanup: () => Promise<CleanupResult>;
+}
+
+/**
+ * Tracks agent-opened (closable) tabs in the current session, discards idle ones after 5 minutes
+ * while not running, and provides batch cleanup (never closing the last remaining tab).
+ */
+export function useAgentTabs(target: TargetTab): AgentTabsController {
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const removedListeners = useRef(new Set<(tabId: number) => void>());
+  const replacedListeners = useRef(new Set<(oldId: number, newId: number) => void>());
+  const trackerRef = useRef<AgentTabTracker | null>(null);
+  if (!trackerRef.current) {
+    trackerRef.current = new AgentTabTracker({
+      getScopeIds: () => targetRef.current.scopeIds,
+      setScopeIds: (ids) => targetRef.current.setScope(ids),
+      onBeforeDiscard: (id) => debuggerManager.detach(id),
+      onTabRemoved: (id) => {
+        for (const fn of removedListeners.current) fn(id);
+      },
+      onTabReplaced: (oldId, newId) => {
+        for (const fn of replacedListeners.current) fn(oldId, newId);
+      },
+    });
+  }
+  const tracker = trackerRef.current;
+  const [snap, setSnap] = useState<AgentTabSnapshot>(() => tracker.getSnapshot());
+
+  useEffect(() => {
+    const off = tracker.subscribe(setSnap);
+    const onRemoved = (tabId: number) => tracker.handleTabRemoved(tabId);
+    const onReplaced = (added: number, removed: number) => tracker.handleTabReplaced(added, removed);
+    const onUpdated = (tabId: number, info: { discarded?: boolean }) => {
+      if (info.discarded !== undefined) tracker.handleTabUpdated(tabId, info);
+    };
+    const onActivated = (info: { tabId: number }) => tracker.handleTabActivated(info.tabId);
+    chrome.tabs?.onRemoved.addListener(onRemoved);
+    chrome.tabs?.onReplaced.addListener(onReplaced);
+    chrome.tabs?.onUpdated.addListener(onUpdated);
+    chrome.tabs?.onActivated.addListener(onActivated);
+    return () => {
+      off();
+      chrome.tabs?.onRemoved.removeListener(onRemoved);
+      chrome.tabs?.onReplaced.removeListener(onReplaced);
+      chrome.tabs?.onUpdated.removeListener(onUpdated);
+      chrome.tabs?.onActivated.removeListener(onActivated);
+    };
+  }, [tracker]);
+
+  useEffect(() => {
+    return () => {
+      tracker.dispose();
+      trackerRef.current = null;
+    };
+  }, [tracker]);
+
+  const actions = useMemo(
+    () => ({
+      register: (tabId: number) => tracker.register(tabId),
+      touch: (tabId: number) => tracker.touch(tabId),
+      unregister: (tabId: number) => tracker.unregister(tabId),
+      replace: (oldId: number, newId: number) => tracker.handleTabReplaced(newId, oldId),
+      setRunning: (running: boolean) => tracker.setRunning(running),
+      onRemoved: (fn: (tabId: number) => void) => {
+        removedListeners.current.add(fn);
+        return () => {
+          removedListeners.current.delete(fn);
+        };
+      },
+      onReplaced: (fn: (oldId: number, newId: number) => void) => {
+        replacedListeners.current.add(fn);
+        return () => {
+          replacedListeners.current.delete(fn);
+        };
+      },
+      cleanup: () => tracker.cleanup(),
+    }),
+    [tracker],
+  );
+
+  return useMemo(() => ({ ...snap, ...actions }), [snap, actions]);
+}
+
 /**
  * Shows the chat's tabs as a "🤖 Pilot" tab group and takes tabs the user drags in or out of
  * it into the chat's tabs (Settings → agent, on by default).
  */
-export function useScopeGroup(target: TargetTab, enabled: boolean) {
+export function useScopeGroup(
+  target: TargetTab,
+  enabled: boolean,
+  collapsed = false,
+  onTabLeftScope?: (tabId: number) => void,
+): { collapseDeferred: boolean } {
   const targetRef = useRef(target);
   targetRef.current = target;
+  const onLeaveRef = useRef(onTabLeftScope);
+  onLeaveRef.current = onTabLeftScope;
   const group = useRef<ScopeGroup | null>(null);
   if (!group.current) {
     group.current = new ScopeGroup({
@@ -136,24 +242,32 @@ export function useScopeGroup(target: TargetTab, enabled: boolean) {
       onLeave: (id) => {
         const t = targetRef.current;
         if (t.scopeIds.includes(id)) t.setScope(t.scopeIds.filter((x) => x !== id), 'user');
+        onLeaveRef.current?.(id);
       },
     });
     panelGroup = group.current;
   }
+  const [collapseDeferred, setCollapseDeferred] = useState(false);
 
   useEffect(() => {
     const g = group.current!;
-    const off = g.onChange(() => groupListeners.forEach((f) => f()));
+    const off = g.onChange(() => {
+      setCollapseDeferred(g.isCollapseDeferred());
+      groupListeners.forEach((f) => f());
+    });
     const onUpdated = (id: number, info: { groupId?: number }) => g.handleUpdated(id, info);
     const onRemoved = (group: { id: number }) => g.handleGroupRemoved(group.id);
     const onAttached = (id: number) => g.handleAttached(id);
+    const onActivated = (info: { tabId: number; windowId: number }) => void g.handleActivated(info.tabId, info.windowId);
     chrome.tabs.onUpdated.addListener(onUpdated);
     chrome.tabs.onAttached.addListener(onAttached);
+    chrome.tabs.onActivated.addListener(onActivated);
     chrome.tabGroups?.onRemoved.addListener(onRemoved);
     return () => {
       off();
       chrome.tabs.onUpdated.removeListener(onUpdated);
       chrome.tabs.onAttached.removeListener(onAttached);
+      chrome.tabs.onActivated.removeListener(onActivated);
       chrome.tabGroups?.onRemoved.removeListener(onRemoved);
     };
   }, []);
@@ -164,6 +278,13 @@ export function useScopeGroup(target: TargetTab, enabled: boolean) {
     if (enabled) void group.current!.sync(target.scopeIds);
     else void group.current!.stop();
   }, [key, enabled]);
+
+  useEffect(() => {
+    if (!chrome.tabGroups) return;
+    void group.current!.setCollapsed(enabled && collapsed);
+  }, [enabled, collapsed]);
+
+  return { collapseDeferred };
 }
 
 /** All open tabs, the panel's own window first, kept up to date. */
@@ -269,16 +390,23 @@ export function useActivity(): ActivityEntry[] {
 /**
  * The indicator settings take effect, and the chat's tab group says who works and what it does:
  * "Claude Code · 클릭 중" while a call runs, the chat's model name otherwise.
+ * In terminal background mode (`backgroundStatus != null`), displays static state labels
+ * ("🤖 Pilot ●" / "!" / "✓") and updates chrome.tabGroups only on actual transitions.
  */
-export function useActivityDisplay(settings: Settings | null, work: ActivityEntry[]) {
+export function useActivityDisplay(
+  settings: Settings | null,
+  work: ActivityEntry[],
+  backgroundStatus?: BackgroundGroupStatus | null,
+) {
   useEffect(() => {
     if (settings) setActivityOptions(activityOptionsOf(settings));
   }, [settings]);
   const provider = settings ? activeProvider(settings) : undefined;
   const now = work[work.length - 1];
   const idle = provider ? connectionWorker(provider, isLocalUrl) : undefined;
-  const title = now ? `${now.who} · ${now.verb}` : (idle?.who ?? GROUP_TITLE);
-  const color = (now ?? idle)?.brand.group;
+  const bg = backgroundStatus ? backgroundGroupLabel(backgroundStatus) : null;
+  const title = bg ? bg.title : now ? `${now.who} · ${now.verb}` : (idle?.who ?? GROUP_TITLE);
+  const color = bg ? bg.color : (now ?? idle)?.brand.group;
   useEffect(() => {
     if (color) panelGroup?.setLabel(title, color);
   }, [title, color]);

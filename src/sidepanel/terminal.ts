@@ -122,6 +122,7 @@ export interface TerminalSnapshot {
   activity: ActivityState | null;
   task: TerminalTaskInfo | null;
   exited: ExitedSessionInfo | null;
+  browserWaiting?: boolean;
   versionMismatch?: string;
   lastError?: string;
 }
@@ -142,6 +143,7 @@ const INITIAL_SNAPSHOT: TerminalSnapshot = {
   activity: null,
   task: null,
   exited: null,
+  browserWaiting: false,
 };
 
 export class TerminalClient {
@@ -159,6 +161,7 @@ export class TerminalClient {
   private replayedSessionId: string | null = null;
   private pendingWorkspaces: WorkspaceInfo[] | null = null;
   private pendingAddedWorkspaceId: string | undefined = undefined;
+  private readonly waitingRequests = new Set<string>();
   private disposed = false;
 
   constructor(options: TerminalClientOptions = {}) {
@@ -344,6 +347,10 @@ export class TerminalClient {
     if (msg.state !== 'connected') {
       this.pendingWorkspaces = null;
       this.pendingAddedWorkspaceId = undefined;
+      this.waitingRequests.clear();
+    }
+    if (!nextSession) {
+      this.waitingRequests.clear();
     }
 
     this.update({
@@ -352,6 +359,7 @@ export class TerminalClient {
       hello: nextHello,
       session: nextSession,
       activity: nextSession ? (nextSession.activity ?? this.snapshot.activity ?? 'busy') : null,
+      browserWaiting: this.waitingRequests.size > 0,
       ...(nextSession ? { exited: null } : {}),
       ...(msg.state !== 'connected' ? { workspaces: [], workspacesLoaded: false, lastAddedWorkspaceId: undefined, versionMismatch: undefined } : {}),
     });
@@ -415,6 +423,7 @@ export class TerminalClient {
 
       case 'started':
         this.replayedSessionId = msg.session_id;
+        this.waitingRequests.clear();
         this.update({
           session: {
             session_id: msg.session_id,
@@ -425,6 +434,7 @@ export class TerminalClient {
           activity: 'busy',
           task: null,
           exited: null,
+          browserWaiting: false,
           lastError: undefined,
         });
         return;
@@ -472,10 +482,12 @@ export class TerminalClient {
           ...(this.snapshot.task?.task_id ? { task_id: this.snapshot.task.task_id } : prev?.task_id ? { task_id: prev.task_id } : {}),
         };
         if (this.replayedSessionId === msg.session_id) this.replayedSessionId = null;
+        this.waitingRequests.clear();
         this.update({
           session: null,
           activity: null,
           exited,
+          browserWaiting: false,
         });
         return;
       }
@@ -488,9 +500,20 @@ export class TerminalClient {
         this.update({ lastError: msg.message });
         return;
 
-      case 'browser_waiting':
-      case 'browser_resumed':
+      case 'browser_waiting': {
+        if (msg.session_id && this.snapshot.session && this.snapshot.session.session_id !== msg.session_id) return;
+        this.waitingRequests.add(msg.request_id);
+        if (!this.snapshot.browserWaiting) this.update({ browserWaiting: true });
         return;
+      }
+
+      case 'browser_resumed': {
+        if (msg.session_id && this.snapshot.session && this.snapshot.session.session_id !== msg.session_id) return;
+        this.waitingRequests.delete(msg.request_id);
+        const waiting = this.waitingRequests.size > 0;
+        if (this.snapshot.browserWaiting !== waiting) this.update({ browserWaiting: waiting });
+        return;
+      }
     }
   }
 
