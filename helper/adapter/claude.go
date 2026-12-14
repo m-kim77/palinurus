@@ -21,9 +21,10 @@ const (
 	// DefaultToolTimeoutMs sets mcpServers.palinurus.timeout to 15 minutes so
 	// Claude Code does not abort 10-minute human approval/input waits (#36).
 	DefaultToolTimeoutMs = 900_000
-
-	detectTimeout = 3 * time.Second
 )
+
+// detectTimeout bounds `--version`; a var so tests can shorten it.
+var detectTimeout = 3 * time.Second
 
 // LaunchParams carries the runtime inputs required to build Claude Code's
 // LaunchSpec without exposing Palinurus secrets to the CLI environment or argv.
