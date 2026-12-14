@@ -42,7 +42,7 @@ export interface UnlockPending {
  */
 export function vaultUnlocker(signal: AbortSignal, setPending: (p: UnlockPending | null) => void, client?: string, onShown?: () => () => void, isLocked: () => Promise<boolean> = vaultIsLocked): VaultUnlock {
   return async (why = 'identity', site) => {
-    if (signal.aborted || !(await isLocked())) return false;
+    if (signal.aborted || (why !== 'setup' && !(await isLocked()))) return false;
     return waitForCard<boolean>(signal, false, answer => {
       setPending({ why, site, client, answer });
       const hide = onShown?.();

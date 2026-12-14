@@ -2,6 +2,10 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { getVaultStatus, lockVault, resetVault, saveVaultEntries, setupVault, unlockVault, updateVaultEntries, updateVaultProfiles, loadVaultProfiles } from '../../src/lib/vault/store';
 import { newPersonalField, PERSONAL_META_KEY } from '../../src/lib/vault/personal';
 import { loadPersonalFields, updatePersonalFields, listPersonalMetadata } from '../../src/lib/vault/store';
+import { clearSessionValues } from '../../src/lib/native/session-values';
+import { personalTextSecrets } from '../../src/lib/vault/personal';
+import { runPersonal, type PersonalAccess } from '../../src/lib/agent/personal-tools';
+import type { ToolContext } from '../../src/lib/agent/tools';
 
 function area() {
   const data: Record<string, unknown> = {};
@@ -48,4 +52,93 @@ it('keeps personal values encrypted across login and identity writes, exposing o
   await resetVault();
   expect(await getVaultStatus()).toBe('empty');
   expect(local.data[PERSONAL_META_KEY]).toBeUndefined();
+});
+
+
+const items = [{ label: 'Mobile', type: 'phone', why: 'Delivery' }, { label: 'Name', type: 'name', why: 'Contact' }];
+function context(save?: boolean) {
+  const fillSaved = vi.fn(async () => {});
+  const ask = vi.fn<PersonalAccess['ask']>(async request => ({
+    save: save ?? request.defaultSave, answers: [{ value: mobile.value }, { value: 'Pat', aiVisible: true }],
+  }));
+  const unlock = vi.fn(async () => { await unlockVault(pass); return true; });
+  const ctx: ToolContext = {
+    folders: [], vision: false, personal: { sessionId: 'test', ask, current: () => true }, unlockVault: unlock,
+    browser: {
+      tab: async () => ({ url: 'https://example.test' }),
+      refOriginInfo: async () => ({ ok: true, origin: 'https://example.test', tag: 'input', inputType: 'text' }),
+      fillSaved,
+    } as any,
+  };
+  return { ctx, ask, fillSaved, unlock };
+}
+
+it.each(['empty', 'locked', 'unlocked'] as const)('lists, asks in one batch and fills in the same call when %s', async status => {
+  const { ctx, ask, fillSaved, unlock } = context(status === 'locked' ? true : undefined);
+  if (status !== 'empty') await setupVault(pass);
+  if (status === 'locked') await lockVault();
+  expect(JSON.parse((await runPersonal('list_personal', {}, ctx)).text)).toEqual([]);
+  const out = await runPersonal('ask_user_info', { items }, ctx);
+  expect(ask).toHaveBeenCalledTimes(1);
+  expect(ask).toHaveBeenCalledWith(expect.objectContaining({ status, defaultSave: status === 'unlocked', items: expect.any(Array) }));
+  expect(out.text).toContain('fill_personal');
+  expect(out.text).toContain('Pat');
+  expect(out.text).not.toContain(mobile.value);
+  expect(unlock).toHaveBeenCalledTimes(status === 'locked' ? 1 : 0);
+  if (status !== 'empty') await lockVault();
+  const list = (await runPersonal('list_personal', {}, ctx)).text;
+  expect(list).not.toContain(mobile.value);
+  expect(list).not.toContain('Pat');
+  const fields = JSON.parse(list).map(({ id }: { id: string }, i: number) => ({ ref: i + 1, field_id: id }));
+  expect(fields).toHaveLength(2);
+  if (status === 'unlocked') await unlockVault(pass);
+  unlock.mockClear();
+  const result = await runPersonal('fill_personal', { fields }, ctx);
+  expect(result.text).toMatch(/screenshot/i);
+  expect(result.text).toMatch(/field only/i);
+  expect(result.text).toMatch(/network/i);
+  expect(JSON.stringify(result)).not.toContain(mobile.value);
+  expect(JSON.stringify(result)).not.toContain('Pat');
+  expect(fillSaved).toHaveBeenCalledTimes(2);
+  expect(personalTextSecrets.has(mobile.value)).toBe(true);
+  expect(personalTextSecrets.has('Pat')).toBe(false);
+  expect(unlock).toHaveBeenCalledTimes(status === 'locked' ? 1 : 0);
+  await clearSessionValues();
+  expect(JSON.parse((await runPersonal('list_personal', {}, ctx)).text)).toHaveLength(status === 'empty' ? 0 : 2);
+});
+
+
+it('forbids expired access, cancelled cards and unsupported requests without storing or filling', async () => {
+  const { ctx, ask, fillSaved } = context();
+  await expect(runPersonal('ask_user_info', { items: [{ ...items[0], type: 'password' }] }, ctx)).rejects.toThrow();
+  expect(ask).not.toHaveBeenCalled();
+  ask.mockResolvedValueOnce(null);
+  expect((await runPersonal('ask_user_info', { items }, ctx)).declined).toBe(true);
+  expect((await runPersonal('list_personal', {}, ctx)).text).toBe('[]');
+  ctx.personal!.current = () => false;
+  await expect(runPersonal('fill_personal', { fields: [{ ref: 1, field_id: 'bogus' }] }, ctx)).rejects.toThrow();
+  expect(fillSaved).not.toHaveBeenCalled();
+});
+
+it('offers setup for a persistent first answer and never falls back to session storage on refusal', async () => {
+  const { ctx, unlock } = context(true);
+  unlock.mockResolvedValueOnce(false);
+  expect((await runPersonal('ask_user_info', { items }, ctx)).declined).toBe(true);
+  expect(unlock).toHaveBeenCalledWith('setup');
+  expect((await runPersonal('list_personal', {}, ctx)).text).toBe('[]');
+  unlock.mockImplementationOnce(async () => { await setupVault(pass); return true; });
+  await runPersonal('ask_user_info', { items }, ctx);
+  expect(await getVaultStatus()).toBe('unlocked');
+  expect(await loadPersonalFields()).toHaveLength(2);
+  expect(JSON.stringify(local.data)).not.toContain(mobile.value);
+});
+
+it('keeps session fields isolated after a panel remount and stops when the session ends', async () => {
+  await runPersonal('ask_user_info', { items }, context().ctx);
+  const { ctx } = context();
+  expect(JSON.parse((await runPersonal('list_personal', {}, ctx)).text)).toHaveLength(2);
+  ctx.personal!.sessionId = 'another';
+  expect((await runPersonal('list_personal', {}, ctx)).text).toBe('[]');
+  await clearSessionValues();
+  expect((await runPersonal('list_personal', {}, context().ctx)).text).toBe('[]');
 });

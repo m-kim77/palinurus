@@ -1,3 +1,4 @@
+import { PersonalCard } from './PersonalCard';
 import { useEffect, useRef, useState } from 'react';
 import type { LinkStatus } from '../../lib/bridge/link';
 import { t } from '../../lib/i18n';
@@ -114,12 +115,13 @@ function Record({ r }: { r: BridgeRecord }) {
 
 /** True while the MCP broker has any waiting approval / identity / vault / CAPTCHA card. */
 export function hasBridgeWaitingCard(bridge?: BridgeState): boolean {
-  return !!(bridge?.pending || bridge?.identityPending || bridge?.unlockPending || bridge?.captchaPending);
+  return !!(bridge?.personalPending || bridge?.pending || bridge?.identityPending || bridge?.unlockPending || bridge?.captchaPending);
 }
 
 /** Shown above every tab while an MCP client waits for the user's yes or no. */
 export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
   const p = bridge.pending;
+  if (bridge.personalPending) return <PersonalCard key={bridge.personalPending.id} pending={bridge.personalPending} />;
   if (bridge.captchaPending) return <CaptchaCard pending={bridge.captchaPending} testPrefix="bridge-captcha" />;
   if (bridge.unlockPending) return <VaultUnlockCard pending={bridge.unlockPending} testPrefix="bridge-vault-unlock" />;
   if (bridge.identityPending) return <IdentityConfirm key={`${bridge.identityPending.request.origin} ${bridge.identityPending.request.suggestedId}`} pending={bridge.identityPending} testPrefix="bridge-identity-confirm" />;

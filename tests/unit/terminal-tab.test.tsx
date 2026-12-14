@@ -67,6 +67,7 @@ function makeBridgeMock(overrides: Partial<BridgeState> = {}): BridgeState {
     pending: null,
     identityPending: null,
     unlockPending: null,
+    personalPending: null,
     captchaPending: null,
     port: 18741,
     clear: vi.fn(),

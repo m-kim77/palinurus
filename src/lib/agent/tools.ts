@@ -1,3 +1,4 @@
+import { PERSONAL_TOOLS, runPersonal, type PersonalAccess } from './personal-tools';
 import { formatConsole } from '../browser/net-copy';
 import type { ActivityReporter } from '../activity/activity';
 import { listSavedRequests, loadSavedRequests } from '../netruns/store';
@@ -76,6 +77,7 @@ export interface ConfirmDetail {
 export type ConfirmAnswer = boolean | { ok: boolean; note?: string };
 
 export interface ToolContext {
+  personal?: PersonalAccess;
   /** The tab actions apply to; with `tabs`, the scope's current tab (switch_tab and open_tab change it). */
   browser: BrowserController;
   /** The tabs a chat may use; absent = only `browser`'s tab (automation runs). */
@@ -308,6 +310,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab' || name === 'close_tab') return tabTool(name, args, ctx);
   const b = ctx.browser;
   try {
+    if (PERSONAL_TOOLS.some(tool => tool.name === name)) return await runPersonal(name, args, ctx);
     if (name === 'get_page') return getPage(ctx, args.detail);
     if (name === 'get_page_text') return await pageTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId);
     if (name === 'search_text') return await searchTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId);

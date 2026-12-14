@@ -16,6 +16,7 @@ export interface SessionValueMeta {
 }
 
 export interface SessionValueEntry {
+  owner?: string;
   value: string;
   label?: string;
   group?: string;
@@ -107,4 +108,13 @@ export async function deleteSessionValue(key: string): Promise<void> {
 export async function clearSessionValues(): Promise<void> {
   if (!chrome.storage?.session) return;
   await chrome.storage.session.remove(SESSION_VALUES_KEY);
+}
+
+/** One write for the whole drawer, scoped to the terminal that asked. */
+export async function setSessionValues(fields: readonly (SessionValueEntry & { id: string })[], owner: string, check: () => void): Promise<void> {
+  await ensureTrustedSessionAccess();
+  const map = await readMap();
+  for (const { id, ...entry } of fields) map[id] = { ...entry, owner };
+  check();
+  await chrome.storage.session.set({ [SESSION_VALUES_KEY]: map });
 }

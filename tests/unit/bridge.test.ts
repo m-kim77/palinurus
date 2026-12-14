@@ -14,7 +14,7 @@ vi.stubGlobal('chrome', {
     onReplaced: { addListener: () => {}, removeListener: () => {} },
   },
 });
-const { bridgeToolDefs } = await import('../../src/lib/bridge/tools');
+const { bridgeToolDefs, personalSession } = await import('../../src/lib/bridge/tools');
 
 const FOLDER = { name: 'Docs' } as FolderSource;
 const names = (defs: { name: string }[]) => defs.map((d) => d.name);
@@ -64,9 +64,27 @@ describe('bridge tools', () => {
     expect(names(bridgeToolDefs({ folders: [], toolGroups: {}, reader }))).toContain('ask_page');
   });
 
+  it('requires a live assistant workspace or explicit per-workspace developer opt-in', () => {
+    const session = { session_id: 's', workspace_id: 'w', agent: 'agent' };
+    const workspace = { workspace_id: 'w', name: 'work', mode: 'developer' as const, last_used: '' };
+    const terminal = { session, workspaces: [workspace] };
+    expect(personalSession(terminal, { enabled: true })).toBeUndefined();
+    expect(personalSession(terminal, { enabled: true, personalWorkspaces: ['other'] })).toBeUndefined();
+    expect(personalSession(terminal, { enabled: true, personalWorkspaces: ['w'] })).toBe('s');
+    expect(personalSession({ session, workspaces: [{ ...workspace, mode: 'assistant' }] }, { enabled: true })).toBe('s');
+    expect(personalSession({ session, workspaces: [] }, { enabled: true })).toBeUndefined();
+  });
+
+  it('gates the three personal tools as one group', () => {
+    const personal = ['list_personal', 'fill_personal', 'ask_user_info'];
+    expect(names(bridgeToolDefs({ folders: [], personal: true }))).toEqual(expect.arrayContaining(personal));
+    expect(names(bridgeToolDefs({ folders: [], personal: false })).filter(n => personal.includes(n))).toEqual([]);
+  });
+
   it("the bridge's list for before the panel connects is the full list (vitest run -u rewrites it)", async () => {
-    const full = JSON.stringify(bridgeToolDefs({ folders: [FOLDER], toolGroups: { qa: true, dev: true, recon: true }, hasVault: true, identity: [{ label: 'x' }], reader: {} }), null, 2) + '\n';
+    const full = JSON.stringify(bridgeToolDefs({ folders: [FOLDER], toolGroups: { qa: true, dev: true, recon: true }, hasVault: true, personal: true, identity: [{ label: 'x' }], reader: {} }), null, 2) + '\n';
     await expect(full).toMatchFileSnapshot('../../mcp-bridge/src/tools.json');
+    await expect(full).toMatchFileSnapshot('../../helper/mcpserver/tools.json');
   });
 });
 

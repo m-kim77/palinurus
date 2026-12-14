@@ -734,3 +734,6 @@ details.fold[open] > summary { border-bottom: 1px solid var(--border); }
 .terminal-ws-row:first-child { border-top: 0; }
 .terminal-ws-add-row { gap: 4px; }
 .terminal-ws-add-row select { flex: none; }
+
+.personal-card { overflow-wrap: anywhere; }
+.app > .personal-card { max-height: 50vh; overflow-y: auto; flex: none; }

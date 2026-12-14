@@ -21,6 +21,7 @@ export interface BridgeCall {
   client?: string;
   /** Which client process: each keeps its own current tab and last snapshot. */
   session: string;
+  sessionId?: string;
 }
 
 export interface LinkOptions {
@@ -42,6 +43,7 @@ export class BridgeLink {
   private timer?: ReturnType<typeof setTimeout>;
   private tools: WireTool[] = [];
   private queue: Promise<void> = Promise.resolve();
+  private terminalCalls = new Map<string, string>();
   private running = new Map<string, AbortController>();
   /** Sockets whose hub proved the token: the only ones whose calls are run. */
   private readyFlags = new WeakSet<WebSocket>();
@@ -63,6 +65,10 @@ export class BridgeLink {
       this.ws!.send(JSON.stringify({ type: 'result', id, error: true, text }));
       this.running.delete(id);
     }
+  }
+
+  cancelTerminal(sessionId: string) {
+    for (const [id, session] of this.terminalCalls) if (session === sessionId) this.running.get(id)?.abort();
   }
 
   stop() {
@@ -120,7 +126,7 @@ export class BridgeLink {
       }
       if (msg.type === 'call' && typeof msg.id === 'string' && typeof msg.name === 'string') {
         const args = msg.args && typeof msg.args === 'object' && !Array.isArray(msg.args) ? (msg.args as Record<string, unknown>) : {};
-        this.enqueue(ws, { id: msg.id, name: msg.name, args, client: typeof msg.client === 'string' ? msg.client : undefined, session: typeof msg.session === 'string' ? msg.session : '' });
+        this.enqueue(ws, { id: msg.id, name: msg.name, args, sessionId: typeof msg.session_id === 'string' ? msg.session_id : undefined, client: typeof msg.client === 'string' ? msg.client : undefined, session: typeof msg.session === 'string' ? msg.session : '' });
       } else if (msg.type === 'cancel' && typeof msg.id === 'string') {
         this.running.get(msg.id)?.abort();
       } else if (msg.type === 'session-end' && typeof msg.session === 'string') {
@@ -143,6 +149,7 @@ export class BridgeLink {
   private enqueue(ws: WebSocket, call: BridgeCall) {
     const ctrl = new AbortController();
     this.running.set(call.id, ctrl);
+    if (call.sessionId) this.terminalCalls.set(call.id, call.sessionId);
     this.queue = this.queue.then(async () => {
       let r: CallResult;
       if (ctrl.signal.aborted) r = { text: 'Cancelled.', error: true };
@@ -153,6 +160,7 @@ export class BridgeLink {
           r = { text: `Error: ${(e as Error).message}`, error: true };
         }
       }
+      this.terminalCalls.delete(call.id);
       if (!this.running.delete(call.id)) return;
       if (this.ready(ws)) ws.send(JSON.stringify({ type: 'result', id: call.id, ...r }));
     });

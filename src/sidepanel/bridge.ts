@@ -1,3 +1,6 @@
+import type { TerminalController } from './terminal';
+import type { PersonalPending } from './components/PersonalCard';
+import type { PersonalAnswer } from '../lib/agent/personal-tools';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityReporter } from '../lib/activity/activity';
 import { brandOf } from '../lib/activity/brand';
@@ -8,7 +11,7 @@ import { runLock } from '../lib/agent/runlock';
 import { describeCall, executeTool, type ToolContext } from '../lib/agent/tools';
 import { MASK } from '../lib/agent/steps';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
-import { bridgeToolDefs, bridgeVault, IMAGE_TOOLS } from '../lib/bridge/tools';
+import { bridgeToolDefs, bridgeVault, personalSession, IMAGE_TOOLS } from '../lib/bridge/tools';
 import type { SnapshotMemo } from '../lib/browser/delta';
 import { endClient, forgetClient } from '../lib/read/store';
 import { MAX_AGENT_TABS } from '../lib/browser/agent-tabs';
@@ -21,7 +24,7 @@ import type { IdentityHint } from '../lib/identity/profile';
 import { loadIdentityHints } from '../lib/identity/store';
 import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from './identity-ask';
 import type { AgentTabsController, TargetTab } from './hooks';
-import { ANSWER_WAIT_MS, PANEL_CLOSED, waitingCards, attention, bridgeAsk, type BridgePending } from './bridge-ask';
+import { ANSWER_WAIT_MS, PANEL_CLOSED, waitingCards, waitForCard, attention, bridgeAsk, type BridgePending } from './bridge-ask';
 import { captchaAsker, type CaptchaPending } from './captcha-ask';
 
 /** How long an MCP client's indicators stay after its last call. */
@@ -74,18 +77,25 @@ export function useBridge(
   target: TargetTab,
   folders: FolderSource[],
   agentTabs?: AgentTabsController,
+  terminal?: TerminalController,
 ) {
   const [status, setStatus] = useState<LinkStatus>({ state: 'off' });
   const [records, setRecords] = useState<BridgeRecord[]>([]);
+  const [personalPending, setPersonalPending] = useState<PersonalPending | null>(null);
+  const personalId = personalSession(terminal, settings?.terminal);
   const [pending, setPending] = useState<BridgePending | null>(null);
   const [identityPending, setIdentityPending] = useState<IdentityPending | null>(null);
   const [captchaPending, setCaptchaPending] = useState<CaptchaPending | null>(null);
   const [unlockPending, setUnlockPending] = useState<UnlockPending | null>(null);
   const [hasVault, setHasVault] = useState(false);
   const [identity, setIdentity] = useState<IdentityHint[]>([]);
-  const latest = useRef({ settings, target, folders, agentTabs });
-  latest.current = { settings, target, folders, agentTabs };
+  const latest = useRef({ settings, target, folders, agentTabs, personalId, terminal });
+  latest.current = { settings, target, folders, agentTabs, personalId, terminal };
   const link = useRef<BridgeLink | null>(null);
+  const terminalId = terminal?.session?.session_id;
+  useEffect(() => () => {
+    if (terminalId) link.current?.cancelTerminal(terminalId);
+  }, [terminalId, personalId]);
   useEffect(() => {
     const refresh = () => {
       // Offered while the vault is locked too: the call gets the user to open it in the panel.
@@ -145,7 +155,7 @@ export function useBridge(
   const port = cfg?.port ?? DEFAULT_PORT;
   const token = cfg?.token ?? '';
   const sites = settings ? sitePolicy(settings) : undefined;
-  const tools = settings ? bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings) }) : [];
+  const tools = settings ? bridgeToolDefs({ personal: !!personalId, folders, sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings) }) : [];
   const toolsKey = JSON.stringify(tools);
 
   const push = (r: Omit<BridgeRecord, 'id' | 'at'>) => {
@@ -215,7 +225,9 @@ export function useBridge(
     const identityNow = await loadIdentityHints();
     // Enforced here, not only by the list: a client may call a tool it was not offered.
     const reader = readerChoice(settings);
-    if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, vault, vaultLocked, identity: identityNow, reader }).some((d) => d.name === call.name)) {
+    const sessionId = call.sessionId;
+    const personal = !!sessionId && sessionId === latest.current.personalId;
+    if (!bridgeToolDefs({ personal, folders, sites, toolGroups: settings.toolGroups, vault, vaultLocked, identity: identityNow, reader }).some((d) => d.name === call.name)) {
       return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected: the user connects one with the Folders button under the chat box in the Palinurus side panel)' : ''}.`, error: true };
     }
     if (runLock.busy) return { text: BUSY, error: true };
@@ -282,6 +294,15 @@ export function useBridge(
         captchaWaitMs: ANSWER_WAIT_MS,
         confirmIdentity: identityAsker(signal, setIdentityPending, client, () => notifyIdentity(client)),
         unlockVault: vaultUnlocker(signal, setUnlockPending, client, () => notifyIdentity(client)),
+        personal: personal && sessionId ? {
+          sessionId,
+          current: () => latest.current.personalId === sessionId,
+          ask: request => waitForCard<PersonalAnswer | null>(signal, null, answer => {
+            setPersonalPending({ ...request, client, id: call.id, answer });
+            const hide = attention(`bridge-personal-${uid++}`, t('사이드 패널에서 개인 정보 요청을 확인하세요.', 'Check the personal information request in the side panel.'));
+            return () => { setPersonalPending(null); hide(); };
+          }),
+        } : undefined,
         activeSecrets: own.secrets,
         turnSecrets,
         confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
@@ -367,7 +388,7 @@ export function useBridge(
     link.current?.setTools(JSON.parse(toolsKey));
   }, [toolsKey]);
 
-  return { enabled, status, records, pending, identityPending, unlockPending, captchaPending, port, clear: () => setRecords([]) };
+  return { enabled, status, records, pending, personalPending, identityPending, unlockPending, captchaPending, port, clear: () => setRecords([]) };
 }
 
 export type BridgeState = ReturnType<typeof useBridge>;

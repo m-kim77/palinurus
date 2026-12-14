@@ -50,8 +50,8 @@ export function App() {
   const [folders, reloadFolders] = useFolders();
   const chat = useChat(settings, target, folders);
   // Kept by the panel, not the service worker (which Chrome stops when idle): runs while the panel is open.
-  const bridge = useBridge(settings, target, folders, agentTabs);
   const terminal = useTerminal(!!settings?.terminal?.enabled);
+  const bridge = useBridge(settings, target, folders, agentTabs, terminal);
   useDetachOnClose();
   // The auto-allow rule another panel (or this one, before it was closed) switched on, and its countdown.
   useEffect(() => {

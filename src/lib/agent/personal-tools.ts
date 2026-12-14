@@ -1,0 +1,146 @@
+import { listSessionValues, setSessionValues } from '../native/session-values';
+import type { ToolCategory } from '../native/protocol';
+import type { ToolDef } from '../providers/types';
+import { globallyMasked, newPersonalField, PERSONAL_TYPES, personalMeta, personalTextSecrets, type PersonalField } from '../vault/personal';
+import { getVaultStatus, isAllowedSecretOrigin, listPersonalMetadata, loadPersonalFields, touchVaultActivity, updatePersonalFields, type VaultStatus } from '../vault/store';
+import { siteRefusal } from './sites';
+import type { ToolContext, ToolOutput } from './tools';
+
+export const PERSONAL_TOOLS: (ToolDef & { category: ToolCategory })[] = [
+  {
+    name: 'list_personal', category: 'read',
+    description: 'List the user’s personal field metadata (id, label, group, type and aiVisible), including this session. No values. Use id as field_id.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'fill_personal', category: 'action',
+    description: 'Fill personal fields directly into regular inputs without submitting or returning values. Use current refs and IDs from list_personal or ask_user_info. Screenshots may reveal values.',
+    parameters: { type: 'object', required: ['fields'], properties: {
+      fields: { type: 'array', items: { type: 'object', required: ['ref', 'field_id'], properties: { ref: { type: 'integer' }, field_id: { type: 'string' } } } },
+    } },
+  },
+  {
+    name: 'ask_user_info', category: 'ask_user',
+    description: 'Ask once in the side panel for ALL missing personal details, explaining why each is needed. Returns field IDs for fill_personal. Never ask for passwords, payment, account or national ID numbers, CAPTCHA or verification codes.',
+    parameters: { type: 'object', required: ['items'], properties: {
+      items: { type: 'array', items: { type: 'object', required: ['label', 'type', 'why'], properties: {
+        label: { type: 'string' }, type: { type: 'string', enum: PERSONAL_TYPES }, group: { type: 'string' }, why: { type: 'string' },
+      } } },
+    } },
+  },
+];
+
+type Question = Pick<PersonalField, 'label' | 'type' | 'group'> & { why: string };
+export interface PersonalRequest {
+  items: Question[];
+  status: VaultStatus;
+  defaultSave: boolean;
+}
+export interface PersonalAnswer {
+  save: boolean;
+  answers: { value: string; aiVisible?: boolean }[];
+}
+export interface PersonalAccess {
+  ask: (request: PersonalRequest) => Promise<PersonalAnswer | null>;
+  current: () => boolean;
+  sessionId: string;
+}
+
+function batch(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value) || !value.length || value.length > 30 || value.some(v => !v || typeof v !== 'object')) {
+    throw new Error('Provide 1–30 items in a single request.');
+  }
+  return value;
+}
+
+function question({ label, group = '', type, why }: Record<string, unknown>): Question {
+  if (typeof label !== 'string' || !label.trim() || typeof group !== 'string' || typeof why !== 'string' || !why.trim() ||
+      !PERSONAL_TYPES.includes(type as Question['type'])) throw new Error('Each item needs a label, a supported type and a reason (why).');
+  return { label: label.trim(), group: group.trim(), type: type as Question['type'], why: why.trim() };
+}
+
+async function sessionFields(sessionId: string): Promise<PersonalField[]> {
+  const entries = await listSessionValues();
+  return Object.entries(entries).flatMap(([id, entry]) => entry.owner === sessionId && entry.type && entry.label
+    ? [{ ...entry, id, label: entry.label, type: entry.type, group: entry.group ?? '' }] : []);
+}
+
+export async function runPersonal(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  const access = ctx.personal;
+  if (!access || ctx.unattended || ctx.readOnly) throw new Error('Personal information is unavailable in this run.');
+  const check = () => {
+    ctx.signal?.throwIfAborted();
+    if (!access.current()) throw new Error('Personal information access ended.');
+  };
+  check();
+  if (name === 'list_personal') {
+    const fields = [...await listPersonalMetadata(), ...(await sessionFields(access.sessionId)).map(personalMeta)];
+    check();
+    return { text: JSON.stringify(fields) };
+  }
+  const declined = { error: true, declined: true, text: 'The user cancelled the personal information request.' };
+  if (name === 'ask_user_info') {
+    const items = batch(args.items).map(question);
+    const status = await getVaultStatus();
+    const answer = await access.ask({ items, status, defaultSave: status === 'unlocked' });
+    check();
+    if (!answer) return declined;
+    const fields = items.map((item, i) => {
+      const a = answer.answers[i];
+      if (!a?.value.trim()) throw new Error('Missing personal information.');
+      return newPersonalField({ ...item, value: a.value, aiVisible: a.aiVisible === true });
+    });
+    if (answer.save) {
+      const now = await getVaultStatus();
+      if (now !== 'unlocked' && !(await ctx.unlockVault?.(now === 'empty' ? 'setup' : 'personal'))) return declined;
+      await updatePersonalFields(current => { check(); return [...current, ...fields]; });
+    } else {
+      await setSessionValues(fields, access.sessionId, check);
+    }
+    check();
+    const ids = fields.map(f => ({ field_id: f.id, label: f.label, ...(f.aiVisible ? { value: f.value } : {}) }));
+    return { text: JSON.stringify({ fields: ids, next: 'Use fill_personal with these field IDs.' }) };
+  }
+  if (name !== 'fill_personal') throw new Error('Unknown personal information tool.');
+  const requests = batch(args.fields).map(({ ref, field_id }) => {
+    if (typeof ref !== 'number' || !Number.isSafeInteger(ref) || ref < 1 || typeof field_id !== 'string' || !field_id) throw new Error('Each field needs a ref and field_id.');
+    return { ref, id: field_id };
+  });
+  const session = await sessionFields(access.sessionId);
+  const needVault = requests.some(r => !session.some(f => f.id === r.id));
+  const browser = ctx.browser;
+  const targets = [];
+  for (const request of requests) {
+    const info = await browser.refOriginInfo(request.ref);
+    if (!info?.ok || !info.origin || !isAllowedSecretOrigin(info.origin) || info.inputType === 'password') throw new Error('Use an ordinary field on a secure page.');
+    if (ctx.sites && siteRefusal(info.origin, ctx.sites)) throw new Error('The target is outside the allowed sites.');
+    targets.push({ ...request, site: info.origin });
+  }
+  if (needVault && await getVaultStatus() === 'locked') {
+    if (!(await ctx.unlockVault?.('personal', [...new Set(targets.map(t => t.site))].join(', ')))) return declined;
+  }
+  check();
+  const saved = needVault ? await loadPersonalFields() : null;
+  const available = [...session, ...saved ?? []];
+  const plan = targets.map(t => {
+    const field = available.find(f => f.id === t.id);
+    if (!field) throw new Error('Unknown or unavailable field. Call list_personal again.');
+    if (globallyMasked(field) && field.value.length < 3) throw new Error('The value is too short for safe masking.');
+    return { ...t, field };
+  });
+  if (saved) await touchVaultActivity();
+  const lines = [];
+  for (const { ref, site, field } of plan) {
+    if (ctx.sites && siteRefusal((await browser.tab()).url ?? '', ctx.sites)) throw new Error('The page is outside the allowed sites.');
+    check();
+    const global = globallyMasked(field);
+    if (global) personalTextSecrets.add(field.value);
+    try {
+      await browser.fillSaved(ref, field.value, { requirePassword: false, allowedOrigins: [site], personal: true });
+    } catch {
+      throw new Error(`Could not fill [${ref}]. Check the page before continuing. Screenshots are not masked.`);
+    }
+    lines.push(`[${ref}] ${field.label}: ${global ? 'masked in snapshots, page text, network bodies and console output' : 'masked in the filled field only'}.`);
+  }
+  return { text: [...lines, 'Screenshots are not masked. Read only necessary elements.'].join('\n') };
+}
