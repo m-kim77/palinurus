@@ -36,3 +36,28 @@ func TestSensitive(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestSensitiveCardWindows(t *testing.T) {
+	tests := []struct {
+		text string
+		want bool
+	}{
+		{"4111 1111 1111 1111 12/26", true},
+		{"4111 1111 1111 1111 123", true},
+		{"4111-1111-1111-1111 123", true},
+		{"4111.1111.1111.1111", true},
+		{"4111  1111  1111  1111", true},
+		{"card 4111111111111111, cvc 123", true},
+		{"cvc 123 4111 1111 1111 1111", true},
+		{"order 20261215-0042", false},
+		{"phone 010-1234-5678", false},
+		{"2026-12-15 14:30", false},
+		{"invoice 1234567890123", false},
+		{"version 1.2.3.4", false},
+	}
+	for _, tt := range tests {
+		if got := sensitive(tt.text); got != tt.want {
+			t.Errorf("sensitive(%q) = %v, want %v", tt.text, got, tt.want)
+		}
+	}
+}
