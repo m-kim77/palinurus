@@ -5,6 +5,7 @@
  * not answered yet and can tell them so, instead of hanging until its own time limit.
  */
 import type { AskKind, AskOffer, ConfirmChoice } from '../lib/agent/allow';
+import { reportAttention } from '../lib/badge';
 
 /** How long an MCP call waits for Allow / Deny before telling the client to ask the user. */
 export const ANSWER_WAIT_MS = 90_000;
@@ -72,26 +73,17 @@ export function bridgeAsk({ what, kind, client = '', offer, signal, show, notify
   });
 }
 
-const BADGE = '!';
-const BADGE_COLOR = '#b26a00';
-let waiting = 0;
-/** What the icon showed before (an automation result, say), put back once nothing waits. */
-let before: Promise<string> = Promise.resolve('');
-
-/** A notification and a mark on the toolbar icon until the returned function is called. */
+/** A notification and a badge status report to the service worker until the returned function is called. */
 export function attention(noteId: string, message: string): () => void {
   chrome.notifications
     ?.create(noteId, { type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title: 'Palinurus', message, requireInteraction: true })
     .catch(() => {});
-  if (waiting++ === 0) {
-    before = (chrome.action?.getBadgeText({}) ?? Promise.resolve('')).catch(() => '').then((text) => (text === BADGE ? '' : text));
-    void before.then(() => Promise.all([chrome.action?.setBadgeBackgroundColor({ color: BADGE_COLOR }), chrome.action?.setBadgeText({ text: BADGE })])).catch(() => {});
-  }
+  reportAttention(noteId, true);
   let cleared = false;
   return () => {
     if (cleared) return;
     cleared = true;
     chrome.notifications?.clear(noteId).catch(() => {});
-    if (--waiting === 0) void before.then((text) => chrome.action?.setBadgeText({ text })).catch(() => {});
+    reportAttention(noteId, false);
   };
 }
