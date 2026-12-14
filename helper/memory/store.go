@@ -24,6 +24,11 @@ import (
 var schema string
 
 type MemoryStore interface {
+	Create(context.Context, Task) (Task, error)
+	Task(context.Context, string) (Task, error)
+	Tasks(context.Context, string) ([]Task, error)
+	EditTask(context.Context, string, func(*Task) error) (Task, error)
+	PauseWaiting(context.Context) ([]Task, error)
 	Close() error
 	Log(context.Context, Entry) (Entry, error)
 	Get(context.Context, string) (Entry, error)
