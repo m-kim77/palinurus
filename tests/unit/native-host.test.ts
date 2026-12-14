@@ -20,6 +20,7 @@ let badgeText = '';
 let badgeColor = '';
 const notificationsCreated = new Map<string, chrome.notifications.NotificationOptions>();
 const sessionStore: Record<string, unknown> = {};
+const localStore: Record<string, unknown> = {};
 
 function makePort(name: string): FakePort {
   const msgListeners = new Set<(msg: unknown) => void>();
@@ -95,6 +96,15 @@ vi.stubGlobal('chrome', {
     }),
   },
   storage: {
+    local: {
+      get: vi.fn(async (key: string) => (key in localStore ? { [key]: structuredClone(localStore[key]) } : {})),
+      set: vi.fn(async (items: Record<string, unknown>) => {
+        Object.assign(localStore, structuredClone(items));
+      }),
+      remove: vi.fn(async (key: string) => {
+        delete localStore[key];
+      }),
+    },
     session: {
       setAccessLevel: vi.fn(async () => {}),
       get: vi.fn(async (key?: string) => (key && key in sessionStore ? { [key]: structuredClone(sessionStore[key]) } : {})),
@@ -124,6 +134,7 @@ describe('NativeHostManager', () => {
     badgeColor = '';
     notificationsCreated.clear();
     for (const k of Object.keys(sessionStore)) delete sessionStore[k];
+    for (const k of Object.keys(localStore)) delete localStore[k];
     connectNative.mockClear();
   });
 
@@ -167,6 +178,22 @@ describe('NativeHostManager', () => {
     await expect(getSessionValue('phone')).resolves.toBeUndefined();
     await expect(host.connect()).resolves.toBe(false);
     expect(connectNative).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues audit events while disconnected and sends them in order once connected', async () => {
+    const { host } = setup();
+    await host.recordAudit({ type: 'audit', action: 'first' });
+    await host.recordAudit({ type: 'audit', action: 'second' });
+    expect(connectNative).not.toHaveBeenCalled();
+
+    permissionGranted = true;
+    await host.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const sent = nativePorts[0].posted.filter((m) => (m as { type: string }).type === 'audit');
+    expect(sent.map((m) => (m as { action: string }).action)).toEqual(['first', 'second']);
+
+    await host.recordAudit({ type: 'audit', action: 'third' });
+    expect(nativePorts[0].posted.at(-1)).toMatchObject({ type: 'audit', action: 'third' });
   });
 
   it('drops pty_output events while the panel is closed and relays them when a panel port is connected', async () => {

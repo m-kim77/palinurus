@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/m-kim77/palinurus/helper/audit"
 	"github.com/m-kim77/palinurus/helper/mcpserver"
 	"github.com/m-kim77/palinurus/helper/preset"
 	"github.com/m-kim77/palinurus/helper/workspace"
@@ -33,6 +34,9 @@ func run(args []string) error {
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 			defer stop()
 			return mcpserver.Run(ctx, version)
+		case "version", "--version":
+			fmt.Println(version)
+			return nil
 		case "install-manifest":
 			return installCurrentManifest(args[1:])
 		default:
@@ -53,6 +57,7 @@ func run(args []string) error {
 	return serve(ctx, os.Stdin, os.Stdout, hostConfig{
 		workspaces: workspace.NewStore(workspace.DefaultPath(home), home),
 		folders:    workspace.Finder{Home: home},
+		audit:      audit.New(audit.DefaultPath(home)),
 		presets:    []agentPreset{{id: preset.FakeEchoID, name: "Fake Echo", adapter: preset.FakeEcho{}}},
 	})
 }
