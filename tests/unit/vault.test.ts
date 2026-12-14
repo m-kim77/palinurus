@@ -1058,7 +1058,9 @@ describe('personal masking', () => {
     for (const type of ['phone', 'email', 'address', 'text'] as const) expect(globallyMasked({ type, value })).toBe(true);
     for (const type of ['name', 'date', 'number'] as const) expect(globallyMasked({ type, value })).toBe(false);
     expect(globallyMasked({ type: 'text', value: '1234567' })).toBe(false);
+    expect(globallyMasked({ type: 'address', value: '1234567' })).toBe(false);
     expect(globallyMasked({ type: 'address', value: '12345678' })).toBe(true);
+    expect(globallyMasked({ type: 'text', value: '12345678' })).toBe(true);
     personalTextSecrets.add(value);
     try {
       const browser = {

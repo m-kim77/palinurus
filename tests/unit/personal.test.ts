@@ -294,3 +294,25 @@ it('retains shared masks until the last filled document navigates or closes', as
   await restorePersonalMasks();
   expect(personalTextSecrets.size).toBe(0);
 });
+
+it('allows session-only ask_user_info and fill_personal while the vault stays locked, merging cached vault metadata in list_personal', async () => {
+  await setupVault(pass);
+  const savedField = newPersonalField({ label: 'Home Email', type: 'email', group: 'Personal', value: 'saved@example.test' });
+  await updatePersonalFields(() => [savedField]);
+  await lockVault();
+
+  const { ctx, unlock, fillSaved } = context(false);
+  const askOut = await runPersonal('ask_user_info', { items }, ctx);
+  expect(unlock).not.toHaveBeenCalled();
+
+  const listed = JSON.parse((await runPersonal('list_personal', {}, ctx)).text) as Array<Record<string, unknown>>;
+  expect(listed.map(f => f.label)).toEqual(['Home Email', 'Mobile', 'Name']);
+  for (const entry of listed) expect('value' in entry).toBe(false);
+  expect(JSON.stringify(listed)).not.toContain('saved@example.test');
+  expect(JSON.stringify(listed)).not.toContain(mobile.value);
+
+  const sessionFieldId = JSON.parse(askOut.text).fields[0].field_id as string;
+  await runPersonal('fill_personal', { fields: [{ ref: 1, field_id: sessionFieldId }] }, ctx);
+  expect(unlock).not.toHaveBeenCalled();
+  expect(fillSaved).toHaveBeenCalledTimes(1);
+});

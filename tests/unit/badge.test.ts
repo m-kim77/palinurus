@@ -253,4 +253,18 @@ describe('sidepanel code never mutates chrome.action badge directly', () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  it('keeps all chrome.action.setBadge* calls exclusively inside src/lib/badge.ts', () => {
+    const srcDir = resolve(import.meta.dirname, '../../src');
+    const badgeFile = resolve(srcDir, 'lib/badge.ts');
+    const offenders: string[] = [];
+    for (const file of collectFiles(srcDir)) {
+      if (resolve(file) === badgeFile) continue;
+      const content = readFileSync(file, 'utf8');
+      if (/chrome\.action\??\.(setBadgeText|setBadgeBackgroundColor|getBadgeText)/.test(content)) {
+        offenders.push(file);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
 });

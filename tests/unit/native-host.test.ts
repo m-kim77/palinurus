@@ -395,4 +395,42 @@ describe('NativeHostManager', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(connectNative).toHaveBeenCalledTimes(4);
   });
+
+  it('retains session values across panel close and reopen, then clears them on session exit', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+
+    const panel1 = makePort('terminal');
+    host.attachPanelPort(panel1 as unknown as chrome.runtime.Port);
+    native.emitMessage({ type: 'started', session_id: 's-keep', workspace_id: 'w1', agent: 'claude' });
+    await setSessionValue('phone', '010-1234-5678', { label: 'Mobile', type: 'phone' });
+
+    // Close panel -> native port stays up and session values survive.
+    panel1.emitDisconnect();
+    expect(native.disconnected).toBe(false);
+    await expect(getSessionValue('phone')).resolves.toBe('010-1234-5678');
+
+    // Reopen panel -> session values are still intact.
+    const panel2 = makePort('terminal');
+    host.attachPanelPort(panel2 as unknown as chrome.runtime.Port);
+    await expect(getSessionValue('phone')).resolves.toBe('010-1234-5678');
+
+    // Session ends -> session values are cleared.
+    native.emitMessage({ type: 'exit', session_id: 's-keep', code: 0 });
+    await vi.runAllTimersAsync();
+    await expect(getSessionValue('phone')).resolves.toBeUndefined();
+  });
+
+  it('handles synchronous connectNative failure right after revocation without leaving a broken state', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    connectNative.mockImplementationOnce(() => {
+      throw new Error('Missing nativeMessaging permission');
+    });
+    await expect(host.connect()).resolves.toBe(false);
+    expect(host.getStatus().state).toBe('disconnected');
+    expect(host.getStatus().error).toContain('nativeMessaging');
+  });
 });

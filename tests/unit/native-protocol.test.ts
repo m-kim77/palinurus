@@ -196,6 +196,25 @@ describe('parseExtMessage (Extension -> Helper)', () => {
       expect(parseExtMessage(item)).toBeNull();
     }
   });
+
+  it.skip('BUG: parseExtMessage rejects init_workspace tools without a category instead of allowing uncategorized tools to default to ask', () => {
+    const parsed = parseExtMessage({
+      type: 'init_workspace',
+      workspace_id: 'w1',
+      tools: [
+        { name: 'get_page', category: 'read' },
+        { name: 'future_uncategorized_tool', category: '' },
+      ],
+    });
+    expect(parsed).toEqual({
+      type: 'init_workspace',
+      workspace_id: 'w1',
+      tools: [
+        { name: 'get_page', category: 'read' },
+        { name: 'future_uncategorized_tool', category: '' },
+      ],
+    });
+  });
 });
 
 describe('parsePanelMessage (Panel <-> SW port)', () => {

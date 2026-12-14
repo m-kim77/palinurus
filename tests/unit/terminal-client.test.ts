@@ -349,4 +349,35 @@ describe('TerminalClient', () => {
     expect(client.getSnapshot().browserWaiting).toBe(false);
     client.dispose();
   });
+
+  it.skip('BUG: TerminalClient never sends init_workspace with classified tools for assistant workspaces', () => {
+    const client = new TerminalClient({
+      connectPort: () => port as unknown as chrome.runtime.Port,
+      hasPermission,
+      autoConnect: false,
+    });
+    client.attach();
+
+    // Helper announces a newly added assistant workspace and the client starts a session in it.
+    port.emit({
+      kind: 'helper',
+      message: {
+        type: 'workspaces',
+        workspaces: [{ workspace_id: 'w-assist', mode: 'assistant', name: 'Personal', last_used: '2026-12-14T00:00:00Z' }],
+        workspace_id: 'w-assist',
+        done: true,
+      },
+    });
+    client.startSession({
+      workspace_id: 'w-assist',
+      agent: 'claude',
+      cols: 80,
+      rows: 24,
+      mcp: { port: 18741, token: 'tok-1234567890123456' },
+    });
+
+    const initMsg = port.posted.find((m) => m.kind === 'helper' && m.message.type === 'init_workspace');
+    expect(initMsg).toBeDefined();
+    client.dispose();
+  });
 });
