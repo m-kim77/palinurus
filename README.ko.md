@@ -61,7 +61,7 @@ npm run build
 curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh
 ```
 
-내려받은 파일의 체크섬과 서명을 확인하며, `sh install.sh --uninstall`로 지울 수 있습니다. [터미널에서 바로 쓰기](docs/mcp.ko.md#터미널에서-바로-쓰기)를 보세요.
+내려받은 파일의 SHA-256 체크섬을 릴리스의 `SHA256SUMS`와 대조하고, Apple Silicon에서 필요하면 내 Mac에서 ad-hoc 서명을 하며, `sh install.sh --uninstall`로 지울 수 있습니다. [터미널에서 바로 쓰기](docs/mcp.ko.md#터미널에서-바로-쓰기)를 보세요.
 
 ### 2. 모델 연결
 
