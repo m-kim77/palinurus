@@ -51,6 +51,10 @@ export class ScopeGroup {
   /** The title and colour our groups show now (who works, and what it does). */
   private title = GROUP_TITLE;
   private color: GroupColor = GROUP_COLOR;
+  /** Whether our groups should stay collapsed (background mode). */
+  private wantCollapsed = false;
+  /** True when background mode wants to collapse a group that currently holds the active tab. */
+  private collapseDeferred = false;
 
   constructor(private hooks: ScopeGroupHooks) {}
 
@@ -65,6 +69,28 @@ export class ScopeGroup {
     this.title = title;
     this.color = color;
     for (const g of this.owned) void chrome.tabGroups?.update(g, { title, color }).catch(() => {});
+  }
+
+  /** Whether a background-mode collapse is waiting for the user to switch away from a tab in our group. */
+  isCollapseDeferred(): boolean {
+    return this.collapseDeferred;
+  }
+
+  /** Keeps our groups collapsed (background mode) or expanded (view mode). */
+  setCollapsed(collapsed: boolean): Promise<void> {
+    if (this.wantCollapsed === collapsed) return this.queue;
+    this.wantCollapsed = collapsed;
+    if (!collapsed && this.collapseDeferred) {
+      this.collapseDeferred = false;
+      this.changed();
+    }
+    return this.enqueue(() => this.syncCollapse());
+  }
+
+  /** chrome.tabs.onActivated: collapse our groups once the user leaves them. */
+  handleActivated(_tabId: number, _windowId: number): Promise<void> {
+    if (this.stopped || !this.wantCollapsed || this.owned.size === 0) return this.queue;
+    return this.enqueue(() => this.syncCollapse());
   }
 
   onChange(f: () => void) {
@@ -87,6 +113,10 @@ export class ScopeGroup {
   stop(): Promise<void> {
     this.stopped = true;
     this.ids = [];
+    if (this.collapseDeferred) {
+      this.collapseDeferred = false;
+      this.changed();
+    }
     return this.enqueue(() => this.apply());
   }
 
@@ -141,6 +171,7 @@ export class ScopeGroup {
   handleGroupRemoved(groupId: number) {
     this.owned.delete(groupId);
     for (const [w, g] of this.groups) if (g === groupId) this.groups.delete(w);
+    if (this.owned.size === 0) this.collapseDeferred = false;
     this.changed();
   }
 
@@ -163,9 +194,52 @@ export class ScopeGroup {
       this.ids.push(id);
       this.hooks.onJoin(id);
     }
+    await this.syncCollapse();
     this.changed();
     if (result.ok) this.retries = 0;
     else if (this.retries++ < 10) this.retry = setTimeout(() => void this.enqueue(() => this.apply()), 500);
+  }
+
+  /** Reconciles each owned group's collapsed state; never calls update when already in the target state. */
+  private async syncCollapse(): Promise<void> {
+    if (!chrome.tabGroups) return;
+    if (this.stopped || this.owned.size === 0) {
+      if (this.collapseDeferred) {
+        this.collapseDeferred = false;
+        this.changed();
+      }
+      return;
+    }
+    if (!this.wantCollapsed) {
+      for (const g of [...this.owned]) {
+        const info = await chrome.tabGroups.get(g).catch(() => null);
+        if (info?.collapsed) {
+          await chrome.tabGroups.update(g, { collapsed: false }).catch(() => {});
+        }
+      }
+      if (this.collapseDeferred) {
+        this.collapseDeferred = false;
+        this.changed();
+      }
+      return;
+    }
+    let deferred = false;
+    for (const g of [...this.owned]) {
+      const info = await chrome.tabGroups.get(g).catch(() => null);
+      if (!info) continue;
+      const inside = await chrome.tabs.query({ groupId: g }).catch(() => [] as chrome.tabs.Tab[]);
+      if (inside.some((t) => t.active)) {
+        deferred = true;
+        continue;
+      }
+      if (!info.collapsed) {
+        await chrome.tabGroups.update(g, { collapsed: true }).catch(() => {});
+      }
+    }
+    if (deferred !== this.collapseDeferred) {
+      this.collapseDeferred = deferred;
+      this.changed();
+    }
   }
 
   /** Whether grouping can work in this window (popups and app windows cannot hold groups). */
