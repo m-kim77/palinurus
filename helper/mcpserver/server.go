@@ -54,6 +54,8 @@ func Run(ctx context.Context, version string) error {
 }
 
 type server struct {
+	ctx      context.Context
+	terminal *terminalState
 	config
 	bridge *bridge.Bridge
 	sdk    *mcp.Server
@@ -66,9 +68,13 @@ func serve(parent context.Context, c config, version string, transport mcp.Trans
 	defer cancel()
 	b := bridge.Start(c.port, c.token, log)
 	defer b.Close()
-	s := &server{config: c, bridge: b, sdk: mcp.NewServer(&mcp.Implementation{Name: "palinurus", Title: "Palinurus", Version: version}, &mcp.ServerOptions{
+	s := &server{ctx: ctx, config: c, bridge: b, sdk: mcp.NewServer(&mcp.Implementation{Name: "palinurus", Title: "Palinurus", Version: version}, &mcp.ServerOptions{
 		Instructions: instructions, Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{ListChanged: true}},
 	})}
+	if c.path != "" {
+		s.terminal = &terminalState{ready: make(chan struct{}), waits: make(map[string]*browserWait)}
+		go s.controlLoop(version, cancel)
+	}
 	s.sdk.AddReceivingMiddleware(s.orderedList)
 	state := b.State()
 	s.update(state.Tools)
@@ -83,7 +89,13 @@ func serve(parent context.Context, c config, version string, transport mcp.Trans
 			}
 		}
 	}()
-	err := s.sdk.Run(ctx, transport)
+	// SDK shutdown rejects further writes. Cancel the browser calls first,
+	// allowing their cancellation responses a bounded drain window on stdio.
+	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	defer stop()
+	drain := context.AfterFunc(ctx, func() { time.AfterFunc(150*time.Millisecond, stop) })
+	defer drain()
+	err := s.sdk.Run(runCtx, transport)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
@@ -196,8 +208,7 @@ func (s *server) call(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallT
 		call["session_id"] = s.session
 		call["client_label"] = clientLabel(client)
 	}
-	s.waitPanel(ctx, 8*time.Second)
-	return toResult(s.bridge.Call(ctx, call)), nil
+	return toResult(s.invoke(ctx, req, call)), nil
 }
 
 func (s *server) waitPanel(ctx context.Context, limit time.Duration) bool {
