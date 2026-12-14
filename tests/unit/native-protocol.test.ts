@@ -184,7 +184,10 @@ describe('parseExtMessage (Extension -> Helper)', () => {
       null,
       { type: 'exec', command: 'rm -rf /' },
       { type: 'add_workspace', mode: 'admin', name: 'x' },
-      { type: 'init_workspace', workspace_id: 'w1', tools: [{ name: 'x', category: 'unknown' }] },
+      { type: 'init_workspace', workspace_id: 'w1', tools: [null] },
+      { type: 'init_workspace', workspace_id: 'w1', tools: [{ name: '', category: 'read' }] },
+      { type: 'init_workspace', workspace_id: 'w1', tools: [{ name: 'invalid name' }] },
+      { type: 'init_workspace', workspace_id: 'w1', tools: [{ name: 'x', category: 1 }] },
       { type: 'start', workspace_id: 'w1', agent: 'claude', cols: 0, rows: 24, mcp: { port: 18741, token: 'tok' } },
       { type: 'start', workspace_id: 'w1', agent: 'claude', cols: 80, rows: 24, mcp: { port: 70000, token: 'tok' } },
       { type: 'start', workspace_id: 'w1', agent: 'claude', cols: 80, rows: 24, mcp: { port: 18741, token: '' } },
@@ -197,13 +200,15 @@ describe('parseExtMessage (Extension -> Helper)', () => {
     }
   });
 
-  it.skip('BUG: parseExtMessage rejects init_workspace tools without a category instead of allowing uncategorized tools to default to ask', () => {
+  it('keeps uncategorized init_workspace tools so the helper can default them to ask', () => {
     const parsed = parseExtMessage({
       type: 'init_workspace',
       workspace_id: 'w1',
       tools: [
         { name: 'get_page', category: 'read' },
         { name: 'future_uncategorized_tool', category: '' },
+        { name: 'future_tool_without_category' },
+        { name: 'future_tool_with_unknown_category', category: 'unknown' },
       ],
     });
     expect(parsed).toEqual({
@@ -212,6 +217,8 @@ describe('parseExtMessage (Extension -> Helper)', () => {
       tools: [
         { name: 'get_page', category: 'read' },
         { name: 'future_uncategorized_tool', category: '' },
+        { name: 'future_tool_without_category', category: '' },
+        { name: 'future_tool_with_unknown_category', category: '' },
       ],
     });
   });
