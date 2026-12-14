@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/m-kim77/palinurus/helper/mcpserver"
 	"github.com/m-kim77/palinurus/helper/preset"
 	"github.com/m-kim77/palinurus/helper/workspace"
 )
@@ -29,7 +30,9 @@ func run(args []string) error {
 			}
 			return preset.RunEcho(os.Stdin, os.Stdout)
 		case "mcp":
-			return errors.New("mcp is not implemented")
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+			defer stop()
+			return mcpserver.Run(ctx, version)
 		case "install-manifest":
 			return installCurrentManifest(args[1:])
 		default:

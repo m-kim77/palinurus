@@ -6,11 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/m-kim77/palinurus/helper/control"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -24,6 +27,7 @@ const (
 type Session struct {
 	ID string
 	StartRequest
+	ctl      *controlSocket
 	adapter  Adapter
 	terminal *os.File
 	stop     chan struct{}
@@ -47,6 +51,13 @@ func (s *Session) launch(spec LaunchSpec) (*exec.Cmd, error) {
 	cmd.Dir = s.Dir
 	cmd.Env = append(cmd.Environ(), "TERM=xterm-256color")
 	cmd.Env = append(cmd.Env, spec.Env...)
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool {
+		// The test-only echo subprocess repeats the host's opt-in check.
+		if s.Agent == "fake-echo" && kv == "PALINURUS_TEST_PRESET=1" {
+			return false
+		}
+		return strings.HasPrefix(kv, "PALINURUS_")
+	})
 
 	master, slave, err := pty.Open()
 	if err != nil {
@@ -108,7 +119,7 @@ func (s *Session) run(cmd *exec.Cmd, tempFiles []string, emit func(Event)) {
 		}
 	}()
 	go func() {
-		code := waitProcess(cmd, s.stop)
+		code := waitProcess(cmd, s.stop, s.ctl.end)
 		_ = s.terminal.SetReadDeadline(time.Now().Add(terminalGrace))
 		removeTempFiles(tempFiles)
 		exited <- code
@@ -128,9 +139,16 @@ func (s *Session) stream(output <-chan []byte, exited <-chan int, emit func(Even
 		emit(Event{Kind: Activity, SessionID: s.ID, Status: status})
 	}
 	activity(Running)
+	var events <-chan control.Event
+	if s.ctl != nil {
+		events = s.ctl.events
+	}
 	var code int
 	for output != nil || exited != nil {
 		select {
+		case e := <-events:
+			e.SessionID = s.ID
+			emit(Event{Kind: Control, SessionID: s.ID, Control: e})
 		case <-timer.C:
 			activity(Idle)
 		case data, ok := <-output:
@@ -162,7 +180,7 @@ func (s *Session) stream(output <-chan []byte, exited <-chan int, emit func(Even
 	emit(Event{Kind: Exited, SessionID: s.ID, Code: code})
 }
 
-func waitProcess(cmd *exec.Cmd, stop <-chan struct{}) int {
+func waitProcess(cmd *exec.Cmd, stop <-chan struct{}, end func()) int {
 	waited := make(chan int, 1)
 	go func() {
 		_ = cmd.Wait()
@@ -174,9 +192,11 @@ func waitProcess(cmd *exec.Cmd, stop <-chan struct{}) int {
 	}()
 	select {
 	case <-stop:
+		end()
 		terminateGroup(cmd.Process.Pid)
 		return <-waited
 	case code := <-waited:
+		end()
 		terminateGroup(cmd.Process.Pid)
 		return code
 	}

@@ -24,6 +24,7 @@ type Capabilities struct {
 }
 
 type LaunchSpec struct {
+	MCPEnv      map[string]string // For the MCP configuration file only. Never appended to Env.
 	Path        string
 	Args        []string
 	Env         []string
