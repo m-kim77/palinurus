@@ -19,6 +19,12 @@ const (
 	// DefaultToolTimeoutMs sets mcpServers.palinurus.timeout to 15 minutes so
 	// Claude Code does not abort 10-minute human approval/input waits (#36).
 	DefaultToolTimeoutMs = 900_000
+
+	// mcpAutoBackgroundEnv is the Claude Code variable that moves MCP tool
+	// calls running longer than 2 minutes to the background. Approval waits
+	// can last 10 minutes, so the CLI gets 0 (disabled) unless the user set it.
+	// It is not a secret, so it belongs in the CLI env, not the MCP env block.
+	mcpAutoBackgroundEnv = "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS"
 )
 
 // LaunchParams carries the runtime inputs required to build Claude Code's
@@ -162,9 +168,15 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 		args = append(args, "--continue")
 	}
 
+	var cliEnv []string
+	if _, userSet := os.LookupEnv(mcpAutoBackgroundEnv); !userSet {
+		cliEnv = append(cliEnv, mcpAutoBackgroundEnv+"=0")
+	}
+
 	return session.LaunchSpec{
 		Path:      claudePath,
 		Args:      args,
+		Env:       cliEnv,
 		TempFiles: []string{mcpPath, promptPath},
 	}, nil
 }

@@ -445,3 +445,59 @@ func TestClaudeDetectKeepsInstalledWhenVersionCheckTimesOut(t *testing.T) {
 		t.Fatalf("detect with slow --version = %+v; want Installed with path %q and empty version", det, path)
 	}
 }
+
+func TestClaudeLaunchSpecDisablesMCPAutoBackground(t *testing.T) {
+	binDir := t.TempDir()
+	claudeBin := writeFakeClaude(t, binDir, `echo "2.1.346 (Claude Code)"`)
+	helperBin := filepath.Join(binDir, "palinurus-helper")
+	if err := os.WriteFile(helperBin, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	c := Claude{BinaryPath: claudeBin, HelperPath: helperBin}
+	mcpEnv := map[string]string{"PALINURUS_PORT": "18741", "PALINURUS_TOKEN": "tok"}
+	want := "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0"
+
+	cases := map[string]LaunchParams{
+		"fresh":    {Mode: "developer", MCPEnv: mcpEnv},
+		"continue": {Mode: "developer", MCPEnv: mcpEnv, Continue: true},
+		"resume":   {Mode: "developer", MCPEnv: mcpEnv, ResumeSessionID: "550e8400-e29b-41d4-a716-446655440000"},
+	}
+	for name, params := range cases {
+		t.Run(name+" sets it when unset", func(t *testing.T) {
+			t.Setenv("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "")
+			if err := os.Unsetenv("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS"); err != nil {
+				t.Fatal(err)
+			}
+			spec, err := c.BuildLaunchSpec(params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range spec.TempFiles {
+				_ = os.Remove(f)
+			}
+			if !slices.Contains(spec.Env, want) {
+				t.Fatalf("Env = %v, want %q", spec.Env, want)
+			}
+			for _, e := range spec.Env {
+				if strings.HasPrefix(e, "PALINURUS_") {
+					t.Fatalf("PALINURUS_ value leaked into CLI env: %q", e)
+				}
+			}
+		})
+		t.Run(name+" keeps the user's value", func(t *testing.T) {
+			t.Setenv("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "300000")
+			spec, err := c.BuildLaunchSpec(params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range spec.TempFiles {
+				_ = os.Remove(f)
+			}
+			for _, e := range spec.Env {
+				if strings.HasPrefix(e, "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=") {
+					t.Fatalf("Env overrides the user's value: %v", spec.Env)
+				}
+			}
+		})
+	}
+}
