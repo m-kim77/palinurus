@@ -101,6 +101,17 @@ func Open(home string, r workspace.Record) (*SQLite, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Concurrent first opens can collide in PRAGMA journal_mode before
+	// SQLite's busy handler applies. Serialize only bootstrap, without a
+	// lock file in the workspace or a second descriptor for the database.
+	lock, err := os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+		return nil, err
+	}
 	path := filepath.Join(dir, "history.db")
 	// Never open a workspace-supplied database link. Pre-create the main
 	// file privately so SQLite inherits its permissions for WAL and SHM.

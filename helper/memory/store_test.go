@@ -218,3 +218,30 @@ func TestCrossProcessWAL(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestConcurrentFirstOpen(t *testing.T) {
+	home, r := fixture(t, "assistant")
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 4 {
+		wg.Go(func() {
+			<-start
+			db, err := Open(home, r)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer db.Close()
+			if _, err := db.Log(t.Context(), Entry{Category: "action", Summary: "start", Status: "ok"}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	s := openStore(t, home, r)
+	rows, err := s.Query(t.Context(), Query{})
+	if err != nil || len(rows) != 4 {
+		t.Fatal(len(rows), err)
+	}
+}
