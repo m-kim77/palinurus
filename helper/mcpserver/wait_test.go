@@ -258,3 +258,89 @@ func TestDelayedCallAfterCatalogDisappears(t *testing.T) {
 		t.Fatal(e, err)
 	}
 }
+
+func TestWaitUserReplayableVsNonReplayableMatrix(t *testing.T) {
+	c := testConfig(t)
+	r, _, events := terminal(t, c, "hub")
+
+	pureRead := []string{
+		"get_page", "get_page_text", "list_tabs", "find", "search_text",
+		"get_html", "list_images", "view_images", "screenshot", "list_files", "read_file",
+	}
+	nonRead := []string{
+		"click", "type", "navigate", "open_tab", "switch_tab",
+		"fill_personal", "fill_form", "evaluate_js", "upload_file", "ask_page",
+	}
+
+	// Park every tool while the panel is disconnected.
+	readReqs := make([]control.Event, 0, len(pureRead))
+	nonReadReqs := make([]control.Event, 0, len(nonRead))
+	seq := 100
+	parkTool := func(name string) control.Event {
+		seq++
+		r.send(seq, "tools/call", bridge.Message{"name": name, "arguments": bridge.Message{}})
+		res := r.result(seq)
+		var e control.Event
+		if err := events.Decode(&e); err != nil || e.Type != "browser_waiting" || e.Tool != name || !strings.Contains(text(res), "wait_user") {
+			t.Fatalf("park %s failed: res=%v event=%+v err=%v", name, res, e, err)
+		}
+		return e
+	}
+	for _, name := range pureRead {
+		readReqs = append(readReqs, parkTool(name))
+	}
+	for _, name := range nonRead {
+		nonReadReqs = append(nonReadReqs, parkTool(name))
+	}
+
+	// Connect panel advertising every tool in both sets so only replayable() governs auto-execution.
+	ws := panel(t, c)
+	r.read()
+	catalog := make([]bridge.Message, 0, len(pureRead)+len(nonRead))
+	for _, name := range append(append([]string{}, pureRead...), nonRead...) {
+		catalog = append(catalog, bridge.Message{"name": name, "description": name, "parameters": bridge.Message{}})
+	}
+	ws.WriteJSON(bridge.Message{"type": "tools", "tools": catalog})
+	r.read()
+
+	// Every pure-read tool must auto-execute via the panel on wait_user.
+	for _, req := range readReqs {
+		seq++
+		r.send(seq, "tools/call", bridge.Message{"name": "wait_user", "arguments": bridge.Message{"request_id": req.RequestID}})
+		var call bridge.Message
+		if err := ws.ReadJSON(&call); err != nil || call["name"] != req.Tool || call["request_id"] != req.RequestID {
+			t.Fatalf("pure-read %s did not auto-replay: call=%v err=%v", req.Tool, call, err)
+		}
+		ws.WriteJSON(bridge.Message{"type": "result", "id": call["id"], "text": "ok:" + req.Tool})
+		if got := text(r.result(seq)); got != "ok:"+req.Tool {
+			t.Fatalf("pure-read %s result = %q", req.Tool, got)
+		}
+		var resumed control.Event
+		if err := events.Decode(&resumed); err != nil || resumed.Type != "browser_resumed" || resumed.RequestID != req.RequestID {
+			t.Fatalf("resumed event for %s = %+v, %v", req.Tool, resumed, err)
+		}
+	}
+
+	// Every non-read tool must NOT auto-execute and must return the state-check-and-retry message.
+	for _, req := range nonReadReqs {
+		seq++
+		r.send(seq, "tools/call", bridge.Message{"name": "wait_user", "arguments": bridge.Message{"request_id": req.RequestID}})
+		if got := text(r.result(seq)); !strings.Contains(got, "check state with get_page and retry") {
+			t.Fatalf("non-read %s result = %q; want state-check retry message", req.Tool, got)
+		}
+		var resumed control.Event
+		if err := events.Decode(&resumed); err != nil || resumed.Type != "browser_resumed" || resumed.RequestID != req.RequestID {
+			t.Fatalf("resumed event for %s = %+v, %v", req.Tool, resumed, err)
+		}
+	}
+
+	// Prove no non-read calls were sent to the panel by checking the very next WebSocket frame.
+	seq++
+	r.send(seq, "tools/call", bridge.Message{"name": "get_page", "arguments": bridge.Message{}})
+	var call bridge.Message
+	if err := ws.ReadJSON(&call); err != nil || call["name"] != "get_page" {
+		t.Fatalf("unexpected queued call on panel: %v, %v", call, err)
+	}
+	ws.WriteJSON(bridge.Message{"type": "result", "id": call["id"], "text": "clean"})
+	r.result(seq)
+}

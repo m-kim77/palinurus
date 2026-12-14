@@ -287,3 +287,111 @@ func TestOverlappingBrowserWaits(t *testing.T) {
 	changed(t, d, id, "running")
 	event(t, d, "browser_resumed")
 }
+
+func TestStartupPausesAllWaitingStatuses(t *testing.T) {
+	c, record := withWorkspace(t, "assistant")
+	db, err := memory.Open(os.Getenv("HOME"), record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIDs := map[string]bool{}
+	for _, status := range []string{"waiting_browser", "waiting_user_input", "waiting_approval"} {
+		pending := ""
+		if status == "waiting_browser" {
+			pending = "req-" + status
+		}
+		task, err := db.Create(t.Context(), memory.Task{
+			Title:            "form",
+			Status:           status,
+			PendingRequestID: pending,
+			UserRequest:      "submit",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantIDs[task.ID] = true
+	}
+	db.Close()
+
+	r, _, d := terminal(t, c, "hub")
+	seen := map[string]bool{}
+	for range wantIDs {
+		e := event(t, d, "task_changed")
+		if !wantIDs[e.TaskID] || e.Status != "paused" {
+			t.Fatalf("unexpected startup recovery event: %+v", e)
+		}
+		event(t, d, "audit")
+		seen[e.TaskID] = true
+	}
+	if len(seen) != len(wantIDs) {
+		t.Fatalf("recovered %d tasks; want %d", len(seen), len(wantIDs))
+	}
+	for id := range wantIDs {
+		var task memory.Task
+		if err := json.Unmarshal([]byte(r.ok("task_get", bridge.Message{"task_id": id})), &task); err != nil {
+			t.Fatal(err)
+		}
+		if task.Status != "paused" || task.PendingRequestID != "" {
+			t.Fatalf("task %s = %+v; want paused with empty pending_request_id", id, task)
+		}
+	}
+	active, err := os.ReadFile(filepath.Join(record.Path, "memory", "active.md"))
+	if err != nil || !strings.Contains(string(active), "paused") || strings.Contains(string(active), "waiting_") {
+		t.Fatalf("active.md after startup recovery = %q, %v", active, err)
+	}
+}
+
+func TestWaitingApprovalAndUserInputReturnToRunningOnSuccess(t *testing.T) {
+	c, _ := withWorkspace(t, "assistant")
+	r, _, d := terminal(t, c, "hub")
+	id := r.createTask()
+	changed(t, d, id, "running")
+
+	// task_update must refuse direct writes to waiting_* statuses (owned by M's call lifecycle).
+	for _, forbidden := range []string{"waiting_browser", "waiting_approval", "waiting_user_input"} {
+		if got := r.tool("task_update", bridge.Message{"task_id": id, "status": forbidden}); got["isError"] != true {
+			t.Fatalf("task_update accepted %s: %v", forbidden, got)
+		}
+	}
+
+	ws := panel(t, c)
+	r.read()
+	ws.WriteJSON(bridge.Message{"type": "tools", "tools": []bridge.Message{
+		{"name": "ask_user_info", "description": "ask", "parameters": bridge.Message{}},
+		{"name": "click", "description": "click", "parameters": bridge.Message{}},
+	}})
+	r.read()
+
+	for i, tc := range []struct{ tool, waitStatus, reply string }{
+		{"ask_user_info", "waiting_user_input", `{"fields":[{"field_id":"f1"}]}`},
+		{"click", "waiting_approval", "clicked"},
+	} {
+		r.send(50+i, "tools/call", bridge.Message{"name": tc.tool})
+		var call bridge.Message
+		if err := ws.ReadJSON(&call); err != nil {
+			t.Fatal(err)
+		}
+		changed(t, d, id, tc.waitStatus)
+		ws.WriteJSON(bridge.Message{"type": "result", "id": call["id"], "text": tc.reply})
+		if got := text(r.result(50 + i)); got != tc.reply {
+			t.Fatalf("%s reply = %q; want %q", tc.tool, got, tc.reply)
+		}
+		changed(t, d, id, "running")
+	}
+
+	// Once irreversible steps are verified, task_get and task_handoff omit the verification warning.
+	r.ok("task_update", bridge.Message{
+		"task_id": id,
+		"completed_steps": []any{
+			bridge.Message{"summary": "submitted", "irreversible": true, "verified": true},
+		},
+	})
+	changed(t, d, id, "running")
+	if got := r.ok("task_get", bridge.Message{"task_id": id}); strings.HasPrefix(got, "Verify") {
+		t.Fatalf("task_get warned on verified irreversible step: %s", got)
+	}
+	if got := r.ok("task_handoff", bridge.Message{"task_id": id, "to_agent": "codex"}); strings.HasPrefix(got, "Verify") {
+		t.Fatalf("task_handoff warned on verified irreversible step: %s", got)
+	}
+	changed(t, d, id, "running")
+}
