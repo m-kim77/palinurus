@@ -1,8 +1,9 @@
-import { listSessionValues, maskedFieldIds, rememberMaskedField, setSessionValues } from '../native/session-values';
+import { listSessionValues, setSessionValues } from '../native/session-values';
 import type { ToolCategory } from '../native/protocol';
 import type { ToolDef } from '../providers/types';
-import { globallyMasked, missingPersonalIds, restoredPersonalIds, newPersonalField, PERSONAL_TYPES, personalMeta, personalMaskVariants, personalTextSecrets, type PersonalField } from '../vault/personal';
+import { globallyMasked, newPersonalField, PERSONAL_TYPES, personalMeta, type PersonalField } from '../vault/personal';
 import { getVaultStatus, isAllowedSecretOrigin, listPersonalMetadata, loadPersonalFields, touchVaultActivity, updatePersonalFields, type VaultStatus } from '../vault/store';
+import { rememberPersonalMask } from './personal-masks';
 import { siteRefusal } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
 
@@ -128,7 +129,7 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
     const info = await browser.refOriginInfo(request.ref);
     if (!info?.ok || !info.origin || !isAllowedSecretOrigin(info.origin) || info.inputType === 'password') throw new Error('Use an ordinary field on a secure page.');
     if (ctx.sites && siteRefusal(info.origin, ctx.sites)) throw new Error('The target is outside the allowed sites.');
-    targets.push({ ...request, site: info.origin });
+    targets.push({ ...request, site: info.origin, documentId: info.documentId });
   }
   if (needVault && await getVaultStatus() === 'locked') {
     if (!(await ctx.unlockVault?.('personal', [...new Set(targets.map(t => t.site))].join(', ')))) return declined;
@@ -180,19 +181,17 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
   }
   if (saved) await touchVaultActivity();
   const lines = [];
-  for (const { ref, site, field } of plan) {
+  for (const { ref, site, field, documentId } of plan) {
     if (ctx.sites && siteRefusal((await browser.tab()).url ?? '', ctx.sites)) throw new Error('The page is outside the allowed sites.');
     check();
     const global = globallyMasked(field);
+    if (!documentId) throw new Error('The page changed. Get fresh refs.');
     if (global) {
-      await rememberMaskedField(field.id, check);
+      await rememberPersonalMask(browser.tabId, documentId, field, session.includes(field));
       check();
-      for (const variant of personalMaskVariants(field)) personalTextSecrets.add(variant);
-      restoredPersonalIds.add(field.id);
-      missingPersonalIds.delete(field.id);
     }
     try {
-      await browser.fillSaved(ref, field.value, { requirePassword: false, allowedOrigins: [site], personal: true });
+      await browser.fillSaved(ref, field.value, { requirePassword: false, allowedOrigins: [site], personal: true, documentId });
     } catch {
       throw new Error(`Could not fill [${ref}]. Check the page before continuing. Screenshots are not masked.`);
     }
@@ -200,20 +199,4 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
     lines.push(`[${ref}] ${field.label}: ${global ? 'masked in snapshots, page text, network bodies and console output' : 'masked in the filled field only'}.`);
   }
   return { text: [...lines, 'Screenshots are not masked. Read only necessary elements.'].join('\n') };
-}
-
-/** Rehydrate only previously filled text masks, without touching the vault idle timer. */
-export async function restorePersonalMasks(): Promise<void> {
-  const ids = (await maskedFieldIds()).filter(id => !restoredPersonalIds.has(id));
-  if (!ids.length) return;
-  for (const id of ids) missingPersonalIds.add(id);
-  const session = await listSessionValues();
-  const vault = ids.some(id => !session[id]) ? await loadPersonalFields() : null;
-  for (const id of ids) {
-    const field = session[id] ?? vault?.find(f => f.id === id);
-    if (field?.value && missingPersonalIds.delete(id)) {
-      for (const variant of personalMaskVariants(field)) personalTextSecrets.add(variant);
-      restoredPersonalIds.add(id);
-    }
-  }
 }

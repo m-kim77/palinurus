@@ -1067,13 +1067,16 @@ describe('personal masking', () => {
 it('withholds reads after panel restart if previously used masks are still locked, leaving metadata available', async () => {
   const { newPersonalField, clearPersonalMasks } = await import('../../src/lib/vault/personal');
   const { updatePersonalFields } = await import('../../src/lib/vault/store');
-  const { restorePersonalMasks } = await import('../../src/lib/agent/personal-tools');
-  const { rememberMaskedField } = await import('../../src/lib/native/session-values');
+  const { restorePersonalMasks, rememberPersonalMask } = await import('../../src/lib/agent/personal-masks');
+  Object.assign(chrome.tabs, { query: async () => [{ id: 7 }] });
+  Object.assign(chrome, { scripting: { executeScript: async ({ func, args }: any) => [{ result: func(...args) }] } });
+  vi.mocked(chrome.storage.session.get).mockImplementation(async (keys: any) =>
+    Object.fromEntries([keys].flat().map(k => [k, sessionMem.get(k)])));
   const field = newPersonalField({ label: 'Contact', group: '', type: 'email', value: 'private@masked.example' });
   const pass = 'vault-password';
   await setupVault(pass);
   await updatePersonalFields(() => [field]);
-  await rememberMaskedField(field.id, () => {});
+  await rememberPersonalMask(7, 'doc', field, false);
   await lockVault();
   clearPersonalMasks();
   await restorePersonalMasks();

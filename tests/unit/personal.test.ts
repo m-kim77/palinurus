@@ -11,16 +11,26 @@ function area() {
   const data: Record<string, unknown> = {};
   return {
     data,
-    get: async (key: string) => ({ [key]: structuredClone(data[key]) }),
+    get: async (key: string | string[]) => Object.fromEntries([key].flat().map(k => [k, structuredClone(data[k])])),
     set: async (items: Record<string, unknown>) => Object.assign(data, structuredClone(items)),
     remove: async (key: string) => { delete data[key]; },
   };
 }
 const local = area();
 const session = area();
-vi.stubGlobal('chrome', { storage: { local, session } });
+const documents = new Map<number, Record<string, unknown>>();
+vi.stubGlobal('chrome', {
+  storage: { local, session },
+  tabs: { query: async () => [...documents.keys()].map(id => ({ id })) },
+  scripting: { executeScript: async ({ target, func, args }: any) => {
+    vi.stubGlobal('window', documents.get(target.tabId));
+    return [{ result: func(...args ?? []), documentId: 'doc' }];
+  } },
+});
 beforeEach(() => {
   clearPersonalMasks();
+  documents.clear();
+  documents.set(7, {});
   for (const a of [local, session]) for (const k of Object.keys(a.data)) delete a.data[k];
 });
 const pass = 'correct horse battery';
@@ -67,8 +77,9 @@ function context(save?: boolean) {
   const ctx: ToolContext = {
     folders: [], vision: false, personal: { confirmFill, sessionId: 'test', audit: vi.fn(), ask, current: () => true }, unlockVault: unlock,
     browser: {
+      tabId: 7,
       tab: async () => ({ url: 'https://example.test' }),
-      refOriginInfo: async () => ({ ok: true, origin: 'https://example.test', tag: 'input', inputType: 'text' }),
+      refOriginInfo: async () => ({ ok: true, origin: 'https://example.test', documentId: 'doc', tag: 'input', inputType: 'text' }),
       fillSaved,
     } as any,
   };
@@ -153,7 +164,7 @@ it('keeps session fields isolated after a panel remount and stops when the sessi
 });
 
 it.each([true, false])('rebuilds masks after a panel reload without copying vault plaintext to session storage (save=%s)', async save => {
-  const { restorePersonalMasks } = await import('../../src/lib/agent/personal-tools');
+  const { restorePersonalMasks } = await import('../../src/lib/agent/personal-masks');
   const { ctx } = context(save);
   if (save) await setupVault(pass);
   const result = await runPersonal('ask_user_info', { items }, ctx);
@@ -165,7 +176,11 @@ it.each([true, false])('rebuilds masks after a panel reload without copying vaul
   expect(personalTextSecrets.has(mobile.value)).toBe(true);
   expect(personalTextSecrets.has('Pat')).toBe(false);
   await clearSessionValues();
+  expect(JSON.stringify(session.data)).not.toContain(mobile.value);
   clearPersonalMasks();
+  await restorePersonalMasks();
+  expect(personalTextSecrets.has(mobile.value)).toBe(true);
+  documents.set(7, {}); // a new document, even if the URL is unchanged
   await restorePersonalMasks();
   expect(personalTextSecrets.size).toBe(0);
 });
@@ -218,7 +233,7 @@ it.each([false, true])('requires whole-batch approval and remembers only selecte
   await one();
   expect(confirmFill).toHaveBeenCalledTimes(3);
   expect((await runPersonal('list_personal', {}, ctx)).text).not.toContain('example.test');
-  ctx.browser.refOriginInfo = async () => ({ ok: true, origin: 'https://example.test:444' });
+  ctx.browser.refOriginInfo = async () => ({ ok: true, origin: 'https://example.test:444', documentId: 'doc' });
   confirmFill.mockResolvedValueOnce(null);
   expect((await one()).declined).toBe(true);
   expect(fillSaved).toHaveBeenCalledTimes(3);
@@ -258,4 +273,24 @@ it.each([
   }
   expect(maskSecrets('010 1234 8888', secrets)).toBe('010 1234 8888');
   expect(collectMaskSecrets({}, 'screenshot')).toEqual([]);
+});
+
+it('retains shared masks until the last filled document navigates or closes', async () => {
+  const { restorePersonalMasks } = await import('../../src/lib/agent/personal-masks');
+  const { ctx } = context(false);
+  const answer = await runPersonal('ask_user_info', { items }, ctx);
+  const field_id = JSON.parse(answer.text).fields[0].field_id;
+  const fill = () => runPersonal('fill_personal', { fields: [{ ref: 1, field_id }] }, ctx);
+  await fill();
+  documents.set(8, {});
+  ctx.browser.tabId = 8;
+  await fill();
+  await clearSessionValues();
+  documents.set(7, {});
+  clearPersonalMasks();
+  await restorePersonalMasks();
+  expect(personalTextSecrets.has(mobile.value)).toBe(true);
+  documents.delete(8);
+  await restorePersonalMasks();
+  expect(personalTextSecrets.size).toBe(0);
 });

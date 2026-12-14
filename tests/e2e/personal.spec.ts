@@ -89,6 +89,19 @@ test('ask_user_info keeps one Go MCP call open for two minutes and fills without
       type: 'audit', action: 'fill_personal', workspace_id: 'w', session_id: 'test', details: { field_id, site: url },
     });
     expect(textOf(await client.callTool({ name: 'get_page', arguments: {} }))).not.toContain(privateEmail);
+    // Simulate the native host's session wipe, then reopen the panel on the same document.
+    await target.evaluate(() => {
+      document.body.append(document.querySelector('input')!.value.toUpperCase());
+      history.pushState({}, '', '#delivery');
+    });
+    expect(await target.evaluate(() => (window as any).__bpPersonalMasks)).toBeUndefined();
+    await page.evaluate(() => chrome.storage.session.remove('terminalSessionValues'));
+    await page.reload();
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    expect(textOf(await client.callTool({ name: 'list_personal', arguments: {} }))).toBe('[]');
+    const echoed = textOf(await client.callTool({ name: 'get_page_text', arguments: {} }));
+    expect(echoed.toLowerCase()).not.toContain(privateEmail);
+    expect(echoed).toContain('••••');
     const closing = client.callTool({ name: 'ask_user_info', arguments: { items: [{ label: 'Name', type: 'name', why: 'Delivery' }] } });
     await expect(page.getByTestId('personal-card')).toBeVisible();
     await page.close();
