@@ -34,6 +34,9 @@ func run(args []string) error {
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 			defer stop()
 			return mcpserver.Run(ctx, version)
+		case "version", "--version":
+			fmt.Println(version)
+			return nil
 		case "install-manifest":
 			return installCurrentManifest(args[1:])
 		default:
