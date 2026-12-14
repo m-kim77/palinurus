@@ -29,8 +29,9 @@ async function withTerminal(openPanel: OpenPanel, run: (panel: Panel, client: Cl
             });
           }, removeListener() {} },
           onDisconnect: { addListener() {}, removeListener() {} },
-          postMessage(msg: { message?: { type: string } }) {
-            if (msg.message?.type === 'audit') (window as any).__audit = msg.message;
+          postMessage(msg: { kind?: string; event?: unknown }) {
+            // Audit events go to the service worker queue as { kind: 'audit', event } since 0ee04fc.
+            if (msg.kind === 'audit') (window as any).__audit = msg.event;
           }, disconnect() {},
         } as unknown as chrome.runtime.Port;
       }) as typeof chrome.runtime.connect;
