@@ -1,19 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-let badge = '';
 const notes = new Set<string>();
+const sentMessages: unknown[] = [];
+const setBadgeText = vi.fn(async () => {});
+const setBadgeBackgroundColor = vi.fn(async () => {});
 vi.stubGlobal('chrome', {
-  runtime: { getURL: (p: string) => p },
+  runtime: {
+    getURL: (p: string) => p,
+    sendMessage: vi.fn(async (msg: unknown) => {
+      sentMessages.push(msg);
+    }),
+  },
   notifications: {
     create: vi.fn(async (id: string) => void notes.add(id)),
     clear: vi.fn(async (id: string) => void notes.delete(id)),
   },
   action: {
-    getBadgeText: vi.fn(async () => badge),
-    setBadgeText: vi.fn(async ({ text }: { text: string }) => void (badge = text)),
-    setBadgeBackgroundColor: vi.fn(async () => {}),
+    setBadgeText,
+    setBadgeBackgroundColor,
   },
 });
+const { BADGE_MSG } = await import('../../src/lib/badge');
 const { ANSWER_WAIT_MS, MCP_RULE_NAME_MAX, attention, bridgeAsk } = await import('../../src/sidepanel/bridge-ask');
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -61,21 +68,30 @@ describe('bridgeAsk', () => {
 });
 
 describe('attention', () => {
-  it('marks the toolbar icon while something waits, and puts back what was there', async () => {
-    badge = 'OK';
+  it('reports waiting status to the service worker without mutating chrome.action directly', async () => {
+    sentMessages.length = 0;
+    setBadgeText.mockClear();
+    setBadgeBackgroundColor.mockClear();
+
     const clear = attention('n1', 'Claude Code wants to upload a file');
     await flush();
-    expect(badge).toBe('!');
     expect(notes.has('n1')).toBe(true);
+    expect(sentMessages).toContainEqual({ type: BADGE_MSG, kind: 'attention', id: 'n1', active: true });
+
     const clear2 = attention('n2', 'and something else');
     await flush();
+    expect(sentMessages).toContainEqual({ type: BADGE_MSG, kind: 'attention', id: 'n2', active: true });
+
     clear();
     await flush();
-    expect(badge).toBe('!');
+    expect(sentMessages).toContainEqual({ type: BADGE_MSG, kind: 'attention', id: 'n1', active: false });
+
     clear2();
     await flush();
-    expect(badge).toBe('OK');
+    expect(sentMessages).toContainEqual({ type: BADGE_MSG, kind: 'attention', id: 'n2', active: false });
     expect(notes.size).toBe(0);
+    expect(setBadgeText).not.toHaveBeenCalled();
+    expect(setBadgeBackgroundColor).not.toHaveBeenCalled();
   });
 });
 

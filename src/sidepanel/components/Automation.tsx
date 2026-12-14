@@ -30,6 +30,7 @@ import { maskedUrl } from '../../lib/mask';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import type { FolderSource } from '../../lib/files/store';
 import { t } from '../../lib/i18n';
+import { reportAutomationBadge } from '../../lib/badge';
 import { activeProvider, rawRequestSites, sitePolicy, type Settings } from '../../lib/settings';
 import { syncServedModel } from '../../lib/providers/served';
 import { loadVaultEntries } from '../../lib/vault/store';
@@ -53,12 +54,7 @@ const KEEP_SHOTS = 3;
 /** Lets the user know a run finished while they were elsewhere: a badge on the toolbar icon and a system notification. */
 async function notifyDone(s: ReturnType<typeof summarize>, aborted: boolean) {
   const bad = s.fail + s.error;
-  try {
-    await chrome.action.setBadgeBackgroundColor({ color: bad ? '#c62828' : '#1a7f37' });
-    await chrome.action.setBadgeText({ text: aborted ? '' : bad ? String(bad) : 'OK' });
-  } catch {
-    // the badge is a nicety
-  }
+  reportAutomationBadge(aborted ? null : { text: bad ? String(bad) : 'OK', color: bad ? '#c62828' : '#1a7f37' });
   if (aborted) return;
   try {
     await chrome.notifications.create({
@@ -137,7 +133,7 @@ export function Automation({ tabVisible, settings, target, folders, onViewReques
     });
     // The badge set by a finished run is cleared once the user looks at this tab.
     const clearBadge = () => {
-      if (document.visibilityState === 'visible') chrome.action.setBadgeText({ text: '' }).catch(() => {});
+      if (document.visibilityState === 'visible') reportAutomationBadge(null);
     };
     clearBadge();
     document.addEventListener('visibilitychange', clearBadge);

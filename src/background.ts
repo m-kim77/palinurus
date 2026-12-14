@@ -1,6 +1,7 @@
 // Service worker: opens the side panel on toolbar click and installs the
 // header rule that lets local LLM servers (Ollama etc.) accept our requests.
 import { clearOverlay } from './lib/activity/overlay-page';
+import { BadgeController } from './lib/badge';
 import { applyFixedHeaders, loadFixedHeaders } from './lib/browser/fixed-headers';
 import { chatKey } from './lib/chat-session';
 import { setLang, t, type LangSetting } from './lib/i18n';
@@ -51,6 +52,7 @@ loadFixedHeaders()
   .then(applyFixedHeaders)
   .catch((e) => console.error('[palinurus] fixed headers not applied', e));
 startTranslateService();
+const badge = new BadgeController();
 /** The UI language picked in Settings (or the browser's), so menu titles match the panel. */
 async function applyLanguage() {
   const { settings } = await chrome.storage.local.get('settings').catch(() => ({ settings: undefined }));
@@ -84,6 +86,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 chrome.runtime.onMessage.addListener((msg: ViewRequest, _sender, reply) => {
+  if (badge.handleMessage(msg)) return;
   if (msg?.type !== VIEW) return;
   loadSettings()
     .then((s) => reply(translateView(s)))
@@ -139,7 +142,10 @@ chrome.runtime.onConnect.addListener((port) => {
     // A resend cut short by the panel closing must not leave its header rule behind. With another
     // panel still open the rule may be that panel's, in use right now; its own send removes it.
     panels = Math.max(0, panels - 1);
-    if (panels === 0) chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [RESEND_RULE_ID] }).catch(() => {});
+    if (panels === 0) {
+      badge.clearPanelAttention();
+      chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [RESEND_RULE_ID] }).catch(() => {});
+    }
     for (const tabId of searchTabs) chrome.tabs.remove(tabId).catch(() => {});
     for (const tabId of painted) chrome.scripting.executeScript({ target: { tabId }, func: clearOverlay, world: 'ISOLATED' }).catch(() => {});
     for (const groupId of groups) {
