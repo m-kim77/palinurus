@@ -32,20 +32,6 @@ type LaunchSpec struct {
 	RawTerminal bool
 }
 
-type MCPConfig struct {
-	Port          int
-	Token         string
-	WorkspaceID   string
-	SessionID     string
-	ControlSocket string
-	ControlSecret string
-	TaskID        string
-}
-
-type MCPConfigurable interface {
-	WithMCP(config MCPConfig) Adapter
-}
-
 type Status string
 
 const (

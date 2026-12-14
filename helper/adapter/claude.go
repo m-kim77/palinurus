@@ -31,12 +31,12 @@ const (
 type LaunchParams struct {
 	Mode            string
 	HelperPath      string
-	MCP             session.MCPConfig
+	MCPEnv          map[string]string
 	Continue        bool
 	ResumeSessionID string
 }
 
-// Claude implements session.Adapter and session.MCPConfigurable for Claude Code.
+// Claude implements session.Adapter for Claude Code.
 type Claude struct {
 	session.PTYAdapter
 
@@ -46,13 +46,6 @@ type Claude struct {
 	Home       string
 	SearchDirs []string
 	TempDir    string
-
-	mcp session.MCPConfig
-}
-
-func (c Claude) WithMCP(cfg session.MCPConfig) session.Adapter {
-	c.mcp = cfg
-	return c
 }
 
 func (Claude) Capabilities() session.Capabilities {
@@ -109,27 +102,15 @@ func (c Claude) Resume(s *session.Session, sessionID string) (session.LaunchSpec
 }
 
 func (c Claude) paramsFromSession(s *session.Session) LaunchParams {
-	mcp := c.mcp
-	if s != nil {
-		if mcp.WorkspaceID == "" {
-			mcp.WorkspaceID = s.WorkspaceID
-		}
-		if mcp.SessionID == "" {
-			mcp.SessionID = s.ID
-		}
-		if mcp.TaskID == "" {
-			mcp.TaskID = s.TaskID
-		}
-	}
 	mode := "developer"
-	if s != nil && s.Mode != "" {
-		mode = s.Mode
+	var spec session.LaunchSpec
+	if s != nil {
+		if s.Mode != "" {
+			mode = s.Mode
+		}
+		s.PrepareMCP(&spec)
 	}
-	return LaunchParams{
-		Mode:       mode,
-		HelperPath: c.HelperPath,
-		MCP:        mcp,
-	}
+	return LaunchParams{Mode: mode, HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv}
 }
 
 type claudeMCPFile struct {
@@ -160,32 +141,17 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 		return session.LaunchSpec{}, err
 	}
 
-	token := strings.TrimSpace(params.MCP.Token)
-	if token == "" {
+	serverEnv := make(map[string]string, len(params.MCPEnv))
+	for k, v := range params.MCPEnv {
+		if v != "" {
+			serverEnv[k] = v
+		}
+	}
+	if serverEnv["PALINURUS_TOKEN"] == "" {
 		return session.LaunchSpec{}, errors.New("palinurus MCP token is required")
 	}
-	if params.MCP.Port < 1 || params.MCP.Port > 65535 {
+	if port, err := strconv.Atoi(serverEnv["PALINURUS_PORT"]); err != nil || port < 1 || port > 65535 {
 		return session.LaunchSpec{}, errors.New("palinurus MCP port must be between 1 and 65535")
-	}
-
-	serverEnv := map[string]string{
-		"PALINURUS_TOKEN": token,
-		"PALINURUS_PORT":  strconv.Itoa(params.MCP.Port),
-	}
-	if params.MCP.WorkspaceID != "" {
-		serverEnv["PALINURUS_WORKSPACE_ID"] = params.MCP.WorkspaceID
-	}
-	if params.MCP.SessionID != "" {
-		serverEnv["PALINURUS_SESSION_ID"] = params.MCP.SessionID
-	}
-	if params.MCP.ControlSocket != "" {
-		serverEnv["PALINURUS_CTL"] = params.MCP.ControlSocket
-	}
-	if params.MCP.ControlSecret != "" {
-		serverEnv["PALINURUS_CTL_SECRET"] = params.MCP.ControlSecret
-	}
-	if params.MCP.TaskID != "" {
-		serverEnv["PALINURUS_TASK"] = params.MCP.TaskID
 	}
 
 	mcpJSON, err := json.MarshalIndent(claudeMCPFile{

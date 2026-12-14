@@ -117,14 +117,14 @@ func TestClaudeLaunchSpecIsolatesSevenEnvVarsAndPreservesExistingMCP(t *testing.
 
 	spec, err := c.BuildLaunchSpec(LaunchParams{
 		Mode: "assistant",
-		MCP: session.MCPConfig{
-			Port:          18741,
-			Token:         secretToken,
-			WorkspaceID:   "ws-assistant-1",
-			SessionID:     "sess-abc-123",
-			ControlSocket: controlSocket,
-			ControlSecret: controlSecret,
-			TaskID:        "task-move-01",
+		MCPEnv: map[string]string{
+			"PALINURUS_PORT":         "18741",
+			"PALINURUS_TOKEN":        secretToken,
+			"PALINURUS_WORKSPACE_ID": "ws-assistant-1",
+			"PALINURUS_SESSION_ID":   "sess-abc-123",
+			"PALINURUS_CTL":          controlSocket,
+			"PALINURUS_CTL_SECRET":   controlSecret,
+			"PALINURUS_TASK":         "task-move-01",
 		},
 	})
 	if err != nil {
@@ -231,15 +231,11 @@ func TestClaudeLaunchSpecIsolatesSevenEnvVarsAndPreservesExistingMCP(t *testing.
 	}
 
 	// Developer mode prompt and omitted optional PALINURUS_TASK, with zero workspace files touched.
-	devAdapter := c.WithMCP(session.MCPConfig{
-		Port:          18741,
-		Token:         secretToken,
-		ControlSocket: controlSocket,
-		ControlSecret: controlSecret,
-	})
+	devAdapter := c
 	devSession := &session.Session{
 		ID: "sess-dev-1",
 		StartRequest: session.StartRequest{
+			MCP:         session.MCPEndpoint{Port: 18741, Token: secretToken},
 			WorkspaceID: "ws-dev-1",
 			Mode:        "developer",
 			Dir:         workDir,
@@ -291,13 +287,10 @@ func TestClaudeResumeFlagsAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	c := Claude{BinaryPath: claudeBin, HelperPath: helperBin}.WithMCP(session.MCPConfig{
-		Port:  18741,
-		Token: "tok-resume",
-	})
+	c := Claude{BinaryPath: claudeBin, HelperPath: helperBin}
 	s := &session.Session{
 		ID:           "sess-1",
-		StartRequest: session.StartRequest{WorkspaceID: "ws-1", Mode: "developer", Dir: t.TempDir()},
+		StartRequest: session.StartRequest{MCP: session.MCPEndpoint{Port: 18741, Token: "tok-resume"}, WorkspaceID: "ws-1", Mode: "developer", Dir: t.TempDir()},
 	}
 
 	contSpec, err := c.Resume(s, "")
@@ -361,12 +354,7 @@ exec /bin/sleep 30
 		t.Fatal(err)
 	}
 
-	c := Claude{BinaryPath: claudeBin, HelperPath: helperBin}.WithMCP(session.MCPConfig{
-		Port:          18741,
-		Token:         "tok-lifecycle",
-		ControlSocket: "/tmp/ctl.sock",
-		ControlSecret: "ctl-sec",
-	})
+	c := Claude{BinaryPath: claudeBin, HelperPath: helperBin}
 
 	var manager session.AgentManager
 	t.Cleanup(manager.Close)
@@ -374,6 +362,7 @@ exec /bin/sleep 30
 	t.Cleanup(manager.Subscribe(func(ev session.Event) { events <- ev }))
 
 	started, err := manager.Start(session.StartRequest{
+		MCP:         session.MCPEndpoint{Port: 18741, Token: "tok-lifecycle"},
 		WorkspaceID: "ws-life",
 		Mode:        "assistant",
 		Dir:         t.TempDir(),

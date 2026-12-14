@@ -20,17 +20,24 @@ type MCPEndpoint struct {
 	Token string `json:"token"`
 }
 
-// PrepareMCP supplies the adapter's per-server configuration. Neither the
-// shell nor any other MCP server should inherit this environment.
+// PrepareMCP fills spec.MCPEnv with the per-server configuration. It is the
+// only way MCP values reach an adapter: adapters write the map into the
+// palinurus server's env block and never into the CLI process environment.
 func (s *Session) PrepareMCP(spec *LaunchSpec) {
-	spec.MCPEnv = map[string]string{
-		"PALINURUS_CTL": s.ctl.path, "PALINURUS_CTL_SECRET": s.ctl.secret,
+	env := map[string]string{
 		"PALINURUS_SESSION_ID": s.ID, "PALINURUS_WORKSPACE_ID": s.WorkspaceID,
 		"PALINURUS_TOKEN": s.MCP.Token,
 	}
-	if s.MCP.Port != 0 {
-		spec.MCPEnv["PALINURUS_PORT"] = strconv.Itoa(s.MCP.Port)
+	if s.ctl != nil {
+		env["PALINURUS_CTL"], env["PALINURUS_CTL_SECRET"] = s.ctl.path, s.ctl.secret
 	}
+	if s.MCP.Port != 0 {
+		env["PALINURUS_PORT"] = strconv.Itoa(s.MCP.Port)
+	}
+	if s.TaskID != "" {
+		env["PALINURUS_TASK"] = s.TaskID
+	}
+	spec.MCPEnv = env
 }
 
 type controlSocket struct {
