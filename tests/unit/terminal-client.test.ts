@@ -319,4 +319,29 @@ describe('TerminalClient', () => {
     );
     client.dispose();
   });
+
+  it('tracks browser_waiting and browser_resumed state and clears it on session exit', () => {
+    const client = new TerminalClient({
+      connectPort: () => port as unknown as chrome.runtime.Port,
+      hasPermission,
+      autoConnect: false,
+    });
+    client.attach();
+
+    port.emit({ kind: 'helper', message: { type: 'started', session_id: 's3', workspace_id: 'w1', agent: 'claude' } });
+    expect(client.getSnapshot().browserWaiting).toBe(false);
+
+    port.emit({ kind: 'helper', message: { type: 'browser_waiting', session_id: 's3', request_id: 'r1', tool: 'click' } });
+    expect(client.getSnapshot().browserWaiting).toBe(true);
+
+    port.emit({ kind: 'helper', message: { type: 'browser_resumed', session_id: 's3', request_id: 'r1', tool: 'click' } });
+    expect(client.getSnapshot().browserWaiting).toBe(false);
+
+    port.emit({ kind: 'helper', message: { type: 'browser_waiting', session_id: 's3', request_id: 'r2', tool: 'get_page' } });
+    expect(client.getSnapshot().browserWaiting).toBe(true);
+
+    port.emit({ kind: 'helper', message: { type: 'exit', session_id: 's3', code: 0 } });
+    expect(client.getSnapshot().browserWaiting).toBe(false);
+    client.dispose();
+  });
 });

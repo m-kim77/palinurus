@@ -62,14 +62,14 @@ describe('normalizeSettings', () => {
     expect(
       normalizeSettings({
         providers: [],
-        terminal: { enabled: true, defaultAgent: 'claude', viewMode: 'view', lastWorkspaceId: 'ws-1' },
+        terminal: { enabled: true, defaultAgent: 'claude', viewMode: 'view', lastWorkspaceId: 'ws-1', closeTabsOnStop: 'cleanup' },
       }).terminal,
-    ).toEqual({ enabled: true, defaultAgent: 'claude', viewMode: 'view', lastWorkspaceId: 'ws-1' });
+    ).toEqual({ enabled: true, defaultAgent: 'claude', viewMode: 'view', lastWorkspaceId: 'ws-1', closeTabsOnStop: 'cleanup' });
 
     expect(
       normalizeSettings({
         providers: [],
-        terminal: { enabled: 'yes', defaultAgent: 42, viewMode: 'floating', lastWorkspaceId: '' },
+        terminal: { enabled: 'yes', defaultAgent: 42, viewMode: 'floating', lastWorkspaceId: '', closeTabsOnStop: 'delete-all' },
       }).terminal,
     ).toEqual({});
 

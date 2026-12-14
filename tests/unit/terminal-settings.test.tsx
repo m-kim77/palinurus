@@ -189,6 +189,12 @@ describe('TerminalSection (Settings -> Terminal Beta)', () => {
       setNativeValue(viewSelect, 'view');
     });
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ terminal: expect.objectContaining({ viewMode: 'view' }) }));
+
+    const closeTabsSelect = host.querySelector<HTMLSelectElement>('[data-testid="terminal-close-tabs-policy"]')!;
+    act(() => {
+      setNativeValue(closeTabsSelect, 'cleanup');
+    });
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ terminal: expect.objectContaining({ closeTabsOnStop: 'cleanup' }) }));
   });
 
   it('shows a readable notice on version_mismatch without breaking helper status or workspaces', () => {
