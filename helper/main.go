@@ -1,0 +1,53 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/m-kim77/palinurus/helper/preset"
+	"github.com/m-kim77/palinurus/helper/workspace"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case preset.FakeEchoCommand:
+			if len(args) != 1 || !preset.FakeEchoEnabled() {
+				return errors.New("fake-echo is disabled or its arguments are invalid")
+			}
+			return preset.RunEcho(os.Stdin, os.Stdout)
+		case "mcp":
+			return errors.New("mcp is not implemented")
+		default:
+			// Chrome passes the extension origin as the host's only argument on macOS.
+			if len(args) != 1 || !strings.HasPrefix(args[0], "chrome-extension://") {
+				return errors.New("unknown palinurus-helper command")
+			}
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	// A disconnected stdout must go through the same cleanup as stdin EOF.
+	signal.Ignore(syscall.SIGPIPE)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	return serve(ctx, os.Stdin, os.Stdout, hostConfig{
+		workspaces: workspace.NewStore(workspace.DefaultPath(home), home),
+		folders:    workspace.Finder{Home: home},
+		presets:    []agentPreset{{id: preset.FakeEchoID, name: "Fake Echo", adapter: preset.FakeEcho{}}},
+	})
+}

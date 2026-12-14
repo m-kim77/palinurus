@@ -11,7 +11,7 @@ import (
 
 const (
 	maxIncoming = 64 << 20
-	maxOutgoing = 1 << 20
+	MaxOutgoing = 1 << 20
 )
 
 var ErrFrameSize = errors.New("invalid Native Messaging frame size")
@@ -43,7 +43,7 @@ func Write(w io.Writer, message any) error {
 	if err != nil {
 		return err
 	}
-	if len(payload) >= maxOutgoing {
+	if len(payload) >= MaxOutgoing {
 		return fmt.Errorf("%w: %d bytes", ErrFrameSize, len(payload))
 	}
 	var header [4]byte

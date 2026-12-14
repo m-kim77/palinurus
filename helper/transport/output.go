@@ -9,7 +9,7 @@ import (
 const (
 	outputInterval = 16 * time.Millisecond
 	// Leave room for the JSON envelope after base64 expands the payload.
-	outputChunkSize = (maxOutgoing - 1024) / 4 * 3
+	outputChunkSize = (MaxOutgoing - 1024) / 4 * 3
 )
 
 // Outbound carries either an ordinary message or terminal bytes for a session.
@@ -26,6 +26,7 @@ type terminalMessage struct {
 	Event     string `json:"event,omitempty"`
 	Data      []byte `json:"data"`
 	Done      *bool  `json:"done,omitempty"`
+	Seq       *int   `json:"seq,omitempty"`
 }
 
 // WriteMessages serializes writes and batches consecutive live output from
@@ -102,12 +103,13 @@ func writeTerminal(w io.Writer, kind, sessionID string, data []byte) error {
 	if data == nil {
 		data = []byte{}
 	}
-	for {
+	for seq := 0; ; seq++ {
 		n := min(len(data), outputChunkSize)
 		done := n == len(data)
 		message := terminalMessage{Type: kind, SessionID: sessionID, Data: data[:n]}
 		if kind == "replay" {
 			message.Done = &done
+			message.Seq = &seq
 		} else {
 			message.Event = "pty_output"
 		}

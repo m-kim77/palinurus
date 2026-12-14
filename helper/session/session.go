@@ -35,6 +35,7 @@ type Session struct {
 	closing    bool
 	mu         sync.RWMutex
 	status     Status
+	outputMu   sync.Mutex
 	output     outputRing
 }
 
@@ -138,14 +139,13 @@ func (s *Session) stream(output <-chan []byte, exited <-chan int, emit func(Even
 				continue
 			}
 			timer.Reset(idleAfter)
-			s.mu.Lock()
-			s.output.write(data)
-			becameBusy := s.status == Idle
-			s.mu.Unlock()
-			if becameBusy {
+			if s.Status() == Idle {
 				activity(Running)
 			}
+			s.outputMu.Lock()
+			s.output.write(data)
 			emit(Event{Kind: PTYOutput, SessionID: s.ID, Data: data})
+			s.outputMu.Unlock()
 		case code = <-exited:
 			exited = nil
 		}
@@ -236,9 +236,16 @@ func (s *Session) Resize(cols, rows uint16) error {
 }
 
 func (s *Session) Replay() []byte {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.outputMu.Lock()
+	defer s.outputMu.Unlock()
 	return s.output.snapshot()
+}
+
+// QueueReplay inserts a snapshot between live output events for this session.
+func (s *Session) QueueReplay(send func([]byte)) {
+	s.outputMu.Lock()
+	defer s.outputMu.Unlock()
+	send(s.output.snapshot())
 }
 
 func (s *Session) Status() Status {

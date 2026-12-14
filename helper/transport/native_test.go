@@ -9,6 +9,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestNativeFrames(t *testing.T) {
@@ -70,7 +72,8 @@ func TestOutputLimitAndReassembly(t *testing.T) {
 			}
 			if message.Type != kind || message.SessionID != "session-1" ||
 				(kind == "event" && message.Event != "pty_output") ||
-				(kind == "replay" && (message.Done == nil || *message.Done != (stream.Len() == 0))) {
+				(kind == "replay" && (message.Done == nil || *message.Done != (stream.Len() == 0) ||
+					message.Seq == nil || *message.Seq != frames)) {
 				t.Fatalf("invalid message metadata for %s", kind)
 			}
 			received.Write(message.Data)
@@ -83,6 +86,42 @@ func TestOutputLimitAndReassembly(t *testing.T) {
 	if err := Write(io.Discard, strings.Repeat("x", 1<<20)); !errors.Is(err, ErrFrameSize) {
 		t.Fatalf("oversize write = %v", err)
 	}
+}
+
+func TestBatchFlushesWithoutControlTraffic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		out := make(chan Outbound, 1)
+		done := make(chan error, 1)
+		writes := recordedWrites(make(chan []byte, 2))
+		out <- Outbound{SessionID: "one", Output: []byte("a")}
+		go func() { done <- WriteMessages(context.Background(), writes, out) }()
+		synctest.Wait()
+		time.Sleep(15 * time.Millisecond)
+		synctest.Wait()
+		if len(writes) != 0 {
+			t.Fatal("output flushed before the batching interval elapsed")
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if len(writes) != 2 {
+			t.Fatalf("delayed frame uses %d writes, want header and body", len(writes))
+		}
+		<-writes
+		if frame := <-writes; !bytes.Contains(frame, []byte(`"data":"YQ=="`)) {
+			t.Fatalf("delayed frame = %s", frame)
+		}
+		close(out)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+type recordedWrites chan []byte
+
+func (w recordedWrites) Write(data []byte) (int, error) {
+	w <- bytes.Clone(data)
+	return len(data), nil
 }
 
 func TestBatchingPreservesOrder(t *testing.T) {
