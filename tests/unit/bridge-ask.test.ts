@@ -61,6 +61,18 @@ describe('bridgeAsk', () => {
     await expect(asked).resolves.toBe('deny');
   });
 
+  it('ignores late answers even when Chrome throttles the timeout callback', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100);
+    try {
+      const { shown, asked } = setup();
+      now.mockReturnValue(600_101);
+      (shown[0] as { answer: Function }).answer('once');
+      await expect(asked).rejects.toThrow(/응답 없음/);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('expires at ten minutes, ignoring late approvals', async () => {
     const { shown, cleared, asked } = setup();
     const execute = vi.fn();

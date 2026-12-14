@@ -52,6 +52,7 @@ export function waitForCard<T>(
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return resolve(cancelled);
+    const deadline = Date.now() + waitMs;
     let settled = false;
     let hide: (() => void) | undefined;
     const finish = (value: T, error?: string) => {
@@ -71,7 +72,8 @@ export function waitForCard<T>(
     waitingCards.add(signal);
     signal.addEventListener('abort', abort);
     globalThis.window?.addEventListener('pagehide', close);
-    hide = show(value => finish(value));
+    // A background panel's timer may be delayed beyond its deadline.
+    hide = show(value => Date.now() >= deadline ? finish(cancelled, notAnsweredText(waitMs)) : finish(value));
     if (settled) hide();
   });
 }
