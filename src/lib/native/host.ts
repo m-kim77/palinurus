@@ -25,6 +25,7 @@ import {
   type RunningSessionInfo,
   type SwToPanelMessage,
 } from './protocol';
+import { chromeEndedSessionStore } from './ended-session';
 import { clearSessionValues } from './session-values';
 
 const NOT_INSTALLED_RE = /not found|forbidden|not allowed|cannot find/i;
@@ -53,6 +54,8 @@ export class NativeHostManager {
 
   private nativePort: chrome.runtime.Port | null = null;
   private readonly panelPorts = new Set<chrome.runtime.Port>();
+  /** The panel that asked for each session's replay: its chunks go there and nowhere else. */
+  private readonly replayRequesters = new Map<string, chrome.runtime.Port>();
 
   private state: NativeConnectionState = 'disconnected';
   private lastErrorMessage: string | undefined;
@@ -152,6 +155,7 @@ export class NativeHostManager {
     this.nativePort = null;
     this.hello = undefined;
     this.session = null;
+    this.replayRequesters.clear();
     this.state = 'disconnected';
     this.lastErrorMessage = undefined;
     this.reconnectAttempt = 0;
@@ -203,6 +207,7 @@ export class NativeHostManager {
           void this.recordAudit(msg.event);
           break;
         case 'helper': {
+          if (msg.message.type === 'replay') this.replayRequesters.set(msg.message.session_id, port);
           const sent = this.sendToHelper(msg.message);
           if (!sent) {
             this.postToPanel(port, {
@@ -222,7 +227,29 @@ export class NativeHostManager {
     port.onDisconnect.addListener(() => {
       // Closing the panel keeps the native helper, CLI session, and session values alive.
       this.panelPorts.delete(port);
+      this.dropReplayRequests(port);
     });
+  }
+
+  private dropReplayRequests(port: chrome.runtime.Port): void {
+    for (const [sessionId, requester] of this.replayRequesters) {
+      if (requester === port) this.replayRequesters.delete(sessionId);
+    }
+  }
+
+  /** A replay chunk goes only to the panel that asked; the request ends with the last chunk, or when that panel is gone. */
+  private relayReplay(msg: Extract<HelperToExtMessage, { type: 'replay' }>): void {
+    const requester = this.replayRequesters.get(msg.session_id);
+    if (msg.done) this.replayRequesters.delete(msg.session_id);
+    if (requester && this.panelPorts.has(requester)) this.postToPanel(requester, { kind: 'helper', message: msg });
+  }
+
+  /** The ended-session record behind "Resume": saved here so it exists even when no panel was open at the exit. */
+  private rememberEnded(session: RunningSessionInfo | null): void {
+    if (!session?.workspace_id || !session.agent) return;
+    void chromeEndedSessionStore
+      .save({ workspace_id: session.workspace_id, agent: session.agent, ended_at: new Date().toISOString() })
+      .catch(() => {});
   }
 
   /** Validates and sends an Extension -> Helper message over the native port. */
@@ -314,6 +341,8 @@ export class NativeHostManager {
         return;
 
       case 'exit':
+        if (this.session?.session_id === msg.session_id) this.rememberEnded(this.session);
+        this.replayRequesters.delete(msg.session_id);
         this.session = null;
         this.badge.clearTerminalState();
         void this.notifications.clearAllWaiting();
@@ -327,8 +356,11 @@ export class NativeHostManager {
         this.broadcastHelper(msg);
         return;
 
-      case 'workspaces':
       case 'replay':
+        this.relayReplay(msg);
+        return;
+
+      case 'workspaces':
       case 'error':
         this.broadcastHelper(msg);
         return;
@@ -344,6 +376,7 @@ export class NativeHostManager {
     this.hello = undefined;
     void clearSessionValues().catch(() => {});
     this.session = null;
+    this.replayRequesters.clear();
     this.badge.clearTerminalState();
 
     if (this.intentionalDisconnect) {

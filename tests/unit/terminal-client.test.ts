@@ -501,30 +501,17 @@ describe('TerminalClient output after reopening the panel', () => {
 });
 
 describe('TerminalClient resume after the panel closes', () => {
-  it('saves only workspace, agent and time when a session exits, and clears the record when a new one starts', async () => {
+  it('clears the record when a new session starts, and leaves saving to the service worker on exit and stop', async () => {
     const port = makeFakePort();
-    const store = makeEndedStore();
+    const store = makeEndedStore({ workspace_id: 'w1', agent: 'claude', ended_at: 'x' });
     const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: store });
     client.attach();
     port.emit({ kind: 'helper', message: { type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' } });
-    port.emit({ kind: 'helper', message: { type: 'exit', session_id: 's1', code: 0 } });
-    await vi.waitFor(() => expect(store.current()).not.toBeNull());
-    expect(Object.keys(store.current()!).sort()).toEqual(['agent', 'ended_at', 'workspace_id']);
-    expect(store.current()).toMatchObject({ workspace_id: 'w1', agent: 'claude' });
-
-    port.emit({ kind: 'helper', message: { type: 'started', session_id: 's2', workspace_id: 'w1', agent: 'claude' } });
     await vi.waitFor(() => expect(store.current()).toBeNull());
-    client.dispose();
-  });
-
-  it('saves when the user stops the session, before the exit event arrives', async () => {
-    const port = makeFakePort();
-    const store = makeEndedStore();
-    const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: store });
-    client.attach();
-    port.emit({ kind: 'helper', message: { type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' } });
     client.stopSession();
-    await vi.waitFor(() => expect(store.save).toHaveBeenCalledTimes(1));
+    port.emit({ kind: 'helper', message: { type: 'exit', session_id: 's1', code: 0 } });
+    await Promise.resolve();
+    expect(store.save).not.toHaveBeenCalled();
     client.dispose();
   });
 

@@ -13,7 +13,7 @@ import { describeCall, executeTool, type ToolContext } from '../lib/agent/tools'
 import { MASK } from '../lib/agent/steps';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
 import { bridgeToolDefs, bridgeVault, personalSession, IMAGE_TOOLS } from '../lib/bridge/tools';
-import { confirmRiskyInForce } from '../lib/bridge/terminal-mode';
+import { confirmRiskyInForce, endedTerminalSession } from '../lib/bridge/terminal-mode';
 import { riskyAuditEvent } from '../lib/bridge/risky-audit';
 import type { SnapshotMemo } from '../lib/browser/delta';
 import { endClient, forgetClient } from '../lib/read/store';
@@ -98,9 +98,15 @@ export function useBridge(
   const terminalId = terminal?.session?.session_id;
   useEffect(() => () => {
     if (terminalId) link.current?.cancelTerminal(terminalId);
-    // The terminal session ended or changed: what it filled is no longer masked.
-    if (personalId) void endPersonalSessionMasks(personalId);
-  }, [terminalId, personalId]);
+  }, [terminalId]);
+  const maskedTerminal = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    // Masks follow the terminal session itself, not personal access: switching that off or a workspace list
+    // change must not unmask what was already filled. A closing panel keeps the stored references too.
+    const ended = endedTerminalSession(maskedTerminal.current, terminalId);
+    maskedTerminal.current = terminalId;
+    if (ended) void endPersonalSessionMasks(ended);
+  }, [terminalId]);
   useEffect(() => {
     const refresh = () => {
       // Offered while the vault is locked too: the call gets the user to open it in the panel.

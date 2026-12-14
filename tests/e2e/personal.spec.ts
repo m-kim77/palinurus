@@ -153,7 +153,9 @@ test('create a vault in the drawer, edit its metadata, unlock during fill and de
     await expect(page.getByTestId('personal-allowed-site')).toHaveCount(0);
     await target.evaluate(() => { document.body.innerHTML = '<input aria-label="Mobile">'; });
     const snap2 = textOf(await client.callTool({ name: 'get_page', arguments: {} }));
-    const ref2 = Number(/\[(\d+)\] [^\n]*Mobile/.exec(snap2)?.[1]);
+    // The page is rebuilt the same way, so the field keeps its ref; its line now reads as masked, which is the point.
+    const ref2 = ref;
+    expect(snap2).toContain(`[${ref2}] `);
     const again = client.callTool({ name: 'fill_personal', arguments: { fields: [{ field_id, ref: ref2 }] } });
     const approval = page.getByTestId('personal-fill');
     await expect(approval).toContainText('Work mobile');

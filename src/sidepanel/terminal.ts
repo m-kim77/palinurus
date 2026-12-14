@@ -275,11 +275,6 @@ export class TerminalClient {
     this.update({ exited: { session_id: '', workspace_id: record.workspace_id, agent: record.agent } });
   }
 
-  private rememberEnded(workspaceId: string, agent: string): void {
-    if (!workspaceId || !agent) return;
-    void this.endedStore.save({ workspace_id: workspaceId, agent, ended_at: new Date().toISOString() }).catch(() => {});
-  }
-
   private forgetEnded(): void {
     void this.endedStore.clear().catch(() => {});
   }
@@ -398,8 +393,6 @@ export class TerminalClient {
   stopSession(): void {
     const sessionId = this.snapshot.session?.session_id;
     if (!sessionId) return;
-    const session = this.snapshot.session;
-    if (session) this.rememberEnded(session.workspace_id, session.agent);
     this.sendHelper({ type: 'stop', session_id: sessionId });
   }
 
@@ -606,7 +599,6 @@ export class TerminalClient {
         };
         if (this.replayedSessionId === msg.session_id) this.replayedSessionId = null;
         if (this.awaitingReplaySessionId === msg.session_id) this.awaitingReplaySessionId = null;
-        this.rememberEnded(exited.workspace_id, exited.agent);
         this.waitingRequests.clear();
         this.update({
           session: null,

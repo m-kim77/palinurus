@@ -243,7 +243,8 @@ describe('NativeHostManager', () => {
       session: { session_id: 's1', workspace_id: 'w1', agent: 'claude' },
     });
 
-    // While panel is open, new pty_output and replay messages are relayed
+    // While panel is open, new pty_output and the replay it asked for are relayed
+    panelPort.emitMessage({ kind: 'helper', message: { type: 'replay', session_id: 's1' } });
     native.emitMessage({ type: 'replay', session_id: 's1', data: 'aGVsbG8=', seq: 0, done: true });
     native.emitMessage({ type: 'event', session_id: 's1', event: 'pty_output', data: 'd29ybGQ=' });
     expect(panelPort.posted[1]).toEqual({
@@ -260,6 +261,66 @@ describe('NativeHostManager', () => {
     expect(native.disconnected).toBe(false);
     native.emitMessage({ type: 'event', session_id: 's1', event: 'pty_output', data: 'YWZ0ZXI=' });
     expect(panelPort.posted).toHaveLength(3);
+  });
+
+  it('sends replay chunks only to the panel that asked, until the last chunk; live output still goes to every panel', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    const first = makePort('terminal');
+    const second = makePort('terminal');
+    host.attachPanelPort(first as unknown as chrome.runtime.Port);
+    host.attachPanelPort(second as unknown as chrome.runtime.Port);
+    first.posted.length = 0;
+    second.posted.length = 0;
+
+    second.emitMessage({ kind: 'helper', message: { type: 'replay', session_id: 's1' } });
+    native.emitMessage({ type: 'replay', session_id: 's1', data: 'YQ==', seq: 0 });
+    native.emitMessage({ type: 'event', session_id: 's1', event: 'pty_output', data: 'Yg==' });
+    native.emitMessage({ type: 'replay', session_id: 's1', data: 'Yw==', seq: 1, done: true });
+    native.emitMessage({ type: 'replay', session_id: 's1', data: 'ZA==', seq: 0, done: true });
+
+    const replays = (port: FakePort) => port.posted.filter((m) => (m as { message?: { type: string } }).message?.type === 'replay');
+    expect(replays(first)).toEqual([]);
+    expect(replays(second)).toHaveLength(2);
+    expect(first.posted.filter((m) => (m as { message?: { type: string } }).message?.type === 'event')).toHaveLength(1);
+    expect(second.posted.filter((m) => (m as { message?: { type: string } }).message?.type === 'event')).toHaveLength(1);
+  });
+
+  it('drops the remaining replay chunks when the requesting panel disconnects', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    const requester = makePort('terminal');
+    const other = makePort('terminal');
+    host.attachPanelPort(requester as unknown as chrome.runtime.Port);
+    host.attachPanelPort(other as unknown as chrome.runtime.Port);
+    requester.emitMessage({ kind: 'helper', message: { type: 'replay', session_id: 's1' } });
+    requester.emitDisconnect();
+    other.posted.length = 0;
+    native.emitMessage({ type: 'replay', session_id: 's1', data: 'YQ==', seq: 0, done: true });
+    expect(other.posted).toEqual([]);
+  });
+
+  it('saves the ended-session record when the CLI exits with no panel open, and only for the running session', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    native.emitMessage({ type: 'exit', session_id: 's1', code: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(localStore['terminalEndedSession']).toMatchObject({ workspace_id: 'w1', agent: 'claude' });
+    expect(Object.keys(localStore['terminalEndedSession'] as object).sort()).toEqual(['agent', 'ended_at', 'workspace_id']);
+
+    delete localStore['terminalEndedSession'];
+    native.emitMessage({ type: 'exit', session_id: 'unknown', code: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(localStore['terminalEndedSession']).toBeUndefined();
   });
 
   it('validates messages in both directions and drops malformed helper payloads', async () => {

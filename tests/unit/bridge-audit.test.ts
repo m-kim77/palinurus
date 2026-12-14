@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { allowingConfirm, allowingUpload, newSessionAllowance, type RiskyOutcome } from '../../src/lib/agent/allow';
 import type { Decision } from '../../src/lib/autoallow/rules';
 import { riskyAuditEvent } from '../../src/lib/bridge/risky-audit';
-import { assistantSessionActive, confirmRiskyInForce } from '../../src/lib/bridge/terminal-mode';
+import { assistantSessionActive, confirmRiskyInForce, endedTerminalSession } from '../../src/lib/bridge/terminal-mode';
 import type { RunningSessionInfo, WorkspaceInfo } from '../../src/lib/native/protocol';
 
 const session = { session_id: 's1', workspace_id: 'w1' } as RunningSessionInfo;
@@ -21,6 +21,23 @@ describe('confirmRiskyInForce', () => {
     expect(confirmRiskyInForce(false, terminalWith('assistant', false))).toBe(false);
     expect(confirmRiskyInForce(true, terminalWith('developer'))).toBe(true);
     expect(confirmRiskyInForce(undefined, undefined)).toBe(true);
+  });
+
+  it('stays required while a session runs and its workspace mode cannot be determined', () => {
+    const unknown = { session, workspaces: [] as WorkspaceInfo[] };
+    const other = { session, workspaces: [{ workspace_id: 'other', mode: 'developer' } as WorkspaceInfo] };
+    expect(confirmRiskyInForce(false, unknown)).toBe(true);
+    expect(confirmRiskyInForce(false, other)).toBe(true);
+    expect(assistantSessionActive(unknown)).toBe(true);
+  });
+});
+
+describe('endedTerminalSession', () => {
+  it('names the session that went away, and nothing while the same one runs or none ran', () => {
+    expect(endedTerminalSession('s1', undefined)).toBe('s1');
+    expect(endedTerminalSession('s1', 's2')).toBe('s1');
+    expect(endedTerminalSession('s1', 's1')).toBeUndefined();
+    expect(endedTerminalSession(undefined, 's1')).toBeUndefined();
   });
 });
 
