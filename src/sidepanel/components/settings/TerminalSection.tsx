@@ -100,6 +100,12 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
           'Communicates with the local helper to run AI CLIs you choose. Requests the optional nativeMessaging permission when turned on and revokes it immediately when turned off.',
         )}
       />
+      <div className="warn-box" data-testid="terminal-risk-note">
+        {t(
+          '터미널을 켜면 이 확장이 도우미 프로그램을 통해 이 컴퓨터에서 명령줄 AI 도구를 실행할 수 있습니다. 그 도구는 사용자 계정의 권한으로 셸 명령을 실행하고 파일을 읽고 쓸 수 있으므로, 이 확장을 장악한 사람도 같은 일을 할 수 있습니다. 쓰지 않는다면 꺼 두세요.',
+          'With the terminal on, this extension can start a command-line AI tool on this computer through the helper. That tool can run shell commands and read or write files with your user account’s rights, so anyone who took over this extension could do the same. Keep it off if you do not use it.',
+        )}
+      </div>
       {permError && (
         <div className="status bad" data-testid="terminal-permission-error">
           {permError}

@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EndedSessionRecord, EndedSessionStore } from '../../src/lib/native/ended-session';
 import type { DetectedAgent, PanelToSwMessage, SwToPanelMessage } from '../../src/lib/native/protocol';
 import {
   TerminalClient,
+  MAX_ERROR_TEXT_LENGTH,
   decodeBase64Bytes,
   filterAgentsForWorkspace,
   isMacPlatform,
@@ -428,6 +430,173 @@ describe('TerminalClient audit without a session', () => {
     const client = new TerminalClient({ autoConnect: false, connectPort: () => port as unknown as chrome.runtime.Port });
     client.auditPersonal({ action: 'ask_user_info', labels: ['Phone'] });
     expect(port.posted).toContainEqual({ kind: 'audit', event: { type: 'audit', action: 'ask_user_info', details: { labels: ['Phone'] } } });
+    client.dispose();
+  });
+});
+
+function makeEndedStore(initial: EndedSessionRecord | null = null) {
+  let record = initial;
+  const store: EndedSessionStore & { current: () => EndedSessionRecord | null } = {
+    load: vi.fn(async () => record),
+    save: vi.fn(async (r) => {
+      record = r;
+    }),
+    clear: vi.fn(async () => {
+      record = null;
+    }),
+    current: () => record,
+  };
+  return store;
+}
+
+const RUNNING = { session_id: 's1', workspace_id: 'w1', agent: 'claude', activity: 'busy' as const };
+const WORKSPACE_W1 = { workspace_id: 'w1', mode: 'developer' as const, name: 'P', last_used: '2026-12-14T00:00:00Z' };
+
+describe('TerminalClient output after reopening the panel', () => {
+  it('writes the replay snapshot and then only output produced after it, never the same bytes twice', () => {
+    const port = makeFakePort();
+    const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: makeEndedStore() });
+    client.attach();
+    const decoder = new TextDecoder();
+    const seen: string[] = [];
+    client.subscribeOutput((bytes, source) => seen.push(`${source}:${decoder.decode(bytes)}`));
+
+    port.emit({ kind: 'status', state: 'connected', session: RUNNING });
+    expect(port.posted).toContainEqual({ kind: 'helper', message: { type: 'replay', session_id: 's1' } });
+
+    // The helper queues events that were produced before the replay marker; the snapshot already holds them.
+    port.emit({ kind: 'helper', message: { type: 'event', session_id: 's1', event: 'pty_output', data: Buffer.from('AB').toString('base64') } });
+    port.emit({ kind: 'helper', message: { type: 'replay', session_id: 's1', data: Buffer.from('..AB').toString('base64'), seq: 0, done: false } });
+    port.emit({ kind: 'helper', message: { type: 'replay', session_id: 's1', data: Buffer.from('').toString('base64'), seq: 1, done: true } });
+    port.emit({ kind: 'helper', message: { type: 'event', session_id: 's1', event: 'pty_output', data: Buffer.from('CD').toString('base64') } });
+
+    expect(seen.join('|')).toBe('replay:..AB|replay:|event:CD');
+    client.dispose();
+  });
+
+  it('keeps live output of a session it never asked a replay for', () => {
+    const port = makeFakePort();
+    const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: makeEndedStore() });
+    client.attach();
+    const seen: string[] = [];
+    client.subscribeOutput((bytes) => seen.push(new TextDecoder().decode(bytes)));
+    port.emit({ kind: 'helper', message: { type: 'started', session_id: 's9', workspace_id: 'w1', agent: 'claude' } });
+    port.emit({ kind: 'helper', message: { type: 'event', session_id: 's9', event: 'pty_output', data: Buffer.from('hi').toString('base64') } });
+    expect(seen).toEqual(['hi']);
+    client.dispose();
+  });
+
+  it('stops dropping live output if the replay request fails', () => {
+    const port = makeFakePort();
+    const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: makeEndedStore() });
+    client.attach();
+    const seen: string[] = [];
+    client.subscribeOutput((bytes) => seen.push(new TextDecoder().decode(bytes)));
+    port.emit({ kind: 'status', state: 'connected', session: RUNNING });
+    port.emit({ kind: 'helper', message: { type: 'error', code: 'replay_failed', message: 'x', session_id: 's1' } });
+    port.emit({ kind: 'helper', message: { type: 'event', session_id: 's1', event: 'pty_output', data: Buffer.from('ok').toString('base64') } });
+    expect(seen).toEqual(['ok']);
+    client.dispose();
+  });
+});
+
+describe('TerminalClient resume after the panel closes', () => {
+  it('saves only workspace, agent and time when a session exits, and clears the record when a new one starts', async () => {
+    const port = makeFakePort();
+    const store = makeEndedStore();
+    const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: store });
+    client.attach();
+    port.emit({ kind: 'helper', message: { type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' } });
+    port.emit({ kind: 'helper', message: { type: 'exit', session_id: 's1', code: 0 } });
+    await vi.waitFor(() => expect(store.current()).not.toBeNull());
+    expect(Object.keys(store.current()!).sort()).toEqual(['agent', 'ended_at', 'workspace_id']);
+    expect(store.current()).toMatchObject({ workspace_id: 'w1', agent: 'claude' });
+
+    port.emit({ kind: 'helper', message: { type: 'started', session_id: 's2', workspace_id: 'w1', agent: 'claude' } });
+    await vi.waitFor(() => expect(store.current()).toBeNull());
+    client.dispose();
+  });
+
+  it('saves when the user stops the session, before the exit event arrives', async () => {
+    const port = makeFakePort();
+    const store = makeEndedStore();
+    const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: store });
+    client.attach();
+    port.emit({ kind: 'helper', message: { type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' } });
+    client.stopSession();
+    await vi.waitFor(() => expect(store.save).toHaveBeenCalledTimes(1));
+    client.dispose();
+  });
+
+  it('offers Resume on the next attach from the stored record, without an exit code', async () => {
+    const port = makeFakePort();
+    const store = makeEndedStore({ workspace_id: 'w1', agent: 'claude', ended_at: '2026-12-14T00:00:00Z' });
+    const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: store });
+    client.attach();
+    await vi.waitFor(() => expect(client.getSnapshot().exited).not.toBeNull());
+    expect(client.getSnapshot().exited).toEqual({ session_id: '', workspace_id: 'w1', agent: 'claude' });
+    client.dispose();
+  });
+
+  it('does not offer Resume while a session is running, and clears the record', async () => {
+    const port = makeFakePort();
+    const store = makeEndedStore({ workspace_id: 'w1', agent: 'claude', ended_at: 'x' });
+    const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: store });
+    client.attach();
+    port.emit({ kind: 'status', state: 'connected', session: RUNNING });
+    await vi.waitFor(() => expect(store.current()).toBeNull());
+    expect(client.getSnapshot().exited).toBeNull();
+    client.dispose();
+  });
+
+  it('forgets the record when its workspace no longer exists', async () => {
+    const port = makeFakePort();
+    const store = makeEndedStore({ workspace_id: 'gone', agent: 'claude', ended_at: 'x' });
+    const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: store });
+    client.attach();
+    await vi.waitFor(() => expect(client.getSnapshot().exited).not.toBeNull());
+    port.emit({ kind: 'helper', message: { type: 'workspaces', workspaces: [WORKSPACE_W1], done: true } });
+    expect(client.getSnapshot().exited).toBeNull();
+    await vi.waitFor(() => expect(store.current()).toBeNull());
+    client.dispose();
+  });
+
+  it('shows the task title of a running session after reopening, from the service worker status', () => {
+    const port = makeFakePort();
+    const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: makeEndedStore() });
+    client.attach();
+    port.emit({
+      kind: 'status',
+      state: 'connected',
+      session: { ...RUNNING, task_id: 't1', task_title: '전입신고', task_status: 'running' },
+    });
+    expect(client.getSnapshot().task).toEqual({ task_id: 't1', title: '전입신고', status: 'running' });
+    client.dispose();
+  });
+});
+
+describe('TerminalClient helper error text', () => {
+  const setup = () => {
+    const port = makeFakePort();
+    const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: makeEndedStore() });
+    client.attach();
+    return { port, client };
+  };
+
+  it('shows the helper message as plain text, cleaned and length-capped', () => {
+    const { port, client } = setup();
+    port.emit({ kind: 'helper', message: { type: 'error', code: 'start_failed', message: `claude is not installed\n<b>x</b>${'y'.repeat(1000)}` } });
+    const text = client.getSnapshot().lastError!;
+    expect(text.startsWith('claude is not installed <b>x</b>')).toBe(true);
+    expect(text.length).toBeLessThanOrEqual(MAX_ERROR_TEXT_LENGTH);
+    client.dispose();
+  });
+
+  it('falls back to generic text when the helper gives no message', () => {
+    const { port, client } = setup();
+    port.emit({ kind: 'helper', message: { type: 'error', code: 'start_failed', message: '' } });
+    expect(client.getSnapshot().lastError).toBeTruthy();
+    expect(client.getSnapshot().lastError).not.toBe('');
     client.dispose();
   });
 });

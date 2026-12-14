@@ -53,6 +53,11 @@ describe('parseHelperMessage (Helper -> Extension)', () => {
     }
   });
 
+  it('accepts an error without a message as an empty message so the panel can show its generic text', () => {
+    expect(parseHelperMessage({ type: 'error', code: 'start_failed' })).toEqual({ type: 'error', message: '', code: 'start_failed' });
+    expect(parseHelperMessage({ type: 'error', message: '' })).toEqual({ type: 'error', message: '' });
+  });
+
   it('strips unexpected fields including filesystem paths from workspaces', () => {
     const parsed = parseHelperMessage({
       type: 'workspaces',
@@ -111,7 +116,7 @@ describe('parseHelperMessage (Helper -> Extension)', () => {
       { type: 'browser_resumed', request_id: '' },
       { type: 'exit', session_id: 's1', code: '0' },
       { type: 'exit', session_id: 's1', code: 1.5 },
-      { type: 'error', message: '' },
+      { type: 'error', message: 5 },
     ];
 
     for (const item of bad) {

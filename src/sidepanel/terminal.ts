@@ -6,6 +6,7 @@ import type { AuditEvent } from '../lib/native/audit-queue';
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../lib/i18n';
+import { chromeEndedSessionStore, type EndedSessionStore } from '../lib/native/ended-session';
 import { hasNativeMessagingPermission } from '../lib/native/permissions';
 import {
   TERMINAL_PORT_NAME,
@@ -29,6 +30,16 @@ import { WORKSPACE_TOOLS } from '../lib/native/workspace-tools';
 export const HELPER_INSTALL_CMD = 'curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh';
 
 const MAX_PENDING_OUTPUT_CHUNKS = 512;
+/** Longest helper error text shown in the terminal tab. */
+export const MAX_ERROR_TEXT_LENGTH = 300;
+
+/** Plain, length-capped text for a helper error; control characters are dropped, empty falls back to a generic line. */
+export function describeHelperError(message: string | undefined): string {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = (message ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (!cleaned) return t('터미널에서 문제가 생겼습니다. 헬퍼 연결을 확인해 주세요.', 'Something went wrong with the terminal. Check the helper connection.');
+  return cleaned.length > MAX_ERROR_TEXT_LENGTH ? `${cleaned.slice(0, MAX_ERROR_TEXT_LENGTH - 1)}…` : cleaned;
+}
 
 export interface NavigatorLike {
   platform?: string;
@@ -99,7 +110,8 @@ export interface ExitedSessionInfo {
   session_id: string;
   workspace_id: string;
   agent: string;
-  code: number;
+  /** Absent when the session ended before this panel opened (restored from storage). */
+  code?: number;
   signal?: string;
   task_id?: string;
 }
@@ -136,6 +148,7 @@ export interface TerminalClientOptions {
   connectPort?: () => chrome.runtime.Port;
   hasPermission?: () => Promise<boolean>;
   autoConnect?: boolean;
+  endedSessionStore?: EndedSessionStore;
 }
 
 const INITIAL_SNAPSHOT: TerminalSnapshot = {
@@ -153,6 +166,7 @@ export class TerminalClient {
   private readonly connectPort: () => chrome.runtime.Port;
   private readonly hasPermission: () => Promise<boolean>;
   private autoConnect: boolean;
+  private readonly endedStore: EndedSessionStore;
 
   private port: chrome.runtime.Port | null = null;
   private snapshot: TerminalSnapshot = { ...INITIAL_SNAPSHOT };
@@ -162,6 +176,12 @@ export class TerminalClient {
 
   private autoConnectAttempted = false;
   private replayedSessionId: string | null = null;
+  /**
+   * Session whose replay was requested but has not started arriving. Live output sent before the
+   * helper's replay marker is already inside the snapshot, so it is dropped to avoid writing it twice.
+   */
+  private awaitingReplaySessionId: string | null = null;
+  private endedLoaded = false;
   private pendingWorkspaces: WorkspaceInfo[] | null = null;
   private pendingAddedWorkspaceId: string | undefined = undefined;
   private readonly waitingRequests = new Set<string>();
@@ -171,6 +191,7 @@ export class TerminalClient {
     this.connectPort = options.connectPort ?? (() => chrome.runtime.connect({ name: TERMINAL_PORT_NAME }));
     this.hasPermission = options.hasPermission ?? hasNativeMessagingPermission;
     this.autoConnect = options.autoConnect ?? false;
+    this.endedStore = options.endedSessionStore ?? chromeEndedSessionStore;
   }
 
   getSnapshot(): TerminalSnapshot {
@@ -213,6 +234,24 @@ export class TerminalClient {
     this.port = port;
     port.onMessage.addListener(this.handlePortMessage);
     port.onDisconnect.addListener(this.handlePortDisconnect);
+    void this.loadEndedSession();
+  }
+
+  private async loadEndedSession(): Promise<void> {
+    if (this.endedLoaded) return;
+    this.endedLoaded = true;
+    const record = await this.endedStore.load().catch(() => null);
+    if (!record || this.disposed || this.snapshot.session || this.snapshot.exited) return;
+    this.update({ exited: { session_id: '', workspace_id: record.workspace_id, agent: record.agent } });
+  }
+
+  private rememberEnded(workspaceId: string, agent: string): void {
+    if (!workspaceId || !agent) return;
+    void this.endedStore.save({ workspace_id: workspaceId, agent, ended_at: new Date().toISOString() }).catch(() => {});
+  }
+
+  private forgetEnded(): void {
+    void this.endedStore.clear().catch(() => {});
   }
 
   dispose(): void {
@@ -322,12 +361,15 @@ export class TerminalClient {
     const id = sessionId ?? this.snapshot.session?.session_id;
     if (!id) return;
     this.replayedSessionId = id;
+    this.awaitingReplaySessionId = id;
     this.sendHelper({ type: 'replay', session_id: id });
   }
 
   stopSession(): void {
     const sessionId = this.snapshot.session?.session_id;
     if (!sessionId) return;
+    const session = this.snapshot.session;
+    if (session) this.rememberEnded(session.workspace_id, session.agent);
     this.sendHelper({ type: 'stop', session_id: sessionId });
   }
 
@@ -353,6 +395,7 @@ export class TerminalClient {
 
   private readonly handlePortDisconnect = (): void => {
     this.port = null;
+    this.awaitingReplaySessionId = null;
     if (!this.disposed) {
       this.update({ connectionState: 'disconnected' });
     }
@@ -389,6 +432,7 @@ export class TerminalClient {
       session: nextSession,
       activity: nextSession ? (nextSession.activity ?? this.snapshot.activity ?? 'busy') : null,
       browserWaiting: this.waitingRequests.size > 0,
+      task: this.taskForSession(nextSession),
       ...(nextSession ? { exited: null } : {}),
       ...(msg.state !== 'connected' ? { workspaces: [], workspacesLoaded: false, lastAddedWorkspaceId: undefined, versionMismatch: undefined } : {}),
     });
@@ -401,9 +445,21 @@ export class TerminalClient {
       this.listWorkspaces();
     }
 
+    if (nextSession) this.forgetEnded();
+
     if (nextSession && this.replayedSessionId !== nextSession.session_id) {
       this.requestReplay(nextSession.session_id);
     }
+  }
+
+  /** The task shown in the status line: the service worker's last task_changed for this session, else what we hold. */
+  private taskForSession(session: RunningSessionInfo | null): TerminalTaskInfo | null {
+    if (!session) return null;
+    if (session.task_id && session.task_title !== undefined && session.task_status) {
+      return { task_id: session.task_id, title: session.task_title, status: session.task_status };
+    }
+    const held = this.snapshot.task;
+    return held && (!session.task_id || held.task_id === session.task_id) ? held : null;
   }
 
   private handleHelperMessage(msg: HelperToExtMessage): void {
@@ -418,6 +474,7 @@ export class TerminalClient {
           activity: nextSession ? (nextSession.activity ?? 'busy') : null,
           ...(nextSession ? { exited: null } : {}),
         });
+        if (nextSession) this.forgetEnded();
         this.listWorkspaces();
         if (nextSession && this.replayedSessionId !== nextSession.session_id) {
           this.requestReplay(nextSession.session_id);
@@ -442,16 +499,22 @@ export class TerminalClient {
           seen.add(w.workspace_id);
           return true;
         });
+        const exited = this.snapshot.exited;
+        const workspaceGone = !!exited && !merged.some((w) => w.workspace_id === exited.workspace_id);
         this.update({
           workspaces: merged,
           workspacesLoaded: true,
           ...(addedId !== undefined ? { lastAddedWorkspaceId: addedId } : {}),
+          ...(workspaceGone ? { exited: null } : {}),
         });
+        if (workspaceGone) this.forgetEnded();
         return;
       }
 
       case 'started':
         this.replayedSessionId = msg.session_id;
+        this.awaitingReplaySessionId = null;
+        this.forgetEnded();
         this.waitingRequests.clear();
         this.update({
           session: {
@@ -469,12 +532,14 @@ export class TerminalClient {
 
       case 'event': {
         if (msg.event !== 'pty_output') return;
+        if (msg.session_id === this.awaitingReplaySessionId) return;
         const bytes = decodeBase64Bytes(msg.data);
         this.emitOutput(bytes, 'event');
         return;
       }
 
       case 'replay': {
+        if (msg.session_id === this.awaitingReplaySessionId) this.awaitingReplaySessionId = null;
         const bytes = decodeBase64Bytes(msg.data);
         this.emitOutput(bytes, 'replay');
         return;
@@ -510,6 +575,8 @@ export class TerminalClient {
           ...(this.snapshot.task?.task_id ? { task_id: this.snapshot.task.task_id } : prev?.task_id ? { task_id: prev.task_id } : {}),
         };
         if (this.replayedSessionId === msg.session_id) this.replayedSessionId = null;
+        if (this.awaitingReplaySessionId === msg.session_id) this.awaitingReplaySessionId = null;
+        this.rememberEnded(exited.workspace_id, exited.agent);
         this.waitingRequests.clear();
         this.update({
           session: null,
@@ -525,7 +592,8 @@ export class TerminalClient {
           this.update({ versionMismatch: msg.message });
           return;
         }
-        this.update({ lastError: msg.message });
+        if (msg.session_id && msg.session_id === this.awaitingReplaySessionId) this.awaitingReplaySessionId = null;
+        this.update({ lastError: describeHelperError(msg.message) });
         return;
 
       case 'browser_waiting': {

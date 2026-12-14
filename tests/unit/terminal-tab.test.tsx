@@ -235,6 +235,30 @@ describe('TerminalTab', () => {
     expect(ctrl.startSession).toHaveBeenCalledWith(expect.objectContaining({ workspace_id: 'w-dev' }));
   });
 
+  it('offers Resume for a session that ended before the panel opened, without an exit code', async () => {
+    const { ctrl } = makeTerminalMock({ exited: { session_id: '', workspace_id: 'w-assist', agent: 'claude' } });
+    const adapter = makeFakeAdapter(96, 30);
+    act(() => root.render(<TerminalTab active settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+      saveSettings={vi.fn(async () => {})} terminal={ctrl} bridge={makeBridgeMock()} openSettings={vi.fn()} isMac
+      terminalFactory={() => adapter} />));
+    const bar = host.querySelector('[data-testid="terminal-exited"]')!;
+    expect(bar.textContent).toContain('세션이 끝났습니다');
+    expect(bar.textContent).not.toContain('코드');
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="terminal-resume"]')!.click());
+    expect(ctrl.startSession).toHaveBeenCalledWith(expect.objectContaining({ workspace_id: 'w-assist', agent: 'claude', resume: true }));
+  });
+
+  it('shows the helper error message as plain text', () => {
+    const { ctrl } = makeTerminalMock({ lastError: 'claude is not installed <img src=x onerror=alert(1)>' });
+    const adapter = makeFakeAdapter(96, 30);
+    act(() => root.render(<TerminalTab active settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+      saveSettings={vi.fn(async () => {})} terminal={ctrl} bridge={makeBridgeMock()} openSettings={vi.fn()} isMac
+      terminalFactory={() => adapter} />));
+    const bar = host.querySelector('[data-testid="terminal-error"]')!;
+    expect(bar.textContent).toContain('<img src=x onerror=alert(1)>');
+    expect(bar.querySelector('img')).toBeNull();
+  });
+
   it('auto-enables MCP bridge on start and forwards start with cols/rows and MCP port/token', async () => {
     const { ctrl } = makeTerminalMock();
     const adapter = makeFakeAdapter(96, 30);

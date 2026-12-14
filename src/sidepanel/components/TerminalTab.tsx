@@ -384,7 +384,9 @@ export function TerminalTab({
           {terminal.exited && (
             <div className="terminal-exited-bar" data-testid="terminal-exited">
               <span className="small grow">
-                {t(`세션이 끝났습니다 (코드 ${terminal.exited.code})`, `Session exited (code ${terminal.exited.code})`)}
+                {terminal.exited.code === undefined
+                  ? t('세션이 끝났습니다', 'Session ended')
+                  : t(`세션이 끝났습니다 (코드 ${terminal.exited.code})`, `Session exited (code ${terminal.exited.code})`)}
               </span>
               <button
                 className="small-btn"

@@ -111,6 +111,18 @@ describe('TerminalSection (Settings -> Terminal Beta)', () => {
     expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ terminal: expect.objectContaining({ enabled: false }) }));
   });
 
+  it('explains the risk next to the switch before the terminal is turned on, in both languages', () => {
+    const terminal = makeTerminalMock();
+    act(() => root.render(<TerminalSection settings={{ ...DEFAULT_SETTINGS }} save={vi.fn()} terminal={terminal} isMac={true} />));
+    const ko = host.querySelector('[data-testid="terminal-risk-note"]');
+    expect(ko?.textContent).toContain('셸 명령');
+    expect(ko?.textContent).toContain('장악');
+    setLang('en');
+    act(() => root.render(<TerminalSection settings={{ ...DEFAULT_SETTINGS }} save={vi.fn()} terminal={terminal} isMac={true} />));
+    expect(host.querySelector('[data-testid="terminal-risk-note"]')?.textContent).toContain('shell commands');
+    expect(host.querySelector('[data-testid="terminal-risk-note"]')?.textContent).toContain('took over this extension');
+  });
+
   it('shows install.sh one-liner when helper is not connected', () => {
     const settings: Settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
     const terminal = makeTerminalMock({ connectionState: 'not_installed' });

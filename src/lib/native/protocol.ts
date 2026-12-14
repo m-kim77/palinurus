@@ -48,6 +48,9 @@ export interface RunningSessionInfo {
   agent: string;
   activity?: ActivityState;
   task_id?: string;
+  /** Set only by the service worker from the last task_changed, so a reopened panel can show the title. */
+  task_title?: string;
+  task_status?: TaskStatus;
 }
 
 export interface WorkspaceInfo {
@@ -109,6 +112,7 @@ export type HelperToExtMessage =
   | { type: 'browser_waiting'; session_id?: string; request_id: string; tool: string }
   | { type: 'browser_resumed'; session_id?: string; request_id: string; tool?: string }
   | { type: 'exit'; session_id: string; code: number; signal?: string }
+  /** An absent or empty message arrives as ''; the panel then shows its own generic text. */
   | { type: 'error'; message: string; code?: string; session_id?: string };
 
 // ---------- Panel <-> Service Worker Port Protocol ----------
@@ -346,9 +350,9 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
     }
 
     case 'error': {
-      if (!isNonEmptyString(raw.message)) return null;
+      if (!isOptionalString(raw.message)) return null;
       if (!isOptionalNonEmptyString(raw.code) || !isOptionalNonEmptyString(raw.session_id)) return null;
-      const out: Extract<HelperToExtMessage, { type: 'error' }> = { type: 'error', message: raw.message };
+      const out: Extract<HelperToExtMessage, { type: 'error' }> = { type: 'error', message: raw.message ?? '' };
       if (raw.code !== undefined) out.code = raw.code;
       if (raw.session_id !== undefined) out.session_id = raw.session_id;
       return out;

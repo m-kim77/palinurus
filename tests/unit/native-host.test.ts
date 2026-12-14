@@ -421,6 +421,27 @@ describe('NativeHostManager', () => {
     expect(connectNative).toHaveBeenCalledTimes(4);
   });
 
+  it('keeps the last task title for the running session so a reopened panel shows it', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    native.emitMessage({ type: 'task_changed', session_id: 's1', task_id: 't1', title: '전입신고', status: 'running' });
+    // A change that names another session must not overwrite it.
+    native.emitMessage({ type: 'task_changed', session_id: 'other', task_id: 't9', title: 'x', status: 'running' });
+
+    const panel = makePort('terminal');
+    host.attachPanelPort(panel as unknown as chrome.runtime.Port);
+    expect(panel.posted[0]).toMatchObject({
+      kind: 'status',
+      session: { session_id: 's1', task_id: 't1', task_title: '전입신고', task_status: 'running' },
+    });
+
+    native.emitMessage({ type: 'started', session_id: 's2', workspace_id: 'w1', agent: 'claude' });
+    expect(host.getStatus().session?.task_title).toBeUndefined();
+  });
+
   it('retains session values across panel close and reopen, then clears them on session exit', async () => {
     permissionGranted = true;
     const { host } = setup();

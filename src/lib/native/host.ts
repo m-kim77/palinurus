@@ -296,8 +296,8 @@ export class NativeHostManager {
         return;
 
       case 'task_changed':
-        if (this.session) {
-          this.session = { ...this.session, task_id: msg.task_id };
+        if (this.session && (!msg.session_id || msg.session_id === this.session.session_id)) {
+          this.session = { ...this.session, task_id: msg.task_id, task_title: msg.title, task_status: msg.status };
         }
         if (msg.status === 'waiting_approval') {
           this.badge.setTaskWaiting(true);
