@@ -59,6 +59,9 @@ func (t Task) Handoff(to string) Handoff {
 var Statuses = []string{"queued", "running", "waiting_user_input", "waiting_approval", "waiting_browser", "quota_exhausted", "paused", "failed", "completed"}
 
 func (t *Task) prepare() error {
+	if t.containsSensitive() {
+		return ErrSensitive
+	}
 	if !slices.Contains(Statuses, t.Status) || strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.UserRequest) == "" || len(t.Title) > 4096 {
 		return ErrInvalid
 	}

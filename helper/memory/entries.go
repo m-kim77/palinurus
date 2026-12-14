@@ -39,6 +39,9 @@ type Query struct {
 var ErrInvalid = errors.New("invalid task or memory arguments")
 
 func (e Entry) validate() error {
+	if sensitive(e.Summary, e.Status, e.Details) {
+		return ErrSensitive
+	}
 	if strings.TrimSpace(e.Summary) == "" || strings.TrimSpace(e.Status) == "" {
 		return ErrInvalid
 	}
