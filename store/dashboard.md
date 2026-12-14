@@ -36,6 +36,7 @@ WHAT IT DOES
 • Web search with source links, a link checker and an accessibility audit.
 • Saved logins and personal details in an encrypted vault (your passphrase), filled only on the sites you set. The AI model gets their names, never the values.
 • Optional MCP connection (off by default): an AI app on your computer can use the same tools in the tabs you give it.
+• Optional terminal (off by default): run an AI command-line tool you already use, right in the side panel.
 • Optional Recon tools for authorized testing of your own sites (off by default): resend a recorded request with changes, compare what a second account or no login gets back, read cookies, storage and the scripts a page loaded.
 
 YOU STAY IN CONTROL
@@ -58,7 +59,7 @@ Palinurus는 사용자가 고른 AI 모델이 현재 탭을 읽고 클릭·입�
 • 네트워크 로그(헤더·본문, HAR, cURL)
 • 페이지 번역(24개 언어)과 만화·웹툰·스크린샷 이미지 번역
 • 로그인·본인정보는 사용자 암호로 암호화한 보관함에 저장, 지정한 사이트에서만 입력(AI 모델에는 값이 가지 않음)
-• 선택 기능(기본 꺼짐): 로컬 MCP 클라이언트 연결, 내 사이트의 승인된 보안 테스트용 Recon 도구
+• 선택 기능(기본 꺼짐): 이미 쓰는 AI 명령줄 도구를 사이드 패널 터미널에서 실행, 로컬 MCP 클라이언트 연결, 내 사이트의 승인된 보안 테스트용 Recon 도구
 • 기본값에서는 결제·구매·삭제·전송 클릭 전에 사용자 확인. 비밀번호·카드 양식과 데이터를 바꾸는 재전송은 항상 확인
 • 계정·분석 도구·개발자 서버 없음. 데이터는 사용자가 설정한 모델 서버로만 전송
 
@@ -145,6 +146,11 @@ Right-click entries: "Ask Palinurus about <selection>", "Open Palinurus", "Trans
 A system notification summarizes the result when a test run finishes, so the user can leave a long run unattended. When an optional local MCP client asks for a risky click (pay, delete, send), a notification asks the user to Allow or Deny it in the side panel.
 ```
 
+**nativeMessaging (optional permission)**
+```
+Talks to a small local helper program the user installed, to run the AI command-line tool the user chose in the side panel's terminal. It is requested only when the user turns the optional terminal on (off by default); without it every other feature works unchanged.
+```
+
 **호스트 권한 (Host permission: `<all_urls>`)**
 ```
 The user can ask the AI to read and operate whatever site they are on (their own web app under test, a form, an article or comic to translate), so the sites cannot be known in advance. Access is used only on the tabs the user gives the AI, for the model server and search engine the user configured, and for images the user asks to translate. An optional site limit in Settings restricts the AI to listed sites.
@@ -212,4 +218,17 @@ No account is needed. Palinurus needs an AI model; a free Google Gemini API key 
 6. Automation tab: pick "Smoke test" from the examples and press "Run". Each case gets PASS or FAIL.
 
 "MCP connection" in Settings is optional and off by default. It needs a separate local program and is not needed to review the extension.
+```
+
+### 심사 메모 (Reviewer Notes)
+
+Reviewer notes 칸에 그대로 붙여 넣습니다.
+
+```
+Optional terminal (new). Everything below is off by default and not needed to review the rest of the extension.
+
+1. The terminal is off by default. When the user turns it on in Settings, the extension asks for the optional permission "nativeMessaging". Without it, and without the helper, all other features work as before.
+2. What the local native messaging host does: it starts the AI command-line tool the user chose and passes its input and output to the side panel. It does not download or run remote code. The extension cannot send a command string; it sends only a fixed id, and the host itself decides what to run.
+3. How it is installed: the user runs install.sh from our public GitHub repository with `curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh`. It downloads the helper from GitHub Releases, verifies its SHA-256 checksum against the release's SHA256SUMS, signs it ad hoc on the user's Mac if it has no valid signature (Apple Silicon requires one), and writes the native messaging registration file to ~/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.palinurus.helper.json (which lists only this extension's ID). `install.sh --uninstall` removes both. The host's source code is in the same public repository: https://github.com/m-kim77/palinurus (directory helper/).
+4. Without the helper the extension keeps working: only the terminal settings report that the helper is not installed.
 ```
