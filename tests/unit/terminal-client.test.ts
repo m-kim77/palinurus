@@ -583,6 +583,14 @@ describe('TerminalClient helper error text', () => {
     return { port, client };
   };
 
+  it('shows its own wording for a known start error code instead of the helper text', () => {
+    const { port, client } = setup();
+    port.emit({ kind: 'helper', message: { type: 'error', code: 'workspace_not_initialized', message: 'helper wording' } });
+    const text = client.getSnapshot().lastError!;
+    expect(text).not.toContain('helper wording');
+    expect(text).toContain('.claude/settings.json');
+  });
+
   it('shows the helper message as plain text, cleaned and length-capped', () => {
     const { port, client } = setup();
     port.emit({ kind: 'helper', message: { type: 'error', code: 'start_failed', message: `claude is not installed\n<b>x</b>${'y'.repeat(1000)}` } });

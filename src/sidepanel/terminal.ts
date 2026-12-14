@@ -33,8 +33,38 @@ const MAX_PENDING_OUTPUT_CHUNKS = 512;
 /** Longest helper error text shown in the terminal tab. */
 export const MAX_ERROR_TEXT_LENGTH = 300;
 
+/** The helper's start errors in the panel's language, by code; other codes show the helper's own message. */
+const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
+  workspace_not_initialized: () => t(
+    '이 폴더의 Claude 설정(.claude/settings.json, .claude/hooks/guard)이 Palinurus가 만든 것이 아니거나 보호 규칙이 빠져 있습니다. 빈 폴더를 고르거나 그 파일들을 지운 뒤 다시 시도하세요.',
+    'This folder\'s Claude settings (.claude/settings.json, .claude/hooks/guard) were not created by Palinurus or are missing its protection. Pick an empty folder, or remove those files and try again.',
+  ),
+  cli_not_installed: () => t(
+    '선택한 에이전트가 설치되어 있지 않거나 찾을 수 없습니다. 설치한 뒤 다시 시도하세요.',
+    'The selected agent is not installed or could not be found. Install it, then try again.',
+  ),
+  mcp_unavailable: () => t(
+    '에이전트에 브라우저 연결을 넘기지 못했습니다(포트 또는 토큰 없음). Palinurus 확장을 다시 불러온 뒤 시도하세요.',
+    'Palinurus could not give the agent its browser connection (port or token missing). Reload the Palinurus extension and try again.',
+  ),
+  unsupported_workspace_mode: () => t(
+    '선택한 에이전트는 이 작업 공간의 모드에서 쓸 수 없습니다. 다른 에이전트나 작업 공간을 고르세요.',
+    'The selected agent cannot run in this workspace\'s mode. Choose another agent or workspace.',
+  ),
+  codex_config_conflict: () => t(
+    'Codex config.toml의 Palinurus MCP 항목이 안전하게 바꿀 수 없는 형태입니다. mcp_servers 아래 palinurus 항목을 지우거나 단순하게 고친 뒤 다시 시작하세요.',
+    'Your Codex config.toml has a Palinurus MCP entry in a form Palinurus cannot replace safely. Remove or simplify the palinurus entry under mcp_servers, then start again.',
+  ),
+  folder_dialog_busy: () => t(
+    '폴더 선택 창이 이미 열려 있습니다. 먼저 그 창을 마치거나 닫으세요.',
+    'A folder dialog is already open. Finish or close it first.',
+  ),
+};
+
 /** Plain, length-capped text for a helper error; control characters are dropped, empty falls back to a generic line. */
-export function describeHelperError(message: string | undefined): string {
+export function describeHelperError(message: string | undefined, code?: string): string {
+  const known = code ? HELPER_ERROR_TEXT[code]?.() : undefined;
+  if (known) return known;
   // eslint-disable-next-line no-control-regex
   const cleaned = (message ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
   if (!cleaned) return t('터미널에서 문제가 생겼습니다. 헬퍼 연결을 확인해 주세요.', 'Something went wrong with the terminal. Check the helper connection.');
@@ -593,7 +623,7 @@ export class TerminalClient {
           return;
         }
         if (msg.session_id && msg.session_id === this.awaitingReplaySessionId) this.awaitingReplaySessionId = null;
-        this.update({ lastError: describeHelperError(msg.message) });
+        this.update({ lastError: describeHelperError(msg.message, msg.code) });
         return;
 
       case 'browser_waiting': {
