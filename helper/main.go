@@ -63,12 +63,18 @@ func run(args []string) error {
 	defer stop()
 	return serve(ctx, os.Stdin, os.Stdout, hostConfig{
 		workspaces: workspace.NewStore(workspace.DefaultPath(home), home),
-		folders:    workspace.Finder{Home: home},
+		folders:    e2eFolders(workspace.Finder{Home: home}),
 		audit:      audit.New(audit.DefaultPath(home)),
-		presets: []agentPreset{
-			{id: preset.FakeEchoID, name: "Fake Echo", adapter: preset.FakeEcho{}},
-			{id: "claude", name: adapter.ClaudeName, adapter: adapter.Claude{}},
-			{id: adapter.CodexID, name: adapter.CodexName, adapter: adapter.Codex{}},
-		},
+		presets:    defaultPresets(),
 	})
+}
+
+// defaultPresets lists the agents this binary can start. Test-only presets
+// come from e2ePresets, which is empty unless the binary is built with -tags e2e.
+func defaultPresets() []agentPreset {
+	return append([]agentPreset{
+		{id: preset.FakeEchoID, name: "Fake Echo", adapter: preset.FakeEcho{}},
+		{id: "claude", name: adapter.ClaudeName, adapter: adapter.Claude{}},
+		{id: adapter.CodexID, name: adapter.CodexName, adapter: adapter.Codex{}},
+	}, e2ePresets()...)
 }
