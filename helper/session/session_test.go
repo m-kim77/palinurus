@@ -132,6 +132,35 @@ func TestReplacementStopsPreviousProcessGroup(t *testing.T) {
 	}
 }
 
+func TestReplacementKillsBackgroundChildInProcessGroup(t *testing.T) {
+	manager := &AgentManager{}
+	events := captureEvents(t, manager)
+	_, err := manager.Start(StartRequest{}, shellAdapter{
+		script: "(trap '' HUP; exec /bin/sleep 30) & printf '%s\n' \"$!\"; wait",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := collectOutput(t, events, "\r\n")
+	pid, err := strconv.Atoi(strings.TrimSpace(output))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Kill(pid, unix.SIGKILL) })
+
+	if _, err := manager.Start(StartRequest{}, shellAdapter{script: "printf 'next\n'; exec /bin/sleep 30"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if unix.Kill(pid, 0) == unix.ESRCH {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("background child %d survived session replacement", pid)
+}
+
 func TestActivityUsesQuietWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		events := make(chan Event, 8)
