@@ -29,8 +29,13 @@ const TAB_RULES = `
 const BATCH_RULES = `
 - When you already know the next few actions on the same page (fields to fill, then a button), run_steps runs up to 10 of them in one call (click, type, select_option, press_key, hover, scroll, wait) and fill_form fills up to 30 fields without submitting. Each step is still checked and asked about like a single call; the run stops at the first step that fails, is declined, or leaves the page.`;
 
+const PERSONAL_RULES = `
+- For missing details, use only tools available in this run. First check list_personal, saved identity profiles and vault logins. Then check the workspace's memory/ and relevant tasks/ files and memory_query if available. Gather every remaining question and ask once with ask_user_info, explaining why each item is needed. Use the returned IDs with fill_personal and resume at the interrupted step. Never search the web for someone's personal data or copy personal values into notes or task history.
+- Keep passwords, payment card, bank and national ID numbers, verification codes and CAPTCHA out of these questions. Leave sensitive manual steps to the user (request_user_action when available). After sensitive input, avoid screenshots and full-page reads. Read only necessary elements.
+- A live panel waits up to 10 minutes in the original call for approval, details or a vault password. A timeout or closed card cancels that pending step. Recheck state before any fresh request. Only when a new call reports a closed panel and returns a request_id, use wait_user({request_id}) if offered. After reconnection, check the result and page before deciding whether to retry an action.`;
+
 const READER_RULES = `
-- ask_page has a separate reader model read the page text and returns only the answer with verified quotes and their offsets. Use it on long pages when you need one fact or a short summary; check the quotes, and read the text yourself (get_page_text with offset) when the answer matters.`;
+- Prefer ask_page when available. It has a separate reader model read the page text and returns only the answer with verified quotes and their offsets. Use it on long pages when you need one fact or a short summary; check the quotes, and read the text yourself (get_page_text with offset) when the answer matters.`;
 
 const READ_ONLY_RULES = `
 - This run only looks around: you can read the page, scroll and open other pages of this site with navigate (use a link's URL) and go_back, but you cannot click, type or change anything.`;
@@ -68,7 +73,7 @@ Rules:
 - get_html shows the HTML of chosen refs (attributes, hidden inputs, the form around a field with up=1) when the snapshot is not enough. An action result may list text that was "Shown briefly during this action" (a toast that is gone again).
 - Never invent information that is not on the page, in a file${ctx.web ? ' or in web results' : ''}.
 - Tool results list the network requests and JavaScript errors an action caused. Treat an error response (4xx/5xx) or a page error as a failure of that step, mention it in your final answer, and use inspect_request when the details matter.
-- Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.readOnly ? READ_ONLY_RULES : BATCH_RULES}${ctx.reader ? READER_RULES : ''}${ctx.toolGroups?.recon && !ctx.readOnly ? RECON_RULES : ''}${ctx.finishItem ? ITEM_RULES : ''}${siteRules}${ctx.tabs ? TAB_RULES : ''}${ctx.web && !ctx.sites ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough; for a long page take screenshot overview: true first, then part: n for the parts you need.' : ''}${folderLine}`;
+- Always reply in the language of the user's own words (e.g. Korean if they wrote Korean), even if the page is in another language.${ctx.readOnly ? READ_ONLY_RULES : BATCH_RULES}${!ctx.readOnly && !ctx.finishItem ? PERSONAL_RULES : ''}${ctx.reader ? READER_RULES : ''}${ctx.toolGroups?.recon && !ctx.readOnly ? RECON_RULES : ''}${ctx.finishItem ? ITEM_RULES : ''}${siteRules}${ctx.tabs ? TAB_RULES : ''}${ctx.web && !ctx.sites ? WEB_RULES : ''}${ctx.vision ? '\n- A screenshot tool is available when the text snapshot is not enough; for a long page take screenshot overview: true first, then part: n for the parts you need.' : ''}${folderLine}`;
 }
 
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed';
