@@ -55,6 +55,24 @@ export interface BridgeSettings {
   token?: string;
 }
 
+export type TerminalViewMode = 'background' | 'view';
+
+/** Side panel terminal (beta): runs a local CLI agent via the native helper. */
+export interface TerminalSettings {
+  /** Show the Terminal tab and keep nativeMessaging connected (default off). */
+  enabled?: boolean;
+  /** Default agent preset id when opening a new terminal session. */
+  defaultAgent?: string;
+  /** How agent tabs are displayed: 'background' (collapsed tab group, default) or 'view'. */
+  viewMode?: TerminalViewMode;
+  /** Last selected workspace id in the Terminal tab. */
+  lastWorkspaceId?: string;
+}
+
+export function terminalViewMode(s: Settings): TerminalViewMode {
+  return s.terminal?.viewMode ?? 'background';
+}
+
 /** A new pairing token: 32 random bytes in hex. */
 export function newBridgeToken(): string {
   return randomHex(32);
@@ -144,6 +162,7 @@ export interface Settings {
   /** Legacy flag migrated to toolGroups.qa. */
   linkCheck?: boolean;
   bridge?: BridgeSettings;
+  terminal?: TerminalSettings;
   /** Show the Developer tools tab (network, console). Off on a new install; on for settings saved before the switch existed. */
   showDevtools?: boolean;
   /** Developer tools: show requests under the AI action that caused them (default on). */
@@ -333,6 +352,18 @@ function normalizeBridge(v: unknown): BridgeSettings | undefined {
   });
 }
 
+function normalizeTerminal(v: unknown): TerminalSettings | undefined {
+  if (!isObj(v)) return undefined;
+  const defaultAgent = str(v.defaultAgent)?.trim();
+  const lastWorkspaceId = str(v.lastWorkspaceId)?.trim();
+  return compact({
+    enabled: bool(v.enabled),
+    defaultAgent: defaultAgent || undefined,
+    viewMode: oneOf(v.viewMode, ['background', 'view'] as const),
+    lastWorkspaceId: lastWorkspaceId || undefined,
+  });
+}
+
 function normalizeWeb(v: unknown): WebSettings | undefined {
   if (!isObj(v)) return undefined;
   const rawEngine = v.engine;
@@ -399,6 +430,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     siteLimit: normalizeSiteLimit(v.siteLimit),
     toolGroups: normalizeToolGroups(v.toolGroups, bool(v.linkCheck)),
     bridge: normalizeBridge(v.bridge),
+    terminal: normalizeTerminal(v.terminal),
     showDevtools: bool(v.showDevtools),
     groupNetworkByAction: bool(v.groupNetworkByAction),
     saveRequests: oneOf(v.saveRequests, SAVE_REQUESTS_MODES),
