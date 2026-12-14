@@ -1,0 +1,587 @@
+/**
+ * Side panel terminal client: connects to the Service Worker's 'terminal' runtime port,
+ * relays Native Messaging helper messages, decodes base64 PTY output, and exposes React state.
+ */
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { t } from '../lib/i18n';
+import { hasNativeMessagingPermission } from '../lib/native/permissions';
+import {
+  TERMINAL_PORT_NAME,
+  type ActivityState,
+  type AgentTier,
+  type DetectedAgent,
+  type ExtToHelperMessage,
+  type HelperHelloMessage,
+  type HelperToExtMessage,
+  type NativeConnectionState,
+  type PanelToSwMessage,
+  type RunningSessionInfo,
+  type SwToPanelMessage,
+  type TaskStatus,
+  type WorkspaceInfo,
+  type WorkspaceMode,
+} from '../lib/native/protocol';
+
+/** One-line helper installer command (Section 4.3). */
+export const HELPER_INSTALL_CMD = 'curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh';
+
+const MAX_PENDING_OUTPUT_CHUNKS = 512;
+
+export interface NavigatorLike {
+  platform?: string;
+  userAgent?: string;
+  userAgentData?: { platform?: string };
+}
+
+/** True on macOS. 0.1.3 ships macOS only; other platforms see a "coming soon" notice (Section 6). */
+export function isMacPlatform(nav?: NavigatorLike): boolean {
+  const info: NavigatorLike | undefined =
+    nav ?? (typeof navigator !== 'undefined' ? (navigator as unknown as NavigatorLike) : undefined);
+  if (!info) return false;
+  const uaPlatform = info.userAgentData?.platform;
+  if (typeof uaPlatform === 'string' && uaPlatform.length > 0) {
+    return /mac/i.test(uaPlatform);
+  }
+  if (typeof info.platform === 'string' && info.platform.length > 0) {
+    return /mac/i.test(info.platform);
+  }
+  if (typeof info.userAgent === 'string' && info.userAgent.length > 0) {
+    return /macintosh|mac os x/i.test(info.userAgent);
+  }
+  return false;
+}
+
+/** Decodes a base64 string into raw UTF-8 bytes so xterm.js handles split multi-byte characters cleanly. */
+export function decodeBase64Bytes(b64: string): Uint8Array {
+  if (!b64) return new Uint8Array(0);
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/** Filters detected agents to those permitted for the chosen workspace mode (Section 0 Decision 2 & 4.1). */
+export function filterAgentsForWorkspace(agents: readonly DetectedAgent[], mode: WorkspaceMode): DetectedAgent[] {
+  return agents.filter((agent) => {
+    if (mode === 'assistant' && agent.tier === 'experimental') return false;
+    if (agent.modes && !agent.modes.includes(mode)) return false;
+    return true;
+  });
+}
+
+export function agentTierLabel(tier: AgentTier): string {
+  switch (tier) {
+    case 'full':
+      return t('완전', 'Full');
+    case 'experimental':
+      return t('실험', 'Experimental');
+    case 'integrated':
+      return t('통합', 'Integrated');
+  }
+}
+
+export function workspaceModeLabel(mode: WorkspaceMode): string {
+  return mode === 'assistant' ? t('비서', 'Assistant') : t('개발자', 'Developer');
+}
+
+export interface TerminalTaskInfo {
+  task_id: string;
+  title: string;
+  status: TaskStatus;
+}
+
+export interface ExitedSessionInfo {
+  session_id: string;
+  workspace_id: string;
+  agent: string;
+  code: number;
+  signal?: string;
+  task_id?: string;
+}
+
+export interface StartSessionOptions {
+  workspace_id: string;
+  agent: string;
+  cols: number;
+  rows: number;
+  mcp: { port: number; token: string };
+  task_id?: string;
+  resume?: boolean;
+}
+
+export interface TerminalSnapshot {
+  connectionState: NativeConnectionState;
+  connectionError?: string;
+  hello?: HelperHelloMessage;
+  workspaces: WorkspaceInfo[];
+  workspacesLoaded: boolean;
+  lastAddedWorkspaceId?: string;
+  session: RunningSessionInfo | null;
+  activity: ActivityState | null;
+  task: TerminalTaskInfo | null;
+  exited: ExitedSessionInfo | null;
+  versionMismatch?: string;
+  lastError?: string;
+}
+
+export type OutputListener = (bytes: Uint8Array, source: 'event' | 'replay') => void;
+
+export interface TerminalClientOptions {
+  connectPort?: () => chrome.runtime.Port;
+  hasPermission?: () => Promise<boolean>;
+  autoConnect?: boolean;
+}
+
+const INITIAL_SNAPSHOT: TerminalSnapshot = {
+  connectionState: 'disconnected',
+  workspaces: [],
+  workspacesLoaded: false,
+  session: null,
+  activity: null,
+  task: null,
+  exited: null,
+};
+
+export class TerminalClient {
+  private readonly connectPort: () => chrome.runtime.Port;
+  private readonly hasPermission: () => Promise<boolean>;
+  private autoConnect: boolean;
+
+  private port: chrome.runtime.Port | null = null;
+  private snapshot: TerminalSnapshot = { ...INITIAL_SNAPSHOT };
+  private readonly stateListeners = new Set<(snap: TerminalSnapshot) => void>();
+  private readonly outputListeners = new Set<OutputListener>();
+  private readonly pendingOutput: Array<{ bytes: Uint8Array; source: 'event' | 'replay' }> = [];
+
+  private autoConnectAttempted = false;
+  private replayedSessionId: string | null = null;
+  private pendingWorkspaces: WorkspaceInfo[] | null = null;
+  private pendingAddedWorkspaceId: string | undefined = undefined;
+  private disposed = false;
+
+  constructor(options: TerminalClientOptions = {}) {
+    this.connectPort = options.connectPort ?? (() => chrome.runtime.connect({ name: TERMINAL_PORT_NAME }));
+    this.hasPermission = options.hasPermission ?? hasNativeMessagingPermission;
+    this.autoConnect = options.autoConnect ?? false;
+  }
+
+  getSnapshot(): TerminalSnapshot {
+    return this.snapshot;
+  }
+
+  setAutoConnect(autoConnect: boolean): void {
+    this.autoConnect = autoConnect;
+    if (autoConnect && !this.autoConnectAttempted && this.snapshot.connectionState === 'disconnected') {
+      void this.tryAutoConnect();
+    }
+  }
+
+  subscribeState(fn: (snap: TerminalSnapshot) => void): () => void {
+    this.stateListeners.add(fn);
+    return () => {
+      this.stateListeners.delete(fn);
+    };
+  }
+
+  subscribeOutput(fn: OutputListener): () => void {
+    this.outputListeners.add(fn);
+    if (this.pendingOutput.length > 0) {
+      const queued = this.pendingOutput.splice(0, this.pendingOutput.length);
+      for (const item of queued) fn(item.bytes, item.source);
+    }
+    return () => {
+      this.outputListeners.delete(fn);
+    };
+  }
+
+  attach(): void {
+    if (this.disposed || this.port) return;
+    let port: chrome.runtime.Port;
+    try {
+      port = this.connectPort();
+    } catch {
+      return;
+    }
+    this.port = port;
+    port.onMessage.addListener(this.handlePortMessage);
+    port.onDisconnect.addListener(this.handlePortDisconnect);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    const port = this.port;
+    this.port = null;
+    if (port) {
+      try {
+        port.onMessage.removeListener(this.handlePortMessage);
+        port.onDisconnect.removeListener(this.handlePortDisconnect);
+        port.disconnect();
+      } catch {
+        // Port may already be closed
+      }
+    }
+    this.stateListeners.clear();
+    this.outputListeners.clear();
+    this.pendingOutput.length = 0;
+  }
+
+  connect(): void {
+    this.attach();
+    this.post({ kind: 'connect' });
+  }
+
+  disconnect(): void {
+    this.post({ kind: 'disconnect' });
+  }
+
+  requestStatus(): void {
+    this.attach();
+    this.post({ kind: 'status' });
+  }
+
+  listWorkspaces(): void {
+    this.sendHelper({ type: 'list_workspaces' });
+  }
+
+  addWorkspace(mode: WorkspaceMode, name: string): void {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    this.sendHelper({ type: 'add_workspace', mode, name: trimmed });
+  }
+
+  openFolder(workspaceId: string): void {
+    if (!workspaceId) return;
+    this.sendHelper({ type: 'open_folder', workspace_id: workspaceId });
+  }
+
+  startSession(opts: StartSessionOptions): void {
+    this.update({ lastError: undefined });
+    const message: Extract<ExtToHelperMessage, { type: 'start' }> = {
+      type: 'start',
+      workspace_id: opts.workspace_id,
+      agent: opts.agent,
+      cols: Math.max(1, Math.min(1000, Math.round(opts.cols))),
+      rows: Math.max(1, Math.min(1000, Math.round(opts.rows))),
+      mcp: { port: opts.mcp.port, token: opts.mcp.token },
+    };
+    if (opts.task_id) message.task_id = opts.task_id;
+    if (opts.resume) message.resume = true;
+    this.sendHelper(message);
+  }
+
+  sendInput(data: string): void {
+    const sessionId = this.snapshot.session?.session_id;
+    if (!sessionId) return;
+    this.sendHelper({ type: 'input', session_id: sessionId, data });
+  }
+
+  sendResize(cols: number, rows: number): void {
+    const sessionId = this.snapshot.session?.session_id;
+    if (!sessionId) return;
+    const c = Math.round(cols);
+    const r = Math.round(rows);
+    if (c < 1 || c > 1000 || r < 1 || r > 1000) return;
+    this.sendHelper({ type: 'resize', session_id: sessionId, cols: c, rows: r });
+  }
+
+  requestReplay(sessionId?: string): void {
+    const id = sessionId ?? this.snapshot.session?.session_id;
+    if (!id) return;
+    this.replayedSessionId = id;
+    this.sendHelper({ type: 'replay', session_id: id });
+  }
+
+  stopSession(): void {
+    const sessionId = this.snapshot.session?.session_id;
+    if (!sessionId) return;
+    this.sendHelper({ type: 'stop', session_id: sessionId });
+  }
+
+  clearError(): void {
+    if (this.snapshot.lastError !== undefined) {
+      this.update({ lastError: undefined });
+    }
+  }
+
+  private sendHelper(message: ExtToHelperMessage): void {
+    this.attach();
+    this.post({ kind: 'helper', message });
+  }
+
+  private post(msg: PanelToSwMessage): void {
+    if (!this.port) return;
+    try {
+      this.port.postMessage(msg);
+    } catch {
+      // Ignore closed port
+    }
+  }
+
+  private readonly handlePortDisconnect = (): void => {
+    this.port = null;
+    if (!this.disposed) {
+      this.update({ connectionState: 'disconnected' });
+    }
+  };
+
+  private readonly handlePortMessage = (raw: unknown): void => {
+    if (!raw || typeof raw !== 'object') return;
+    const msg = raw as SwToPanelMessage;
+    if (msg.kind === 'status') {
+      this.handleStatusMessage(msg);
+    } else if (msg.kind === 'helper') {
+      this.handleHelperMessage(msg.message);
+    }
+  };
+
+  private handleStatusMessage(msg: Extract<SwToPanelMessage, { kind: 'status' }>): void {
+    const prevHello = this.snapshot.hello;
+    const nextHello = msg.state === 'connected' ? (msg.hello ?? prevHello) : undefined;
+    const nextSession = msg.session ?? null;
+
+    if (msg.state !== 'connected') {
+      this.pendingWorkspaces = null;
+      this.pendingAddedWorkspaceId = undefined;
+    }
+
+    this.update({
+      connectionState: msg.state,
+      connectionError: msg.error,
+      hello: nextHello,
+      session: nextSession,
+      activity: nextSession ? (nextSession.activity ?? this.snapshot.activity ?? 'busy') : null,
+      ...(nextSession ? { exited: null } : {}),
+      ...(msg.state !== 'connected' ? { workspaces: [], workspacesLoaded: false, lastAddedWorkspaceId: undefined, versionMismatch: undefined } : {}),
+    });
+
+    if (msg.state === 'disconnected' && this.autoConnect && !this.autoConnectAttempted) {
+      void this.tryAutoConnect();
+    }
+
+    if (nextHello && !this.snapshot.workspacesLoaded) {
+      this.listWorkspaces();
+    }
+
+    if (nextSession && this.replayedSessionId !== nextSession.session_id) {
+      this.requestReplay(nextSession.session_id);
+    }
+  }
+
+  private handleHelperMessage(msg: HelperToExtMessage): void {
+    switch (msg.type) {
+      case 'hello': {
+        const nextSession = msg.session ?? null;
+        this.update({
+          connectionState: 'connected',
+          connectionError: undefined,
+          hello: msg,
+          session: nextSession,
+          activity: nextSession ? (nextSession.activity ?? 'busy') : null,
+          ...(nextSession ? { exited: null } : {}),
+        });
+        this.listWorkspaces();
+        if (nextSession && this.replayedSessionId !== nextSession.session_id) {
+          this.requestReplay(nextSession.session_id);
+        }
+        return;
+      }
+
+      case 'workspaces': {
+        const isFirstPage = msg.seq === undefined || msg.seq === 0 || this.pendingWorkspaces === null;
+        const acc = isFirstPage ? [...msg.workspaces] : [...this.pendingWorkspaces!, ...msg.workspaces];
+        const addedId = msg.workspace_id ?? (isFirstPage ? undefined : this.pendingAddedWorkspaceId);
+        if (msg.done === false) {
+          this.pendingWorkspaces = acc;
+          this.pendingAddedWorkspaceId = addedId;
+          return;
+        }
+        this.pendingWorkspaces = null;
+        this.pendingAddedWorkspaceId = undefined;
+        const seen = new Set<string>();
+        const merged = acc.filter((w) => {
+          if (seen.has(w.workspace_id)) return false;
+          seen.add(w.workspace_id);
+          return true;
+        });
+        this.update({
+          workspaces: merged,
+          workspacesLoaded: true,
+          ...(addedId !== undefined ? { lastAddedWorkspaceId: addedId } : {}),
+        });
+        return;
+      }
+
+      case 'started':
+        this.replayedSessionId = msg.session_id;
+        this.update({
+          session: {
+            session_id: msg.session_id,
+            workspace_id: msg.workspace_id,
+            agent: msg.agent,
+            activity: 'busy',
+          },
+          activity: 'busy',
+          task: null,
+          exited: null,
+          lastError: undefined,
+        });
+        return;
+
+      case 'event': {
+        if (msg.event !== 'pty_output') return;
+        const bytes = decodeBase64Bytes(msg.data);
+        this.emitOutput(bytes, 'event');
+        return;
+      }
+
+      case 'replay': {
+        const bytes = decodeBase64Bytes(msg.data);
+        this.emitOutput(bytes, 'replay');
+        return;
+      }
+
+      case 'activity':
+        if (this.snapshot.session && this.snapshot.session.session_id === msg.session_id) {
+          this.update({
+            session: { ...this.snapshot.session, activity: msg.state },
+            activity: msg.state,
+          });
+        }
+        return;
+
+      case 'task_changed': {
+        const current = this.snapshot.session;
+        if (msg.session_id && current && current.session_id !== msg.session_id) return;
+        this.update({
+          task: { task_id: msg.task_id, title: msg.title, status: msg.status },
+          ...(current ? { session: { ...current, task_id: msg.task_id } } : {}),
+        });
+        return;
+      }
+
+      case 'exit': {
+        const prev = this.snapshot.session;
+        const exited: ExitedSessionInfo = {
+          session_id: msg.session_id,
+          workspace_id: prev?.workspace_id ?? '',
+          agent: prev?.agent ?? '',
+          code: msg.code,
+          ...(msg.signal ? { signal: msg.signal } : {}),
+          ...(this.snapshot.task?.task_id ? { task_id: this.snapshot.task.task_id } : prev?.task_id ? { task_id: prev.task_id } : {}),
+        };
+        if (this.replayedSessionId === msg.session_id) this.replayedSessionId = null;
+        this.update({
+          session: null,
+          activity: null,
+          exited,
+        });
+        return;
+      }
+
+      case 'error':
+        if (msg.code === 'version_mismatch') {
+          this.update({ versionMismatch: msg.message });
+          return;
+        }
+        this.update({ lastError: msg.message });
+        return;
+
+      case 'browser_waiting':
+      case 'browser_resumed':
+        return;
+    }
+  }
+
+  private emitOutput(bytes: Uint8Array, source: 'event' | 'replay'): void {
+    if (this.outputListeners.size === 0) {
+      if (this.pendingOutput.length >= MAX_PENDING_OUTPUT_CHUNKS) {
+        this.pendingOutput.shift();
+      }
+      this.pendingOutput.push({ bytes, source });
+      return;
+    }
+    for (const fn of this.outputListeners) fn(bytes, source);
+  }
+
+  private async tryAutoConnect(): Promise<void> {
+    this.autoConnectAttempted = true;
+    const granted = await this.hasPermission().catch(() => false);
+    if (!this.disposed && granted && this.snapshot.connectionState === 'disconnected') {
+      this.connect();
+    }
+  }
+
+  private update(patch: Partial<TerminalSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const fn of this.stateListeners) fn(this.snapshot);
+  }
+}
+
+export interface TerminalController extends TerminalSnapshot {
+  connect: () => void;
+  disconnect: () => void;
+  listWorkspaces: () => void;
+  addWorkspace: (mode: WorkspaceMode, name: string) => void;
+  openFolder: (workspaceId: string) => void;
+  startSession: (opts: StartSessionOptions) => void;
+  sendInput: (data: string) => void;
+  sendResize: (cols: number, rows: number) => void;
+  requestReplay: (sessionId?: string) => void;
+  stopSession: () => void;
+  subscribeOutput: (fn: OutputListener) => () => void;
+  clearError: () => void;
+}
+
+/**
+ * Connects the side panel to the Service Worker's terminal port while the terminal feature is
+ * enabled or while Settings -> Terminal needs to inspect helper status.
+ */
+export function useTerminal(enabled: boolean): TerminalController {
+  const clientRef = useRef<TerminalClient | null>(null);
+  if (!clientRef.current) {
+    clientRef.current = new TerminalClient({ autoConnect: enabled });
+  }
+  const client = clientRef.current;
+  const [snap, setSnap] = useState<TerminalSnapshot>(() => client.getSnapshot());
+
+  useEffect(() => {
+    const unsub = client.subscribeState(setSnap);
+    client.attach();
+    return () => {
+      unsub();
+    };
+  }, [client]);
+
+  useEffect(() => {
+    client.setAutoConnect(enabled);
+  }, [client, enabled]);
+
+  useEffect(() => {
+    return () => {
+      client.dispose();
+      clientRef.current = null;
+    };
+  }, [client]);
+
+  const actions = useMemo(
+    () => ({
+      connect: () => client.connect(),
+      disconnect: () => client.disconnect(),
+      listWorkspaces: () => client.listWorkspaces(),
+      addWorkspace: (mode: WorkspaceMode, name: string) => client.addWorkspace(mode, name),
+      openFolder: (workspaceId: string) => client.openFolder(workspaceId),
+      startSession: (opts: StartSessionOptions) => client.startSession(opts),
+      sendInput: (data: string) => client.sendInput(data),
+      sendResize: (cols: number, rows: number) => client.sendResize(cols, rows),
+      requestReplay: (sessionId?: string) => client.requestReplay(sessionId),
+      stopSession: () => client.stopSession(),
+      subscribeOutput: (fn: OutputListener) => client.subscribeOutput(fn),
+      clearError: () => client.clearError(),
+    }),
+    [client],
+  );
+
+  return useMemo(() => ({ ...snap, ...actions }), [snap, actions]);
+}

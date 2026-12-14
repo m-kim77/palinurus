@@ -1,0 +1,485 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLang } from '../../src/lib/i18n';
+import { DEFAULT_SETTINGS, type Settings } from '../../src/lib/settings-store';
+import type { BridgeState } from '../../src/sidepanel/bridge';
+import type { OutputListener, TerminalController } from '../../src/sidepanel/terminal';
+import type { TerminalAdapter } from '../../src/sidepanel/components/TerminalCanvas';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const { TerminalTab } = await import('../../src/sidepanel/components/TerminalTab');
+
+interface FakeTerminalAdapter extends TerminalAdapter {
+  written: string[];
+  fitCalls: number;
+  triggerInput: (data: string) => void;
+  setSize: (cols: number, rows: number) => void;
+}
+
+function makeFakeAdapter(initialCols = 80, initialRows = 24): FakeTerminalAdapter {
+  let cols = initialCols;
+  let rows = initialRows;
+  let dataListener: ((data: string) => void) | null = null;
+  const decoder = new TextDecoder();
+  const written: string[] = [];
+  const adapter: FakeTerminalAdapter = {
+    written,
+    fitCalls: 0,
+    get cols() {
+      return cols;
+    },
+    get rows() {
+      return rows;
+    },
+    open: vi.fn(),
+    write: vi.fn((data: string | Uint8Array) => {
+      written.push(typeof data === 'string' ? data : decoder.decode(data));
+    }),
+    fit: vi.fn(() => {
+      adapter.fitCalls += 1;
+    }),
+    onData: vi.fn((fn: (data: string) => void) => {
+      dataListener = fn;
+      return { dispose: () => { dataListener = null; } };
+    }),
+    dispose: vi.fn(),
+    triggerInput: (data: string) => {
+      dataListener?.(data);
+    },
+    setSize: (c: number, r: number) => {
+      cols = c;
+      rows = r;
+    },
+  };
+  return adapter;
+}
+
+function makeBridgeMock(overrides: Partial<BridgeState> = {}): BridgeState {
+  return {
+    enabled: false,
+    status: { state: 'off' },
+    records: [],
+    pending: null,
+    identityPending: null,
+    unlockPending: null,
+    captchaPending: null,
+    port: 18741,
+    clear: vi.fn(),
+    ...overrides,
+  };
+}
+
+function makeTerminalMock(overrides: Partial<TerminalController> = {}) {
+  const outputListeners = new Set<OutputListener>();
+  const ctrl: TerminalController = {
+    connectionState: 'connected',
+    hello: {
+      type: 'hello',
+      version: '0.1.3',
+      os: 'darwin',
+      agents: [
+        { id: 'claude', name: 'Claude Code', version: '1.2.3', tier: 'full' },
+        { id: 'codex', name: 'Codex', version: '0.3.0', tier: 'experimental' },
+      ],
+    },
+    workspaces: [
+      { workspace_id: 'w-assist', mode: 'assistant', name: '이사 준비', last_used: '2026-12-14T00:00:00Z' },
+      { workspace_id: 'w-dev', mode: 'developer', name: 'palinurus', last_used: '2026-12-14T01:00:00Z' },
+    ],
+    workspacesLoaded: true,
+    session: null,
+    activity: null,
+    task: null,
+    exited: null,
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+    listWorkspaces: vi.fn(),
+    addWorkspace: vi.fn(),
+    openFolder: vi.fn(),
+    startSession: vi.fn(),
+    sendInput: vi.fn(),
+    sendResize: vi.fn(),
+    requestReplay: vi.fn(),
+    stopSession: vi.fn(),
+    subscribeOutput: vi.fn((fn: OutputListener) => {
+      outputListeners.add(fn);
+      return () => outputListeners.delete(fn);
+    }),
+    clearError: vi.fn(),
+    ...overrides,
+  };
+  const emitOutput = (text: string, source: 'event' | 'replay' = 'event') => {
+    const bytes = new TextEncoder().encode(text);
+    for (const fn of outputListeners) fn(bytes, source);
+  };
+  return { ctrl, emitOutput };
+}
+
+function setSelectValue(el: HTMLSelectElement, val: string) {
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(el, val);
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+describe('TerminalTab', () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    setLang('ko');
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+
+  it('shows a coming-soon notice when not on macOS', () => {
+    const { ctrl } = makeTerminalMock();
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          saveSettings={vi.fn(async () => {})}
+          terminal={ctrl}
+          bridge={makeBridgeMock()}
+          openSettings={vi.fn()}
+          isMac={false}
+        />,
+      ),
+    );
+    const notice = host.querySelector('[data-testid="terminal-unsupported"]');
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain('곧 지원');
+    expect(host.querySelector('[data-testid="terminal-canvas"]')).toBeNull();
+  });
+
+  it('filters experimental agents out in assistant workspaces and allows them in developer workspaces', () => {
+    const { ctrl } = makeTerminalMock();
+    const adapter = makeFakeAdapter(90, 28);
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          saveSettings={vi.fn(async () => {})}
+          terminal={ctrl}
+          bridge={makeBridgeMock()}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => adapter}
+        />,
+      ),
+    );
+
+    const agentSelect = () => host.querySelector<HTMLSelectElement>('[data-testid="terminal-agent-select"]')!;
+    const wsSelect = host.querySelector<HTMLSelectElement>('[data-testid="terminal-workspace-select"]')!;
+
+    // Assistant workspace selected first -> only Claude Code (full), Codex (experimental) excluded
+    expect(wsSelect.value).toBe('w-assist');
+    expect([...agentSelect().options].map((o) => o.value)).toEqual(['claude']);
+
+    // Switch to developer workspace -> both Claude Code and Codex (experimental) available
+    act(() => {
+      setSelectValue(wsSelect, 'w-dev');
+    });
+    expect([...agentSelect().options].map((o) => o.value)).toEqual(['claude', 'codex']);
+    expect(agentSelect().options[1].textContent).toContain('실험');
+  });
+
+  it('auto-enables MCP bridge on start and forwards start with cols/rows and MCP port/token', async () => {
+    const { ctrl } = makeTerminalMock();
+    const adapter = makeFakeAdapter(96, 30);
+    const saveSettings = vi.fn<(s: Settings) => Promise<void>>(async () => {});
+    const settings: Settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
+
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={settings}
+          saveSettings={saveSettings}
+          terminal={ctrl}
+          bridge={makeBridgeMock()}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => adapter}
+        />,
+      ),
+    );
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="terminal-start"]')!.click();
+    });
+
+    // MCP bridge was auto-enabled with a generated token and default port
+    expect(saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bridge: expect.objectContaining({ enabled: true, port: 18741, token: expect.any(String) }),
+      }),
+    );
+    const savedBridge = saveSettings.mock.calls[0][0].bridge!;
+    expect(savedBridge.token!.length).toBeGreaterThanOrEqual(32);
+
+    expect(ctrl.startSession).toHaveBeenCalledWith({
+      workspace_id: 'w-assist',
+      agent: 'claude',
+      cols: 96,
+      rows: 30,
+      mcp: { port: 18741, token: savedBridge.token },
+    });
+  });
+
+  it('forwards terminal input to sendInput, writes output events to terminal, and updates status bar on task_changed and activity', () => {
+    const { ctrl, emitOutput } = makeTerminalMock({
+      session: { session_id: 's1', workspace_id: 'w-assist', agent: 'claude', activity: 'busy' },
+      activity: 'busy',
+      task: { task_id: 't1', title: '전입신고', status: 'running' },
+    });
+    const adapter = makeFakeAdapter(80, 24);
+
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          saveSettings={vi.fn(async () => {})}
+          terminal={ctrl}
+          bridge={makeBridgeMock()}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => adapter}
+        />,
+      ),
+    );
+
+    // Status bar shows mode, workspace, agent, task, and busy state
+    const statusText = host.querySelector('[data-testid="terminal-status-bar"]')?.textContent ?? '';
+    expect(statusText).toContain('비서');
+    expect(statusText).toContain('이사 준비');
+    expect(statusText).toContain('Claude Code');
+    expect(statusText).toContain('Task: 전입신고');
+    expect(host.querySelector('[data-testid="terminal-activity"]')?.getAttribute('data-state')).toBe('busy');
+
+    // User types -> sendInput called
+    act(() => {
+      adapter.triggerInput('hello\r');
+    });
+    expect(ctrl.sendInput).toHaveBeenCalledWith('hello\r');
+
+    // Output arrives -> written to xterm
+    act(() => {
+      emitOutput('hi from pty\r\n', 'event');
+    });
+    expect(adapter.written).toContain('hi from pty\r\n');
+
+    // Stop and open folder buttons work
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-testid="terminal-open-folder"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop"]')!.click();
+    });
+    expect(ctrl.openFolder).toHaveBeenCalledWith('w-assist');
+    expect(ctrl.stopSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders waiting cards in the top drawer and sends resize on drawer open and close after fit()', () => {
+    const { ctrl } = makeTerminalMock({
+      session: { session_id: 's1', workspace_id: 'w-assist', agent: 'claude', activity: 'busy' },
+      activity: 'busy',
+    });
+    const adapter = makeFakeAdapter(80, 24);
+    const settings: Settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
+
+    // Initially no waiting card -> no drawer
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={settings}
+          saveSettings={vi.fn(async () => {})}
+          terminal={ctrl}
+          bridge={makeBridgeMock()}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => adapter}
+        />,
+      ),
+    );
+    expect(host.querySelector('[data-testid="terminal-drawer"]')).toBeNull();
+    const fitCountBefore = adapter.fitCalls;
+
+    // Drawer opens -> terminal shrinks -> fit() computes fewer rows -> resize sent
+    adapter.fit = vi.fn(() => {
+      adapter.fitCalls += 1;
+      adapter.setSize(80, 16);
+    });
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={settings}
+          saveSettings={vi.fn(async () => {})}
+          terminal={ctrl}
+          bridge={makeBridgeMock({
+            pending: {
+              what: 'Pay now',
+              kind: 'pay',
+              client: 'Claude Code',
+              answer: vi.fn(),
+            },
+          })}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => adapter}
+        />,
+      ),
+    );
+
+    expect(host.querySelector('[data-testid="terminal-drawer"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="bridge-confirm-bar"]')?.textContent).toContain('Pay now');
+    expect(adapter.fitCalls).toBeGreaterThan(fitCountBefore);
+    expect(ctrl.sendResize).toHaveBeenCalledWith(80, 16);
+
+    // Drawer closes -> terminal expands -> fit() computes original rows -> resize sent again
+    adapter.fit = vi.fn(() => {
+      adapter.fitCalls += 1;
+      adapter.setSize(80, 24);
+    });
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={settings}
+          saveSettings={vi.fn(async () => {})}
+          terminal={ctrl}
+          bridge={makeBridgeMock()}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => adapter}
+        />,
+      ),
+    );
+
+    expect(host.querySelector('[data-testid="terminal-drawer"]')).toBeNull();
+    expect(ctrl.sendResize).toHaveBeenLastCalledWith(80, 24);
+  });
+
+  it('auto-selects newly added workspace_id from lastAddedWorkspaceId', () => {
+    const { ctrl } = makeTerminalMock({
+      workspaces: [
+        { workspace_id: 'w-assist', mode: 'assistant', name: '이사 준비', last_used: '' },
+        { workspace_id: 'w-new', mode: 'developer', name: '새 프로젝트', last_used: '' },
+      ],
+      lastAddedWorkspaceId: 'w-new',
+    });
+    const adapter = makeFakeAdapter(80, 24);
+
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          saveSettings={vi.fn(async () => {})}
+          terminal={ctrl}
+          bridge={makeBridgeMock()}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => adapter}
+        />,
+      ),
+    );
+
+    const wsSelect = host.querySelector<HTMLSelectElement>('[data-testid="terminal-workspace-select"]')!;
+    expect(wsSelect.value).toBe('w-new');
+  });
+
+  it('sends resize when container dimensions change via ResizeObserver and supports resuming an exited session', async () => {
+    const observers: Array<() => void> = [];
+    const origRO = globalThis.ResizeObserver;
+    class FakeResizeObserver {
+      private cb: () => void;
+      constructor(cb: () => void) {
+        this.cb = cb;
+      }
+      observe() {
+        observers.push(this.cb);
+      }
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+
+    try {
+      const { ctrl } = makeTerminalMock({
+        session: { session_id: 's1', workspace_id: 'w-assist', agent: 'claude', activity: 'busy' },
+        activity: 'busy',
+      });
+      const adapter = makeFakeAdapter(80, 24);
+      const settings: Settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true }, bridge: { enabled: true, port: 18741, token: 'a'.repeat(64) } };
+
+      act(() =>
+        root.render(
+          <TerminalTab
+            active={true}
+            settings={settings}
+            saveSettings={vi.fn(async () => {})}
+            terminal={ctrl}
+            bridge={makeBridgeMock()}
+            openSettings={vi.fn()}
+            isMac={true}
+            terminalFactory={() => adapter}
+          />,
+        ),
+      );
+
+      adapter.fit = vi.fn(() => {
+        adapter.fitCalls += 1;
+        adapter.setSize(110, 32);
+      });
+      act(() => {
+        for (const cb of observers) cb();
+      });
+      expect(ctrl.sendResize).toHaveBeenCalledWith(110, 32);
+
+      // Render exited state -> click Resume -> sends start with resume: true and task_id
+      const { ctrl: exitedCtrl } = makeTerminalMock({
+        session: null,
+        exited: { session_id: 's1', workspace_id: 'w-assist', agent: 'claude', code: 0, task_id: 'task-9' },
+      });
+      act(() =>
+        root.render(
+          <TerminalTab
+            active={true}
+            settings={settings}
+            saveSettings={vi.fn(async () => {})}
+            terminal={exitedCtrl}
+            bridge={makeBridgeMock()}
+            openSettings={vi.fn()}
+            isMac={true}
+            terminalFactory={() => adapter}
+          />,
+        ),
+      );
+
+      expect(host.querySelector('[data-testid="terminal-exited"]')).not.toBeNull();
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('[data-testid="terminal-resume"]')!.click();
+      });
+      expect(exitedCtrl.startSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspace_id: 'w-assist',
+          agent: 'claude',
+          resume: true,
+          task_id: 'task-9',
+        }),
+      );
+    } finally {
+      vi.stubGlobal('ResizeObserver', origRO);
+    }
+  });
+});

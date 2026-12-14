@@ -21,6 +21,8 @@
     "test:bridge": "npm --workspace mcp-bridge test"
   },
   "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tldts": "^7.6.7"

@@ -1,0 +1,390 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { t } from '../../lib/i18n';
+import type { WorkspaceMode } from '../../lib/native/protocol';
+import {
+  bridgePort,
+  newBridgeToken,
+  terminalViewMode,
+  type Settings,
+  type TerminalViewMode,
+} from '../../lib/settings';
+import type { BridgeState } from '../bridge';
+import {
+  HELPER_INSTALL_CMD,
+  agentTierLabel,
+  filterAgentsForWorkspace,
+  isMacPlatform,
+  workspaceModeLabel,
+  type TerminalController,
+} from '../terminal';
+import { BridgeConfirmBar, CopyBlock, hasBridgeWaitingCard } from './Bridge';
+import { TerminalCanvas, type TerminalAdapter } from './TerminalCanvas';
+
+export interface TerminalTabProps {
+  active: boolean;
+  settings: Settings;
+  saveSettings: (s: Settings) => Promise<void>;
+  terminal: TerminalController;
+  bridge: BridgeState;
+  openSettings: (section?: string) => void;
+  /** Optional override for tests; defaults to navigator platform detection. */
+  isMac?: boolean;
+  /** Optional xterm factory override for unit tests. */
+  terminalFactory?: () => TerminalAdapter;
+}
+
+export function TerminalTab({
+  active,
+  settings,
+  saveSettings,
+  terminal,
+  bridge,
+  openSettings,
+  isMac = isMacPlatform(),
+  terminalFactory,
+}: TerminalTabProps) {
+  const [selectedWsId, setSelectedWsId] = useState<string>(settings.terminal?.lastWorkspaceId ?? '');
+  const [selectedAgentId, setSelectedAgentId] = useState<string>(settings.terminal?.defaultAgent ?? '');
+  const [addingWs, setAddingWs] = useState(false);
+  const [newWsName, setNewWsName] = useState('');
+  const [newWsMode, setNewWsMode] = useState<WorkspaceMode>('assistant');
+  const [starting, setStarting] = useState(false);
+
+  const termSizeRef = useRef<{ cols: number; rows: number }>({ cols: 80, rows: 24 });
+  const lastAutoSelectedRef = useRef<string | undefined>(undefined);
+
+  const viewMode = terminalViewMode(settings);
+  const drawerOpen = hasBridgeWaitingCard(bridge);
+  const workspaces = terminal.workspaces;
+  const detectedAgents = terminal.hello?.agents ?? [];
+
+  // Select newly added workspace automatically when the helper replies with workspace_id.
+  useEffect(() => {
+    const added = terminal.lastAddedWorkspaceId;
+    if (added && added !== lastAutoSelectedRef.current && workspaces.some((w) => w.workspace_id === added)) {
+      lastAutoSelectedRef.current = added;
+      setSelectedWsId(added);
+    }
+  }, [terminal.lastAddedWorkspaceId, workspaces]);
+
+  // Resolve effective selected workspace id cleanly when workspaces load or change.
+  const effectiveWsId = useMemo(() => {
+    if (selectedWsId && workspaces.some((w) => w.workspace_id === selectedWsId)) return selectedWsId;
+    if (settings.terminal?.lastWorkspaceId && workspaces.some((w) => w.workspace_id === settings.terminal?.lastWorkspaceId)) {
+      return settings.terminal.lastWorkspaceId;
+    }
+    return workspaces[0]?.workspace_id ?? '';
+  }, [selectedWsId, workspaces, settings.terminal?.lastWorkspaceId]);
+
+  const activeWorkspace = useMemo(() => {
+    const id = terminal.session?.workspace_id ?? effectiveWsId;
+    return workspaces.find((w) => w.workspace_id === id);
+  }, [terminal.session?.workspace_id, effectiveWsId, workspaces]);
+
+  const compatibleAgents = useMemo(() => {
+    if (!activeWorkspace) return [];
+    return filterAgentsForWorkspace(detectedAgents, activeWorkspace.mode);
+  }, [detectedAgents, activeWorkspace]);
+
+  const effectiveAgentId = useMemo(() => {
+    if (selectedAgentId && compatibleAgents.some((a) => a.id === selectedAgentId)) return selectedAgentId;
+    if (settings.terminal?.defaultAgent && compatibleAgents.some((a) => a.id === settings.terminal?.defaultAgent)) {
+      return settings.terminal.defaultAgent;
+    }
+    return compatibleAgents[0]?.id ?? '';
+  }, [selectedAgentId, compatibleAgents, settings.terminal?.defaultAgent]);
+
+  if (!isMac) {
+    return (
+      <div className="terminal-tab terminal-unsupported" data-testid="terminal-unsupported">
+        <b>{t('터미널 (베타) · 곧 지원', 'Terminal (Beta) · Coming soon')}</b>
+        <p className="hint">
+          {t(
+            '사이드 패널 터미널은 현재 macOS만 지원합니다. Windows와 Linux는 곧 지원할 예정입니다.',
+            'The side panel terminal currently supports macOS only. Windows and Linux support is coming soon.',
+          )}
+        </p>
+        <p className="hint small">
+          {t(
+            '그동안 바깥 터미널에서 설정 → MCP 연결을 통해 브라우저 도구를 사용할 수 있습니다.',
+            'In the meantime, you can use browser tools from an external terminal via Settings → MCP connection.',
+          )}
+        </p>
+      </div>
+    );
+  }
+
+  const handleWorkspaceChange = (wsId: string) => {
+    setSelectedWsId(wsId);
+    if (wsId && settings.terminal?.lastWorkspaceId !== wsId) {
+      void saveSettings({ ...settings, terminal: { ...settings.terminal, lastWorkspaceId: wsId } });
+    }
+  };
+
+  const handleViewModeChange = (mode: TerminalViewMode) => {
+    void saveSettings({ ...settings, terminal: { ...settings.terminal, viewMode: mode } });
+  };
+
+  const handleAddWorkspace = () => {
+    const trimmed = newWsName.trim();
+    if (!trimmed) return;
+    terminal.addWorkspace(newWsMode, trimmed);
+    setNewWsName('');
+    setAddingWs(false);
+  };
+
+  const handleStart = async (resume = false) => {
+    const wsId = resume ? (terminal.exited?.workspace_id || effectiveWsId) : effectiveWsId;
+    const agentId = resume ? (terminal.exited?.agent || effectiveAgentId) : effectiveAgentId;
+    if (!wsId || !agentId) return;
+
+    setStarting(true);
+    try {
+      const port = bridgePort(settings);
+      const token = settings.bridge?.token || newBridgeToken();
+      const needsBridgeSave = !settings.bridge?.enabled || !settings.bridge?.token || settings.bridge?.port !== port;
+      const needsWsSave = settings.terminal?.lastWorkspaceId !== wsId;
+      if (needsBridgeSave || needsWsSave) {
+        await saveSettings({
+          ...settings,
+          bridge: { ...settings.bridge, enabled: true, port, token },
+          terminal: { ...settings.terminal, lastWorkspaceId: wsId },
+        });
+      }
+      const { cols, rows } = termSizeRef.current;
+      terminal.startSession({
+        workspace_id: wsId,
+        agent: agentId,
+        cols,
+        rows,
+        mcp: { port, token },
+        ...(resume ? { resume: true, task_id: terminal.exited?.task_id } : {}),
+      });
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const connected = terminal.connectionState === 'connected' && !!terminal.hello;
+  const session = terminal.session;
+  const activeAgentObj = detectedAgents.find((a) => a.id === (session?.agent ?? effectiveAgentId));
+  const activeAgentLabel = activeAgentObj?.name ?? session?.agent ?? effectiveAgentId ?? '—';
+  const statusModeLabel = activeWorkspace ? workspaceModeLabel(activeWorkspace.mode) : t('작업 공간 없음', 'No workspace');
+  const statusWsLabel = activeWorkspace?.name ?? (session?.workspace_id ?? '—');
+  const statusTaskLabel = terminal.task ? terminal.task.title : '—';
+
+  return (
+    <div className="terminal-tab" data-testid="terminal-tab">
+      <div className="terminal-status-bar" data-testid="terminal-status-bar">
+        <span
+          className={`terminal-activity-dot ${session ? (terminal.activity ?? 'busy') : 'off'}`}
+          data-testid="terminal-activity"
+          data-state={session ? (terminal.activity ?? 'busy') : 'off'}
+          title={
+            !session
+              ? t('대기 중', 'Ready')
+              : terminal.activity === 'idle'
+                ? t('조용함 (출력 없음 30초)', 'Idle (no output for 30s)')
+                : t('작업 중', 'Busy')
+          }
+        />
+        <span className="terminal-status-text ell grow">
+          {`${statusModeLabel} · ${statusWsLabel} · ${activeAgentLabel} · Task: ${statusTaskLabel}`}
+        </span>
+        {activeWorkspace && (
+          <button
+            className="ghost small-btn"
+            data-testid="terminal-open-folder"
+            onClick={() => terminal.openFolder(activeWorkspace.workspace_id)}
+            title={t('Finder에서 작업 폴더 열기', 'Open workspace folder in Finder')}
+          >
+            {t('폴더 열기', 'Open folder')}
+          </button>
+        )}
+        {session && (
+          <button
+            className="danger small-btn"
+            data-testid="terminal-stop"
+            onClick={() => terminal.stopSession()}
+          >
+            {t('끝내기', 'Stop')}
+          </button>
+        )}
+      </div>
+
+      {!connected && (
+        <div className="terminal-setup terminal-disconnected" data-testid="terminal-disconnected">
+          <p className="hint small">
+            {terminal.connectionState === 'connecting'
+              ? t('로컬 헬퍼에 연결하는 중입니다…', 'Connecting to the local helper…')
+              : terminal.connectionState === 'not_installed'
+                ? t('로컬 헬퍼가 설치되어 있지 않습니다. macOS 터미널에서 아래 한 줄을 실행하세요.', 'The local helper is not installed. Run this one-line command in your macOS terminal.')
+                : t('로컬 헬퍼에 연결되지 않았습니다.', 'Not connected to the local helper.')}
+          </p>
+          {terminal.connectionState !== 'connecting' && <CopyBlock wrap testId="terminal-tab-install-cmd" text={HELPER_INSTALL_CMD} />}
+          <div className="row tight">
+            <button className="ghost small-btn" data-testid="terminal-tab-reconnect" onClick={() => terminal.connect()}>
+              {t('다시 연결', 'Reconnect')}
+            </button>
+            <button className="ghost small-btn" onClick={() => openSettings('terminal')}>
+              {t('터미널 설정', 'Terminal settings')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {connected && !session && (
+        <div className="terminal-setup" data-testid="terminal-setup">
+          {terminal.exited && (
+            <div className="terminal-exited-bar" data-testid="terminal-exited">
+              <span className="small grow">
+                {t(`세션이 끝났습니다 (코드 ${terminal.exited.code})`, `Session exited (code ${terminal.exited.code})`)}
+              </span>
+              <button
+                className="small-btn"
+                data-testid="terminal-resume"
+                disabled={starting}
+                onClick={() => void handleStart(true)}
+              >
+                {t('이어서 하기', 'Resume')}
+              </button>
+            </div>
+          )}
+
+          <div className="terminal-setup-row">
+            <select
+              className="grow"
+              data-testid="terminal-workspace-select"
+              aria-label={t('작업 공간', 'Workspace')}
+              value={effectiveWsId}
+              onChange={(e) => handleWorkspaceChange(e.target.value)}
+            >
+              {workspaces.length === 0 ? (
+                <option value="">{t('작업 공간을 추가하세요', 'Add a workspace')}</option>
+              ) : (
+                workspaces.map((ws) => (
+                  <option key={ws.workspace_id} value={ws.workspace_id}>
+                    {ws.name} ({workspaceModeLabel(ws.mode)})
+                  </option>
+                ))
+              )}
+            </select>
+            <button
+              className="ghost small-btn"
+              data-testid="terminal-add-ws-toggle"
+              onClick={() => setAddingWs((v) => !v)}
+            >
+              {addingWs ? t('취소', 'Cancel') : t('+ 추가', '+ Add')}
+            </button>
+          </div>
+
+          {addingWs && (
+            <div className="terminal-setup-row" data-testid="terminal-add-ws-form">
+              <input
+                className="grow"
+                type="text"
+                data-testid="terminal-tab-ws-name"
+                value={newWsName}
+                onChange={(e) => setNewWsName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleAddWorkspace();
+                }}
+                placeholder={t('작업 공간 이름', 'Workspace name')}
+              />
+              <select
+                data-testid="terminal-tab-ws-mode"
+                value={newWsMode}
+                onChange={(e) => setNewWsMode(e.target.value as WorkspaceMode)}
+              >
+                <option value="assistant">{t('비서', 'Assistant')}</option>
+                <option value="developer">{t('개발자', 'Developer')}</option>
+              </select>
+              <button
+                className="small-btn"
+                data-testid="terminal-tab-ws-submit"
+                disabled={!newWsName.trim()}
+                onClick={handleAddWorkspace}
+              >
+                {t('폴더 고르기', 'Choose folder')}
+              </button>
+            </div>
+          )}
+
+          <div className="terminal-setup-row">
+            <select
+              className="grow"
+              data-testid="terminal-agent-select"
+              aria-label={t('에이전트', 'Agent')}
+              value={effectiveAgentId}
+              disabled={compatibleAgents.length === 0}
+              onChange={(e) => setSelectedAgentId(e.target.value)}
+            >
+              {compatibleAgents.length === 0 ? (
+                <option value="">
+                  {activeWorkspace
+                    ? t('이 모드에서 쓸 수 있는 에이전트가 없습니다', 'No compatible agent found for this mode')
+                    : t('먼저 작업 공간을 고르세요', 'Select a workspace first')}
+                </option>
+              ) : (
+                compatibleAgents.map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.name ?? agent.id} ({agentTierLabel(agent.tier)})
+                  </option>
+                ))
+              )}
+            </select>
+            <select
+              data-testid="terminal-tab-view-mode"
+              aria-label={t('보기 방식', 'View mode')}
+              value={viewMode}
+              onChange={(e) => handleViewModeChange(e.target.value as TerminalViewMode)}
+            >
+              <option value="background">{t('백그라운드', 'Background')}</option>
+              <option value="view">{t('보기', 'View')}</option>
+            </select>
+            <button
+              className="small-btn"
+              data-testid="terminal-start"
+              disabled={starting || !effectiveWsId || !effectiveAgentId}
+              onClick={() => void handleStart(false)}
+            >
+              {t('시작', 'Start')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {terminal.lastError && (
+        <div className="terminal-error-bar" data-testid="terminal-error" role="alert">
+          <span className="small grow">{terminal.lastError}</span>
+          <button className="ghost small-btn" onClick={() => terminal.clearError()}>
+            ✕
+          </button>
+        </div>
+      )}
+
+      {drawerOpen && (
+        <div className="terminal-drawer" data-testid="terminal-drawer">
+          <BridgeConfirmBar bridge={bridge} />
+        </div>
+      )}
+
+      <div className="terminal-viewport">
+        <TerminalCanvas
+          active={active}
+          sessionId={session?.session_id ?? null}
+          drawerOpen={drawerOpen}
+          subscribeOutput={terminal.subscribeOutput}
+          onInput={terminal.sendInput}
+          onResize={terminal.sendResize}
+          onSizeReady={(size) => {
+            termSizeRef.current = size;
+          }}
+          terminalFactory={terminalFactory}
+        />
+      </div>
+    </div>
+  );
+}
+
+export default TerminalTab;
