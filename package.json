@@ -17,7 +17,7 @@
     "test:models": "node scripts/real-models.ts",
     "test:chrome": "npm run build && node tests/chrome/real-chrome.mjs",
     "icons": "node scripts/make-icons.mjs",
-    "zip": "npm run build && cd dist && zip -qr ../palinurus.zip . && echo palinurus.zip",
+    "zip": "npm run build && archive=\"$PWD/palinurus.zip\" && cd \"${EXT_DIR:-dist}\" && zip -qr \"$archive\" . && echo palinurus.zip",
     "test:bridge": "npm --workspace mcp-bridge test"
   },
   "dependencies": {
