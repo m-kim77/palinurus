@@ -20,6 +20,7 @@ import (
 // The active task is local to this MCP process. The startup hint must not
 // reactivate an old task after a task_create in the same terminal.
 type history struct {
+	waits  map[string][]*taskWait
 	mu     sync.Mutex
 	store  memory.MemoryStore
 	ctl    *control.Client
@@ -225,6 +226,9 @@ func (h *history) execute(ctx context.Context, name, client string, raw json.Raw
 		}
 		task, err := h.store.EditTask(ctx, p.TaskID, p.apply)
 		if err == nil {
+			if p.Status != nil {
+				delete(h.waits, task.ID)
+			}
 			if task.Status == "running" {
 				h.active = task.ID
 			}

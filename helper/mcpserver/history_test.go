@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/m-kim77/palinurus/helper/bridge"
 	"github.com/m-kim77/palinurus/helper/control"
@@ -142,4 +143,147 @@ func TestHistoryTools(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBrowserTaskLifecycle(t *testing.T) {
+	c, record := withWorkspace(t, "assistant")
+	r, _, d := terminal(t, c, "hub")
+	id := r.createTask()
+	changed(t, d, id, "running")
+	assertTask := func(status, request string) {
+		t.Helper()
+		var task memory.Task
+		raw := r.ok("task_get", bridge.Message{"task_id": id})
+		if err := json.Unmarshal([]byte(raw), &task); err != nil || task.Status != status || task.PendingRequestID != request {
+			t.Fatal(raw, err)
+		}
+		body, err := os.ReadFile(filepath.Join(record.Path, "memory", "active.md"))
+		if err != nil || !strings.Contains(string(body), status) {
+			t.Fatal(err, string(body))
+		}
+	}
+	r.ok("get_page", bridge.Message{})
+	changed(t, d, id, "waiting_browser")
+	waiting := event(t, d, "browser_waiting")
+	assertTask("waiting_browser", waiting.RequestID)
+	ws := panel(t, c)
+	r.read()
+	r.send(31, "tools/call", bridge.Message{"name": "wait_user", "arguments": bridge.Message{"request_id": waiting.RequestID}})
+	var call bridge.Message
+	if err := ws.ReadJSON(&call); err != nil {
+		t.Fatal(err)
+	}
+	ws.WriteJSON(bridge.Message{"type": "result", "id": call["id"], "text": "ok"})
+	r.result(31)
+	changed(t, d, id, "running")
+	event(t, d, "browser_resumed")
+	assertTask("running", "")
+	ws.WriteJSON(bridge.Message{"type": "tools", "tools": []bridge.Message{
+		{"name": "ask_user_info", "description": "ask", "parameters": bridge.Message{}},
+		{"name": "click", "description": "click", "parameters": bridge.Message{}},
+	}})
+	r.read()
+	for i, status := range []string{"waiting_user_input", "waiting_approval"} {
+		r.send(32+i, "tools/call", bridge.Message{"name": []string{"ask_user_info", "click"}[i]})
+		if err := ws.ReadJSON(&call); err != nil {
+			t.Fatal(err)
+		}
+		changed(t, d, id, status)
+		assertTask(status, "")
+		if i == 0 {
+			ws.WriteJSON(bridge.Message{"type": "result", "id": call["id"], "text": "declined", "declined": true})
+		} else {
+			ws.Close()
+		}
+		r.result(32 + i)
+		changed(t, d, id, "running")
+		assertTask("running", "")
+	}
+}
+
+func TestStartHintAndRecovery(t *testing.T) {
+	c, record := withWorkspace(t, "assistant")
+	db, err := memory.Open(os.Getenv("HOME"), record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan, err := db.Create(t.Context(), memory.Task{Title: "form", Status: "waiting_browser", PendingRequestID: "stale", UserRequest: "submit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := db.Create(t.Context(), memory.Task{Title: "form", Status: "running", UserRequest: "submit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	c.task = current.ID
+	r, _, d := terminal(t, c, "hub")
+	changed(t, d, orphan.ID, "paused")
+	changed(t, d, current.ID, "running")
+	got := r.ok("task_get", bridge.Message{"task_id": orphan.ID})
+	if strings.Contains(got, "stale") || !strings.Contains(got, "paused") {
+		t.Fatal(got)
+	}
+	r.ok("click", bridge.Message{})
+	changed(t, d, current.ID, "waiting_browser")
+	first := event(t, d, "browser_waiting")
+	next := r.createTask()
+	changed(t, d, next, "running")
+	r.ok("click", bridge.Message{})
+	changed(t, d, next, "waiting_browser")
+	event(t, d, "browser_waiting")
+	ws := panel(t, c)
+	r.read()
+	r.ok("wait_user", bridge.Message{"request_id": first.RequestID})
+	changed(t, d, current.ID, "running")
+	event(t, d, "browser_resumed")
+	if got := r.ok("task_get", bridge.Message{"task_id": next}); !strings.Contains(got, "waiting_browser") {
+		t.Fatal(got)
+	}
+	ws.Close()
+}
+
+func TestTaskTimeout(t *testing.T) {
+	c, _ := withWorkspace(t, "developer")
+	c.timeout = 200 * time.Millisecond
+	r, _, d := terminal(t, c, "hub")
+	id := r.createTask()
+	changed(t, d, id, "running")
+	ws := panel(t, c)
+	r.read()
+	result := r.tool("click", bridge.Message{})
+	if !strings.Contains(text(result), "no response") {
+		t.Fatal(result)
+	}
+	changed(t, d, id, "waiting_approval")
+	changed(t, d, id, "running")
+	if got := r.ok("task_get", bridge.Message{"task_id": id}); !strings.Contains(got, "running") {
+		t.Fatal(got)
+	}
+	ws.Close()
+}
+
+func TestOverlappingBrowserWaits(t *testing.T) {
+	c, _ := withWorkspace(t, "assistant")
+	r, _, d := terminal(t, c, "hub")
+	id := r.createTask()
+	changed(t, d, id, "running")
+	pending := func() string {
+		r.ok("click", bridge.Message{})
+		changed(t, d, id, "waiting_browser")
+		return event(t, d, "browser_waiting").RequestID
+	}
+	first := pending()
+	second := pending()
+	panel(t, c)
+	r.read()
+	r.ok("wait_user", bridge.Message{"request_id": second})
+	changed(t, d, id, "waiting_browser")
+	event(t, d, "browser_resumed")
+	if got := r.ok("task_get", bridge.Message{"task_id": id}); !strings.Contains(got, first) || strings.Contains(got, second) {
+		t.Fatal(got)
+	}
+	r.ok("wait_user", bridge.Message{"request_id": first})
+	changed(t, d, id, "running")
+	event(t, d, "browser_resumed")
 }
