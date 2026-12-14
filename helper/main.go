@@ -68,6 +68,7 @@ func run(args []string) error {
 		presets: []agentPreset{
 			{id: preset.FakeEchoID, name: "Fake Echo", adapter: preset.FakeEcho{}},
 			{id: "claude", name: adapter.ClaudeName, adapter: adapter.Claude{}},
+			{id: adapter.CodexID, name: adapter.CodexName, adapter: adapter.Codex{}},
 		},
 	})
 }

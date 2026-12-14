@@ -226,7 +226,7 @@ func terminateGroup(pid int) {
 
 func removeTempFiles(paths []string) {
 	for _, path := range paths {
-		_ = os.Remove(path)
+		_ = os.RemoveAll(path)
 	}
 }
 
