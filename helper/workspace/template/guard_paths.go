@@ -27,6 +27,19 @@ func (s *guardState) checkWritePath(rawPath string, disallowRoot bool) string {
 		return ""
 	}
 
+	alts, braceOK := expandBraces(trimmed)
+	if !braceOK {
+		return "brace expansion in write target path is too complex: " + trimmed
+	}
+	if len(alts) > 1 || alts[0] != trimmed {
+		for _, alt := range alts {
+			if reason := s.checkWritePath(alt, disallowRoot); reason != "" {
+				return reason
+			}
+		}
+		return ""
+	}
+
 	expanded, ok := s.expandPathVars(trimmed)
 	if !ok {
 		return "dynamic shell expansion in write target path is blocked: " + trimmed
@@ -234,3 +247,112 @@ func resolvePathFollowSymlinks(absPath string, depth int) (string, error) {
 }
 
 // ---------- Shell Tokenizer & Recursive Command Analyzer ----------
+
+// maxBraceAlternatives bounds brace expansion so a hostile pattern cannot blow up the guard.
+const maxBraceAlternatives = 64
+
+// expandBraces expands shell brace lists like {a,b} into every alternative.
+// A numeric/letter range {x..y} becomes a * wildcard so the wildcard rules apply.
+// It reports false when the expansion exceeds maxBraceAlternatives.
+func expandBraces(s string) ([]string, bool) {
+	open := strings.IndexByte(s, '{')
+	for open >= 0 {
+		end, parts := splitBraceGroup(s, open)
+		if end > 0 && parts != nil {
+			var out []string
+			for _, part := range parts {
+				sub, ok := expandBraces(s[:open] + part + s[end+1:])
+				if !ok || len(out)+len(sub) > maxBraceAlternatives {
+					return nil, false
+				}
+				out = append(out, sub...)
+			}
+			return out, true
+		}
+		next := strings.IndexByte(s[open+1:], '{')
+		if next < 0 {
+			break
+		}
+		open += 1 + next
+	}
+	return []string{s}, true
+}
+
+// splitBraceGroup finds the '}' matching the '{' at open and returns the
+// comma-separated top-level alternatives (a range becomes the single part "*").
+// parts is nil when the group is not an expansion, such as {} or {a}.
+func splitBraceGroup(s string, open int) (end int, parts []string) {
+	depth := 0
+	start := open + 1
+	for i := open; i < len(s); i++ {
+		switch s[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				if len(parts) == 0 {
+					if strings.Contains(s[start:i], "..") {
+						return i, []string{"*"}
+					}
+					return i, nil
+				}
+				return i, append(parts, s[start:i])
+			}
+		case ',':
+			if depth == 1 {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return -1, nil
+}
+
+// checkDirGlobRemoval blocks a glob in the workspace root whose last segment
+// can match memory, such as mem* or m?mory.
+func (s *guardState) checkDirGlobRemoval(target string) string {
+	parent, err := resolvePathFollowSymlinks(filepath.Dir(target), 0)
+	if err != nil {
+		return ""
+	}
+	if rel, inside := relativeToRoot(s.workRoot, parent); !inside || rel != "." {
+		return ""
+	}
+	pattern := strings.ToLower(filepath.Base(target))
+	if matched, err := filepath.Match(pattern, "memory"); err != nil || matched {
+		return "removing or moving memory/ is blocked because it contains protected files"
+	}
+	return ""
+}
+
+// checkDirRemoval blocks removing or moving away a directory that holds protected
+// files (memory/ with active.md and history.db) or the workspace root itself.
+func (s *guardState) checkDirRemoval(rawPath string) string {
+	expanded, ok := s.expandPathVars(strings.TrimSpace(rawPath))
+	if !ok {
+		return "dynamic directory path is blocked: " + rawPath
+	}
+	target := expanded
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(s.cwd, target)
+	}
+	if strings.ContainsAny(expanded, "*?[{") {
+		return s.checkDirGlobRemoval(target)
+	}
+	resolved, err := resolvePathFollowSymlinks(target, 0)
+	if err != nil {
+		return ""
+	}
+	rel, inside := relativeToRoot(s.workRoot, resolved)
+	if !inside {
+		return ""
+	}
+	if rel == "." {
+		return "removing or moving the workspace root folder is blocked"
+	}
+	if strings.ToLower(filepath.ToSlash(rel)) == "memory" {
+		return "removing or moving memory/ is blocked because it contains protected files"
+	}
+	return ""
+}

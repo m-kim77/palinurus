@@ -1,7 +1,6 @@
 package template
 
 import (
-	"path/filepath"
 	"strings"
 )
 
@@ -56,19 +55,8 @@ func analyzeFind(args []string, state *guardState, depth int) string {
 			if reason := state.checkWritePath(root, true); reason != "" {
 				return reason
 			}
-			// Deleting across workspace memory/ can also wipe memory/active.md or history.db.
-			expanded, ok := state.expandPathVars(root)
-			if !ok {
-				return "find -delete on dynamic path is blocked"
-			}
-			target := expanded
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(state.cwd, target)
-			}
-			if resolved, err := resolvePathFollowSymlinks(target, 0); err == nil {
-				if rel, inside := relativeToRoot(state.workRoot, resolved); inside && strings.ToLower(filepath.ToSlash(rel)) == "memory" {
-					return "find -delete on memory/ is blocked because it contains protected files"
-				}
+			if reason := state.checkDirRemoval(root); reason != "" {
+				return reason
 			}
 		}
 	}
@@ -119,7 +107,7 @@ func analyzeRM(args []string, state *guardState) string {
 			return reason
 		}
 	}
-	return ""
+	return checkDirRemovals(operands, state)
 }
 
 func analyzeGit(args []string, state *guardState) string {
@@ -321,7 +309,13 @@ func analyzeMV(args []string, state *guardState) string {
 			return reason
 		}
 	}
-	return ""
+	// Moving a directory that holds protected files away defeats the file rules.
+	// The last operand is the destination (a directory is fine) unless -t was given.
+	sources := operands
+	if targetDir == "" && len(sources) > 0 {
+		sources = sources[:len(sources)-1]
+	}
+	return checkDirRemovals(sources, state)
 }
 
 func analyzeInPlaceEdit(cmd string, args []string, state *guardState) string {
@@ -424,6 +418,19 @@ func analyzeWget(args []string, state *guardState) string {
 			if reason := state.checkWritePath(after, false); reason != "" {
 				return reason
 			}
+		}
+	}
+	return ""
+}
+
+// checkDirRemovals applies checkDirRemoval to every non-option operand.
+func checkDirRemovals(operands []string, state *guardState) string {
+	for _, op := range operands {
+		if strings.HasPrefix(op, "-") && op != "-" {
+			continue
+		}
+		if reason := state.checkDirRemoval(op); reason != "" {
+			return reason
 		}
 	}
 	return ""

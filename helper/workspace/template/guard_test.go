@@ -230,6 +230,59 @@ func TestGuardBashBlockBypassAndAllowTable(t *testing.T) {
 		{name: "git status and diff", command: "git status && git diff", wantBlock: false},
 		{name: "git push without force", command: "git push origin feature/notes", wantBlock: false},
 		{name: "echo mentioning rm -rf as plain text", command: `echo "never run rm -rf or sudo"`, wantBlock: false},
+
+		// Reserved words and grouping must not hide the command that follows
+		{name: "if-then hides sqlite3", command: "if true; then sqlite3 memory/history.db 'delete from tasks'; fi", wantBlock: true},
+		{name: "for-do hides rm -rf", command: "for f in a; do rm -rf tasks; done", wantBlock: true},
+		{name: "brace group hides sudo", command: "{ sudo ls; }", wantBlock: true},
+		{name: "while condition runs sudo", command: "while sudo true; do echo x; done", wantBlock: true},
+		{name: "if condition runs sqlite3", command: "if sqlite3 memory/history.db .tables; then echo ok; fi", wantBlock: true},
+		{name: "else branch hides rm -rf", command: "if false; then echo a; else rm -rf tasks; fi", wantBlock: true},
+		{name: "negation hides sudo", command: "! sudo ls", wantBlock: true},
+		{name: "time keyword hides rm -rf", command: "time rm -rf tasks", wantBlock: true},
+		{name: "redirect inside then branch", command: "if true; then echo x > AGENTS.md; fi", wantBlock: true},
+
+		// Command names that cannot be resolved statically
+		{name: "variable command name", command: "c=sqlite3; $c memory/history.db", wantBlock: true},
+		{name: "braced variable command name", command: "c=sudo; ${c} ls", wantBlock: true},
+		{name: "command substitution as command name", command: "$(echo sqlite3) memory/history.db", wantBlock: true},
+		{name: "backtick as command name", command: "`echo sudo` ls", wantBlock: true},
+
+		// Brace expansion in path arguments
+		{name: "tee brace expands to AGENTS.md", command: "tee {AGENTS,}.md", wantBlock: true},
+		{name: "rm brace expands to active.md", command: "rm memory/{active.md,}", wantBlock: true},
+		{name: "redirect brace expands to CLAUDE.md", command: "echo x > {CLAUDE,x}.md", wantBlock: true},
+		{name: "nested brace expands to history.db", command: "rm memory/{a,{history,b}.db}", wantBlock: true},
+		{name: "harmless brace expansion", command: "touch tasks/{a,b}.md", wantBlock: false},
+
+		// Directories that contain protected files
+		{name: "rm -r memory", command: "rm -r memory", wantBlock: true},
+		{name: "rm -r memory with slash", command: "rm -r memory/", wantBlock: true},
+		{name: "rm -r memory by glob", command: "rm -r mem*", wantBlock: true},
+		{name: "mv memory by glob", command: "mv m?mory elsewhere", wantBlock: true},
+		{name: "rm tasks glob stays allowed", command: "rm -r tasks/old*", wantBlock: false},
+		{name: "empty command name is refused without crashing", command: "'' x", wantBlock: true},
+		{name: "rmdir memory", command: "rmdir memory", wantBlock: true},
+		{name: "mv memory away", command: "mv memory m2", wantBlock: true},
+		{name: "mv -t with memory source", command: "mv -t tasks memory", wantBlock: true},
+		{name: "rm -r workspace root", command: "rm -r .", wantBlock: true},
+		{name: "mv workspace root", command: "mv . ../elsewhere", wantBlock: true},
+		{name: "mv file into memory dir", command: "mv tasks/a.md memory/", wantBlock: false},
+
+		// Sourcing a script is analysed like running it with a shell
+		{name: "dot-source script", command: ". tasks/a.md", wantBlock: true},
+		{name: "source script", command: "source tasks/a.md", wantBlock: true},
+
+		// Harmless shell syntax stays allowed
+		{name: "ls tasks", command: "ls tasks", wantBlock: false},
+		{name: "cat memory/preferences.md", command: "cat memory/preferences.md", wantBlock: false},
+		{name: "if test with cat", command: "if [ -f tasks/a.md ]; then cat tasks/a.md; fi", wantBlock: false},
+		{name: "for over glob with wc", command: `for f in tasks/*.md; do wc -l "$f"; done`, wantBlock: false},
+		{name: "while read loop", command: "while read -r l; do echo \"$l\"; done < tasks/a.md", wantBlock: false},
+		{name: "brace group of harmless commands", command: "{ ls tasks; echo done; }", wantBlock: false},
+		{name: "negated test", command: "! test -f tasks/a.md", wantBlock: false},
+		{name: "echo to tasks note", command: "echo hi > tasks/note.md", wantBlock: false},
+		{name: "mv inside tasks", command: "mv tasks/a.md tasks/b.md", wantBlock: false},
 	}
 
 	for _, tc := range cases {

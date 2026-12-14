@@ -89,6 +89,7 @@ func analyzeTokens(tokens []shellToken, state *guardState, depth int) string {
 			return reason
 		}
 
+		words = skipReservedWords(words)
 		if len(words) > 0 {
 			argv := make([]string, len(words))
 			for idx, w := range words {
@@ -101,6 +102,21 @@ func analyzeTokens(tokens []shellToken, state *guardState, depth int) string {
 		fromPipe = false
 	}
 	return ""
+}
+
+// shellReservedWords are keywords and grouping tokens that can start a command
+// line without being the command; the real command follows them.
+var shellReservedWords = map[string]bool{
+	"if": true, "then": true, "elif": true, "else": true, "fi": true,
+	"while": true, "until": true, "do": true, "done": true,
+	"time": true, "!": true, "{": true, "}": true,
+}
+
+func skipReservedWords(words []shellToken) []shellToken {
+	for len(words) > 0 && shellReservedWords[words[0].text] {
+		words = words[1:]
+	}
+	return words
 }
 
 func findMatchingParen(tokens []shellToken, start int) int {
@@ -262,6 +278,9 @@ func analyzeSimpleCommand(argv []string, redirs []redirSpec, fromPipe bool, stat
 		return ""
 	}
 
+	if strings.HasPrefix(argv[0], "$") || strings.HasPrefix(argv[0], "`") {
+		return "command name cannot be resolved statically and is blocked: " + argv[0]
+	}
 	cmd := strings.ToLower(filepath.Base(argv[0]))
 	args := argv[1:]
 
@@ -278,7 +297,7 @@ func analyzeSimpleCommand(argv []string, redirs []redirSpec, fromPipe bool, stat
 		}
 		return analyzeShellScript(strings.Join(args, " "), cmdState, depth+1)
 
-	case "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish":
+	case "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", ".", "source":
 		return analyzeSubshellInvocation(cmd, args, redirs, fromPipe, cmdState, depth)
 
 	case "cd", "pushd":
@@ -298,7 +317,13 @@ func analyzeSimpleCommand(argv []string, redirs []redirSpec, fromPipe bool, stat
 	case "rm":
 		return analyzeRM(args, cmdState)
 
-	case "unlink", "rmdir", "shred", "truncate":
+	case "rmdir":
+		if reason := checkDirRemovals(args, cmdState); reason != "" {
+			return reason
+		}
+		return checkOperandWritePaths(args, nil, cmdState, true)
+
+	case "unlink", "shred", "truncate":
 		return checkOperandWritePaths(args, nil, cmdState, true)
 
 	case "git":
