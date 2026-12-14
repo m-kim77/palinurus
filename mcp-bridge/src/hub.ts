@@ -20,7 +20,7 @@ export const NOT_CONNECTED =
   'Palinurus is not connected: open the Palinurus side panel in Chrome and turn on Settings → MCP connection (Claude Code · Codex), with the same token and port as this MCP server. Then call the tool again.';
 const PANEL_LEFT = 'The Palinurus side panel disconnected during this call; the action may or may not have happened. Call get_page to see the current state.';
 
-export function send(ws: WebSocket, msg: HubMessage | PeerMessage) {
+export function send(ws: WebSocket, msg: HubMessage | PeerMessage | Record<string, unknown>) {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
 }
 
@@ -44,8 +44,17 @@ export function validTools(v: unknown): WireTool[] | null {
   return ok ? (v as WireTool[]) : null;
 }
 
+/** Fields the hub sets itself; a peer's own values for them are never passed on. */
+const HUB_OWNED = new Set(['type', 'id', 'session']);
+
+/** The fields of `msg` the hub does not know or own, to pass on as they are. */
+function extras(msg: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(msg).filter(([k]) => !HUB_OWNED.has(k)));
+}
+
 interface Pending {
-  deliver: (r: CallResult) => void;
+  /** `raw` is the panel's whole result message, so a relay's copy can keep its unknown fields. */
+  deliver: (r: CallResult, raw?: Record<string, unknown>) => void;
   /** Set for a relay's call: where the answer goes and the id the relay knows it by. */
   relay?: WebSocket;
   relayId?: string;
@@ -224,7 +233,7 @@ export class Hub implements Route {
       const p = this.pending.get(msg.id);
       if (!p) return;
       this.pending.delete(msg.id);
-      p.deliver(toResult(msg));
+      p.deliver(toResult(msg), msg);
     }
   }
 
@@ -234,9 +243,9 @@ export class Hub implements Route {
     if (msg.type === 'call' && typeof msg.name === 'string') {
       if (!this.panel) return send(ws, { type: 'result', id: relayId, text: NOT_CONNECTED, error: true });
       const id = String(++this.seq);
-      this.pending.set(id, { relay: ws, relayId, deliver: (r) => send(ws, { type: 'result', id: relayId, ...r }) });
+      this.pending.set(id, { relay: ws, relayId, deliver: (r, raw) => send(ws, { ...(raw ? extras(raw) : {}), type: 'result', id: relayId, ...r }) });
       const args = msg.args && typeof msg.args === 'object' && !Array.isArray(msg.args) ? (msg.args as Record<string, unknown>) : {};
-      send(this.panel, { type: 'call', id, name: msg.name, args, client: typeof msg.client === 'string' ? msg.client : undefined, session: this.sessions.get(ws) });
+      send(this.panel, { ...extras(msg), type: 'call', id, name: msg.name, args, client: typeof msg.client === 'string' ? msg.client : undefined, session: this.sessions.get(ws) });
     } else if (msg.type === 'cancel') {
       for (const [id, p] of this.pending) {
         if (p.relay !== ws || p.relayId !== relayId) continue;
