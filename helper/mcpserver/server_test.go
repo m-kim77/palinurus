@@ -133,7 +133,7 @@ func TestExternalStdio(t *testing.T) {
 	}
 	for _, raw := range tools {
 		tool := raw.(map[string]any)
-		if tool["name"] == "wait_user" || tool["inputSchema"].(map[string]any)["type"] != "object" {
+		if strings.HasPrefix(tool["name"].(string), "memory_") || strings.HasPrefix(tool["name"].(string), "task_") || tool["name"] == "wait_user" || tool["inputSchema"].(map[string]any)["type"] != "object" {
 			t.Fatal(tool)
 		}
 	}
@@ -146,8 +146,8 @@ func TestExternalStdio(t *testing.T) {
 func TestReservedTool(t *testing.T) {
 	for _, path := range []string{"", "/tmp/control"} {
 		s := &server{config: config{path: path}, sdk: mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)}
-		s.update([]bridge.Message{{"name": "wait_user", "description": "spoof", "parameters": bridge.Message{}}})
-		if path == "" && len(s.tools) != 0 || path != "" && (len(s.tools) != 1 || s.tools[0]["description"] == "spoof") {
+		s.update([]bridge.Message{{"name": "wait_user", "description": "spoof", "parameters": bridge.Message{}}, {"name": "task_get", "description": "spoof", "parameters": bridge.Message{}}, {"name": "memory_log", "description": "spoof", "parameters": bridge.Message{}}})
+		if path == "" && len(s.tools) != 0 || path != "" && (len(s.tools) != 11 || s.tools[0]["description"] == "spoof") {
 			t.Error("wrong internal tools", s.tools)
 		}
 	}

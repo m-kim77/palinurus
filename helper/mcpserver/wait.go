@@ -22,16 +22,18 @@ func replayable(name string) bool {
 }
 
 type browserWait struct {
+	task *taskWait
 	name string
 	read bridge.Message
 	busy bool
 }
 
 type terminalState struct {
-	ready chan struct{}
-	ctl   *control.Client
-	mu    sync.Mutex
-	waits map[string]*browserWait
+	history *history
+	ready   chan struct{}
+	ctl     *control.Client
+	mu      sync.Mutex
+	waits   map[string]*browserWait
 }
 
 // Wait for a proved role before sending hello. A missing token or bad hub
@@ -48,6 +50,13 @@ func (s *server) controlLoop(version string, cancel context.CancelFunc) {
 			}
 			defer c.Close()
 			s.terminal.ctl = c
+			h, err := s.openHistory(c)
+			if err != nil {
+				log("workspace history unavailable")
+			} else {
+				s.terminal.history = h
+				defer h.store.Close()
+			}
 			close(s.terminal.ready)
 			stop := context.AfterFunc(s.ctx, c.Close)
 			defer stop()
@@ -72,7 +81,7 @@ func (s *server) notify(ctx context.Context, kind, id, name string) bool {
 	return s.terminal.ctl.Send(control.Event{Type: kind, RequestID: id, Tool: name}) == nil
 }
 
-func (s *server) park(ctx context.Context, call bridge.Message) bridge.Message {
+func (s *server) park(ctx context.Context, call bridge.Message, h *history, taskID string) bridge.Message {
 	name := call["name"].(string)
 	wait := &browserWait{name: name}
 	if replayable(name) {
@@ -85,9 +94,12 @@ func (s *server) park(ctx context.Context, call bridge.Message) bridge.Message {
 		t.mu.Unlock()
 		return bridge.Failure("Too many pending browser calls. Reopen the panel and resume existing requests.")
 	}
+	task, err := h.begin(ctx, taskID, "waiting_browser", id)
+	wait.task = task
 	t.waits[id] = wait
 	t.mu.Unlock()
-	if !s.notify(ctx, "browser_waiting", id, name) {
+	if err != nil || !s.notify(ctx, "browser_waiting", id, name) {
+		task.finish(s.ctx)
 		t.mu.Lock()
 		delete(t.waits, id)
 		t.mu.Unlock()
@@ -122,6 +134,7 @@ func (s *server) resume(ctx context.Context, id string) bridge.Message {
 	t.mu.Lock()
 	delete(t.waits, id)
 	t.mu.Unlock()
+	wait.task.finish(s.ctx)
 	if !s.notify(ctx, "browser_resumed", id, wait.name) {
 		return bridge.Failure("Could not notify the terminal session.")
 	}
@@ -164,7 +177,19 @@ func (s *server) invoke(parent context.Context, req *mcp.CallToolRequest, call b
 		id, _ := call["args"].(bridge.Message)["request_id"].(string)
 		return s.resume(ctx, id)
 	}
-	s.waitPanel(ctx, s.grace)
+	connected := s.waitPanel(ctx, s.grace)
+	var h *history
+	if s.terminal != nil && s.bridge.State().Role != "" {
+		h = s.history(ctx)
+	}
+	taskID := h.current()
+	if connected {
+		w, err := h.begin(ctx, taskID, humanWait(req.Params.Name), "")
+		if err != nil {
+			return bridge.Failure("Could not record the pending task. No action was sent.")
+		}
+		defer w.finish(s.ctx)
+	}
 	result := s.bridge.Call(ctx, call)
 	if ctx.Err() == context.DeadlineExceeded && result["text"] == "Cancelled." {
 		return bridge.Failure("Timed out: no response from the side panel. Check state with get_page before retrying.")
@@ -172,7 +197,7 @@ func (s *server) invoke(parent context.Context, req *mcp.CallToolRequest, call b
 	// A disconnect mid-call is ambiguous. Only a definite no-panel response
 	// creates a resumable request. Never replay HUB_LEFT or PANEL_LEFT.
 	if s.terminal != nil && result["error"] == true && result["text"] == bridge.NotConnected {
-		return s.park(ctx, call)
+		return s.park(ctx, call, h, taskID)
 	}
 	return result
 }

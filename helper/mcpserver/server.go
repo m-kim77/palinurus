@@ -26,7 +26,7 @@ const instructions = `Palinurus lets you see and operate Chrome tabs through the
 type config struct {
 	port                      int
 	token, session, workspace string
-	path, secret              string
+	path, secret, task        string
 	grace, progress, timeout  time.Duration
 }
 
@@ -36,7 +36,7 @@ func environment() config {
 	c := config{
 		port: 18741, token: strings.TrimSpace(os.Getenv("PALINURUS_TOKEN")),
 		session: os.Getenv("PALINURUS_SESSION_ID"), workspace: os.Getenv("PALINURUS_WORKSPACE_ID"),
-		path: os.Getenv("PALINURUS_CTL"), secret: os.Getenv("PALINURUS_CTL_SECRET"),
+		task: os.Getenv("PALINURUS_TASK"), path: os.Getenv("PALINURUS_CTL"), secret: os.Getenv("PALINURUS_CTL_SECRET"),
 		grace: 8 * time.Second, progress: 15 * time.Second, timeout: 10 * time.Minute,
 	}
 	if raw := strings.TrimSpace(os.Getenv("PALINURUS_PORT")); raw != "" {
@@ -155,7 +155,7 @@ func (s *server) update(raw []bridge.Message) {
 	}
 	tools := make([]bridge.Message, 0, len(raw))
 	for _, t := range raw {
-		if t["name"] == "wait_user" {
+		if t["name"] == "wait_user" || historyTool(t["name"].(string)) {
 			continue
 		}
 		tool := maps.Clone(t)
@@ -166,6 +166,7 @@ func (s *server) update(raw []bridge.Message) {
 		tools = append(tools, tool)
 	}
 	if s.path != "" {
+		tools = append(tools, historyTools...)
 		tools = append(tools, waitTool)
 	}
 	s.mu.Lock()
@@ -224,6 +225,15 @@ func (s *server) call(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallT
 	if info := req.ClientInfo(); info != nil {
 		client = info.Name
 		call["client"] = client
+	}
+	if historyTool(req.Params.Name) {
+		ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		h := s.history(ctx)
+		if h == nil {
+			return toResult(bridge.Failure("Workspace history is unavailable.")), nil
+		}
+		return toResult(h.call(ctx, req.Params.Name, client, req.Params.Arguments)), nil
 	}
 	if s.session != "" {
 		call["session_id"] = s.session
