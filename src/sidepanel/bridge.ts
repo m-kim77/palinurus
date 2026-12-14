@@ -21,7 +21,7 @@ import type { IdentityHint } from '../lib/identity/profile';
 import { loadIdentityHints } from '../lib/identity/store';
 import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from './identity-ask';
 import type { AgentTabsController, TargetTab } from './hooks';
-import { ANSWER_WAIT_MS, attention, bridgeAsk, type BridgePending } from './bridge-ask';
+import { ANSWER_WAIT_MS, PANEL_CLOSED, waitingCards, attention, bridgeAsk, type BridgePending } from './bridge-ask';
 import { captchaAsker, type CaptchaPending } from './captcha-ask';
 
 /** How long an MCP client's indicators stay after its last call. */
@@ -353,7 +353,10 @@ export function useBridge(
     l.setTools(JSON.parse(toolsKey));
     setStatus({ state: 'waiting' });
     l.start();
+    const closeCards = () => l.closeCards(waitingCards, PANEL_CLOSED);
+    window.addEventListener('pagehide', closeCards);
     return () => {
+      window.removeEventListener('pagehide', closeCards);
       l.stop();
       link.current = null;
     };

@@ -56,6 +56,15 @@ export class BridgeLink {
     this.connect();
   }
 
+  /** Unload may destroy the JS context before a rejected card promise reaches the socket. */
+  closeCards(waiting: WeakSet<AbortSignal>, text: string) {
+    for (const [id, ctrl] of this.running) {
+      if (!waiting.has(ctrl.signal) || !this.ready(this.ws)) continue;
+      this.ws!.send(JSON.stringify({ type: 'result', id, error: true, text }));
+      this.running.delete(id);
+    }
+  }
+
   stop() {
     this.stopped = true;
     clearTimeout(this.timer);
@@ -144,7 +153,7 @@ export class BridgeLink {
           r = { text: `Error: ${(e as Error).message}`, error: true };
         }
       }
-      this.running.delete(call.id);
+      if (!this.running.delete(call.id)) return;
       if (this.ready(ws)) ws.send(JSON.stringify({ type: 'result', id: call.id, ...r }));
     });
   }

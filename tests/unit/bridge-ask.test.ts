@@ -61,9 +61,34 @@ describe('bridgeAsk', () => {
     await expect(asked).resolves.toBe('deny');
   });
 
-  it('waits long enough to switch windows, and well under the clients’ own time limits', () => {
-    expect(ANSWER_WAIT_MS).toBeGreaterThanOrEqual(60_000);
-    expect(ANSWER_WAIT_MS).toBeLessThanOrEqual(180_000);
+  it('expires at ten minutes, ignoring late approvals', async () => {
+    const { shown, cleared, asked } = setup();
+    const execute = vi.fn();
+    const result = expect(asked.then(execute)).rejects.toThrow(/응답 없음/);
+    vi.advanceTimersByTime(599_999);
+    expect(shown).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    await result;
+    (shown[0] as { answer: Function }).answer('once');
+    expect(execute).not.toHaveBeenCalled();
+    expect(cleared).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels on panel close without executing or accepting a late answer', async () => {
+    const panel = new EventTarget();
+    vi.stubGlobal('window', panel);
+    try {
+      const { shown, cleared, asked } = setup();
+      const execute = vi.fn();
+      panel.dispatchEvent(new Event('pagehide'));
+      (shown[0] as { answer: Function }).answer('once');
+      await expect(asked.then(execute)).rejects.toThrow(/패널 닫힘/);
+      expect(execute).not.toHaveBeenCalled();
+      expect(shown.at(-1)).toBeNull();
+      expect(cleared).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.stubGlobal('window', undefined);
+    }
   });
 });
 

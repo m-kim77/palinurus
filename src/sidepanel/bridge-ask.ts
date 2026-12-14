@@ -8,7 +8,7 @@ import type { AskKind, AskOffer, ConfirmChoice } from '../lib/agent/allow';
 import { reportAttention } from '../lib/badge';
 
 /** How long an MCP call waits for Allow / Deny before telling the client to ask the user. */
-export const ANSWER_WAIT_MS = 90_000;
+export const ANSWER_WAIT_MS = 10 * 60_000;
 /** A button name longer than this came from the page and is hard to read on the card: no rule is offered from it. */
 export const MCP_RULE_NAME_MAX = 60;
 
@@ -37,40 +37,52 @@ interface BridgeAskOptions {
 /** Why a call stopped waiting: not a decline, so the client may ask the user and call again. */
 export function notAnsweredText(waitMs: number): string {
   const seconds = Math.round(waitMs / 1000);
-  return (
-    `Not done: the user did not answer the approval request in the Palinurus side panel within ${seconds} seconds; ` +
-    'they are probably looking at this chat, not at Chrome. Nothing was clicked or sent. Tell the user to open the ' +
-    'Palinurus side panel in Chrome and press Allow there when it appears, then call the tool again.'
-  );
+  return `응답 없음. The user did not answer in the Palinurus side panel within ${seconds} seconds. The card has closed. Check the page before deciding whether to call the tool again.`;
 }
 
-/** Shows the approval card and resolves with the user's answer; rejects if none comes in time. */
-export function bridgeAsk({ what, kind, client = '', offer, signal, show, notify, waitMs = ANSWER_WAIT_MS }: BridgeAskOptions): Promise<ConfirmChoice> {
-  const offerRule = !!offer?.rule && what.length <= MCP_RULE_NAME_MAX;
-  return new Promise<ConfirmChoice>((resolve, reject) => {
-    // Stopped before the card was shown: an abort listener added now would never fire.
-    if (signal.aborted) return resolve('deny');
-    let stopNotice = () => {};
-    const finish = () => {
+export const PANEL_CLOSED = '패널 닫힘. Panel closed while waiting for input. The pending action was cancelled.';
+export const waitingCards = new WeakSet<AbortSignal>();
+
+/** Each card belongs to one live call. A captured answer cannot settle it twice or dismiss a later card. */
+export function waitForCard<T>(
+  signal: AbortSignal,
+  cancelled: T,
+  show: (answer: (value: T) => void) => () => void,
+  waitMs = ANSWER_WAIT_MS,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return resolve(cancelled);
+    let settled = false;
+    let hide: (() => void) | undefined;
+    const finish = (value: T, error?: string) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      show(null);
-      signal.removeEventListener('abort', onAbort);
-      stopNotice();
+      waitingCards.delete(signal);
+      signal.removeEventListener('abort', abort);
+      globalThis.window?.removeEventListener('pagehide', close);
+      hide?.();
+      if (error) reject(new Error(error));
+      else resolve(value);
     };
-    const done = (c: ConfirmChoice) => {
-      finish();
-      // A rule is made only where the card offered it.
-      resolve(c === 'rule' && !offerRule ? 'once' : c);
-    };
-    const onAbort = () => done('deny');
-    const timer = setTimeout(() => {
-      finish();
-      reject(new Error(notAnsweredText(waitMs)));
-    }, waitMs);
-    signal.addEventListener('abort', onAbort);
-    show({ what, kind, client, offerRule, answer: done });
-    stopNotice = notify();
+    const close = () => finish(cancelled, PANEL_CLOSED);
+    const abort = () => finish(cancelled);
+    const timer = setTimeout(() => finish(cancelled, notAnsweredText(waitMs)), waitMs);
+    waitingCards.add(signal);
+    signal.addEventListener('abort', abort);
+    globalThis.window?.addEventListener('pagehide', close);
+    hide = show(value => finish(value));
+    if (settled) hide();
   });
+}
+
+export function bridgeAsk({ what, kind, client = '', offer, signal, show, notify, waitMs }: BridgeAskOptions): Promise<ConfirmChoice> {
+  const offerRule = !!offer?.rule && what.length <= MCP_RULE_NAME_MAX;
+  return waitForCard<ConfirmChoice>(signal, 'deny', (done) => {
+    show({ what, kind, client, offerRule, answer: c => done(c === 'rule' && !offerRule ? 'once' : c) });
+    const stop = notify();
+    return () => { show(null); stop(); };
+  }, waitMs);
 }
 
 /** A notification and a badge status report to the service worker until the returned function is called. */
