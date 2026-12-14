@@ -202,6 +202,19 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
                   <li key={ws.workspace_id} className="terminal-ws-row" data-testid="terminal-workspace-row">
                     <span className="ell grow">{ws.name}</span>
                     <span className="tag">{workspaceModeLabel(ws.mode)}</span>
+                    {ws.mode === 'developer' && (
+                      <label className="small">
+                        <input type="checkbox" data-testid={`terminal-personal-${ws.workspace_id}`}
+                          checked={cfg.personalWorkspaces?.includes(ws.workspace_id) ?? false}
+                          onChange={e => {
+                            const ids = new Set(cfg.personalWorkspaces);
+                            if (e.target.checked) ids.add(ws.workspace_id);
+                            else ids.delete(ws.workspace_id);
+                            void patch({ personalWorkspaces: [...ids] });
+                          }} />
+                        {t('개인 정보', 'Personal info')}
+                      </label>
+                    )}
                     <button
                       className="ghost small-btn"
                       data-testid={`terminal-open-folder-${ws.workspace_id}`}

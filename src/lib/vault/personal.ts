@@ -1,0 +1,40 @@
+import type { SessionFieldType } from '../native/session-values';
+
+export const PERSONAL_META_KEY = 'personalMetadata';
+export const PERSONAL_TYPES: SessionFieldType[] = ['text', 'name', 'phone', 'email', 'address', 'date', 'number'];
+
+export interface PersonalMeta {
+  id: string;
+  label: string;
+  group: string;
+  type: SessionFieldType;
+  aiVisible: boolean;
+}
+
+export interface PersonalField extends PersonalMeta {
+  value: string;
+  updatedAt: string;
+}
+
+export function personalMeta({ id, label, group, type, aiVisible }: PersonalMeta): PersonalMeta {
+  return { id, label, group, type, aiVisible: aiVisible === true };
+}
+
+/** UUIDv7 uses a 48-bit millisecond timestamp and 74 random bits. */
+function uuidV7(now: number): string {
+  const stamp = now.toString(16).padStart(12, '0');
+  return stamp.slice(0, 8) + '-' + stamp.slice(8) + '-7' + crypto.randomUUID().slice(15);
+}
+
+export function newPersonalField(input: Pick<PersonalField, 'label' | 'group' | 'type' | 'value'> & Partial<Pick<PersonalField, 'id' | 'aiVisible'>>): PersonalField {
+  const now = Date.now();
+  return {
+    id: input.id ?? uuidV7(now),
+    label: input.label.trim(),
+    group: input.group.trim(),
+    type: input.type,
+    value: input.value,
+    aiVisible: input.aiVisible === true,
+    updatedAt: new Date(now).toISOString(),
+  };
+}
