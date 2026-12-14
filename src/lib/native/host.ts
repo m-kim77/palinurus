@@ -253,6 +253,7 @@ export class NativeHostManager {
         if (this.session) {
           this.badge.setTerminalActivity(this.session.activity ?? 'busy');
         } else {
+          void clearSessionValues().catch(() => {});
           this.badge.clearTerminalState();
         }
         this.broadcastStatus();
@@ -260,6 +261,7 @@ export class NativeHostManager {
         return;
 
       case 'started':
+        if (this.session?.session_id !== msg.session_id) void clearSessionValues().catch(() => {});
         this.session = {
           session_id: msg.session_id,
           workspace_id: msg.workspace_id,
@@ -337,7 +339,7 @@ export class NativeHostManager {
 
     this.nativePort = null;
     this.hello = undefined;
-    if (this.session) void clearSessionValues().catch(() => {});
+    void clearSessionValues().catch(() => {});
     this.session = null;
     this.badge.clearTerminalState();
 
