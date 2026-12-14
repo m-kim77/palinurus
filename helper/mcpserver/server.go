@@ -57,10 +57,11 @@ type server struct {
 	ctx      context.Context
 	terminal *terminalState
 	config
-	bridge *bridge.Bridge
-	sdk    *mcp.Server
-	mu     sync.RWMutex
-	tools  []bridge.Message
+	bridge    *bridge.Bridge
+	sdk       *mcp.Server
+	mu        sync.RWMutex
+	tools     []bridge.Message
+	lastPanel map[string]bool
 }
 
 func serve(parent context.Context, c config, version string, transport mcp.Transport) error {
@@ -75,7 +76,7 @@ func serve(parent context.Context, c config, version string, transport mcp.Trans
 		s.terminal = &terminalState{ready: make(chan struct{}), waits: make(map[string]*browserWait)}
 		go s.controlLoop(version, cancel)
 	}
-	s.sdk.AddReceivingMiddleware(s.orderedList)
+	s.sdk.AddReceivingMiddleware(s.catalog)
 	state := b.State()
 	s.update(state.Tools)
 	go func() {
@@ -121,19 +122,33 @@ type toolList struct {
 	Tools []bridge.Message `json:"tools"`
 }
 
-func (s *server) orderedList(next mcp.MethodHandler) mcp.MethodHandler {
+func (s *server) catalog(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-		if method != "tools/list" {
-			return next(ctx, method, req)
+		switch method {
+		case "tools/list":
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			return &toolList{ListToolsResult: &mcp.ListToolsResult{}, Tools: s.tools}, nil
+		case "tools/call":
+			// A call planned before disconnect may name a panel-only tool that
+			// the SDK has just unregistered in favor of the offline catalog.
+			call := req.(*mcp.CallToolRequest)
+			if s.bridge.State().Tools == nil && call.Params != nil && call.Params.Name != "wait_user" {
+				s.mu.RLock()
+				known := s.lastPanel[call.Params.Name]
+				s.mu.RUnlock()
+				if known {
+					return s.call(ctx, call)
+				}
+			}
 		}
-		s.mu.RLock()
-		defer s.mu.RUnlock()
-		return &toolList{ListToolsResult: &mcp.ListToolsResult{}, Tools: s.tools}, nil
+		return next(ctx, method, req)
 	}
 }
 
 func (s *server) update(raw []bridge.Message) {
-	if raw == nil {
+	connected := raw != nil
+	if !connected {
 		if err := json.Unmarshal(fallback, &raw); err != nil {
 			panic(err)
 		}
@@ -155,6 +170,12 @@ func (s *server) update(raw []bridge.Message) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if connected {
+		s.lastPanel = make(map[string]bool, len(raw))
+		for _, tool := range raw {
+			s.lastPanel[tool["name"].(string)] = true
+		}
+	}
 	if reflect.DeepEqual(s.tools, tools) {
 		return
 	}
@@ -166,7 +187,7 @@ func (s *server) update(raw []bridge.Message) {
 		name := t["name"].(string)
 		delete(removed, name)
 		// The panel owns input validation. Do not compile untrusted schemas
-		// as SDK registrations. The exact inputSchema is returned by orderedList.
+		// as SDK registrations. The exact inputSchema is returned by the catalog middleware.
 		s.sdk.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]string{"type": "object"}}, s.call)
 	}
 	for name := range removed {

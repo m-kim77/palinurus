@@ -208,3 +208,53 @@ func TestHumanTimeoutCancelsOriginal(t *testing.T) {
 		t.Fatal(cancel, err)
 	}
 }
+
+func TestWaitUserRechecksAfterTimeout(t *testing.T) {
+	c := testConfig(t)
+	c.timeout = 120 * time.Millisecond
+	r, conn, events := terminal(t, c, "hub")
+	r.send(3, "tools/call", bridge.Message{"name": "get_page"})
+	first := r.result(3)
+	var e control.Event
+	if err := events.Decode(&e); err != nil || e.Type != "browser_waiting" || e.RequestID == "" {
+		t.Fatal(e, err)
+	}
+	args := bridge.Message{"name": "wait_user", "arguments": bridge.Message{"request_id": e.RequestID}}
+	r.send(4, "tools/call", args)
+	if got := text(r.result(4)); got != text(first) {
+		t.Fatal(got)
+	}
+	args["_meta"] = bridge.Message{"progressToken": "wait"}
+	r.send(5, "tools/call", args)
+	if n := r.read(); n["method"] != "notifications/progress" || n["params"].(bridge.Message)["progressToken"] != "wait" {
+		t.Fatal(n)
+	}
+	json.NewEncoder(conn).Encode(control.Event{Type: "session_ending"})
+	if got := text(r.result(5)); got != "Cancelled." {
+		t.Fatal(got)
+	}
+}
+
+func TestDelayedCallAfterCatalogDisappears(t *testing.T) {
+	c := testConfig(t)
+	r, _, events := terminal(t, c, "hub")
+	ws := panel(t, c)
+	r.read()
+	ws.WriteJSON(bridge.Message{"type": "tools", "tools": []bridge.Message{{"name": "panel_only", "description": "dynamic", "parameters": bridge.Message{}}}})
+	r.read()
+	r.send(3, "tools/list", nil)
+	if tool := r.result(3)["tools"].([]any)[0].(bridge.Message); tool["name"] != "panel_only" {
+		t.Fatal(tool)
+	}
+	ws.Close()
+	r.read()
+	// A client may already have planned a call to a tool absent from tools.json.
+	r.send(4, "tools/call", bridge.Message{"name": "panel_only"})
+	if got := text(r.result(4)); !strings.Contains(got, "wait_user") {
+		t.Fatal(got)
+	}
+	var e control.Event
+	if err := events.Decode(&e); err != nil || e.Type != "browser_waiting" || e.Tool != "panel_only" {
+		t.Fatal(e, err)
+	}
+}
