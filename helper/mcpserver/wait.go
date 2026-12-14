@@ -28,10 +28,11 @@ type browserWait struct {
 }
 
 type terminalState struct {
-	ready chan struct{}
-	ctl   *control.Client
-	mu    sync.Mutex
-	waits map[string]*browserWait
+	history *history
+	ready   chan struct{}
+	ctl     *control.Client
+	mu      sync.Mutex
+	waits   map[string]*browserWait
 }
 
 // Wait for a proved role before sending hello. A missing token or bad hub
@@ -48,6 +49,13 @@ func (s *server) controlLoop(version string, cancel context.CancelFunc) {
 			}
 			defer c.Close()
 			s.terminal.ctl = c
+			h, err := s.openHistory(c)
+			if err != nil {
+				log("workspace history unavailable")
+			} else {
+				s.terminal.history = h
+				defer h.store.Close()
+			}
 			close(s.terminal.ready)
 			stop := context.AfterFunc(s.ctx, c.Close)
 			defer stop()

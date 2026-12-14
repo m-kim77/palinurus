@@ -162,7 +162,7 @@ func TestProgressAndEnding(t *testing.T) {
 	}
 	r.send(3, "tools/list", nil)
 	tools := r.result(3)["tools"].([]any)
-	if len(tools) != 3 || tools[0].(bridge.Message)["extra"] != true {
+	if len(tools) != 13 || tools[0].(bridge.Message)["extra"] != true {
 		t.Fatal(tools)
 	}
 	r.send(4, "tools/call", bridge.Message{"name": "click", "_meta": bridge.Message{"progressToken": 0}})
