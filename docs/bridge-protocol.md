@@ -187,11 +187,11 @@ fields `session_id` and `client_label` (§9), never by changing `client`.
 ```
 | Field | Type | Notes |
 |---|---|---|
-| `id` | string | **Hub-made**: `String(++seq)` over *all* calls of this hub (H:245, H:132). The relay's id is kept only in the hub's pending table and is never shown to the panel. |
+| `id` | string | **Hub-made**: `String(++seq)` over *all* calls of this hub (H:245, H:136). The relay's id is kept only in the hub's pending table and is never shown to the panel. |
 | `session` | string | **Hub-made**, 12 hex chars (`randomHex(6)`): one per relay connection (H:211), and one for the hub's own client (H:78). The panel keeps a current tab and last snapshot per session. A `session` sent by a relay is never passed on (§9). |
 
-If the hub has no panel, a relay's call is answered at once with `{ "type": "result", "id": <relay id>, "text": NOT_CONNECTED, "error": true }` (H:243-244)
-and nothing is sent to a panel. The hub's own client gets the same result (H:133).
+If the hub has no panel, a relay's call is answered at once with `{ "type": "result", "id": <relay id>, "text": NOT_CONNECTED, "error": true }` (H:244)
+and nothing is sent to a panel. The hub's own client gets the same result (H:134).
 
 The panel runs calls **one after another** (a queue, L:133-150), so a second call waits for the first.
 
