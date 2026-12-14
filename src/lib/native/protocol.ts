@@ -99,7 +99,7 @@ export type HelperHelloMessage = {
 
 export type HelperToExtMessage =
   | HelperHelloMessage
-  | { type: 'workspaces'; workspaces: WorkspaceInfo[] }
+  | { type: 'workspaces'; workspaces: WorkspaceInfo[]; workspace_id?: string; seq?: number; done?: boolean }
   | { type: 'started'; session_id: string; workspace_id: string; agent: string }
   | { type: 'event'; session_id: string; event: 'pty_output'; data: string }
   | { type: 'replay'; session_id: string; data: string; seq?: number; done?: boolean }
@@ -245,13 +245,20 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
 
     case 'workspaces': {
       if (!Array.isArray(raw.workspaces)) return null;
+      if (!isOptionalNonEmptyString(raw.workspace_id)) return null;
+      if (raw.seq !== undefined && (typeof raw.seq !== 'number' || !Number.isInteger(raw.seq) || raw.seq < 0)) return null;
+      if (raw.done !== undefined && typeof raw.done !== 'boolean') return null;
       const workspaces: WorkspaceInfo[] = [];
       for (const w of raw.workspaces) {
         const parsed = parseWorkspaceInfo(w);
         if (!parsed) return null;
         workspaces.push(parsed);
       }
-      return { type: 'workspaces', workspaces };
+      const out: Extract<HelperToExtMessage, { type: 'workspaces' }> = { type: 'workspaces', workspaces };
+      if (raw.workspace_id !== undefined) out.workspace_id = raw.workspace_id;
+      if (raw.seq !== undefined) out.seq = raw.seq;
+      if (raw.done !== undefined) out.done = raw.done;
+      return out;
     }
 
     case 'started': {
