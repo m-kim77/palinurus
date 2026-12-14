@@ -3,7 +3,6 @@ package session
 import (
 	"bytes"
 	"errors"
-	"github.com/m-kim77/palinurus/helper/control"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/m-kim77/palinurus/helper/control"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -51,7 +51,13 @@ func (s *Session) launch(spec LaunchSpec) (*exec.Cmd, error) {
 	cmd.Dir = s.Dir
 	cmd.Env = append(cmd.Environ(), "TERM=xterm-256color")
 	cmd.Env = append(cmd.Env, spec.Env...)
-	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool { return strings.HasPrefix(kv, "PALINURUS_") })
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool {
+		// The test-only echo subprocess repeats the host's opt-in check.
+		if s.Agent == "fake-echo" && kv == "PALINURUS_TEST_PRESET=1" {
+			return false
+		}
+		return strings.HasPrefix(kv, "PALINURUS_")
+	})
 
 	master, slave, err := pty.Open()
 	if err != nil {
