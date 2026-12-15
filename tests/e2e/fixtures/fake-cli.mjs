@@ -6,6 +6,7 @@
 //   mark <text>  prints MARK:<text>          tick    prints TICK:<n> on one line every 400 ms
 //   mcp <tool>   calls the tool through `palinurus-helper mcp` (the MCP side M), like an AI CLI would
 //   resume [id]  calls wait_user for the last waiting request (or <id>)
+//   flood        prints SEQ:<n> on a new line every 40 ms until `calm`
 import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -53,6 +54,8 @@ async function callTool(name, args) {
 }
 
 let tickTimer = null;
+let floodTimer = null;
+let floodCount = 0;
 async function run(input) {
   const [command, ...rest] = input.trim().split(/\s+/);
   const arg = rest.join(' ');
@@ -64,6 +67,15 @@ async function run(input) {
       let n = 0;
       tickTimer ??= setInterval(() => process.stdout.write(`\r\x1b[2KTICK:${++n}`), 400);
       return;
+    }
+    case 'flood': {
+      floodTimer ??= setInterval(() => line(`SEQ:${++floodCount}`), 40);
+      return;
+    }
+    case 'calm': {
+      clearInterval(floodTimer);
+      floodTimer = null;
+      return line(`CALM:${floodCount}`);
     }
     case 'mcp': {
       const text = await callTool(arg, {});

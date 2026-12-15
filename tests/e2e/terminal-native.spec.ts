@@ -232,3 +232,39 @@ test('panel closed: the CLI keeps running, a browser call parks with a "!" badge
     await rig.dispose();
   }
 });
+
+test('reopening while the CLI prints: nothing is shown twice and nothing is lost between the replay and live output', async () => {
+  test.setTimeout(180_000);
+  const rig = await startRig('race');
+  try {
+    let panel = await rig.openPanel();
+    await startSession(panel);
+    for (let round = 1; round <= 6; round++) {
+      // Output keeps arriving between the panel's replay request and the replay itself.
+      rig.sendToCli('flood');
+      await panel.waitForTimeout(600);
+      await panel.close();
+      await rig.target.waitForTimeout(300 + round * 150);
+      panel = await rig.openPanel();
+      // Tall enough that the rows around the replay boundary are still on screen when the flood stops.
+      await panel.setViewportSize({ width: 420, height: 2400 });
+      await expect.poll(() => termText(panel), { timeout: 20_000 }).toContain('SEQ:');
+      await panel.waitForTimeout(700);
+      rig.sendToCli('calm');
+      await expect.poll(async () => countOf(await termText(panel), 'CALM:'), { timeout: 20_000 }).toBeGreaterThanOrEqual(1);
+      const rows = await termRows(panel);
+      const last = rows.findLastIndex((row) => row.startsWith('CALM:'));
+      const total = Number(rows[last].slice('CALM:'.length));
+      // The run of SEQ lines that ends at this round's CALM line.
+      const seen: number[] = [];
+      for (let i = last - 1; i >= 0 && rows[i].startsWith('SEQ:'); i--) seen.unshift(Number(rows[i].slice(4)));
+      expect(seen.length, `round ${round}: lines from before and after the reopen are on screen`).toBeGreaterThan(20);
+      expect(seen.at(-1), `round ${round}: the last line before CALM is the last one printed`).toBe(total);
+      seen.forEach((n, i) => {
+        if (i > 0) expect(n, `round ${round}: SEQ:${seen[i - 1]} is followed by SEQ:${n}`).toBe(seen[i - 1] + 1);
+      });
+    }
+  } finally {
+    await rig.dispose();
+  }
+});
