@@ -18,7 +18,14 @@ const (
 
 	codexToolTimeoutSec = DefaultToolTimeoutMs / 1000
 	codexConfigName     = "config.toml"
+	codexNoDaemonFlag   = "--no-daemon"
 )
+
+// codexPrivateEntries are CODEX_HOME entries the session home must not link:
+// Codex 0.177+ keeps its shared app-server daemon's sockets and locks there,
+// refuses a linked folder, and a link would also join the user's own daemon,
+// which has no palinurus server. Codex creates them fresh in the session home.
+var codexPrivateEntries = []string{"app-server-daemon", "app-server-control"}
 
 // Codex implements session.Adapter for the experimental Codex CLI.
 //
@@ -121,6 +128,11 @@ func (c Codex) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error) 
 	case params.Continue:
 		args = []string{"resume", "--last"}
 	}
+	// Codex 0.177+ otherwise starts a shared app-server daemon from the session's
+	// CODEX_HOME that outlives the session and the deleted temporary folder.
+	if helpOffers(codexPath, codexNoDaemonFlag) {
+		args = append(args, codexNoDaemonFlag)
+	}
 	return session.LaunchSpec{
 		Path:      codexPath,
 		Args:      args,
@@ -159,7 +171,7 @@ func (c Codex) knownDirs() []string {
 
 // buildCodexHome creates a private CODEX_HOME whose config.toml is the user's
 // config (minus any palinurus server of its own) followed by the session's
-// palinurus table, and links the rest of realHome.
+// palinurus table, and links the rest of realHome except the daemon state.
 func buildCodexHome(tempRoot, realHome, serverTable string) (string, error) {
 	userConfig, err := os.ReadFile(filepath.Join(realHome, codexConfigName))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -186,7 +198,7 @@ func buildCodexHome(tempRoot, realHome, serverTable string) (string, error) {
 		return fail(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() == codexConfigName {
+		if entry.Name() == codexConfigName || slices.Contains(codexPrivateEntries, entry.Name()) {
 			continue
 		}
 		if err := os.Symlink(filepath.Join(realHome, entry.Name()), filepath.Join(tempHome, entry.Name())); err != nil {

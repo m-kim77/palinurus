@@ -200,3 +200,55 @@ func TestCodexDetectKeepsInstalledWhenVersionCheckTimesOut(t *testing.T) {
 		t.Fatalf("detect with slow --version = %+v; want Installed with empty version", det)
 	}
 }
+
+// Codex 0.177+ keeps its shared app-server daemon's sockets and locks under
+// CODEX_HOME and refuses to start when that folder is a link. A link would also
+// hand the session to the user's own daemon, which has no palinurus server.
+func TestCodexHomeKeepsDaemonStateOutOfTheLinkedEntries(t *testing.T) {
+	c, realHome := newCodexFixture(t)
+	for _, dir := range []string{"app-server-daemon", "app-server-control"} {
+		if err := os.MkdirAll(filepath.Join(realHome, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := c.BuildLaunchSpec(LaunchParams{MCPEnv: codexMCPEnv()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer removeAll(got.TempFiles)
+	codexHome := got.TempFiles[0]
+	for _, dir := range []string{"app-server-daemon", "app-server-control"} {
+		if _, err := os.Lstat(filepath.Join(codexHome, dir)); !os.IsNotExist(err) {
+			t.Fatalf("%s must be left for Codex to create in the session home, Lstat err = %v", dir, err)
+		}
+	}
+	if _, err := os.Readlink(filepath.Join(codexHome, "auth.json")); err != nil {
+		t.Fatalf("login still linked: %v", err)
+	}
+}
+
+// A Codex that offers --no-daemon runs without the shared app-server daemon, so
+// nothing outlives the session or its temporary CODEX_HOME. Older builds lack
+// the flag and must not get it.
+func TestCodexRunsWithoutTheSharedDaemonWhenOffered(t *testing.T) {
+	c, _ := newCodexFixture(t)
+	c.BinaryPath = writeFakeCLI(t, t.TempDir(), "codex",
+		`if [ "$1" = "--help" ]; then echo "      --no-daemon"; echo "          Run without the shared background server"; else echo "codex-cli 0.177.1"; fi`)
+	for _, tc := range []struct {
+		params LaunchParams
+		want   []string
+	}{
+		{LaunchParams{MCPEnv: codexMCPEnv()}, []string{"--no-daemon"}},
+		{LaunchParams{MCPEnv: codexMCPEnv(), Continue: true}, []string{"resume", "--last", "--no-daemon"}},
+		{LaunchParams{MCPEnv: codexMCPEnv(), ResumeSessionID: "abc-123"}, []string{"resume", "abc-123", "--no-daemon"}},
+	} {
+		got, err := c.BuildLaunchSpec(tc.params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		removeAll(got.TempFiles)
+		if !slices.Equal(got.Args, tc.want) {
+			t.Fatalf("args = %v; want %v", got.Args, tc.want)
+		}
+	}
+}

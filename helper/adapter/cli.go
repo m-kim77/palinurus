@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -75,10 +76,28 @@ func detectVersion(path string, parse func(string) string) (abs, version string,
 	return abs, result.version, true
 }
 
-func runVersionCommand(abs string) string {
+func runVersionCommand(abs string) string { return runProbe(abs, "--version") }
+
+// helpCache holds `<cli> --help` output per binary (path, mtime, size).
+var helpCache sync.Map
+
+// helpOffers reports whether `<abs> --help` lists flag. The answer is cached
+// per binary; a CLI that does not answer in time offers nothing.
+func helpOffers(abs, flag string) bool {
+	info, err := os.Stat(abs)
+	if err != nil {
+		return false
+	}
+	cached, _ := helpCache.LoadOrStore(versionKey{abs, info.ModTime(), info.Size()}, &versionResult{})
+	result := cached.(*versionResult)
+	result.once.Do(func() { result.version = runProbe(abs, "--help") })
+	return strings.Contains(result.version, flag)
+}
+
+func runProbe(abs, arg string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), detectTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, abs, "--version")
+	cmd := exec.CommandContext(ctx, abs, arg)
 	// Do not wait on pipes still held by grandchildren after the kill.
 	cmd.WaitDelay = time.Second
 	out, _ := cmd.Output()

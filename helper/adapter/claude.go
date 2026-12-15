@@ -162,6 +162,11 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 		"--mcp-config", mcpPath,
 		"--append-system-prompt-file", promptPath,
 	}
+	// Claude Code 2.1 can start in auto mode, where a classifier approves tools
+	// that no rule names. The assistant start check requires the default mode.
+	if params.Mode == "assistant" {
+		args = append(args, "--permission-mode", "default")
+	}
 	if params.ResumeSessionID != "" {
 		args = append(args, "--resume", params.ResumeSessionID)
 	} else if params.Continue {

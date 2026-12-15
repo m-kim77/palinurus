@@ -146,7 +146,11 @@ func (s *server) catalog(next mcp.MethodHandler) mcp.MethodHandler {
 		case "tools/list":
 			s.mu.RLock()
 			defer s.mu.RUnlock()
-			return &toolList{ListToolsResult: &mcp.ListToolsResult{}, Tools: s.tools}, nil
+			// The SDK fills cacheScope only on its own result type. The list follows
+			// this user's panel and settings, so it is private; clients that check
+			// the field (Claude Code on 2026-07-28) reject an empty one.
+			list := &mcp.ListToolsResult{Cacheable: mcp.Cacheable{CacheScope: "private"}}
+			return &toolList{ListToolsResult: list, Tools: s.tools}, nil
 		case "tools/call":
 			// A call planned before disconnect may name a panel-only tool that
 			// the SDK has just unregistered in favor of the offline catalog.

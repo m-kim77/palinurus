@@ -143,6 +143,18 @@ func TestExternalStdio(t *testing.T) {
 	}
 }
 
+// Claude Code 2.1 validates tools/list strictly on protocol 2026-07-28 and drops
+// every tool when cacheScope is anything but "public" or "private".
+func TestToolsListSendsAValidCacheScope(t *testing.T) {
+	t.Setenv("PALINURUS_TOKEN", "")
+	t.Setenv("PALINURUS_CTL", "")
+	r := connect(t, environment())
+	r.send(2, "tools/list", nil)
+	if scope := r.result(2)["cacheScope"]; scope != "public" && scope != "private" {
+		t.Fatalf("cacheScope = %#v; want \"public\" or \"private\"", scope)
+	}
+}
+
 func TestReservedTool(t *testing.T) {
 	for _, path := range []string{"", "/tmp/control"} {
 		s := &server{config: config{path: path}, sdk: mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)}

@@ -18,6 +18,7 @@ func TestCodexPresetWritesPalinurusServerOnlyToTemporaryConfig(t *testing.T) {
 	fake := filepath.Join(bin, "codex")
 	script := `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "codex-cli 0.177.1"; exit 0; fi
+if [ "$1" = "--help" ]; then exit 0; fi
 cp "$CODEX_HOME/config.toml" "` + capture + `/config.toml"
 env > "` + capture + `/env.tmp"
 mv "` + capture + `/env.tmp" "` + capture + `/env"

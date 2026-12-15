@@ -501,3 +501,41 @@ func TestClaudeLaunchSpecDisablesMCPAutoBackground(t *testing.T) {
 		})
 	}
 }
+
+// Claude Code 2.1 can start in its auto mode, where a classifier approves tools
+// no allow, ask or deny rule names. Assistant sessions pin the default mode the
+// start check requires; developer sessions keep the user's own choice.
+func TestClaudeAssistantSessionsPinTheDefaultPermissionMode(t *testing.T) {
+	binDir := t.TempDir()
+	claudeBin := writeFakeClaude(t, binDir, `echo "2.1.346 (Claude Code)"`)
+	helperBin := filepath.Join(binDir, "palinurus-helper")
+	if err := os.WriteFile(helperBin, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	c := Claude{BinaryPath: claudeBin, HelperPath: helperBin}
+	mcpEnv := map[string]string{"PALINURUS_PORT": "18741", "PALINURUS_TOKEN": "tok"}
+	pinned := func(args []string) bool {
+		i := slices.Index(args, "--permission-mode")
+		return i >= 0 && i+1 < len(args) && args[i+1] == "default"
+	}
+	for name, tc := range map[string]struct {
+		params LaunchParams
+		pin    bool
+	}{
+		"assistant fresh":    {LaunchParams{Mode: "assistant", MCPEnv: mcpEnv}, true},
+		"assistant continue": {LaunchParams{Mode: "assistant", MCPEnv: mcpEnv, Continue: true}, true},
+		"assistant resume":   {LaunchParams{Mode: "assistant", MCPEnv: mcpEnv, ResumeSessionID: "550e8400-e29b-41d4-a716-446655440000"}, true},
+		"developer fresh":    {LaunchParams{Mode: "developer", MCPEnv: mcpEnv}, false},
+	} {
+		spec, err := c.BuildLaunchSpec(tc.params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range spec.TempFiles {
+			_ = os.Remove(f)
+		}
+		if pinned(spec.Args) != tc.pin || slices.Contains(spec.Args, "--permission-mode") != tc.pin {
+			t.Errorf("%s: args = %v; pinned default mode wanted = %v", name, spec.Args, tc.pin)
+		}
+	}
+}
