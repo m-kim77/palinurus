@@ -66,17 +66,30 @@ type testClient struct {
 	done <-chan error
 }
 
+const hostShutdownWait = 5 * time.Second
+
 func newTestClient(t *testing.T, config hostConfig) testClient {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	input, toHelper := io.Pipe()
 	fromHelper, output := io.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, input, output, config) }()
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		done <- serve(ctx, input, output, config)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		_ = toHelper.Close()
 		_ = fromHelper.Close()
+		// The host still writes under the test's temp home while it shuts down;
+		// wait for it so the temp folders are removed only afterwards.
+		select {
+		case <-finished:
+		case <-time.After(hostShutdownWait):
+			t.Error("host did not stop")
+		}
 	})
 	return testClient{t, toHelper, fromHelper, done}
 }
