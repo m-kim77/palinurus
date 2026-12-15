@@ -7,7 +7,8 @@
 # PALINURUS_RELEASE_BASE overrides the download location (for testing).
 set -eu
 
-RELEASE_BASE=${PALINURUS_RELEASE_BASE:-https://github.com/m-kim77/palinurus/releases/latest/download}
+REPO=m-kim77/palinurus
+RELEASE_BASE=${PALINURUS_RELEASE_BASE:-}
 BINARY_NAME=palinurus-helper
 
 say() { printf '%s\n' "$*"; }
@@ -78,6 +79,7 @@ main() {
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/palinurus-install.XXXXXX")
     trap 'rm -rf "$tmp"' EXIT INT TERM
 
+    [ -n "$RELEASE_BASE" ] || RELEASE_BASE=$(latest_helper_base)
     say "Downloading $asset ..."
     curl -fsSL -o "$tmp/$asset" "$RELEASE_BASE/$asset" || die "could not download $RELEASE_BASE/$asset"
     curl -fsSL -o "$tmp/SHA256SUMS" "$RELEASE_BASE/SHA256SUMS" || die "could not download $RELEASE_BASE/SHA256SUMS"
@@ -110,6 +112,15 @@ main() {
     say "Installed Palinurus helper $("$binary" version)"
     say "  helper:       $binary"
     say "  registration: $manifest"
+}
+
+# The newest helper release. The repository's "latest" release may be something
+# else (the extension), so the helper's own tags (helper-v*) are looked up.
+latest_helper_base() {
+    tag=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=100" |
+        sed -n 's/^ *"tag_name": *"\(helper-v[0-9A-Za-z._-]*\)".*/\1/p' | head -n 1) || tag=
+    [ -n "$tag" ] || die "could not find a helper release at github.com/$REPO/releases"
+    printf 'https://github.com/%s/releases/download/%s\n' "$REPO" "$tag"
 }
 
 # Keep this the last line: a truncated download then runs nothing.
