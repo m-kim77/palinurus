@@ -22,86 +22,122 @@ func analyzeTokens(tokens []shellToken, state *guardState, depth int) string {
 			break
 		}
 
-		if tokens[i].kind == tokRParen {
+		switch tokens[i].kind {
+		case tokRParen:
 			return "unexpected ')' in shell command"
-		}
-
-		if tokens[i].kind == tokLParen {
-			end := findMatchingParen(tokens, i)
-			if end < 0 {
-				return "unmatched '(' in shell command"
-			}
-			subState := *state
-			if reason := analyzeTokens(tokens[i+1:end], &subState, depth+1); reason != "" {
+		case tokLParen:
+			next, reason := analyzeSubshellGroup(tokens, i, state, depth)
+			if reason != "" {
 				return reason
 			}
-			i = end + 1
-			// Any redirections directly attached to a subshell: (cmd) > target
-			var subRedirs []redirSpec
-			for i < n && tokens[i].kind == tokRedir {
-				op := tokens[i].op
-				hd := tokens[i].heredoc
-				i++
-				if i >= n || tokens[i].kind != tokWord {
-					return "missing redirection target after " + op
-				}
-				subRedirs = append(subRedirs, redirSpec{op: op, target: tokens[i], heredoc: hd})
-				i++
-			}
-			if reason := checkRedirections(subRedirs, state, depth); reason != "" {
-				return reason
-			}
+			i = next
 			fromPipe = false
 			continue
 		}
 
-		var words []shellToken
-		var redirs []redirSpec
-		for i < n && tokens[i].kind != tokSep {
-			switch tokens[i].kind {
-			case tokLParen, tokRParen:
-				return "unexpected parentheses inside simple command"
-			case tokRedir:
-				op := tokens[i].op
-				hd := tokens[i].heredoc
-				i++
-				if i >= n || tokens[i].kind != tokWord {
-					return "missing redirection target after " + op
-				}
-				redirs = append(redirs, redirSpec{op: op, target: tokens[i], heredoc: hd})
-				i++
-			case tokWord:
-				words = append(words, tokens[i])
-				i++
-			}
-		}
-
-		// Recursively inspect every command substitution attached to words or redirections.
-		for _, w := range words {
-			for _, sub := range w.substs {
-				subState := *state
-				if reason := analyzeShellScript(sub, &subState, depth+1); reason != "" {
-					return reason
-				}
-			}
-		}
-		if reason := checkRedirections(redirs, state, depth); reason != "" {
+		words, redirs, next, reason := readSimpleCommand(tokens, i)
+		if reason != "" {
 			return reason
 		}
-
-		words = skipReservedWords(words)
-		if len(words) > 0 {
-			argv := make([]string, len(words))
-			for idx, w := range words {
-				argv[idx] = w.text
-			}
-			if reason := analyzeSimpleCommand(argv, redirs, fromPipe, state, depth); reason != "" {
-				return reason
-			}
+		i = next
+		if reason := analyzeCommandWords(words, redirs, fromPipe, state, depth); reason != "" {
+			return reason
 		}
 		fromPipe = false
 	}
 	return ""
+}
+
+// analyzeSubshellGroup checks a parenthesised group starting at tokens[start]
+// together with redirections attached to it, and returns the next index.
+func analyzeSubshellGroup(tokens []shellToken, start int, state *guardState, depth int) (int, string) {
+	n := len(tokens)
+	end := findMatchingParen(tokens, start)
+	if end < 0 {
+		return start, "unmatched '(' in shell command"
+	}
+	subState := *state
+	if reason := analyzeTokens(tokens[start+1:end], &subState, depth+1); reason != "" {
+		return start, reason
+	}
+	i := end + 1
+	// Any redirections directly attached to a subshell: (cmd) > target
+	var subRedirs []redirSpec
+	for i < n && tokens[i].kind == tokRedir {
+		spec, next, reason := readRedirection(tokens, i)
+		if reason != "" {
+			return start, reason
+		}
+		subRedirs = append(subRedirs, spec)
+		i = next
+	}
+	if reason := checkRedirections(subRedirs, state, depth); reason != "" {
+		return start, reason
+	}
+	return i, ""
+}
+
+// readRedirection reads the redirection operator at tokens[i] and its target word.
+func readRedirection(tokens []shellToken, i int) (redirSpec, int, string) {
+	op := tokens[i].op
+	hd := tokens[i].heredoc
+	i++
+	if i >= len(tokens) || tokens[i].kind != tokWord {
+		return redirSpec{}, i, "missing redirection target after " + op
+	}
+	return redirSpec{op: op, target: tokens[i], heredoc: hd}, i + 1, ""
+}
+
+// readSimpleCommand collects the words and redirections of one simple command
+// starting at tokens[start], stopping at the next separator.
+func readSimpleCommand(tokens []shellToken, start int) ([]shellToken, []redirSpec, int, string) {
+	var words []shellToken
+	var redirs []redirSpec
+	i := start
+	for i < len(tokens) && tokens[i].kind != tokSep {
+		switch tokens[i].kind {
+		case tokLParen, tokRParen:
+			return nil, nil, i, "unexpected parentheses inside simple command"
+		case tokRedir:
+			spec, next, reason := readRedirection(tokens, i)
+			if reason != "" {
+				return nil, nil, i, reason
+			}
+			redirs = append(redirs, spec)
+			i = next
+		case tokWord:
+			words = append(words, tokens[i])
+			i++
+		}
+	}
+	return words, redirs, i, ""
+}
+
+// analyzeCommandWords checks substitutions and redirections of a collected
+// simple command, then applies the command rules to its argv.
+func analyzeCommandWords(words []shellToken, redirs []redirSpec, fromPipe bool, state *guardState, depth int) string {
+	// Recursively inspect every command substitution attached to words or redirections.
+	for _, w := range words {
+		for _, sub := range w.substs {
+			subState := *state
+			if reason := analyzeShellScript(sub, &subState, depth+1); reason != "" {
+				return reason
+			}
+		}
+	}
+	if reason := checkRedirections(redirs, state, depth); reason != "" {
+		return reason
+	}
+
+	words = skipReservedWords(words)
+	if len(words) == 0 {
+		return ""
+	}
+	argv := make([]string, len(words))
+	for idx, w := range words {
+		argv[idx] = w.text
+	}
+	return analyzeSimpleCommand(argv, redirs, fromPipe, state, depth)
 }
 
 // shellReservedWords are keywords and grouping tokens that can start a command
@@ -179,220 +215,6 @@ func isFDTarget(target string) bool {
 		}
 	}
 	return true
-}
-
-func analyzeSimpleCommand(argv []string, redirs []redirSpec, fromPipe bool, state *guardState, depth int) string {
-	// Strip leading VAR=VALUE assignments and transparent command wrappers.
-	cmdState := state
-	localCopy := *state
-
-	for len(argv) > 0 {
-		if isEnvAssignment(argv[0]) {
-			argv = argv[1:]
-			continue
-		}
-		base := strings.ToLower(filepath.Base(argv[0]))
-		switch base {
-		case "builtin", "exec", "nohup", "time":
-			argv = argv[1:]
-			continue
-		case "command":
-			// command -v / -V only looks up command paths and executes nothing.
-			rest := argv[1:]
-			onlyLookup := false
-			for len(rest) > 0 && strings.HasPrefix(rest[0], "-") && rest[0] != "--" {
-				if strings.ContainsAny(rest[0][1:], "vV") {
-					onlyLookup = true
-				}
-				rest = rest[1:]
-			}
-			if len(rest) > 0 && rest[0] == "--" {
-				rest = rest[1:]
-			}
-			if onlyLookup {
-				return ""
-			}
-			argv = rest
-			continue
-		case "env":
-			rest := argv[1:]
-			for len(rest) > 0 {
-				arg := rest[0]
-				if arg == "--" {
-					rest = rest[1:]
-					break
-				}
-				if isEnvAssignment(arg) || arg == "-i" || arg == "-0" || arg == "-" {
-					rest = rest[1:]
-					continue
-				}
-				if (arg == "-u" || arg == "--unset") && len(rest) >= 2 {
-					rest = rest[2:]
-					continue
-				}
-				if (arg == "-C" || arg == "--chdir") && len(rest) >= 2 {
-					if errReason := applyChdir(&localCopy, rest[1]); errReason != "" {
-						return errReason
-					}
-					cmdState = &localCopy
-					rest = rest[2:]
-					continue
-				}
-				if after, ok := strings.CutPrefix(arg, "--chdir="); ok {
-					if errReason := applyChdir(&localCopy, after); errReason != "" {
-						return errReason
-					}
-					cmdState = &localCopy
-					rest = rest[1:]
-					continue
-				}
-				if strings.HasPrefix(arg, "-") {
-					rest = rest[1:]
-					continue
-				}
-				break
-			}
-			argv = rest
-			continue
-		case "nice":
-			rest := argv[1:]
-			if len(rest) >= 2 && rest[0] == "-n" {
-				rest = rest[2:]
-			} else if len(rest) >= 1 && strings.HasPrefix(rest[0], "-") {
-				rest = rest[1:]
-			}
-			argv = rest
-			continue
-		case "xargs":
-			rest := skipXargsFlags(argv[1:])
-			if len(rest) == 0 {
-				return ""
-			}
-			argv = rest
-			continue
-		}
-		break
-	}
-
-	if len(argv) == 0 {
-		return ""
-	}
-
-	if strings.ContainsAny(argv[0], "$`") {
-		return "command name cannot be resolved statically and is blocked: " + argv[0]
-	}
-	cmd := strings.ToLower(filepath.Base(argv[0]))
-	args := argv[1:]
-
-	if reason := checkInlineInterpreter(cmd, args); reason != "" {
-		return reason
-	}
-
-	switch cmd {
-	case "sudo", "su", "doas", "pkexec", "sudoedit":
-		return "privileged command " + cmd + " is blocked in assistant mode"
-
-	case "sqlite3", "sqlite":
-		return "direct sqlite3 execution is blocked; use Palinurus memory/task tools"
-
-	case "eval":
-		if len(args) == 0 {
-			return ""
-		}
-		return analyzeShellScript(strings.Join(args, " "), cmdState, depth+1)
-
-	case "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", ".", "source":
-		return analyzeSubshellInvocation(cmd, args, redirs, fromPipe, cmdState, depth)
-
-	case "cd", "pushd":
-		target := cmdState.homeDir
-		for _, a := range args {
-			if a == "--" || strings.HasPrefix(a, "-") {
-				continue
-			}
-			target = a
-			break
-		}
-		return applyChdir(state, target)
-
-	case "find":
-		return analyzeFind(args, cmdState, depth)
-
-	case "rm":
-		return analyzeRM(args, cmdState)
-
-	case "rmdir":
-		if reason := checkDirRemovals(args, cmdState); reason != "" {
-			return reason
-		}
-		return checkOperandWritePaths(args, nil, cmdState, true)
-
-	case "unlink", "shred", "truncate":
-		return checkOperandWritePaths(args, nil, cmdState, true)
-
-	case "git":
-		return analyzeGit(args, cmdState)
-
-	case "chmod", "chown", "chgrp":
-		return analyzePermChange(cmd, args, cmdState)
-
-	case "touch", "mkdir":
-		return checkOperandWritePaths(args, map[string]bool{"-m": true, "-d": true, "-r": true, "-t": true}, cmdState, false)
-
-	case "tee":
-		return checkOperandWritePaths(args, nil, cmdState, false)
-
-	case "cp", "install", "ln":
-		return analyzeDestCommand(cmd, args, cmdState)
-
-	case "mv":
-		return analyzeMV(args, cmdState)
-
-	case "dd":
-		for _, a := range args {
-			if out, ok := strings.CutPrefix(a, "of="); ok {
-				if reason := cmdState.checkWritePath(out, false); reason != "" {
-					return reason
-				}
-			}
-		}
-		return ""
-
-	case "sed", "perl":
-		return analyzeInPlaceEdit(cmd, args, cmdState)
-
-	case "curl":
-		return analyzeCurl(args, cmdState)
-
-	case "wget":
-		return analyzeWget(args, cmdState)
-
-	case "tar":
-		return analyzeTar(args, cmdState)
-
-	case "unzip":
-		return analyzeUnzip(args, cmdState)
-
-	case "ditto":
-		return analyzeDitto(args, cmdState)
-
-	case "cpio":
-		return analyzeCpio(args, cmdState)
-
-	case "gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz", "zstd", "unzstd":
-		return analyzeCompressor(args, cmdState)
-
-	case "patch":
-		return analyzePatch(args, cmdState)
-
-	case "vi", "vim", "nvim", "vimdiff", "ex", "ed", "nano", "pico", "emacs":
-		return analyzeEditor(args, cmdState)
-
-	case "rsync":
-		return analyzeRsync(args, cmdState)
-	}
-
-	return ""
 }
 
 func isEnvAssignment(word string) bool {

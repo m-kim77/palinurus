@@ -38,21 +38,21 @@ func lookupBinary(name, override string, knownDirs []string) string {
 // first run; a var so tests can shorten it.
 var detectTimeout = 10 * time.Second
 
-// versionKey identifies one build of a CLI binary; a replaced file gets a new key.
-type versionKey struct {
+// probeKey identifies one build of a CLI binary; a replaced file gets a new key.
+type probeKey struct {
 	path    string
 	modTime time.Time
 	size    int64
 }
 
-type versionResult struct {
-	once    sync.Once
-	version string
+type probeResult struct {
+	once   sync.Once
+	output string
 }
 
 // versionCache keeps `--version` results for the life of the helper process,
 // so detection on hello and on every start does not spawn the CLI again.
-var versionCache sync.Map // versionKey -> *versionResult
+var versionCache sync.Map // probeKey -> *probeResult
 
 // detectVersion runs `<path> --version` (once per binary build) and returns
 // the absolute path with the first version-looking token. Finding the
@@ -70,10 +70,10 @@ func detectVersion(path string, parse func(string) string) (abs, version string,
 	if err != nil {
 		return "", "", false
 	}
-	cached, _ := versionCache.LoadOrStore(versionKey{abs, info.ModTime(), info.Size()}, &versionResult{})
-	result := cached.(*versionResult)
-	result.once.Do(func() { result.version = parse(runVersionCommand(abs)) })
-	return abs, result.version, true
+	cached, _ := versionCache.LoadOrStore(probeKey{abs, info.ModTime(), info.Size()}, &probeResult{})
+	result := cached.(*probeResult)
+	result.once.Do(func() { result.output = parse(runVersionCommand(abs)) })
+	return abs, result.output, true
 }
 
 func runVersionCommand(abs string) string { return runProbe(abs, "--version") }
@@ -88,10 +88,10 @@ func helpOffers(abs, flag string) bool {
 	if err != nil {
 		return false
 	}
-	cached, _ := helpCache.LoadOrStore(versionKey{abs, info.ModTime(), info.Size()}, &versionResult{})
-	result := cached.(*versionResult)
-	result.once.Do(func() { result.version = runProbe(abs, "--help") })
-	return strings.Contains(result.version, flag)
+	cached, _ := helpCache.LoadOrStore(probeKey{abs, info.ModTime(), info.Size()}, &probeResult{})
+	result := cached.(*probeResult)
+	result.once.Do(func() { result.output = runProbe(abs, "--help") })
+	return strings.Contains(result.output, flag)
 }
 
 func runProbe(abs, arg string) string {

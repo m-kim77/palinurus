@@ -199,123 +199,161 @@ func (h *history) call(ctx context.Context, name, client string, raw json.RawMes
 }
 
 func (h *history) execute(ctx context.Context, name, client string, raw json.RawMessage) (any, error) {
-	decode := func(v any) error {
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.DisallowUnknownFields()
-		if d.Decode(v) != nil {
-			return memory.ErrInvalid
-		}
-		return nil
-	}
 	switch name {
 	case "task_create":
-		var fields taskFields
-		if err := decode(&fields); err != nil {
-			return nil, err
-		}
-		t := memory.Task{Status: "running", CurrentAgent: client}
-		if err := fields.apply(&t); err != nil {
-			return nil, err
-		}
-		task, err := h.store.Create(ctx, t)
-		if err == nil {
-			h.active = task.ID
-			h.changed(task)
-		}
-		return task, err
+		return h.taskCreate(ctx, client, raw)
 	case "task_list":
-		var q struct {
-			Status string `json:"status"`
-		}
-		if err := decode(&q); err != nil {
-			return nil, err
-		}
-		return h.store.Tasks(ctx, q.Status)
+		return h.taskList(ctx, raw)
 	case "task_get":
-		var q struct {
-			TaskID string `json:"task_id"`
-		}
-		if err := decode(&q); err != nil {
-			return nil, err
-		}
-		return h.store.Task(ctx, q.TaskID)
+		return h.taskGet(ctx, raw)
 	case "task_update":
-		var p struct {
-			TaskID string `json:"task_id"`
-			taskFields
-		}
-		if err := decode(&p); err != nil {
-			return nil, err
-		}
-		task, err := h.store.EditTask(ctx, p.TaskID, p.apply)
-		if err == nil {
-			if p.Status != nil {
-				delete(h.waits, task.ID)
-			}
-			if task.Status == "running" {
-				h.active = task.ID
-			}
-			h.changed(task)
-		}
-		return task, err
+		return h.taskUpdate(ctx, raw)
 	case "task_handoff":
-		var p struct {
-			TaskID string `json:"task_id"`
-			To     string `json:"to_agent"`
-		}
-		if err := decode(&p); err != nil || strings.TrimSpace(p.To) == "" {
-			return nil, memory.ErrInvalid
-		}
-		task, err := h.store.EditTask(ctx, p.TaskID, func(t *memory.Task) error { t.CurrentAgent = p.To; return nil })
-		if err != nil {
-			return nil, err
-		}
-		h.changed(task)
-		return task.Handoff(p.To), nil
+		return h.taskHandoff(ctx, raw)
 	case "memory_log":
-		var e memory.Entry
-		if err := decode(&e); err != nil {
-			return nil, err
-		}
-		entry, err := h.store.Log(ctx, e)
-		if err == nil {
-			h.audit(name, map[string]string{"id": entry.ID})
-		}
-		return entry, err
+		return h.memoryLog(ctx, name, raw)
 	case "memory_query":
-		var q memory.Query
-		if err := decode(&q); err != nil {
-			return nil, err
-		}
-		return h.store.Query(ctx, q)
+		return h.memoryQuery(ctx, raw)
 	case "memory_update":
-		var p struct {
-			ID string `json:"id"`
-			memory.EntryPatch
-		}
-		if err := decode(&p); err != nil {
-			return nil, err
-		}
-		e, err := h.store.UpdateEntry(ctx, p.ID, p.EntryPatch)
-		if err == nil {
-			h.audit(name, map[string]string{"id": e.ID})
-		}
-		return e, err
+		return h.memoryUpdate(ctx, name, raw)
 	case "memory_get", "memory_delete":
-		var q struct {
-			ID string `json:"id"`
-		}
-		if err := decode(&q); err != nil {
-			return nil, err
-		}
-		if name == "memory_get" {
-			return h.store.Get(ctx, q.ID)
-		}
-		if err := h.store.Delete(ctx, q.ID); err != nil {
-			return nil, err
-		}
-		h.audit(name, map[string]string{"id": q.ID})
-		return bridge.Message{"id": q.ID, "deleted": true}, nil
+		return h.memoryGetOrDelete(ctx, name, raw)
 	}
 	return nil, memory.ErrInvalid
+}
+
+// decodeStrict decodes raw into v and rejects unknown fields.
+func decodeStrict(raw json.RawMessage, v any) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil {
+		return memory.ErrInvalid
+	}
+	return nil
+}
+
+func (h *history) taskCreate(ctx context.Context, client string, raw json.RawMessage) (any, error) {
+	var fields taskFields
+	if err := decodeStrict(raw, &fields); err != nil {
+		return nil, err
+	}
+	t := memory.Task{Status: "running", CurrentAgent: client}
+	if err := fields.apply(&t); err != nil {
+		return nil, err
+	}
+	task, err := h.store.Create(ctx, t)
+	if err == nil {
+		h.active = task.ID
+		h.changed(task)
+	}
+	return task, err
+}
+
+func (h *history) taskList(ctx context.Context, raw json.RawMessage) (any, error) {
+	var q struct {
+		Status string `json:"status"`
+	}
+	if err := decodeStrict(raw, &q); err != nil {
+		return nil, err
+	}
+	return h.store.Tasks(ctx, q.Status)
+}
+
+func (h *history) taskGet(ctx context.Context, raw json.RawMessage) (any, error) {
+	var q struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := decodeStrict(raw, &q); err != nil {
+		return nil, err
+	}
+	return h.store.Task(ctx, q.TaskID)
+}
+
+func (h *history) taskUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TaskID string `json:"task_id"`
+		taskFields
+	}
+	if err := decodeStrict(raw, &p); err != nil {
+		return nil, err
+	}
+	task, err := h.store.EditTask(ctx, p.TaskID, p.apply)
+	if err == nil {
+		if p.Status != nil {
+			delete(h.waits, task.ID)
+		}
+		if task.Status == "running" {
+			h.active = task.ID
+		}
+		h.changed(task)
+	}
+	return task, err
+}
+
+func (h *history) taskHandoff(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TaskID string `json:"task_id"`
+		To     string `json:"to_agent"`
+	}
+	if err := decodeStrict(raw, &p); err != nil || strings.TrimSpace(p.To) == "" {
+		return nil, memory.ErrInvalid
+	}
+	task, err := h.store.EditTask(ctx, p.TaskID, func(t *memory.Task) error { t.CurrentAgent = p.To; return nil })
+	if err != nil {
+		return nil, err
+	}
+	h.changed(task)
+	return task.Handoff(p.To), nil
+}
+
+func (h *history) memoryLog(ctx context.Context, name string, raw json.RawMessage) (any, error) {
+	var e memory.Entry
+	if err := decodeStrict(raw, &e); err != nil {
+		return nil, err
+	}
+	entry, err := h.store.Log(ctx, e)
+	if err == nil {
+		h.audit(name, map[string]string{"id": entry.ID})
+	}
+	return entry, err
+}
+
+func (h *history) memoryQuery(ctx context.Context, raw json.RawMessage) (any, error) {
+	var q memory.Query
+	if err := decodeStrict(raw, &q); err != nil {
+		return nil, err
+	}
+	return h.store.Query(ctx, q)
+}
+
+func (h *history) memoryUpdate(ctx context.Context, name string, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID string `json:"id"`
+		memory.EntryPatch
+	}
+	if err := decodeStrict(raw, &p); err != nil {
+		return nil, err
+	}
+	e, err := h.store.UpdateEntry(ctx, p.ID, p.EntryPatch)
+	if err == nil {
+		h.audit(name, map[string]string{"id": e.ID})
+	}
+	return e, err
+}
+
+func (h *history) memoryGetOrDelete(ctx context.Context, name string, raw json.RawMessage) (any, error) {
+	var q struct {
+		ID string `json:"id"`
+	}
+	if err := decodeStrict(raw, &q); err != nil {
+		return nil, err
+	}
+	if name == "memory_get" {
+		return h.store.Get(ctx, q.ID)
+	}
+	if err := h.store.Delete(ctx, q.ID); err != nil {
+		return nil, err
+	}
+	h.audit(name, map[string]string{"id": q.ID})
+	return bridge.Message{"id": q.ID, "deleted": true}, nil
 }
