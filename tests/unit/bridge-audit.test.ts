@@ -30,6 +30,16 @@ describe('confirmRiskyInForce', () => {
     expect(confirmRiskyInForce(false, other)).toBe(true);
     expect(assistantSessionActive(unknown)).toBe(true);
   });
+
+  it('stays required for a terminal call that arrives before the panel knows which session runs', () => {
+    expect(confirmRiskyInForce(false, terminalWith('assistant', false), 's1')).toBe(true);
+    expect(confirmRiskyInForce(false, undefined, 's1')).toBe(true);
+    expect(confirmRiskyInForce(false, terminalWith('developer'), 'another-session')).toBe(true);
+  });
+
+  it('follows the setting for a call from the known developer session', () => {
+    expect(confirmRiskyInForce(false, terminalWith('developer'), 's1')).toBe(false);
+  });
 });
 
 describe('endedTerminalSession', () => {

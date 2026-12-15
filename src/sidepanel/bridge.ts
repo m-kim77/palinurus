@@ -331,7 +331,7 @@ export function useBridge(
         activeSecrets: own.secrets,
         turnSecrets,
         confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
-        confirm: !confirmRiskyInForce(settings.confirmRisky, latest.current.terminal) ? undefined : allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, autoHook),
+        confirm: !confirmRiskyInForce(settings.confirmRisky, latest.current.terminal, sessionId) ? undefined : allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, autoHook),
         // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
         confirmResend: allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, autoHook),
         // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.

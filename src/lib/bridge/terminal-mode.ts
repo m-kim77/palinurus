@@ -18,10 +18,26 @@ export function endedTerminalSession(previous: string | undefined, current: stri
   return previous && previous !== current ? previous : undefined;
 }
 
-/** The "ask before risky actions" setting as the bridge must obey it: it cannot be off while an assistant session runs. */
+type TerminalView = { session: RunningSessionInfo | null; workspaces: WorkspaceInfo[] };
+
+/** Whether the terminal session a call names is positively known to be a developer one. */
+function developerSessionCall(callSessionId: string, terminal?: TerminalView): boolean {
+  const session = terminal?.session;
+  if (!session || session.session_id !== callSessionId) return false;
+  return terminal.workspaces.find(w => w.workspace_id === session.workspace_id)?.mode === 'developer';
+}
+
+/**
+ * The "ask before risky actions" setting as the bridge must obey it: it cannot be off while an assistant
+ * session runs. A call that names a terminal session is asked about too unless that session is known to be
+ * a developer one: a call held while the panel was closed can arrive before the panel has heard which
+ * session is running.
+ */
 export function confirmRiskyInForce(
   setting: boolean | undefined,
-  terminal?: { session: RunningSessionInfo | null; workspaces: WorkspaceInfo[] },
+  terminal?: TerminalView,
+  callSessionId?: string,
 ): boolean {
-  return setting !== false || assistantSessionActive(terminal);
+  if (setting !== false || assistantSessionActive(terminal)) return true;
+  return !!callSessionId && !developerSessionCall(callSessionId, terminal);
 }
