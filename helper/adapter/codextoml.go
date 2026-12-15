@@ -18,6 +18,12 @@ var errCodexConfigConflict = session.NewUserError("codex_config_conflict",
 	"Your Codex config.toml has a Palinurus MCP entry in a form Palinurus cannot replace safely. "+
 		"Remove or simplify the palinurus entry under mcp_servers, then start again.")
 
+// A root-level `mcp_servers = { ... }` closes the table: TOML refuses the
+// [mcp_servers.palinurus] table Palinurus appends, and Codex could not read the file.
+var errCodexInlineServers = session.NewUserError("codex_config_inline_servers",
+	"Your Codex config.toml writes mcp_servers as one inline table, which Palinurus cannot add its server to. "+
+		"Rewrite it as [mcp_servers.<name>] tables, then start again.")
+
 var errUnparsableTOML = errors.New("unparsable TOML")
 
 // tomlStatement is one header, one key/value (with its whole multi-line
@@ -76,8 +82,11 @@ func classify(st tomlStatement, table *[]string, skipping *bool) (bool, error) {
 		return *skipping, nil
 	case tomlKeyValue:
 		full := append(append([]string{}, *table...), st.path...)
-		if len(full) == 1 && full[0] == codexServersKey && mentionsPalinurus(st.rawValue) {
-			return false, errCodexConfigConflict
+		if len(full) == 1 && full[0] == codexServersKey {
+			if mentionsPalinurus(st.rawValue) {
+				return false, errCodexConfigConflict
+			}
+			return false, errCodexInlineServers
 		}
 		return *skipping || isPalinurusPath(full), nil
 	default:

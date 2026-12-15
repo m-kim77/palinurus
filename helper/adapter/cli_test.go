@@ -68,7 +68,7 @@ func TestStartErrorsForMissingCLIAndMCPEnvAreUserErrors(t *testing.T) {
 		}
 	}
 	bin := writeFakeCLI(t, t.TempDir(), "claude", `echo 2.1.0`)
-	for _, env := range []map[string]string{nil, {"PALINURUS_TOKEN": "t"}, {"PALINURUS_TOKEN": "t", "PALINURUS_PORT": "70000"}, {"PALINURUS_PORT": "1234"}} {
+	for _, env := range []map[string]string{nil, {"PALINURUS_TOKEN": "t"}, {"PALINURUS_TOKEN": "t", "PALINURUS_PORT": "70000"}, {"PALINURUS_TOKEN": "t", "PALINURUS_PORT": "1023"}, {"PALINURUS_PORT": "1234"}} {
 		_, err := Claude{BinaryPath: bin, HelperPath: "/opt/h", TempDir: t.TempDir()}.BuildLaunchSpec(LaunchParams{MCPEnv: env})
 		if got := userErrorCode(t, err); got != "mcp_unavailable" {
 			t.Fatalf("env %v code = %q", env, got)

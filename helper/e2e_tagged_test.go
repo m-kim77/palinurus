@@ -10,7 +10,7 @@ import (
 
 func TestE2EBuildOffersFakeCLIOnlyWithItsScript(t *testing.T) {
 	var fake *agentPreset
-	for _, p := range defaultPresets() {
+	for _, p := range defaultPresets(t.TempDir()) {
 		if p.id == "fake-cli" {
 			fake = &p
 		}

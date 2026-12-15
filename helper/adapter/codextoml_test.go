@@ -126,3 +126,23 @@ func TestCodexRefusesUnsafeConfigWithSpecificError(t *testing.T) {
 		t.Fatal("unexpected error type")
 	}
 }
+
+func TestDropPalinurusServerRefusesAnInlineServersTableItCannotExtend(t *testing.T) {
+	for name, in := range map[string]string{
+		"other server":  "mcp_servers = { foo = { command = \"x\" } }\n",
+		"empty":         "mcp_servers = {}\n",
+		"after a table": "model = \"m\"\nmcp_servers = { foo = { command = \"x\" } }\n[profile]\na = 1\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := dropPalinurusServer(in)
+			userErr, ok := session.AsUserError(err)
+			if !ok || userErr.Code != "codex_config_inline_servers" {
+				t.Fatalf("err = %v; want codex_config_inline_servers user error", err)
+			}
+		})
+	}
+	// Under another table the key is not the root mcp_servers, so it stays.
+	if _, err := dropPalinurusServer("[profile]\nmcp_servers = { foo = 1 }\n"); err != nil {
+		t.Fatalf("nested key refused: %v", err)
+	}
+}

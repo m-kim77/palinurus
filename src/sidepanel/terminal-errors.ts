@@ -25,6 +25,10 @@ const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
     'Codex config.toml의 Palinurus MCP 항목이 안전하게 바꿀 수 없는 형태입니다. mcp_servers 아래 palinurus 항목을 지우거나 단순하게 고친 뒤 다시 시작하세요.',
     'Your Codex config.toml has a Palinurus MCP entry in a form Palinurus cannot replace safely. Remove or simplify the palinurus entry under mcp_servers, then start again.',
   ),
+  codex_config_inline_servers: () => t(
+    'Codex config.toml이 mcp_servers를 한 줄 인라인 표로 적고 있어 Palinurus 서버를 더할 수 없습니다. [mcp_servers.<이름>] 표 형태로 고친 뒤 다시 시작하세요.',
+    'Your Codex config.toml writes mcp_servers as one inline table, which Palinurus cannot add its server to. Rewrite it as [mcp_servers.<name>] tables, then start again.',
+  ),
   folder_dialog_busy: () => t(
     '폴더 선택 창이 이미 열려 있습니다. 먼저 그 창을 마치거나 닫으세요.',
     'A folder dialog is already open. Finish or close it first.',

@@ -169,6 +169,10 @@ var errMCPUnavailable = session.NewUserError("mcp_unavailable",
 	"Palinurus could not give the agent its browser connection (port or token missing). "+
 		"Reload the Palinurus extension and try again.")
 
+// minMCPPort matches what the MCP process accepts (mcpserver): a lower port
+// would be replaced by its default there and the two sides would never meet.
+const minMCPPort = 1024
+
 // cleanMCPEnv drops empty values and requires the token and a valid port.
 func cleanMCPEnv(in map[string]string) (map[string]string, error) {
 	env := make(map[string]string, len(in))
@@ -180,7 +184,7 @@ func cleanMCPEnv(in map[string]string) (map[string]string, error) {
 	if env["PALINURUS_TOKEN"] == "" {
 		return nil, errMCPUnavailable
 	}
-	if port, err := strconv.Atoi(env["PALINURUS_PORT"]); err != nil || port < 1 || port > 65535 {
+	if port, err := strconv.Atoi(env["PALINURUS_PORT"]); err != nil || port < minMCPPort || port > 65535 {
 		return nil, errMCPUnavailable
 	}
 	return env, nil

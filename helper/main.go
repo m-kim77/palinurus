@@ -61,20 +61,26 @@ func run(args []string) error {
 	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	tempRoot, err := openTempRoot(os.TempDir(), os.Getpid(), processAlive)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tempRoot)
 	return serve(ctx, os.Stdin, os.Stdout, hostConfig{
 		workspaces: workspace.NewStore(workspace.DefaultPath(home), home),
 		folders:    e2eFolders(workspace.Finder{Home: home}),
 		audit:      audit.New(audit.DefaultPath(home)),
-		presets:    defaultPresets(),
+		presets:    defaultPresets(tempRoot),
 	})
 }
 
 // defaultPresets lists the agents this binary can start. Test-only presets
 // come from e2ePresets, which is empty unless the binary is built with -tags e2e.
-func defaultPresets() []agentPreset {
+// Session files that hold the MCP token go under tempRoot.
+func defaultPresets(tempRoot string) []agentPreset {
 	return append([]agentPreset{
 		{id: preset.FakeEchoID, name: "Fake Echo", adapter: preset.FakeEcho{}},
-		{id: "claude", name: adapter.ClaudeName, adapter: adapter.Claude{}},
-		{id: adapter.CodexID, name: adapter.CodexName, adapter: adapter.Codex{}},
+		{id: "claude", name: adapter.ClaudeName, adapter: adapter.Claude{TempDir: tempRoot}},
+		{id: adapter.CodexID, name: adapter.CodexName, adapter: adapter.Codex{TempDir: tempRoot}},
 	}, e2ePresets()...)
 }

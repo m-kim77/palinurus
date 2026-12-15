@@ -12,7 +12,7 @@ import (
 func TestReleaseBuildHasNoE2EPreset(t *testing.T) {
 	t.Setenv("PALINURUS_E2E_CLI", "/bin/sh")
 	t.Setenv("PALINURUS_E2E_FOLDER", t.TempDir())
-	for _, p := range defaultPresets() {
+	for _, p := range defaultPresets(t.TempDir()) {
 		if p.id == "fake-cli" {
 			t.Fatalf("release presets include %q", p.id)
 		}
