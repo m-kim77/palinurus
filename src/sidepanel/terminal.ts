@@ -25,51 +25,14 @@ import {
   type WorkspaceMode,
 } from '../lib/native/protocol';
 import { WORKSPACE_TOOLS } from '../lib/native/workspace-tools';
+import { MAX_ERROR_TEXT_LENGTH, describeHelperError } from './terminal-errors';
 
 /** One-line helper installer command (Section 4.3). */
 export const HELPER_INSTALL_CMD = 'curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh';
 
 const MAX_PENDING_OUTPUT_CHUNKS = 512;
-/** Longest helper error text shown in the terminal tab. */
-export const MAX_ERROR_TEXT_LENGTH = 300;
 
-/** The helper's start errors in the panel's language, by code; other codes show the helper's own message. */
-const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
-  workspace_not_initialized: () => t(
-    '이 폴더의 Claude 설정(.claude/settings.json, .claude/hooks/guard)이 Palinurus가 만든 것이 아니거나 보호 규칙이 빠져 있습니다. 빈 폴더를 고르거나 그 파일들을 지운 뒤 다시 시도하세요.',
-    'This folder\'s Claude settings (.claude/settings.json, .claude/hooks/guard) were not created by Palinurus or are missing its protection. Pick an empty folder, or remove those files and try again.',
-  ),
-  cli_not_installed: () => t(
-    '선택한 에이전트가 설치되어 있지 않거나 찾을 수 없습니다. 설치한 뒤 다시 시도하세요.',
-    'The selected agent is not installed or could not be found. Install it, then try again.',
-  ),
-  mcp_unavailable: () => t(
-    '에이전트에 브라우저 연결을 넘기지 못했습니다(포트 또는 토큰 없음). Palinurus 확장을 다시 불러온 뒤 시도하세요.',
-    'Palinurus could not give the agent its browser connection (port or token missing). Reload the Palinurus extension and try again.',
-  ),
-  unsupported_workspace_mode: () => t(
-    '선택한 에이전트는 이 작업 공간의 모드에서 쓸 수 없습니다. 다른 에이전트나 작업 공간을 고르세요.',
-    'The selected agent cannot run in this workspace\'s mode. Choose another agent or workspace.',
-  ),
-  codex_config_conflict: () => t(
-    'Codex config.toml의 Palinurus MCP 항목이 안전하게 바꿀 수 없는 형태입니다. mcp_servers 아래 palinurus 항목을 지우거나 단순하게 고친 뒤 다시 시작하세요.',
-    'Your Codex config.toml has a Palinurus MCP entry in a form Palinurus cannot replace safely. Remove or simplify the palinurus entry under mcp_servers, then start again.',
-  ),
-  folder_dialog_busy: () => t(
-    '폴더 선택 창이 이미 열려 있습니다. 먼저 그 창을 마치거나 닫으세요.',
-    'A folder dialog is already open. Finish or close it first.',
-  ),
-};
-
-/** Plain, length-capped text for a helper error; control characters are dropped, empty falls back to a generic line. */
-export function describeHelperError(message: string | undefined, code?: string): string {
-  const known = code ? HELPER_ERROR_TEXT[code]?.() : undefined;
-  if (known) return known;
-  // eslint-disable-next-line no-control-regex
-  const cleaned = (message ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
-  if (!cleaned) return t('터미널에서 문제가 생겼습니다. 헬퍼 연결을 확인해 주세요.', 'Something went wrong with the terminal. Check the helper connection.');
-  return cleaned.length > MAX_ERROR_TEXT_LENGTH ? `${cleaned.slice(0, MAX_ERROR_TEXT_LENGTH - 1)}…` : cleaned;
-}
+export { MAX_ERROR_TEXT_LENGTH, describeHelperError };
 
 export interface NavigatorLike {
   platform?: string;
@@ -487,152 +450,167 @@ export class TerminalClient {
 
   private handleHelperMessage(msg: HelperToExtMessage): void {
     switch (msg.type) {
-      case 'hello': {
-        const nextSession = msg.session ?? null;
-        this.update({
-          connectionState: 'connected',
-          connectionError: undefined,
-          hello: msg,
-          session: nextSession,
-          activity: nextSession ? (nextSession.activity ?? 'busy') : null,
-          ...(nextSession ? { exited: null } : {}),
-        });
-        if (nextSession) this.forgetEnded();
-        this.listWorkspaces();
-        if (nextSession && this.replayedSessionId !== nextSession.session_id) {
-          this.requestReplay(nextSession.session_id);
-        }
-        return;
-      }
-
-      case 'workspaces': {
-        const isFirstPage = msg.seq === undefined || msg.seq === 0 || this.pendingWorkspaces === null;
-        const acc = isFirstPage ? [...msg.workspaces] : [...this.pendingWorkspaces!, ...msg.workspaces];
-        const addedId = msg.workspace_id ?? (isFirstPage ? undefined : this.pendingAddedWorkspaceId);
-        if (msg.done === false) {
-          this.pendingWorkspaces = acc;
-          this.pendingAddedWorkspaceId = addedId;
-          return;
-        }
-        this.pendingWorkspaces = null;
-        this.pendingAddedWorkspaceId = undefined;
-        const seen = new Set<string>();
-        const merged = acc.filter((w) => {
-          if (seen.has(w.workspace_id)) return false;
-          seen.add(w.workspace_id);
-          return true;
-        });
-        const exited = this.snapshot.exited;
-        const workspaceGone = !!exited && !merged.some((w) => w.workspace_id === exited.workspace_id);
-        this.update({
-          workspaces: merged,
-          workspacesLoaded: true,
-          ...(addedId !== undefined ? { lastAddedWorkspaceId: addedId } : {}),
-          ...(workspaceGone ? { exited: null } : {}),
-        });
-        if (workspaceGone) this.forgetEnded();
-        return;
-      }
-
+      case 'hello':
+        return this.onHello(msg);
+      case 'workspaces':
+        return this.onWorkspaces(msg);
       case 'started':
-        this.replayedSessionId = msg.session_id;
-        this.awaitingReplaySessionId = null;
-        this.forgetEnded();
-        this.waitingRequests.clear();
-        this.update({
-          session: {
-            session_id: msg.session_id,
-            workspace_id: msg.workspace_id,
-            agent: msg.agent,
-            activity: 'busy',
-          },
-          activity: 'busy',
-          task: null,
-          exited: null,
-          browserWaiting: false,
-        });
-        return;
-
-      case 'event': {
-        if (msg.event !== 'pty_output') return;
-        if (msg.session_id === this.awaitingReplaySessionId) return;
-        const bytes = decodeBase64Bytes(msg.data);
-        this.emitOutput(bytes, 'event');
-        return;
-      }
-
-      case 'replay': {
-        if (msg.session_id === this.awaitingReplaySessionId) this.awaitingReplaySessionId = null;
-        const bytes = decodeBase64Bytes(msg.data);
-        this.emitOutput(bytes, 'replay');
-        return;
-      }
-
+        return this.onStarted(msg);
+      case 'event':
+        return this.onEvent(msg);
+      case 'replay':
+        return this.onReplay(msg);
       case 'activity':
-        if (this.snapshot.session && this.snapshot.session.session_id === msg.session_id) {
-          this.update({
-            session: { ...this.snapshot.session, activity: msg.state },
-            activity: msg.state,
-          });
-        }
-        return;
-
-      case 'task_changed': {
-        const current = this.snapshot.session;
-        if (msg.session_id && current && current.session_id !== msg.session_id) return;
-        this.update({
-          task: { task_id: msg.task_id, title: msg.title, status: msg.status },
-          ...(current ? { session: { ...current, task_id: msg.task_id } } : {}),
-        });
-        return;
-      }
-
-      case 'exit': {
-        const prev = this.snapshot.session;
-        const exited: ExitedSessionInfo = {
-          session_id: msg.session_id,
-          workspace_id: prev?.workspace_id ?? '',
-          agent: prev?.agent ?? '',
-          code: msg.code,
-          ...(msg.signal ? { signal: msg.signal } : {}),
-          ...(this.snapshot.task?.task_id ? { task_id: this.snapshot.task.task_id } : prev?.task_id ? { task_id: prev.task_id } : {}),
-        };
-        if (this.replayedSessionId === msg.session_id) this.replayedSessionId = null;
-        if (this.awaitingReplaySessionId === msg.session_id) this.awaitingReplaySessionId = null;
-        this.waitingRequests.clear();
-        this.update({
-          session: null,
-          activity: null,
-          exited,
-          browserWaiting: false,
-        });
-        return;
-      }
-
+        return this.onActivity(msg);
+      case 'task_changed':
+        return this.onTaskChanged(msg);
+      case 'exit':
+        return this.onExit(msg);
       case 'error':
-        if (msg.code === 'version_mismatch') {
-          this.update({ versionMismatch: msg.message });
-          return;
-        }
-        if (msg.session_id && msg.session_id === this.awaitingReplaySessionId) this.awaitingReplaySessionId = null;
-        this.update({ lastError: describeHelperError(msg.message, msg.code) });
-        return;
-
-      case 'browser_waiting': {
-        if (msg.session_id && this.snapshot.session && this.snapshot.session.session_id !== msg.session_id) return;
-        this.waitingRequests.add(msg.request_id);
-        if (!this.snapshot.browserWaiting) this.update({ browserWaiting: true });
-        return;
-      }
-
-      case 'browser_resumed': {
-        if (msg.session_id && this.snapshot.session && this.snapshot.session.session_id !== msg.session_id) return;
-        this.waitingRequests.delete(msg.request_id);
-        const waiting = this.waitingRequests.size > 0;
-        if (this.snapshot.browserWaiting !== waiting) this.update({ browserWaiting: waiting });
-        return;
-      }
+        return this.onError(msg);
+      case 'browser_waiting':
+        return this.onBrowserWaiting(msg);
+      case 'browser_resumed':
+        return this.onBrowserResumed(msg);
     }
+  }
+
+  private onHello(msg: Extract<HelperToExtMessage, { type: 'hello' }>): void {
+    const nextSession = msg.session ?? null;
+    this.update({
+      connectionState: 'connected',
+      connectionError: undefined,
+      hello: msg,
+      session: nextSession,
+      activity: nextSession ? (nextSession.activity ?? 'busy') : null,
+      ...(nextSession ? { exited: null } : {}),
+    });
+    if (nextSession) this.forgetEnded();
+    this.listWorkspaces();
+    if (nextSession && this.replayedSessionId !== nextSession.session_id) {
+      this.requestReplay(nextSession.session_id);
+    }
+  }
+
+  private onWorkspaces(msg: Extract<HelperToExtMessage, { type: 'workspaces' }>): void {
+    const isFirstPage = msg.seq === undefined || msg.seq === 0 || this.pendingWorkspaces === null;
+    const acc = isFirstPage ? [...msg.workspaces] : [...this.pendingWorkspaces!, ...msg.workspaces];
+    const addedId = msg.workspace_id ?? (isFirstPage ? undefined : this.pendingAddedWorkspaceId);
+    if (msg.done === false) {
+      this.pendingWorkspaces = acc;
+      this.pendingAddedWorkspaceId = addedId;
+      return;
+    }
+    this.pendingWorkspaces = null;
+    this.pendingAddedWorkspaceId = undefined;
+    const seen = new Set<string>();
+    const merged = acc.filter((w) => {
+      if (seen.has(w.workspace_id)) return false;
+      seen.add(w.workspace_id);
+      return true;
+    });
+    const exited = this.snapshot.exited;
+    const workspaceGone = !!exited && !merged.some((w) => w.workspace_id === exited.workspace_id);
+    this.update({
+      workspaces: merged,
+      workspacesLoaded: true,
+      ...(addedId !== undefined ? { lastAddedWorkspaceId: addedId } : {}),
+      ...(workspaceGone ? { exited: null } : {}),
+    });
+    if (workspaceGone) this.forgetEnded();
+  }
+
+  private onStarted(msg: Extract<HelperToExtMessage, { type: 'started' }>): void {
+    this.replayedSessionId = msg.session_id;
+    this.awaitingReplaySessionId = null;
+    this.forgetEnded();
+    this.waitingRequests.clear();
+    this.update({
+      session: {
+        session_id: msg.session_id,
+        workspace_id: msg.workspace_id,
+        agent: msg.agent,
+        activity: 'busy',
+      },
+      activity: 'busy',
+      task: null,
+      exited: null,
+      browserWaiting: false,
+    });
+  }
+
+  private onEvent(msg: Extract<HelperToExtMessage, { type: 'event' }>): void {
+    if (msg.event !== 'pty_output') return;
+    if (msg.session_id === this.awaitingReplaySessionId) return;
+    const bytes = decodeBase64Bytes(msg.data);
+    this.emitOutput(bytes, 'event');
+  }
+
+  private onReplay(msg: Extract<HelperToExtMessage, { type: 'replay' }>): void {
+    if (msg.session_id === this.awaitingReplaySessionId) this.awaitingReplaySessionId = null;
+    const bytes = decodeBase64Bytes(msg.data);
+    this.emitOutput(bytes, 'replay');
+  }
+
+  private onActivity(msg: Extract<HelperToExtMessage, { type: 'activity' }>): void {
+    if (this.snapshot.session && this.snapshot.session.session_id === msg.session_id) {
+      this.update({
+        session: { ...this.snapshot.session, activity: msg.state },
+        activity: msg.state,
+      });
+    }
+  }
+
+  private onTaskChanged(msg: Extract<HelperToExtMessage, { type: 'task_changed' }>): void {
+    const current = this.snapshot.session;
+    if (msg.session_id && current && current.session_id !== msg.session_id) return;
+    this.update({
+      task: { task_id: msg.task_id, title: msg.title, status: msg.status },
+      ...(current ? { session: { ...current, task_id: msg.task_id } } : {}),
+    });
+  }
+
+  private onExit(msg: Extract<HelperToExtMessage, { type: 'exit' }>): void {
+    const prev = this.snapshot.session;
+    const exited: ExitedSessionInfo = {
+      session_id: msg.session_id,
+      workspace_id: prev?.workspace_id ?? '',
+      agent: prev?.agent ?? '',
+      code: msg.code,
+      ...(msg.signal ? { signal: msg.signal } : {}),
+      ...(this.snapshot.task?.task_id ? { task_id: this.snapshot.task.task_id } : prev?.task_id ? { task_id: prev.task_id } : {}),
+    };
+    if (this.replayedSessionId === msg.session_id) this.replayedSessionId = null;
+    if (this.awaitingReplaySessionId === msg.session_id) this.awaitingReplaySessionId = null;
+    this.waitingRequests.clear();
+    this.update({
+      session: null,
+      activity: null,
+      exited,
+      browserWaiting: false,
+    });
+  }
+
+  private onError(msg: Extract<HelperToExtMessage, { type: 'error' }>): void {
+    if (msg.code === 'version_mismatch') {
+      this.update({ versionMismatch: msg.message });
+      return;
+    }
+    if (msg.session_id && msg.session_id === this.awaitingReplaySessionId) this.awaitingReplaySessionId = null;
+    this.update({ lastError: describeHelperError(msg.message, msg.code) });
+  }
+
+  private onBrowserWaiting(msg: Extract<HelperToExtMessage, { type: 'browser_waiting' }>): void {
+    if (msg.session_id && this.snapshot.session && this.snapshot.session.session_id !== msg.session_id) return;
+    this.waitingRequests.add(msg.request_id);
+    if (!this.snapshot.browserWaiting) this.update({ browserWaiting: true });
+  }
+
+  private onBrowserResumed(msg: Extract<HelperToExtMessage, { type: 'browser_resumed' }>): void {
+    if (msg.session_id && this.snapshot.session && this.snapshot.session.session_id !== msg.session_id) return;
+    this.waitingRequests.delete(msg.request_id);
+    const waiting = this.waitingRequests.size > 0;
+    if (this.snapshot.browserWaiting !== waiting) this.update({ browserWaiting: waiting });
   }
 
   private emitOutput(bytes: Uint8Array, source: 'event' | 'replay'): void {
