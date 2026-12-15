@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  fromExtensionPage,
   MAX_NATIVE_PAYLOAD_BYTES,
   parseExtMessage,
   parseHelperMessage,
@@ -240,5 +241,21 @@ describe('parsePanelMessage (Panel <-> SW port)', () => {
     });
     expect(parsePanelMessage({ kind: 'helper', message: { type: 'bogus' } })).toBeNull();
     expect(parsePanelMessage({ kind: 'other' })).toBeNull();
+  });
+});
+
+describe('fromExtensionPage', () => {
+  const id = 'miecandkblgfibcpkblefnkpolennldb';
+
+  it('accepts the side panel and other pages of this extension', () => {
+    expect(fromExtensionPage({ id, url: `chrome-extension://${id}/sidepanel.html` }, id)).toBe(true);
+  });
+
+  it('refuses a content script, another extension and a sender with no address', () => {
+    expect(fromExtensionPage({ id, url: 'https://example.com/page' }, id)).toBe(false);
+    expect(fromExtensionPage({ id, url: `https://example.com/chrome-extension://${id}/` }, id)).toBe(false);
+    expect(fromExtensionPage({ id: 'a'.repeat(32), url: `chrome-extension://${'a'.repeat(32)}/x.html` }, id)).toBe(false);
+    expect(fromExtensionPage({ id }, id)).toBe(false);
+    expect(fromExtensionPage(undefined, id)).toBe(false);
   });
 });

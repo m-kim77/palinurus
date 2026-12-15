@@ -6,6 +6,15 @@
 
 export const TERMINAL_PORT_NAME = 'terminal';
 
+/**
+ * Whether a runtime port was opened by one of the extension's own pages. A content script runs in a web
+ * page's process and may connect too; its sender carries the page's address, so it is refused: the
+ * terminal port can type into the CLI.
+ */
+export function fromExtensionPage(sender: { id?: string; url?: string } | undefined, extensionId: string): boolean {
+  return sender?.id === extensionId && !!sender.url?.startsWith(`chrome-extension://${extensionId}/`);
+}
+
 /** Chrome Native Messaging enforces a 1 MiB limit per helper -> extension message. */
 export const MAX_NATIVE_PAYLOAD_BYTES = 1024 * 1024;
 

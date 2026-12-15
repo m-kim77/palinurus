@@ -7,7 +7,7 @@ import { chatKey } from './lib/chat-session';
 import { setLang, t, type LangSetting } from './lib/i18n';
 import { NativeHostManager } from './lib/native/host';
 import { NotificationController } from './lib/native/notifications';
-import { TERMINAL_PORT_NAME } from './lib/native/protocol';
+import { fromExtensionPage, TERMINAL_PORT_NAME } from './lib/native/protocol';
 import { ensureTrustedSessionAccess, PERSONAL_MASK_TAB } from './lib/native/session-values';
 import { RESEND_RULE_ID } from './lib/resend/request';
 import { loadSettings, normalizeSettings } from './lib/settings-store';
@@ -146,6 +146,10 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 // do this itself: it is torn down before an async detach call goes through.
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === TERMINAL_PORT_NAME) {
+    if (!fromExtensionPage(port.sender, chrome.runtime.id)) {
+      port.disconnect();
+      return;
+    }
     nativeHost.attachPanelPort(port);
     return;
   }
