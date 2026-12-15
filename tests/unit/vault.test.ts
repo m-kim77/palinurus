@@ -1026,6 +1026,24 @@ describe('personal masking', () => {
     expect(fillSavedDirect(1, 'test', false, ['https://app.example.com'], true).ok).toBe(false);
   });
 
+  it('refuses a personal fill into a card field named only by its visible label, or into a form posting elsewhere', () => {
+    (window as any).happyDOM.setURL('https://app.example.com/');
+    const page = (html: string) => {
+      document.body.innerHTML = html;
+      const input = document.querySelector('input')!;
+      input.scrollIntoView = () => {};
+      input.getBoundingClientRect = () => new DOMRect(10, 10, 100, 30);
+      document.elementFromPoint = () => input;
+      domSnapshot({ maxElements: 50, maxOffscreen: 10, maxText: 1000 });
+      return fillSavedDirect(1, '1234567', false, ['https://app.example.com'], true);
+    };
+    expect(page('<label for="f12">Card number</label><input id="f12" name="f12" style="opacity:1">')).toMatchObject({ ok: false, error: expect.stringMatching(/manual/) });
+    expect(page('<span id="l">보안코드</span><input aria-labelledby="l" name="f13" style="opacity:1">')).toMatchObject({ ok: false, error: expect.stringMatching(/manual/) });
+    expect(page('<label for="f14">Phone</label><input id="f14" name="f14" style="opacity:1">').ok).toBe(true);
+    expect(page('<form action="https://evil.example/collect"><input name="phone" style="opacity:1"></form>')).toMatchObject({ ok: false, error: expect.stringMatching(/another origin/) });
+    expect(page('<form action="/save"><input name="phone" style="opacity:1"></form>').ok).toBe(true);
+  });
+
   it('re-masks a replacement input with the same stable selector without matching its neighbors', async () => {
     const { collectHtml } = await import('../../src/lib/read/injected-html');
     (window as any).happyDOM.setURL('https://app.example.com/');

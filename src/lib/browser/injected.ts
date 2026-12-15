@@ -413,9 +413,14 @@ export function fillSavedDirect(
   const inputType = tag === 'input' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : undefined;
   if (personal) {
     const autocomplete = el.getAttribute('autocomplete') ?? '';
-    const hints = ['name', 'id', 'aria-label', 'placeholder'].map(k => el.getAttribute(k) ?? '').join(' ');
+    // The label the user reads counts too: a field named "f12" under "Card number" is still a card field.
+    const labelled = [
+      ...Array.from((el as HTMLInputElement).labels ?? []),
+      ...(el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map(id => el.ownerDocument.getElementById(id)),
+    ].map(l => (l?.textContent ?? '').slice(0, 200));
+    const hints = [...['name', 'id', 'aria-label', 'placeholder'].map(k => el.getAttribute(k) ?? ''), ...labelled].join(' ');
     if (W.__bpWasPassword?.has(el) || /password|one-time-code|cc-/i.test(autocomplete) ||
-        /card.?(num|no)|cc.?(num|exp|csc)|account.?(num|no)|cvc|cvv|captcha|passw(or)?d|passcode|\b(otp|pin|ssn)\b|카드.?번호|주민.?(등록.?)?번호|계좌.?번호|비밀.?번호|인증.?번호/i.test(hints)) {
+        /card.?(num|no|digits|expir)|(credit|debit).?card|cc.?(num|exp|csc)|account.?(num|no)|cvc|cvv|\biban\b|security.?code|captcha|신용.?카드|체크.?카드|보안.?코드|passw(or)?d|passcode|\b(otp|pin|ssn)\b|카드.?번호|주민.?(등록.?)?번호|계좌.?번호|비밀.?번호|인증.?번호/i.test(hints)) {
       return { ok: false, error: 'This field needs manual input from the user.' };
     }
   }
@@ -425,7 +430,7 @@ export function fillSavedDirect(
   if (requirePassword && (tag !== 'input' || inputType !== 'password')) {
     return { ok: false, error: `Target is not a password field (<${tag}${inputType ? ` type="${inputType}"` : ''}>).` };
   }
-  if (requirePassword) {
+  if (requirePassword || personal) {
     const form: HTMLFormElement | null = (el as HTMLInputElement).form ?? el.closest('form');
     if (form) {
       const baseHref =

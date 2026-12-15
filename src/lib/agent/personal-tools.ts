@@ -68,7 +68,7 @@ function batch(value: unknown): Record<string, unknown>[] {
 }
 
 // A supported type such as "text" must not turn a clearly sensitive prompt into a personal card.
-const MANUAL_ONLY = /passw(or)?d|passphrase|passcode|captcha|\b(otp|pin|cvv|cvc|ssn)\b|verification.?code|(?:card|bank.?account|account).?(?:number|no\b)|national.?id|비밀.?번호|카드.?번호|계좌.?번호|주민.?등록.?번호|주민.?번호|인증.?번호|인증.?코드|캡차/i;
+const MANUAL_ONLY = /passw(or)?d|passphrase|passcode|captcha|\b(otp|pin|cvv\d?|cvc\d?|ssn|iban)\b|(?:verification|security).?code|(?:card|bank.?account|account).?(?:number|no\b|num\b|digits|expir)|(?:number|digits)\s+(?:on|of)\s+(?:the\s+|your\s+|my\s+)?card|(?:credit|debit).?card|routing.?number|national.?id|신용.?카드|체크.?카드|보안.?코드|유효.?기간|비밀.?번호|카드.?번호|계좌.?번호|주민.?등록.?번호|주민.?번호|인증.?번호|인증.?코드|캡차/i;
 
 function question({ label, group = '', type, why }: Record<string, unknown>): Question {
   if (typeof label !== 'string' || !label.trim() || typeof group !== 'string' || typeof why !== 'string' || !why.trim() ||
@@ -145,6 +145,8 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
   for (const request of requests) {
     const info = await browser.refOriginInfo(request.ref);
     if (!info?.ok || !info.origin || !isAllowedSecretOrigin(info.origin) || info.inputType === 'password') throw new Error('Use an ordinary field on a secure page.');
+    // The user allows a site, not wherever its form sends the value: the same rule as a saved secret.
+    if (info.formActionError) throw new Error(info.formActionError);
     if (ctx.sites && siteRefusal(info.origin, ctx.sites)) throw new Error('The target is outside the allowed sites.');
     targets.push({ ...request, site: info.origin, documentId: info.documentId });
   }

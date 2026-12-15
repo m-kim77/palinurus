@@ -185,10 +185,29 @@ it.each([true, false])('rebuilds masks after a panel reload without copying vaul
   expect(personalTextSecrets.size).toBe(0);
 });
 
-it.each(['password', '주민등록번호', 'card number', '계좌번호', 'OTP', 'CAPTCHA'])('refuses manual-only questions labeled %s even under a supported type', async label => {
+it.each(['password', '주민등록번호', 'card number', '계좌번호', 'OTP', 'CAPTCHA', 'CVV2', 'Security code', 'IBAN', 'Number on card', 'Card digits', 'Credit card', '신용카드', '보안코드'])('refuses manual-only questions labeled %s even under a supported type', async label => {
   const { ctx, ask } = context();
   await expect(runPersonal('ask_user_info', { items: [{ label, type: 'text', why: 'Delivery' }] }, ctx)).rejects.toThrow(/manual/);
   expect(ask).not.toHaveBeenCalled();
+});
+
+it.each(['Company name', 'Postcard message', 'Discount code'])('still asks an ordinary question labeled %s', async label => {
+  const { ctx, ask } = context();
+  await runPersonal('ask_user_info', { items: [{ label, type: 'text', why: 'Delivery' }] }, ctx);
+  expect(ask).toHaveBeenCalledTimes(1);
+});
+
+it('refuses a field whose form submits to another origin before asking or filling', async () => {
+  const { ctx, confirmFill, fillSaved } = context();
+  const asked = await runPersonal('ask_user_info', { items: [items[0]] }, ctx);
+  const fields = [{ ref: 1, field_id: JSON.parse(asked.text).fields[0].field_id }];
+  ctx.browser.refOriginInfo = (async () => ({
+    ok: true, origin: 'https://example.test', documentId: 'doc', tag: 'input', inputType: 'text',
+    formActionError: 'Refused: form action submits to another origin (https://evil.test).',
+  })) as any;
+  await expect(runPersonal('fill_personal', { fields }, ctx)).rejects.toThrow(/another origin/);
+  expect(confirmFill).not.toHaveBeenCalled();
+  expect(fillSaved).not.toHaveBeenCalled();
 });
 
 it('refuses off-site targets and never uses stale values after a refused unlock', async () => {
