@@ -4,7 +4,7 @@
 // (which holds the Native Messaging manifest), a throwaway HOME for the helper, a patched copy of the build.
 import { chromium, expect, test, type BrowserContext, type Page, type Worker } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { freePort } from './mcp-client';
@@ -40,6 +40,7 @@ interface Rig {
   target: Page;
   tabId: number;
   ctlDir: string;
+  home: string;
   project: string;
   port: number;
   token: string;
@@ -136,7 +137,7 @@ exec /bin/sh -c "$2"
     return panel;
   };
   return {
-    context, sw, extensionId, target, tabId, ctlDir, project, codexVersionProbe, port, token, openPanel,
+    context, sw, extensionId, target, tabId, ctlDir, home, project, codexVersionProbe, port, token, openPanel,
     sendToCli: (...lines) => appendFileSync(join(ctlDir, 'cmd'), lines.map((l) => l + '\n').join('')),
     dispose: async () => {
       await context.close().catch(() => {});
@@ -272,6 +273,64 @@ test('renames a workspace and removes it from the list after its folder moves', 
     await row.getByRole('button', { name: '목록에서 삭제' }).click();
     await expect(row).toHaveCount(0);
     expect(readFileSync(join(moved, 'notes.txt'), 'utf8')).toBe(folderContents);
+  } finally {
+    await rig.dispose();
+  }
+});
+
+/** Where the helper keeps a developer workspace's records, found through the registry the helper wrote in its temp HOME. */
+function seedDeveloperRecords(home: string): string {
+  const support = join(home, 'Library', 'Application Support', 'Palinurus');
+  const [record] = JSON.parse(readFileSync(join(support, 'workspaces.json'), 'utf8')) as { workspace_id: string }[];
+  const dir = join(support, 'workspaces', record.workspace_id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'history.db'), 'records');
+  return dir;
+}
+
+test('removing a developer workspace with the records box ticked deletes only Palinurus\'s records', async () => {
+  const rig = await startRig('workspace-records');
+  try {
+    const panel = await rig.openPanel();
+    await addWorkspace(panel, 'developer');
+    const records = seedDeveloperRecords(rig.home);
+    writeFileSync(join(rig.project, 'notes.txt'), 'Keep this file');
+    await openSettings(panel, 'terminal');
+    const row = panel.getByTestId('terminal-workspace-row');
+    await row.locator('[data-testid^="terminal-ws-remove-"]').click();
+    await row.getByTestId('terminal-ws-delete-data').check();
+    await row.getByTestId('terminal-ws-edit-submit').click();
+    await expect(row).toHaveCount(0);
+    expect(existsSync(records)).toBe(false);
+    expect(readFileSync(join(rig.project, 'notes.txt'), 'utf8')).toBe('Keep this file');
+  } finally {
+    await rig.dispose();
+  }
+});
+
+test('removing a workspace under a running session shows no internal id, and deleting its records is refused', async () => {
+  const rig = await startRig('workspace-in-use');
+  try {
+    const panel = await rig.openPanel();
+    await startSession(panel);
+    const records = seedDeveloperRecords(rig.home);
+    await openSettings(panel, 'terminal');
+    const row = panel.getByTestId('terminal-workspace-row');
+    await row.locator('[data-testid^="terminal-ws-remove-"]').click();
+    await expect(row).toContainText('실행 중인 세션은 계속 실행됩니다');
+    await row.getByTestId('terminal-ws-delete-data').check();
+    await row.getByTestId('terminal-ws-edit-submit').click();
+    await expect(panel.getByTestId('terminal-workspaces').getByRole('alert')).toContainText('실행 중인 세션을 먼저 끝내야');
+    expect(existsSync(records)).toBe(true);
+    await expect(row).toHaveCount(1);
+
+    await row.locator('[data-testid^="terminal-ws-remove-"]').click();
+    await row.getByTestId('terminal-ws-edit-submit').click();
+    await expect(row).toHaveCount(0);
+    await panel.getByTestId('tab-terminal').click();
+    const status = panel.getByTestId('terminal-status-bar');
+    await expect(status).toContainText('삭제된 작업 공간');
+    expect(await status.textContent()).not.toMatch(/[A-Z0-9]{26}/);
   } finally {
     await rig.dispose();
   }

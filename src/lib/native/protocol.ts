@@ -79,7 +79,7 @@ export type ExtToHelperMessage =
   | { type: 'list_workspaces' }
   | { type: 'add_workspace'; mode: WorkspaceMode; name: string }
   | { type: 'rename_workspace'; workspace_id: string; name: string }
-  | { type: 'remove_workspace'; workspace_id: string }
+  | { type: 'remove_workspace'; workspace_id: string; delete_data?: true }
   | { type: 'open_folder'; workspace_id: string }
   | { type: 'init_workspace'; workspace_id: string; tools: ToolSpec[] }
   | {
@@ -409,8 +409,12 @@ export function parseExtMessage(raw: unknown): ExtToHelperMessage | null {
         : null;
 
     case 'remove_workspace':
+      return isNonEmptyString(raw.workspace_id)
+        ? { type: 'remove_workspace', workspace_id: raw.workspace_id, ...(raw.delete_data === true ? { delete_data: true as const } : {}) }
+        : null;
+
     case 'open_folder':
-      return isNonEmptyString(raw.workspace_id) ? { type: raw.type, workspace_id: raw.workspace_id } : null;
+      return isNonEmptyString(raw.workspace_id) ? { type: 'open_folder', workspace_id: raw.workspace_id } : null;
 
     case 'init_workspace': {
       if (!isNonEmptyString(raw.workspace_id) || !Array.isArray(raw.tools)) return null;

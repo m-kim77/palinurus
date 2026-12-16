@@ -106,8 +106,9 @@ func TestRenameAndRemoveDoNotModifyWorkspaceFiles(t *testing.T) {
 	if err != nil || renamed.Summary != expected {
 		t.Fatalf("renamed workspace = %+v, %v; want %+v", renamed.Summary, err, expected)
 	}
-	if err := store.Remove(original.ID); err != nil {
-		t.Fatal(err)
+	removed, err := store.Remove(original.ID)
+	if err != nil || removed.ID != original.ID || removed.Mode != "assistant" {
+		t.Fatalf("removed record = %+v, %v", removed, err)
 	}
 	if _, err := store.Lookup(original.ID); !errors.Is(err, ErrUnknownID) {
 		t.Fatalf("removed workspace lookup = %v", err)

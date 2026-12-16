@@ -33,6 +33,8 @@ type hostConfig struct {
 	folders    workspace.FolderAccess
 	presets    []agentPreset
 	audit      *audit.Log
+	// home locates Palinurus's application-support folder for workspace records.
+	home string
 }
 
 type host struct {
@@ -116,6 +118,7 @@ type request struct {
 	Name        string              `json:"name"`
 	TaskID      string              `json:"task_id"`
 	Resume      bool                `json:"resume"`
+	DeleteData  bool                `json:"delete_data"`
 	Cols        uint16              `json:"cols"`
 	Rows        uint16              `json:"rows"`
 	Data        string              `json:"data"`
@@ -192,11 +195,7 @@ func (h *host) handle(frame json.RawMessage) {
 	case "rename_workspace":
 		h.renameWorkspace(req)
 	case "remove_workspace":
-		if err := h.workspaces.Remove(req.WorkspaceID); err != nil {
-			h.workspaceError(err)
-			return
-		}
-		h.sendWorkspaces("")
+		h.removeWorkspace(req)
 	case "open_folder":
 		record, err := h.workspaces.Lookup(req.WorkspaceID)
 		if err != nil {

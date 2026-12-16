@@ -43,7 +43,7 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
   const [wsName, setWsName] = useState('');
   const [wsMode, setWsMode] = useState<WorkspaceMode>('assistant');
   const [workspaceEdit, setWorkspaceEdit] = useState<
-    { id: string; action: 'rename'; name: string } | { id: string; action: 'remove' } | null
+    { id: string; action: 'rename'; name: string } | { id: string; action: 'remove'; deleteData: boolean } | null
   >(null);
 
   const patch = (next: Partial<TerminalSettings>) => save({ ...settings, terminal: { ...cfg, ...next } });
@@ -264,15 +264,15 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
                       </button>
                     </div>
                     <div className="row tight">
-                      <button className="ghost small-btn" onClick={() => {
+                      <button className="ghost small-btn" data-testid={`terminal-ws-rename-${ws.workspace_id}`} onClick={() => {
                         terminal.clearError();
                         setWorkspaceEdit({ id: ws.workspace_id, action: 'rename', name: ws.name });
                       }}>
                         {t('이름 변경', 'Rename')}
                       </button>
-                      <button className="ghost small-btn" onClick={() => {
+                      <button className="ghost small-btn" data-testid={`terminal-ws-remove-${ws.workspace_id}`} onClick={() => {
                         terminal.clearError();
-                        setWorkspaceEdit({ id: ws.workspace_id, action: 'remove' });
+                        setWorkspaceEdit({ id: ws.workspace_id, action: 'remove', deleteData: false });
                       }}>
                         {t('삭제', 'Remove')}
                       </button>
@@ -285,7 +285,7 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
                           if (!name) return;
                           terminal.renameWorkspace(ws.workspace_id, name);
                         } else {
-                          terminal.removeWorkspace(ws.workspace_id);
+                          terminal.removeWorkspace(ws.workspace_id, workspaceEdit.deleteData);
                         }
                         setWorkspaceEdit(null);
                       }}>
@@ -298,13 +298,33 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
                             onChange={e => setWorkspaceEdit({ ...workspaceEdit, name: e.target.value })}
                           />
                         ) : (
-                          <p className="hint small">
-                            {t(`“${ws.name}”을 작업 공간 목록에서 삭제할까요? 폴더와 그 안의 파일은 그대로 둡니다.`,
-                              `Remove “${ws.name}” from the workspace list? The folder and its files will be kept.`)}
-                          </p>
+                          <>
+                            <p className="hint small">
+                              {t(`“${ws.name}”을 작업 공간 목록에서 삭제할까요? 폴더와 그 안의 파일은 그대로 둡니다.`,
+                                `Remove “${ws.name}” from the workspace list? The folder and its files will be kept.`)}
+                            </p>
+                            {terminal.session?.workspace_id === ws.workspace_id && (
+                              <p className="hint small">
+                                {t('이 작업 공간에서 실행 중인 세션은 계속 실행됩니다.', 'The session running in this workspace keeps running.')}
+                              </p>
+                            )}
+                            {ws.mode === 'developer' ? (
+                              <label className="small">
+                                <input type="checkbox" data-testid="terminal-ws-delete-data"
+                                  checked={workspaceEdit.deleteData}
+                                  onChange={e => setWorkspaceEdit({ ...workspaceEdit, deleteData: e.target.checked })} />
+                                {t('Palinurus가 보관한 이 작업 공간의 기록도 삭제', 'Also delete the records Palinurus kept for this workspace')}
+                              </label>
+                            ) : (
+                              <p className="hint small">
+                                {t('비서 작업 공간의 기록은 폴더 안(memory/, tasks/)에 있으며 그대로 둡니다.',
+                                  'An assistant workspace keeps its records inside the folder (memory/, tasks/); they are left as they are.')}
+                              </p>
+                            )}
+                          </>
                         )}
                         <div className="row tight">
-                          <button className="ghost small-btn" type="submit"
+                          <button className="ghost small-btn" type="submit" data-testid="terminal-ws-edit-submit"
                             disabled={workspaceEdit.action === 'rename' && !workspaceEdit.name.trim()}>
                             {workspaceEdit.action === 'rename' ? t('저장', 'Save') : t('목록에서 삭제', 'Remove from list')}
                           </button>

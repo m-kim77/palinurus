@@ -105,6 +105,12 @@ export function terminalViewModeHint(mode: 'background' | 'view'): string {
     : t('에이전트가 작업하는 탭을 앞으로 가져옵니다.', 'Brings the agent’s working tab to the front.');
 }
 
+/** The workspace name for the status bar; a removed workspace gets a plain label, never its internal id. */
+export function statusWorkspaceLabel(workspace: WorkspaceInfo | undefined, session: RunningSessionInfo | null): string {
+  if (workspace) return workspace.name;
+  return session ? t('삭제된 작업 공간', 'Removed workspace') : '—';
+}
+
 export interface TerminalTaskInfo {
   task_id: string;
   title: string;
@@ -333,8 +339,8 @@ export class TerminalClient {
     this.sendHelper({ type: 'rename_workspace', workspace_id: workspaceId, name });
   }
 
-  removeWorkspace(workspaceId: string): void {
-    this.sendHelper({ type: 'remove_workspace', workspace_id: workspaceId });
+  removeWorkspace(workspaceId: string, deleteData = false): void {
+    this.sendHelper({ type: 'remove_workspace', workspace_id: workspaceId, ...(deleteData ? { delete_data: true as const } : {}) });
   }
 
   startSession(opts: StartSessionOptions): void {
@@ -710,7 +716,7 @@ export interface TerminalController extends TerminalSnapshot {
   addWorkspace: (mode: WorkspaceMode, name: string) => void;
   openFolder: (workspaceId: string) => void;
   renameWorkspace: (workspaceId: string, name: string) => void;
-  removeWorkspace: (workspaceId: string) => void;
+  removeWorkspace: (workspaceId: string, deleteData?: boolean) => void;
   startSession: (opts: StartSessionOptions) => void;
   auditPersonal: (event: PersonalAudit) => void;
   audit: (event: AuditEvent) => void;
@@ -762,7 +768,7 @@ export function useTerminal(enabled: boolean): TerminalController {
       addWorkspace: (mode: WorkspaceMode, name: string) => client.addWorkspace(mode, name),
       openFolder: (workspaceId: string) => client.openFolder(workspaceId),
       renameWorkspace: (workspaceId: string, name: string) => client.renameWorkspace(workspaceId, name),
-      removeWorkspace: (workspaceId: string) => client.removeWorkspace(workspaceId),
+      removeWorkspace: (workspaceId: string, deleteData?: boolean) => client.removeWorkspace(workspaceId, deleteData),
       startSession: (opts: StartSessionOptions) => client.startSession(opts),
       auditPersonal: (event: PersonalAudit) => client.auditPersonal(event),
       audit: (event: AuditEvent) => client.audit(event),

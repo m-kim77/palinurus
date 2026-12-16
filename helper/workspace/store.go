@@ -123,15 +123,19 @@ func (s Store) Rename(id, name string) error {
 	return s.updateRecord(id, func(record *Record) { record.Name = name })
 }
 
-func (s Store) Remove(id string) error {
-	return s.update(func(records []Record) ([]Record, error) {
+// Remove drops the registry entry and returns the record that was removed.
+func (s Store) Remove(id string) (Record, error) {
+	var removed Record
+	err := s.update(func(records []Record) ([]Record, error) {
 		for i, record := range records {
 			if record.ID == id {
+				removed = record
 				return slices.Delete(records, i, i+1), nil
 			}
 		}
 		return nil, ErrUnknownID
 	})
+	return removed, err
 }
 
 func (s Store) MarkUsed(id string) error {

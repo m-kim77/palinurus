@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/m-kim77/palinurus/helper/memory"
 	"github.com/m-kim77/palinurus/helper/transport"
 	"github.com/m-kim77/palinurus/helper/workspace"
 )
@@ -140,4 +141,35 @@ func (h *host) workspaceError(err error) {
 	default:
 		h.protocolError("workspace_registry_failed", "Could not read or update the workspace registry.", "")
 	}
+}
+
+const (
+	msgWorkspaceInUse           = "End the running session before deleting this workspace's records."
+	msgWorkspaceDataDeleteError = "The workspace was removed, but its records could not be deleted."
+)
+
+// removeWorkspace drops the registry entry. With delete_data it also deletes the
+// records Palinurus keeps outside the user's folder, unless a session is using them.
+func (h *host) removeWorkspace(req request) {
+	h.sessionMu.Lock()
+	defer h.sessionMu.Unlock()
+	if req.DeleteData {
+		if active := h.sessions.Current(); active != nil && active.WorkspaceID == req.WorkspaceID {
+			h.protocolError("workspace_in_use", msgWorkspaceInUse, "")
+			return
+		}
+	}
+	removed, err := h.workspaces.Remove(req.WorkspaceID)
+	if err != nil {
+		h.workspaceError(err)
+		return
+	}
+	var deleteErr error
+	if req.DeleteData {
+		deleteErr = memory.RemoveDeveloperData(h.home, removed)
+	}
+	if deleteErr != nil {
+		h.protocolError("workspace_data_delete_failed", msgWorkspaceDataDeleteError, "")
+	}
+	h.sendWorkspaces("")
 }

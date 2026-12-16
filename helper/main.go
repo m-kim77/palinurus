@@ -70,6 +70,7 @@ func run(args []string) error {
 		workspaces: workspace.NewStore(workspace.DefaultPath(home), home),
 		folders:    e2eFolders(workspace.Finder{Home: home}),
 		audit:      audit.New(audit.DefaultPath(home)),
+		home:       home,
 		presets:    defaultPresets(tempRoot),
 	})
 }

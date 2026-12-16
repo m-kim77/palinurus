@@ -306,6 +306,30 @@ describe('TerminalTab', () => {
     });
   });
 
+  it('shows a readable label, never the internal id, when the running session workspace was removed', () => {
+    const { ctrl } = makeTerminalMock({
+      session: { session_id: 's1', workspace_id: 'SAFKFADQL3AWK7LXWBIFOOZIXT', agent: 'claude', activity: 'busy' },
+      activity: 'busy',
+    });
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          saveSettings={vi.fn(async () => {})}
+          terminal={ctrl}
+          bridge={makeBridgeMock()}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => makeFakeAdapter(80, 24)}
+        />,
+      ),
+    );
+    const statusText = host.querySelector('[data-testid="terminal-status-bar"]')?.textContent ?? '';
+    expect(statusText).toContain('삭제된 작업 공간');
+    expect(statusText).not.toContain('SAFKFADQL3AWK7LXWBIFOOZIXT');
+  });
+
   it('forwards terminal input to sendInput, writes output events to terminal, and updates status bar on task_changed and activity', () => {
     const { ctrl, emitOutput } = makeTerminalMock({
       session: { session_id: 's1', workspace_id: 'w-assist', agent: 'claude', activity: 'busy' },

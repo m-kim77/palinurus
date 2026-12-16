@@ -11,6 +11,14 @@ const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
   ),
   unknown_workspace: () => t('등록된 작업 공간을 찾을 수 없습니다.', 'This workspace is no longer registered.'),
   workspace_registry_failed: () => t('작업 공간 목록을 읽거나 저장하지 못했습니다.', 'Could not read or save the workspace list.'),
+  workspace_in_use: () => t(
+    '실행 중인 세션을 먼저 끝내야 이 작업 공간의 기록을 삭제할 수 있습니다.',
+    'End the running session before deleting this workspace\'s records.',
+  ),
+  workspace_data_delete_failed: () => t(
+    '작업 공간은 목록에서 삭제했지만 Palinurus가 보관한 기록은 지우지 못했습니다.',
+    'The workspace was removed, but its records could not be deleted.',
+  ),
   invalid_workspace_name: () => t('작업 공간 이름을 입력하세요.', 'Enter a workspace name.'),
   workspace_name_too_long: () => t('작업 공간 이름이 너무 깁니다.', 'The workspace name is too long.'),
   folder_selection_failed: () => t('작업 공간 폴더를 선택하지 못했습니다.', 'Could not select a workspace folder.'),

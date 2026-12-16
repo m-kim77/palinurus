@@ -127,6 +127,49 @@ describe('TerminalSection (Settings -> Terminal Beta)', () => {
     expect(host.querySelector('[data-testid="terminal-risk-note"]')?.textContent).toContain('took over this extension');
   });
 
+  const WS_DEV = { workspace_id: 'wd', name: 'Dev', mode: 'developer' as const, last_used: '' };
+  const WS_ASSIST = { workspace_id: 'wa', name: 'Home', mode: 'assistant' as const, last_used: '' };
+
+  function renderWorkspaces(terminal: TerminalController) {
+    const settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
+    act(() => root.render(<TerminalSection settings={settings} save={vi.fn()} terminal={terminal} isMac={true} />));
+  }
+  const clickTestId = (id: string) => act(() => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.click());
+
+  it('removes a developer workspace keeping its records unless the checkbox is ticked', () => {
+    const terminal = makeTerminalMock({ connectionState: 'connected', workspaces: [WS_DEV] });
+    renderWorkspaces(terminal);
+    clickTestId('terminal-ws-remove-wd');
+    const box = host.querySelector<HTMLInputElement>('[data-testid="terminal-ws-delete-data"]')!;
+    expect(box.checked).toBe(false);
+    clickTestId('terminal-ws-edit-submit');
+    expect(terminal.removeWorkspace).toHaveBeenLastCalledWith('wd', false);
+
+    clickTestId('terminal-ws-remove-wd');
+    clickTestId('terminal-ws-delete-data');
+    clickTestId('terminal-ws-edit-submit');
+    expect(terminal.removeWorkspace).toHaveBeenLastCalledWith('wd', true);
+  });
+
+  it('shows no checkbox for an assistant workspace, only a hint that its records stay in the folder', () => {
+    const terminal = makeTerminalMock({ connectionState: 'connected', workspaces: [WS_ASSIST] });
+    renderWorkspaces(terminal);
+    clickTestId('terminal-ws-remove-wa');
+    expect(host.querySelector('[data-testid="terminal-ws-delete-data"]')).toBeNull();
+    expect(host.textContent).toContain('memory/, tasks/');
+    clickTestId('terminal-ws-edit-submit');
+    expect(terminal.removeWorkspace).toHaveBeenLastCalledWith('wa', false);
+  });
+
+  it('says the running session keeps running when its own workspace is removed', () => {
+    const session = { session_id: 's', workspace_id: 'wd', agent: 'claude' };
+    renderWorkspaces(makeTerminalMock({ connectionState: 'connected', workspaces: [WS_DEV, WS_ASSIST], session }));
+    clickTestId('terminal-ws-remove-wa');
+    expect(host.textContent).not.toContain('이 작업 공간에서 실행 중인 세션은 계속 실행됩니다.');
+    clickTestId('terminal-ws-remove-wd');
+    expect(host.textContent).toContain('이 작업 공간에서 실행 중인 세션은 계속 실행됩니다.');
+  });
+
   it('keeps a running session until turning off Terminal is confirmed', async () => {
     const settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
     const terminal = makeTerminalMock({

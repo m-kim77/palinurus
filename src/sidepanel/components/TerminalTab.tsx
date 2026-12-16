@@ -20,6 +20,7 @@ import {
   isMacPlatform,
   terminalViewModeHint,
   workspaceModeHint,
+  statusWorkspaceLabel,
   workspaceModeLabel,
   type TerminalController,
 } from '../terminal';
@@ -238,7 +239,7 @@ export function TerminalTab({
   const activeAgentObj = detectedAgents.find((a) => a.id === (session?.agent ?? effectiveAgentId));
   const activeAgentLabel = activeAgentObj?.name ?? session?.agent ?? effectiveAgentId ?? '—';
   const statusModeLabel = activeWorkspace ? workspaceModeLabel(activeWorkspace.mode) : t('작업 공간 없음', 'No workspace');
-  const statusWsLabel = activeWorkspace?.name ?? (session?.workspace_id ?? '—');
+  const statusWsLabel = statusWorkspaceLabel(activeWorkspace, session);
   const statusTaskLabel = terminal.task ? terminal.task.title : '—';
   const agentTabStatusText = formatAgentTabStatus(agentTabs.count, agentTabs.max, agentTabs.discardedCount);
   const showCollapseNotice = viewMode === 'background' && collapseDeferred && (!!session || !!terminal.exited);
