@@ -16,6 +16,8 @@ export interface BridgePending {
   what: string;
   kind: AskKind;
   client: string;
+  site?: string;
+  tab?: string;
   /** Offer "Don't ask again for this button on this site". */
   offerRule?: boolean;
   answer: (c: ConfirmChoice) => void;
@@ -25,6 +27,8 @@ interface BridgeAskOptions {
   what: string;
   kind: AskKind;
   client?: string;
+  site?: string;
+  tab?: string;
   offer?: AskOffer;
   signal: AbortSignal;
   /** Shows the approval card in the panel, or takes it away (null). */
@@ -78,10 +82,11 @@ export function waitForCard<T>(
   });
 }
 
-export function bridgeAsk({ what, kind, client = '', offer, signal, show, notify, waitMs }: BridgeAskOptions): Promise<ConfirmChoice> {
+export function bridgeAsk({ what, kind, client = '', site, tab, offer, signal, show, notify, waitMs }: BridgeAskOptions): Promise<ConfirmChoice> {
   const offerRule = !!offer?.rule && what.length <= MCP_RULE_NAME_MAX;
   return waitForCard<ConfirmChoice>(signal, 'deny', (done) => {
-    show({ what, kind, client, offerRule, answer: c => done(c === 'rule' && !offerRule ? 'once' : c) });
+    show({ what, kind, client, ...(site ? { site } : {}), ...(tab ? { tab } : {}), offerRule,
+      answer: c => done(c === 'rule' && !offerRule ? 'once' : c) });
     const stop = notify();
     return () => { show(null); stop(); };
   }, waitMs);

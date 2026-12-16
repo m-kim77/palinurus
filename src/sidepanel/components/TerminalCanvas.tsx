@@ -10,6 +10,7 @@ export interface TerminalAdapter {
   open: (container: HTMLElement) => void;
   write: (data: string | Uint8Array) => void;
   fit: () => void;
+  focus: () => void;
   onData: (listener: (data: string) => void) => { dispose: () => void };
   dispose: () => void;
 }
@@ -50,6 +51,9 @@ export function createXtermAdapter(): TerminalAdapter {
       } catch {
         // Ignore fit attempts while container has zero dimensions (e.g. hidden tab)
       }
+    },
+    focus() {
+      term.focus();
     },
     onData(listener: (data: string) => void) {
       return term.onData(listener);
@@ -157,6 +161,10 @@ export function TerminalCanvas({
       if (raf && typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(raf);
     };
   }, [drawerOpen, active, sessionId]);
+
+  useEffect(() => {
+    if (active && sessionId && !drawerOpen) adapterRef.current?.focus();
+  }, [active, sessionId, drawerOpen]);
 
   return <div className="terminal-canvas" data-testid="terminal-canvas" ref={containerRef} />;
 }

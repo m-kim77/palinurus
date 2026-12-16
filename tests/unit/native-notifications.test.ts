@@ -76,12 +76,14 @@ describe('NotificationController', () => {
   });
 
   it('attempts chrome.sidePanel.open synchronously on click when lastWindowId is known', async () => {
-    const ctrl = new NotificationController({ isPanelOpen: () => false });
+    const onPanelRequested = vi.fn();
+    const ctrl = new NotificationController({ isPanelOpen: () => false, onPanelRequested });
     ctrl.setLastWindowId(7);
     await ctrl.notifyWaiting('browser', 'r1');
 
     // Call sidePanel.open synchronously (before awaiting) to preserve user gesture
     const pending = ctrl.handleNotificationClick(`${WAITING_NOTE_PREFIX}browser:r1`);
+    expect(onPanelRequested).toHaveBeenCalledWith(7);
     expect(sidePanelOpen).toHaveBeenCalledWith({ windowId: 7 });
     await expect(pending).resolves.toBe(true);
     expect(clearNotification).toHaveBeenCalledWith(`${WAITING_NOTE_PREFIX}browser:r1`);

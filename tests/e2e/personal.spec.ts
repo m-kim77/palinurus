@@ -115,8 +115,25 @@ test('create a vault in the drawer, edit its metadata, unlock during fill and de
   await withTerminal(openPanel, async ({ page, target }, client) => {
     const ask = client.callTool({ name: 'ask_user_info', arguments: { items: [{ label: 'Mobile', type: 'phone', why: 'Delivery' }] } });
     const phone = '010-1234-6754';
-    await page.getByTestId('personal-answer-0').fill(phone);
+    const personalCard = page.getByTestId('personal-card');
+    const input = personalCard.getByTestId('personal-answer-0');
+    await expect(input).toHaveAttribute('type', 'text');
+    await expect(input).toHaveCSS('-webkit-text-security', 'disc');
+    await input.focus();
+    const ime = await page.context().newCDPSession(page);
+    await ime.send('Input.imeSetComposition', { text: '한글', selectionStart: 2, selectionEnd: 2 });
+    await ime.send('Input.insertText', { text: '한글' });
+    await expect(input).toHaveValue('한글');
+    await ime.detach();
+    await input.fill(phone);
+    await personalCard.getByRole('button', { name: '보기', exact: true }).click();
+    await expect(input).toHaveCSS('-webkit-text-security', 'none');
     await page.getByTestId('personal-storage').selectOption('vault');
+    await page.getByTestId('personal-continue').click();
+    await page.getByTestId('bridge-vault-unlock-cancel').click();
+    await expect(input).toHaveValue(phone);
+    await expect(input).toHaveCSS('-webkit-text-security', 'disc');
+    await expect(page.getByTestId('personal-storage')).toHaveValue('vault');
     await page.getByTestId('personal-continue').click();
     const unlock = async () => {
       await page.getByTestId('bridge-vault-unlock-password').fill('vault-test-password');
@@ -177,7 +194,13 @@ test('create a vault in the drawer, edit its metadata, unlock during fill and de
     expect(echo).not.toContain(phone);
     expect(echo).toContain('••••');
     await openSettings(page, 'vault');
-    await row.getByText('삭제').click();
+    await row.getByRole('button', { name: '삭제', exact: true }).click();
+    const confirmDelete = row.getByRole('alertdialog');
+    await expect(confirmDelete).toContainText('“Work mobile” 항목을 삭제할까요?');
+    await confirmDelete.getByRole('button', { name: '취소', exact: true }).click();
+    await expect(row).toBeVisible();
+    await row.getByRole('button', { name: '삭제', exact: true }).click();
+    await confirmDelete.getByRole('button', { name: '삭제', exact: true }).click();
     await expect(row).toHaveCount(0);
     expect(textOf(await client.callTool({ name: 'list_personal', arguments: {} }))).toBe('[]');
   });

@@ -107,7 +107,7 @@ Chrome에서 **사이드 패널을 열어 둔 채로** 클라이언트를 실행
    curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh
    ```
 
-   내 Mac에 맞는 헬퍼를 받고, SHA-256 체크섬을 릴리스의 `SHA256SUMS`와 대조하고, 유효한 서명이 없으면(Apple Silicon에는 필요) 내 Mac에서 ad-hoc 서명을 한 뒤 Chrome에 등록합니다. `sh install.sh --uninstall`로 헬퍼와 등록을 지웁니다(작업 공간 폴더, `workspaces.json`, 감사 로그는 남깁니다).
+   내 Mac에 맞는 헬퍼를 받고, SHA-256 체크섬을 릴리스의 `SHA256SUMS`와 대조하고, 유효한 서명이 없으면(Apple Silicon에는 필요) 내 Mac에서 ad-hoc 서명을 한 뒤 Chrome에 등록합니다. `curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh -s -- --uninstall`로 헬퍼와 등록을 지웁니다(작업 공간 폴더, `workspaces.json`, 감사 로그는 남깁니다).
 2. **터미널 켜기**: 설정 → **터미널 (베타)** → **사이드 패널 터미널 탭 켜기**. Chrome이 확장이 기본 앱과 통신해도 되는지 묻습니다. 선택 권한인 `nativeMessaging`이며, 이때 처음 요청하고 이 기능에만 씁니다. 헬퍼가 없어도 다른 기능은 그대로 동작합니다.
 3. **작업 공간 고르기.** 작업 공간은 폴더 하나이고, 각각 자기 모드와 기억·업무를 가지며 서로 섞이지 않습니다. 설정 → 터미널 → **작업 공간**에서 폴더를 추가한 뒤, 터미널 탭에서 작업 공간, 에이전트, 보기 방식(**백그라운드**: 에이전트의 탭을 접힌 탭 그룹에 둠, **보기**: 작업 중인 탭을 앞에 띄움)을 고릅니다.
 

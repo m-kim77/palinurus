@@ -17,7 +17,10 @@ const BRIDGE_NOTE_PREFIX = 'bridge-';
 
 export interface NotificationControllerOptions {
   isPanelOpen: () => boolean;
+  onPanelRequested?: (windowId: number) => void;
 }
+
+export const terminalNotificationKey = (windowId: number) => `terminalNotification:${windowId}`;
 
 function noteIdOf(kind: WaitingKind, id: string): string {
   return `${WAITING_NOTE_PREFIX}${kind}:${id}`;
@@ -37,11 +40,13 @@ function waitingMessage(kind: WaitingKind, tool?: string): string {
 
 export class NotificationController {
   private readonly isPanelOpen: () => boolean;
+  private readonly onPanelRequested?: (windowId: number) => void;
   private readonly activeNotes = new Set<string>();
   private lastWindowId: number | null = null;
 
   constructor(options: NotificationControllerOptions) {
     this.isPanelOpen = options.isPanelOpen;
+    this.onPanelRequested = options.onPanelRequested;
   }
 
   setLastWindowId(windowId: number | null | undefined): void {
@@ -96,6 +101,7 @@ export class NotificationController {
     let openAttempt: Promise<void>;
     if (this.lastWindowId != null && chrome.sidePanel?.open) {
       try {
+        this.onPanelRequested?.(this.lastWindowId);
         openAttempt = Promise.resolve(chrome.sidePanel.open({ windowId: this.lastWindowId }));
       } catch (err) {
         openAttempt = Promise.reject(err);
@@ -106,6 +112,7 @@ export class NotificationController {
         const win = await chrome.windows?.getLastFocused?.();
         if (win?.id == null) throw new Error('No browser window available');
         this.setLastWindowId(win.id);
+        this.onPanelRequested?.(win.id);
         await chrome.sidePanel.open({ windowId: win.id });
       })();
     }

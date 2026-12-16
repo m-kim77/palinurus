@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { terminalNotificationKey } from '../../src/lib/native/notifications';
 import type { PanelToSwMessage, SwToPanelMessage } from '../../src/lib/native/protocol';
 import { expect, test } from './fixtures';
 import { freePort, mcpClient, textOf } from './mcp-client';
@@ -89,6 +90,7 @@ test('Terminal tab renders xterm I/O and sends resize when the top drawer opens,
     (s) => chrome.storage.local.set({ settings: s }),
     {
       language: 'ko',
+      showDevtools: true,
       terminal: { enabled: true },
       bridge: { enabled: true, port, token },
     },
@@ -140,6 +142,21 @@ test('Terminal tab renders xterm I/O and sends resize when the top drawer opens,
   });
 
   await expect(panel.getByTestId('terminal-workspace-select')).toHaveValue('w1');
+  await expect(panel.getByTestId('terminal-onboarding')).toContainText('에이전트를 선택하세요');
+  await expect(panel.getByTestId('terminal-workspace-mode-hint')).toContainText('Claude Code만 지원');
+  await expect(panel.getByTestId('terminal-view-mode-hint')).toContainText('접힌 그룹');
+  await panel.getByTestId('terminal-tab-view-mode').selectOption('view');
+  await expect(panel.getByTestId('terminal-view-mode-hint')).toContainText('앞으로 가져옵니다');
+
+  const workspaceName = panel.getByTestId('terminal-tab-ws-name');
+  await panel.getByTestId('terminal-add-ws-toggle').click();
+  await workspaceName.fill('유지할 이름');
+  await panel.getByTestId('terminal-tab-ws-submit').click();
+  await emit({ kind: 'helper', message: { type: 'workspace_add_cancelled' } });
+  await expect(workspaceName).toHaveValue('유지할 이름');
+  await expect(panel.getByTestId('terminal-tab-ws-submit')).toBeEnabled();
+  await expect(panel.getByTestId('terminal-error')).toHaveCount(0);
+  await panel.getByTestId('terminal-add-ws-toggle').click();
   // Assistant mode hides experimental Codex
   const assistantAgents = await panel.getByTestId('terminal-agent-select').locator('option').allTextContents();
   expect(assistantAgents.some((t) => t.includes('Claude Code'))).toBe(true);
@@ -169,8 +186,18 @@ test('Terminal tab renders xterm I/O and sends resize when the top drawer opens,
   > & { message: { cols: number; rows: number } };
   const initialRows = startMsg.message.rows;
   expect(initialRows).toBeGreaterThan(5);
+  await expect(panel.getByTestId('terminal-start')).toBeDisabled();
+  await expect(panel.getByTestId('terminal-start')).toHaveText('시작 중…');
+  await emit({ kind: 'helper', message: { type: 'exit', session_id: 'unrelated', code: 0 } });
+  await expect(panel.getByTestId('terminal-start')).toBeDisabled();
 
   await emit({ kind: 'helper', message: { type: 'started', session_id: 's-e2e', workspace_id: 'w1', agent: 'claude' } });
+  await expect(panel.locator('.xterm-helper-textarea')).toBeFocused();
+  await panel.getByTestId('tab-chat').click();
+  const windowId = await panel.evaluate(async () => (await chrome.windows.getCurrent()).id!);
+  await panel.evaluate(key => chrome.storage.session.set({ [key]: 's-e2e' }), terminalNotificationKey(windowId));
+  await expect(panel.getByTestId('tab-terminal')).toHaveAttribute('aria-selected', 'true');
+  await expect(panel.locator('.xterm-helper-textarea')).toBeFocused();
   await emit({
     kind: 'helper',
     message: { type: 'task_changed', session_id: 's-e2e', task_id: 't-1', title: '전입신고', status: 'running' },
@@ -219,6 +246,8 @@ test('Terminal tab renders xterm I/O and sends resize when the top drawer opens,
 
     await expect(panel.getByTestId('terminal-drawer')).toBeVisible({ timeout: 15_000 });
     await expect(panel.getByTestId('terminal-drawer').getByTestId('bridge-confirm-bar')).toContainText('Pay now');
+    await expect(panel.getByTestId('bridge-confirm-target')).toHaveText(`T1 · ${new URL(target.url()).host}`);
+    await expect(panel.getByTestId('bridge-confirm-pay-note')).toHaveText('결제·구매 버튼은 항상 매번 묻습니다.');
     await expect.poll(async () => (await resizes()).length).toBeGreaterThan(beforeDrawer);
     const afterOpen = (await resizes()).at(-1)!;
     expect(afterOpen.rows).toBeLessThan(initialRows);
@@ -228,6 +257,7 @@ test('Terminal tab renders xterm I/O and sends resize when the top drawer opens,
     await panel.getByTestId('bridge-confirm-deny').click();
     await pendingClick;
     await expect(panel.getByTestId('terminal-drawer')).toHaveCount(0);
+    await expect(panel.locator('.xterm-helper-textarea')).toBeFocused();
     await expect.poll(async () => (await resizes()).length).toBeGreaterThan(beforeClose);
     const afterClose = (await resizes()).at(-1)!;
     expect(afterClose.rows).toBeGreaterThan(afterOpen.rows);
@@ -240,9 +270,33 @@ test('Terminal tab renders xterm I/O and sends resize when the top drawer opens,
     await claude.close();
   }
 
-  // Stop session sends `stop`
+  // Stopping asks once, including when no agent-opened tabs exist.
   await panel.getByTestId('terminal-stop').click();
+  await expect(panel.getByTestId('terminal-stop-prompt')).toBeVisible();
+  expect((await posted()).some((m) => m.kind === 'helper' && m.message.type === 'stop')).toBe(false);
+  await panel.getByTestId('terminal-stop-confirm').click();
   await expect
     .poll(async () => (await posted()).some((m) => m.kind === 'helper' && m.message.type === 'stop' && m.message.session_id === 's-e2e'))
     .toBe(true);
+  await emit({ kind: 'helper', message: { type: 'exit', session_id: 's-e2e', code: 129, user_stopped: true } });
+  await expect(panel.getByTestId('terminal-exited')).toContainText('세션을 끝냈습니다.');
+
+  await emit({ kind: 'helper', message: { type: 'hello', version: '0.1.2', os: 'darwin', agents: [] } });
+  const mismatch = panel.getByTestId('terminal-tab-version-mismatch');
+  await expect(mismatch).toContainText('확장 0.1.3 · 헬퍼 0.1.2');
+  await expect(mismatch).toContainText('install.sh');
+
+  for (const { width, language, label } of [
+    { width: 400, language: 'ko', label: '개발자 도구' },
+    { width: 360, language: 'en', label: 'Terminal' },
+  ]) {
+    await panel.setViewportSize({ width, height: 760 });
+    await panel.evaluate(async lang => {
+      const { settings } = await chrome.storage.local.get('settings');
+      await chrome.storage.local.set({ settings: { ...settings, language: lang } });
+    }, language);
+    await expect(panel.getByRole('tab', { name: label })).toBeVisible();
+    const tabs = panel.getByRole('tab');
+    await expect.poll(() => tabs.evaluateAll(items => items.every(item => item.scrollWidth <= item.clientWidth))).toBe(true);
+  }
 });

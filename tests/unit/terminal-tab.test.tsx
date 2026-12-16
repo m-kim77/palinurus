@@ -43,6 +43,7 @@ function makeFakeAdapter(initialCols = 80, initialRows = 24): FakeTerminalAdapte
     fit: vi.fn(() => {
       adapter.fitCalls += 1;
     }),
+    focus: vi.fn(),
     onData: vi.fn((fn: (data: string) => void) => {
       dataListener = fn;
       return { dispose: () => { dataListener = null; } };
@@ -118,8 +119,11 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}) {
     connect: vi.fn(),
     disconnect: vi.fn(),
     listWorkspaces: vi.fn(),
+    refreshAgents: vi.fn(),
     addWorkspace: vi.fn(),
     openFolder: vi.fn(),
+    renameWorkspace: vi.fn(),
+    removeWorkspace: vi.fn(),
     startSession: vi.fn(),
     auditPersonal: vi.fn(),
     audit: vi.fn(),
@@ -302,6 +306,30 @@ describe('TerminalTab', () => {
     });
   });
 
+  it('shows a readable label, never the internal id, when the running session workspace was removed', () => {
+    const { ctrl } = makeTerminalMock({
+      session: { session_id: 's1', workspace_id: 'SAFKFADQL3AWK7LXWBIFOOZIXT', agent: 'claude', activity: 'busy' },
+      activity: 'busy',
+    });
+    act(() =>
+      root.render(
+        <TerminalTab
+          active={true}
+          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          saveSettings={vi.fn(async () => {})}
+          terminal={ctrl}
+          bridge={makeBridgeMock()}
+          openSettings={vi.fn()}
+          isMac={true}
+          terminalFactory={() => makeFakeAdapter(80, 24)}
+        />,
+      ),
+    );
+    const statusText = host.querySelector('[data-testid="terminal-status-bar"]')?.textContent ?? '';
+    expect(statusText).toContain('삭제된 작업 공간');
+    expect(statusText).not.toContain('SAFKFADQL3AWK7LXWBIFOOZIXT');
+  });
+
   it('forwards terminal input to sendInput, writes output events to terminal, and updates status bar on task_changed and activity', () => {
     const { ctrl, emitOutput } = makeTerminalMock({
       session: { session_id: 's1', workspace_id: 'w-assist', agent: 'claude', activity: 'busy' },
@@ -351,6 +379,11 @@ describe('TerminalTab', () => {
       host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop"]')!.click();
     });
     expect(ctrl.openFolder).toHaveBeenCalledWith('w-assist');
+    expect(ctrl.stopSession).not.toHaveBeenCalled();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop-cancel"]')!.click());
+    expect(ctrl.stopSession).not.toHaveBeenCalled();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop"]')!.click());
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop-confirm"]')!.click());
     expect(ctrl.stopSession).toHaveBeenCalledTimes(1);
   });
 
@@ -686,7 +719,7 @@ describe('TerminalTab', () => {
     expect(agentTabs2.cleanup).not.toHaveBeenCalled();
     expect(ctrl2.stopSession).toHaveBeenCalledTimes(1);
 
-    // 3) Remembered 'cleanup' policy -> stops and cleans up immediately without prompting
+    // 3) Remembered 'cleanup' policy -> confirms once and cleans up
     const { ctrl: ctrl3 } = makeTerminalMock({ session: baseSession, activity: 'busy' });
     const agentTabs3 = makeAgentTabsMock({ ids: [10], count: 1, max: 6, discardedCount: 0 });
     act(() =>
@@ -708,10 +741,12 @@ describe('TerminalTab', () => {
       host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop"]')!.click();
     });
     expect(host.querySelector('[data-testid="terminal-stop-cleanup-prompt"]')).toBeNull();
+    expect(ctrl3.stopSession).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop-confirm"]')!.click());
     expect(agentTabs3.cleanup).toHaveBeenCalledTimes(1);
     expect(ctrl3.stopSession).toHaveBeenCalledTimes(1);
 
-    // 4) Remembered 'keep' policy -> stops immediately without cleaning up or prompting
+    // 4) Remembered 'keep' policy -> confirms once and leaves tabs open
     const { ctrl: ctrl4 } = makeTerminalMock({ session: baseSession, activity: 'busy' });
     const agentTabs4 = makeAgentTabsMock({ ids: [10], count: 1, max: 6, discardedCount: 0 });
     act(() =>
@@ -733,6 +768,8 @@ describe('TerminalTab', () => {
       host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop"]')!.click();
     });
     expect(host.querySelector('[data-testid="terminal-stop-cleanup-prompt"]')).toBeNull();
+    expect(ctrl4.stopSession).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="terminal-stop-confirm"]')!.click());
     expect(agentTabs4.cleanup).not.toHaveBeenCalled();
     expect(ctrl4.stopSession).toHaveBeenCalledTimes(1);
   });

@@ -16,6 +16,20 @@ import (
 // the folder could switch them off.
 var ErrNotProtected = errors.New("workspace is missing the Palinurus protection")
 
+// LocalSettingsError identifies a rejected key, or the file itself when Key is empty.
+type LocalSettingsError struct {
+	Key string
+}
+
+func (e *LocalSettingsError) Error() string {
+	if e.Key == "" {
+		return "assistant mode requires .claude/settings.local.json to be a readable, regular JSON object file"
+	}
+	return "assistant mode refused .claude/settings.local.json because of " + e.Key
+}
+
+func (e *LocalSettingsError) Unwrap() error { return ErrNotProtected }
+
 // settingsKeysThatRunCode are top-level keys that can run code or change what
 // is trusted; shared settings may not carry them (hooks are compared exactly).
 var settingsKeysThatRunCode = []string{
@@ -36,6 +50,9 @@ type rawObject map[string]json.RawMessage
 // deny and ask rule, and no setting that disables or bypasses them. Extra
 // user rules are fine. Nothing is written.
 func Verify(dir, helperPath string) error {
+	if err := verifyLocalSettingsFile(dir); err != nil {
+		return err
+	}
 	if err := verifyGuardScript(dir, resolveHelperPath(helperPath)); err != nil {
 		return err
 	}
@@ -43,10 +60,7 @@ func Verify(dir, helperPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := verifySharedSettings(shared); err != nil {
-		return err
-	}
-	return verifyLocalSettingsFile(dir)
+	return verifySharedSettings(shared)
 }
 
 // Init can supply missing files and refresh an old generated guard. Existing
@@ -76,9 +90,12 @@ func verifyExistingProtection(dir string) error {
 }
 
 func verifyLocalSettingsFile(dir string) error {
+	if err := checkDirNoSymlink(dir, ".claude", false); err != nil {
+		return ErrNotProtected
+	}
 	local, err := readSettingsObject(filepath.Join(dir, ".claude", "settings.local.json"), false)
 	if err != nil {
-		return err
+		return &LocalSettingsError{}
 	}
 	return verifyLocalSettings(local)
 }
@@ -168,19 +185,23 @@ func permissionsKeepGuard(found rawObject, want Permissions) bool {
 }
 
 func verifyLocalSettings(found rawObject) error {
-	if hasAnyKey(found, localKeysRefused) {
-		return ErrNotProtected
+	for _, key := range localKeysRefused {
+		if _, present := found[key]; present {
+			return &LocalSettingsError{Key: key}
+		}
 	}
 	permissions, ok := objectValue(found["permissions"])
 	if !ok {
-		return ErrNotProtected
+		return &LocalSettingsError{Key: "permissions"}
 	}
-	if hasAnyKey(permissions, []string{"defaultMode", "additionalDirectories"}) {
-		return ErrNotProtected
+	for _, key := range []string{"defaultMode", "additionalDirectories"} {
+		if _, present := permissions[key]; present {
+			return &LocalSettingsError{Key: "permissions." + key}
+		}
 	}
 	allow, ok := stringList(permissions["allow"])
 	if !ok || hasBareTool(allow) {
-		return ErrNotProtected
+		return &LocalSettingsError{Key: "permissions.allow"}
 	}
 	return nil
 }

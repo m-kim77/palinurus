@@ -112,9 +112,30 @@ func runProbe(abs, arg string, env []string) string {
 	return string(out)
 }
 
-// Read the login environment once, from the user's home so discovery never
-// runs shell startup in a workspace. The delimiter discards shell banners.
-var shellEnvironment = sync.OnceValue(func() map[string]string {
+var (
+	shellCacheMu sync.Mutex
+	shellCache   = sync.OnceValue(loadShellEnvironment)
+)
+
+var shellEnvironment = func() map[string]string {
+	shellCacheMu.Lock()
+	load := shellCache
+	shellCacheMu.Unlock()
+	return load()
+}
+
+// RefreshCLIProbes lets an explicit rescan discover newly installed CLIs,
+// including ones in directories added to the user's login-shell PATH.
+func RefreshCLIProbes() {
+	shellCacheMu.Lock()
+	shellCache = sync.OnceValue(loadShellEnvironment)
+	versionCache.Clear()
+	helpCache.Clear()
+	shellCacheMu.Unlock()
+}
+
+// Read from the user's home so discovery never runs startup in a workspace.
+func loadShellEnvironment() map[string]string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil
@@ -137,7 +158,7 @@ var shellEnvironment = sync.OnceValue(func() map[string]string {
 		}
 	}
 	return env
-})
+}
 
 func readShellEnvironment(ctx context.Context, shell, home string) (map[string]string, error) {
 	const marker = "\x00PALINURUS_ENV\x00"

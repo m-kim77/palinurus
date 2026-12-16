@@ -5,6 +5,39 @@ export const MAX_ERROR_TEXT_LENGTH = 300;
 
 /** The helper's start errors in the panel's language, by code; other codes show the helper's own message. */
 const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
+  workspace_folder_missing: () => t(
+    '이 작업 공간의 폴더가 더 이상 없습니다. 목록에서 삭제한 뒤 새 위치를 추가하세요.',
+    'This workspace folder no longer exists. Remove it from the list and add its new location.',
+  ),
+  unknown_workspace: () => t('등록된 작업 공간을 찾을 수 없습니다.', 'This workspace is no longer registered.'),
+  workspace_registry_failed: () => t('작업 공간 목록을 읽거나 저장하지 못했습니다.', 'Could not read or save the workspace list.'),
+  workspace_in_use: () => t(
+    '실행 중인 세션을 먼저 끝내야 이 작업 공간의 기록을 삭제할 수 있습니다.',
+    'End the running session before deleting this workspace\'s records.',
+  ),
+  workspace_data_delete_failed: () => t(
+    '작업 공간은 목록에서 삭제했지만 Palinurus가 보관한 기록은 지우지 못했습니다.',
+    'The workspace was removed, but its records could not be deleted.',
+  ),
+  invalid_workspace_name: () => t('작업 공간 이름을 입력하세요.', 'Enter a workspace name.'),
+  workspace_name_too_long: () => t('작업 공간 이름이 너무 깁니다.', 'The workspace name is too long.'),
+  folder_selection_failed: () => t('작업 공간 폴더를 선택하지 못했습니다.', 'Could not select a workspace folder.'),
+  invalid_workspace_folder: () => t(
+    '홈 폴더나 파일 시스템의 최상위 폴더를 제외한 기존 폴더를 선택하세요.',
+    'Choose an existing folder other than your home folder or the filesystem root.',
+  ),
+  workspace_mode_conflict: () => t(
+    '이 폴더가 이미 다른 모드로 등록되어 있습니다.',
+    'This folder is already registered in a different mode.',
+  ),
+  start_in_progress: () => t('에이전트를 시작하는 중입니다. 잠시 후 다시 시도하세요.', 'An agent is already starting. Try again in a moment.'),
+  start_failed: () => t('선택한 에이전트를 시작하지 못했습니다.', 'Could not start the selected agent.'),
+  unknown_agent: () => t('선택한 에이전트를 찾을 수 없습니다.', 'Could not find the selected agent.'),
+  open_folder_failed: () => t('작업 공간 폴더를 열지 못했습니다.', 'Could not open the workspace folder.'),
+  init_workspace_failed: () => t('작업 공간 폴더를 초기화하지 못했습니다.', 'Could not initialize the workspace folder.'),
+  invalid_tools: () => t('작업 공간의 도구 목록이 올바르지 않습니다.', 'The workspace tool list is invalid.'),
+  NOT_CONNECTED: () => t('로컬 헬퍼에 연결되지 않았습니다.', 'The local helper is not connected.'),
+  version_mismatch: () => t('확장과 헬퍼의 버전이 다릅니다.', 'The extension and helper versions differ.'),
   workspace_not_initialized: () => t(
     '이 폴더의 Claude 설정(.claude/settings.json, .claude/hooks/guard)이 Palinurus가 만든 것이 아니거나 보호 규칙이 빠져 있습니다. 비서 모드에서 쓸 빈 폴더를 선택하세요.',
     'This folder\'s Claude settings (.claude/settings.json, .claude/hooks/guard) were not created by Palinurus or are missing its protection. Choose an empty folder for assistant mode.',
@@ -40,8 +73,19 @@ const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
 };
 
 /** Plain, length-capped text for a helper error; control characters are dropped, empty falls back to a generic line. */
-export function describeHelperError(message: string | undefined, code?: string): string {
-  const known = code ? HELPER_ERROR_TEXT[code]?.() : undefined;
+export function describeHelperError(message: string | undefined, code?: string, settingKey?: string): string {
+  if (code === 'workspace_local_settings_conflict') {
+    return settingKey
+      ? t(
+        `비서 모드에서 .claude/settings.local.json의 ${settingKey} 설정을 허용할 수 없습니다. 해당 설정을 검토하거나 비서 모드에 쓸 다른 폴더를 선택하세요.`,
+        `Assistant mode does not allow ${settingKey} in .claude/settings.local.json. Review that setting or choose another folder for assistant mode.`,
+      )
+      : t(
+        '비서 모드에서 .claude/settings.local.json을 읽을 수 없습니다. 일반 파일인지, 내용이 올바른 JSON 객체인지 확인하세요.',
+        'Assistant mode could not read .claude/settings.local.json. Check that it is a regular file containing a valid JSON object.',
+      );
+  }
+  const known = code && Object.hasOwn(HELPER_ERROR_TEXT, code) ? HELPER_ERROR_TEXT[code]?.() : undefined;
   if (known) return known;
   // eslint-disable-next-line no-control-regex
   const cleaned = (message ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();

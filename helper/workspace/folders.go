@@ -17,6 +17,8 @@ type FolderAccess interface {
 
 type Finder struct{ Home string }
 
+var ErrFolderSelectionCancelled = errors.New("folder selection cancelled")
+
 func (f Finder) Choose(ctx context.Context) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", errors.New("folder selection requires macOS")
@@ -27,14 +29,22 @@ func (f Finder) Choose(ctx context.Context) (string, error) {
 	}
 	const script = `on run argv
   set suggestedFolder to (POSIX file (item 1 of argv)) as alias
-  set workspaceFolder to choose folder with prompt "Choose a Palinurus workspace folder" default location suggestedFolder
+  try
+    set workspaceFolder to choose folder with prompt "Choose a Palinurus workspace folder" default location suggestedFolder
+  on error number -128
+    return ""
+  end try
   return POSIX path of workspaceFolder
 end run`
 	data, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, suggestion).Output()
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSuffix(string(data), "\n"), nil
+	path := strings.TrimSuffix(string(data), "\n")
+	if path == "" {
+		return "", ErrFolderSelectionCancelled
+	}
+	return path, nil
 }
 
 func (Finder) Open(ctx context.Context, path string) error {

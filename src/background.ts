@@ -6,7 +6,7 @@ import { applyFixedHeaders, loadFixedHeaders } from './lib/browser/fixed-headers
 import { chatKey } from './lib/chat-session';
 import { setLang, t, type LangSetting } from './lib/i18n';
 import { NativeHostManager } from './lib/native/host';
-import { NotificationController } from './lib/native/notifications';
+import { NotificationController, terminalNotificationKey } from './lib/native/notifications';
 import { fromExtensionPage, TERMINAL_PORT_NAME } from './lib/native/protocol';
 import { ensureTrustedSessionAccess, PERSONAL_MASK_TAB } from './lib/native/session-values';
 import { RESEND_RULE_ID } from './lib/resend/request';
@@ -63,6 +63,10 @@ let panels = 0;
 let nativeHost!: NativeHostManager;
 const notifications = new NotificationController({
   isPanelOpen: () => panels > 0 || nativeHost.hasPanelPorts(),
+  onPanelRequested: (windowId) => {
+    const sessionId = nativeHost.getStatus().session?.session_id;
+    if (sessionId) void chrome.storage.session?.set({ [terminalNotificationKey(windowId)]: sessionId }).catch(() => {});
+  },
 });
 nativeHost = new NativeHostManager({ badge, notifications });
 

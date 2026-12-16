@@ -87,6 +87,7 @@ const SETTINGS_GROUP: Record<string, string> = {
   autoallow: 'safety',
   sites: 'safety',
   vault: 'safety',
+  terminal: 'tools',
   web: 'tools',
   files: 'tools',
   translate: 'tools',

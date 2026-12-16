@@ -7,7 +7,7 @@ import { ActivityReporter } from '../lib/activity/activity';
 import { brandOf } from '../lib/activity/brand';
 import { clientLabel, DEFAULT_PORT, type CallResult } from '../../mcp-bridge/src/protocol';
 import { autoAllow, type PressedAction } from '../lib/autoallow/store';
-import { allowingConfirm, allowingUpload, newSessionAllowance, type AskKind, type AskOffer, type RiskyOutcome, type SessionAllowance } from '../lib/agent/allow';
+import { allowingConfirm, allowingUpload, hostOfUrl, newSessionAllowance, type AskKind, type AskOffer, type RiskyOutcome, type SessionAllowance } from '../lib/agent/allow';
 import { runLock } from '../lib/agent/runlock';
 import { describeCall, executeTool, type ToolContext } from '../lib/agent/tools';
 import { MASK } from '../lib/agent/steps';
@@ -176,12 +176,14 @@ export function useBridge(
   };
   const patch = (id: number, p: Partial<BridgeRecord>) => setRecords((xs) => xs.map((x) => (x.id === id ? { ...x, ...p } : x)));
 
-  const ask = (what: string, kind: AskKind, client: string, signal: AbortSignal, offer?: AskOffer) =>
+  const ask = (what: string, kind: AskKind, client: string, signal: AbortSignal, tab: string, site?: string, offer?: AskOffer) =>
     bridgeAsk({
       what,
       kind,
       client,
       offer,
+      tab,
+      site,
       signal,
       show: setPending,
       // The user is likely in the terminal, not looking at the panel.
@@ -278,6 +280,12 @@ export function useBridge(
     });
     try {
       await scope.begin();
+      const askInScope = async (what: string, kind: AskKind, host?: string, offer?: AskOffer) => {
+        const browser = scope.browser();
+        const tab = scope.alias(browser.tabId);
+        const site = hostOfUrl(host) ?? host ?? hostOfUrl((await browser.tab().catch(() => undefined))?.url);
+        return ask(what, kind, client, signal, tab, site, offer);
+      };
       // Each risky press by this client ends in one audit event, queued until the helper is there.
       const autoHook = {
         by: client,
@@ -330,12 +338,12 @@ export function useBridge(
         } : undefined,
         activeSecrets: own.secrets,
         turnSecrets,
-        confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
-        confirm: !confirmRiskyInForce(settings.confirmRisky, latest.current.terminal, sessionId) ? undefined : allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, autoHook),
+        confirmEval: expression => askInScope(expression, 'eval').then(c => c !== 'deny'),
+        confirm: !confirmRiskyInForce(settings.confirmRisky, latest.current.terminal, sessionId) ? undefined : allowingConfirm(askInScope, own.allowance, undefined, autoHook),
         // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
-        confirmResend: allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, autoHook),
+        confirmResend: allowingConfirm(askInScope, own.allowance, undefined, autoHook),
         // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
-        confirmUpload: allowingUpload((what) => ask(what, 'upload', client, signal).then((c) => c !== 'deny'), autoHook),
+        confirmUpload: allowingUpload((what, host) => askInScope(what, 'upload', host).then(c => c !== 'deny'), autoHook),
         activity: work.reporter,
       };
       const out = await executeTool(call.name, call.args, ctx);

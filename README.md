@@ -61,7 +61,7 @@ npm run build
 curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh
 ```
 
-It verifies the download's SHA-256 checksum against the release's `SHA256SUMS` and, if Apple Silicon needs it, signs it ad hoc on your Mac; `sh install.sh --uninstall` removes it. See [Use right in the terminal](docs/mcp.md#use-right-in-the-terminal).
+It verifies the download's SHA-256 checksum against the release's `SHA256SUMS` and, if Apple Silicon needs it, signs it ad hoc on your Mac; `curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh -s -- --uninstall` removes it. See [Use right in the terminal](docs/mcp.md#use-right-in-the-terminal).
 
 ### 2. Connect a model
 

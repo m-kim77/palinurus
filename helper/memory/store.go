@@ -73,13 +73,33 @@ func deviceID(root string) (string, error) {
 	return id, err
 }
 
+func validRecord(r workspace.Record) bool {
+	return filepath.IsLocal(r.ID) && filepath.Base(r.ID) == r.ID && r.ID != "." && workspace.ValidMode(r.Mode)
+}
+
+// developerDir is where a developer workspace keeps its records, outside the user's folder.
+func developerDir(root, id string) string { return filepath.Join(root, "workspaces", id) }
+
+// RemoveDeveloperData deletes the records Palinurus keeps outside the user's
+// folder for a developer workspace. Assistant workspaces keep theirs inside
+// the folder, which is never touched here.
+func RemoveDeveloperData(home string, r workspace.Record) error {
+	if !validRecord(r) {
+		return workspace.ErrUnknownID
+	}
+	if r.Mode != "developer" {
+		return nil
+	}
+	return os.RemoveAll(developerDir(filepath.Dir(workspace.DefaultPath(home)), r.ID))
+}
+
 func directory(root string, r workspace.Record) (string, error) {
-	if !filepath.IsLocal(r.ID) || filepath.Base(r.ID) != r.ID || r.ID == "." || !workspace.ValidMode(r.Mode) {
+	if !validRecord(r) {
 		return "", workspace.ErrUnknownID
 	}
 	dir := filepath.Join(r.Path, "memory")
 	if r.Mode == "developer" {
-		dir = filepath.Join(root, "workspaces", r.ID)
+		dir = developerDir(root, r.ID)
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err

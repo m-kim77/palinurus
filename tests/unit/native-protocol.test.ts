@@ -126,6 +126,17 @@ describe('parseHelperMessage (Helper -> Extension)', () => {
   });
 });
 
+describe('parseExtMessage remove_workspace delete_data', () => {
+  it('keeps only a real true boolean and omits it otherwise', () => {
+    expect(parseExtMessage({ type: 'remove_workspace', workspace_id: 'w1', delete_data: true }))
+      .toEqual({ type: 'remove_workspace', workspace_id: 'w1', delete_data: true });
+    for (const value of [false, undefined, 'true', 1, null, {}]) {
+      expect(parseExtMessage({ type: 'remove_workspace', workspace_id: 'w1', delete_data: value }))
+        .toEqual({ type: 'remove_workspace', workspace_id: 'w1' });
+    }
+  });
+});
+
 describe('parseExtMessage (Extension -> Helper)', () => {
   it('accepts every valid 4.1 extension message variant', () => {
     const valid: ExtToHelperMessage[] = [
@@ -133,6 +144,8 @@ describe('parseExtMessage (Extension -> Helper)', () => {
       { type: 'list_workspaces' },
       { type: 'add_workspace', mode: 'assistant', name: 'Home' },
       { type: 'open_folder', workspace_id: 'w1' },
+      { type: 'remove_workspace', workspace_id: 'w1' },
+      { type: 'remove_workspace', workspace_id: 'w1', delete_data: true },
       {
         type: 'init_workspace',
         workspace_id: 'w1',

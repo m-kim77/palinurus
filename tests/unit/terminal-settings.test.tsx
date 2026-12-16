@@ -13,6 +13,7 @@ const removePerm = vi.fn<() => Promise<boolean>>();
 const containsPerm = vi.fn<() => Promise<boolean>>();
 
 vi.stubGlobal('chrome', {
+  runtime: { getManifest: () => ({ version: '0.1.3' }) },
   permissions: {
     request: requestPerm,
     remove: removePerm,
@@ -34,8 +35,11 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}): Terminal
     connect: vi.fn(),
     disconnect: vi.fn(),
     listWorkspaces: vi.fn(),
+    refreshAgents: vi.fn(),
     addWorkspace: vi.fn(),
     openFolder: vi.fn(),
+    renameWorkspace: vi.fn(),
+    removeWorkspace: vi.fn(),
     startSession: vi.fn(),
     auditPersonal: vi.fn(),
     audit: vi.fn(),
@@ -121,6 +125,71 @@ describe('TerminalSection (Settings -> Terminal Beta)', () => {
     act(() => root.render(<TerminalSection settings={{ ...DEFAULT_SETTINGS }} save={vi.fn()} terminal={terminal} isMac={true} />));
     expect(host.querySelector('[data-testid="terminal-risk-note"]')?.textContent).toContain('shell commands');
     expect(host.querySelector('[data-testid="terminal-risk-note"]')?.textContent).toContain('took over this extension');
+  });
+
+  const WS_DEV = { workspace_id: 'wd', name: 'Dev', mode: 'developer' as const, last_used: '' };
+  const WS_ASSIST = { workspace_id: 'wa', name: 'Home', mode: 'assistant' as const, last_used: '' };
+
+  function renderWorkspaces(terminal: TerminalController) {
+    const settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
+    act(() => root.render(<TerminalSection settings={settings} save={vi.fn()} terminal={terminal} isMac={true} />));
+  }
+  const clickTestId = (id: string) => act(() => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.click());
+
+  it('removes a developer workspace keeping its records unless the checkbox is ticked', () => {
+    const terminal = makeTerminalMock({ connectionState: 'connected', workspaces: [WS_DEV] });
+    renderWorkspaces(terminal);
+    clickTestId('terminal-ws-remove-wd');
+    const box = host.querySelector<HTMLInputElement>('[data-testid="terminal-ws-delete-data"]')!;
+    expect(box.checked).toBe(false);
+    clickTestId('terminal-ws-edit-submit');
+    expect(terminal.removeWorkspace).toHaveBeenLastCalledWith('wd', false);
+
+    clickTestId('terminal-ws-remove-wd');
+    clickTestId('terminal-ws-delete-data');
+    clickTestId('terminal-ws-edit-submit');
+    expect(terminal.removeWorkspace).toHaveBeenLastCalledWith('wd', true);
+  });
+
+  it('shows no checkbox for an assistant workspace, only a hint that its records stay in the folder', () => {
+    const terminal = makeTerminalMock({ connectionState: 'connected', workspaces: [WS_ASSIST] });
+    renderWorkspaces(terminal);
+    clickTestId('terminal-ws-remove-wa');
+    expect(host.querySelector('[data-testid="terminal-ws-delete-data"]')).toBeNull();
+    expect(host.textContent).toContain('memory/, tasks/');
+    clickTestId('terminal-ws-edit-submit');
+    expect(terminal.removeWorkspace).toHaveBeenLastCalledWith('wa', false);
+  });
+
+  it('says the running session keeps running when its own workspace is removed', () => {
+    const session = { session_id: 's', workspace_id: 'wd', agent: 'claude' };
+    renderWorkspaces(makeTerminalMock({ connectionState: 'connected', workspaces: [WS_DEV, WS_ASSIST], session }));
+    clickTestId('terminal-ws-remove-wa');
+    expect(host.textContent).not.toContain('이 작업 공간에서 실행 중인 세션은 계속 실행됩니다.');
+    clickTestId('terminal-ws-remove-wd');
+    expect(host.textContent).toContain('이 작업 공간에서 실행 중인 세션은 계속 실행됩니다.');
+  });
+
+  it('keeps a running session until turning off Terminal is confirmed', async () => {
+    const settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
+    const terminal = makeTerminalMock({
+      connectionState: 'connected', session: { session_id: 's', workspace_id: 'w', agent: 'claude' },
+    });
+    const save = vi.fn();
+    act(() => root.render(<TerminalSection settings={settings} save={save} terminal={terminal} isMac={true} />));
+    const toggle = host.querySelector<HTMLInputElement>('[data-testid="terminal-enabled"]')!;
+    const prompt = () => host.querySelector('[role="alertdialog"]')!;
+    act(() => toggle.click());
+    expect(prompt().textContent).toContain('실행 중인 세션이 끝납니다');
+    act(() => prompt().querySelectorAll('button')[1].click());
+    expect(removePerm).not.toHaveBeenCalled();
+    expect(terminal.disconnect).not.toHaveBeenCalled();
+
+    act(() => toggle.click());
+    removePerm.mockResolvedValueOnce(true);
+    await act(async () => prompt().querySelector('button')!.click());
+    expect(terminal.disconnect).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ terminal: { enabled: false } }));
   });
 
   it('shows install.sh one-liner when helper is not connected', () => {
@@ -221,7 +290,7 @@ describe('TerminalSection (Settings -> Terminal Beta)', () => {
       connectionState: 'connected',
       hello: {
         type: 'hello',
-        version: '0.1.3',
+        version: '0.1.2',
         os: 'darwin',
         agents: [{ id: 'claude', name: 'Claude Code', tier: 'full' }],
       },
@@ -234,7 +303,8 @@ describe('TerminalSection (Settings -> Terminal Beta)', () => {
 
     const notice = host.querySelector('[data-testid="terminal-version-mismatch"]');
     expect(notice).not.toBeNull();
-    expect(notice?.textContent).toContain('extension 0.1.2 differs from helper 0.1.3');
+    expect(notice?.textContent).toContain('확장 0.1.3 · 헬퍼 0.1.2');
+    expect(notice?.textContent).toContain(HELPER_INSTALL_CMD);
     // Agents and workspaces are still shown and usable
     expect(host.querySelector('[data-testid="terminal-detected-agents"]')?.textContent).toContain('Claude Code');
     expect(host.querySelectorAll('[data-testid="terminal-workspace-row"]')).toHaveLength(1);

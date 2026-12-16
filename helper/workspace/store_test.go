@@ -82,6 +82,42 @@ func TestStoreChecksFolderIdentityAndMode(t *testing.T) {
 	}
 }
 
+func TestRenameAndRemoveDoNotModifyWorkspaceFiles(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	store := NewStore(filepath.Join(home, "workspaces.json"), home)
+	original, err := store.Add(dir, "assistant", "Original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settingsDir := filepath.Join(dir, ".claude")
+	if err := os.Mkdir(settingsDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(settingsDir, "settings.json")
+	if err := os.WriteFile(settings, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Rename(original.ID, "  New name  "); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := store.Lookup(original.ID)
+	expected := original
+	expected.Name = "New name"
+	if err != nil || renamed.Summary != expected {
+		t.Fatalf("renamed workspace = %+v, %v; want %+v", renamed.Summary, err, expected)
+	}
+	removed, err := store.Remove(original.ID)
+	if err != nil || removed.ID != original.ID || removed.Mode != "assistant" {
+		t.Fatalf("removed record = %+v, %v", removed, err)
+	}
+	if _, err := store.Lookup(original.ID); !errors.Is(err, ErrUnknownID) {
+		t.Fatalf("removed workspace lookup = %v", err)
+	}
+	if contents, err := os.ReadFile(settings); err != nil || string(contents) != "{}" {
+		t.Fatalf("workspace settings = %q, %v", contents, err)
+	}
+}
+
 func TestConcurrentWorkspaceRegistrations(t *testing.T) {
 	home := t.TempDir()
 	path := filepath.Join(home, "workspaces.json")

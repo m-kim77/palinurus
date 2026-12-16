@@ -140,11 +140,17 @@ it('forbids expired access, cancelled cards and unsupported requests without sto
   expect(fillSaved).not.toHaveBeenCalled();
 });
 
-it('offers setup for a persistent first answer and never falls back to session storage on refusal', async () => {
-  const { ctx, unlock } = context(true);
+it('returns the draft to the answer card after cancelling vault setup', async () => {
+  const { ctx, unlock, ask } = context(true);
   unlock.mockResolvedValueOnce(false);
+  ask.mockResolvedValueOnce({ save: true, answers: [{ value: mobile.value }, { value: 'Pat', aiVisible: true }] })
+    .mockResolvedValueOnce(null);
   expect((await runPersonal('ask_user_info', { items }, ctx)).declined).toBe(true);
   expect(unlock).toHaveBeenCalledWith('setup');
+  expect(ask).toHaveBeenLastCalledWith(expect.objectContaining({
+    defaultSave: true,
+    initialAnswers: [{ value: mobile.value }, { value: 'Pat', aiVisible: true }],
+  }));
   expect((await runPersonal('list_personal', {}, ctx)).text).toBe('[]');
   unlock.mockImplementationOnce(async () => { await setupVault(pass); return true; });
   await runPersonal('ask_user_info', { items }, ctx);

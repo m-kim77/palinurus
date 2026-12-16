@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/m-kim77/palinurus/helper/adapter"
 	"github.com/m-kim77/palinurus/helper/audit"
 	"github.com/m-kim77/palinurus/helper/session"
 	"github.com/m-kim77/palinurus/helper/transport"
@@ -32,6 +33,8 @@ type hostConfig struct {
 	folders    workspace.FolderAccess
 	presets    []agentPreset
 	audit      *audit.Log
+	// home locates Palinurus's application-support folder for workspace records.
+	home string
 }
 
 type host struct {
@@ -42,6 +45,7 @@ type host struct {
 
 	// folderDialogOpen allows one native folder dialog at a time.
 	folderDialogOpen atomic.Bool
+	workspaceListMu  sync.Mutex
 	// startInFlight allows one start to be prepared at a time.
 	startInFlight atomic.Bool
 	// sessionMu is held from before sessions.Start until `started` is queued,
@@ -114,6 +118,7 @@ type request struct {
 	Name        string              `json:"name"`
 	TaskID      string              `json:"task_id"`
 	Resume      bool                `json:"resume"`
+	DeleteData  bool                `json:"delete_data"`
 	Cols        uint16              `json:"cols"`
 	Rows        uint16              `json:"rows"`
 	Data        string              `json:"data"`
@@ -149,10 +154,11 @@ type helloMessage struct {
 }
 
 type errorMessage struct {
-	Type      string `json:"type"`
-	Code      string `json:"code"`
-	Message   string `json:"message"`
-	SessionID string `json:"session_id,omitempty"`
+	Type       string `json:"type"`
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	SessionID  string `json:"session_id,omitempty"`
+	SettingKey string `json:"setting_key,omitempty"`
 }
 
 func (h *host) send(message any) { h.enqueue(transport.Outbound{Message: message}) }
@@ -177,10 +183,19 @@ func (h *host) handle(frame json.RawMessage) {
 	switch req.Type {
 	case "hello":
 		h.offLoop(func() { h.hello(req.Version) })
+	case "refresh_agents":
+		h.offLoop(func() {
+			adapter.RefreshCLIProbes()
+			h.hello(req.Version)
+		})
 	case "list_workspaces":
 		h.sendWorkspaces("")
 	case "add_workspace":
 		h.addWorkspace(req)
+	case "rename_workspace":
+		h.renameWorkspace(req)
+	case "remove_workspace":
+		h.removeWorkspace(req)
 	case "open_folder":
 		record, err := h.workspaces.Lookup(req.WorkspaceID)
 		if err != nil {
@@ -256,9 +271,11 @@ func (h *host) start(req request) {
 		h.protocolError("unsupported_workspace_mode", agentName(agent)+" cannot run in a "+record.Mode+" workspace. Choose another agent or workspace.", "")
 		return
 	}
-	if record.Mode == "assistant" && template.Verify(record.Path, "") != nil {
-		h.protocolError("workspace_not_initialized", msgWorkspaceNotProtected, "")
-		return
+	if record.Mode == "assistant" {
+		if err := template.Verify(record.Path, ""); err != nil {
+			h.workspaceProtectionError(err)
+			return
+		}
 	}
 	detection, err := agent.adapter.Detect()
 	if _, ok := session.AsUserError(err); ok {
@@ -288,6 +305,17 @@ func (h *host) start(req request) {
 // msgWorkspaceNotProtected names files relative to the workspace only.
 const msgWorkspaceNotProtected = "This folder's Claude settings were not created by Palinurus or are missing its protection " +
 	"(.claude/settings.json, .claude/hooks/guard). Choose an empty folder for assistant mode."
+
+func (h *host) workspaceProtectionError(err error) {
+	var local *template.LocalSettingsError
+	if errors.As(err, &local) {
+		h.send(errorMessage{
+			Type: "error", Code: "workspace_local_settings_conflict", Message: local.Error(), SettingKey: local.Key,
+		})
+		return
+	}
+	h.protocolError("workspace_not_initialized", msgWorkspaceNotProtected, "")
+}
 
 func agentName(agent agentPreset) string {
 	if agent.name != "" {
@@ -373,10 +401,11 @@ func (h *host) onEvent(event session.Event) {
 	case session.Exited:
 		h.recordAudit(audit.SourceHost, "session_exited", event.SessionID, event.WorkspaceID, "", map[string]any{"agent": event.Agent, "exit_code": event.Code})
 		h.send(struct {
-			Type      string `json:"type"`
-			SessionID string `json:"session_id"`
-			Code      int    `json:"code"`
-		}{"exit", event.SessionID, event.Code})
+			Type        string `json:"type"`
+			SessionID   string `json:"session_id"`
+			Code        int    `json:"code"`
+			UserStopped bool   `json:"user_stopped,omitempty"`
+		}{"exit", event.SessionID, event.Code, event.UserStopped})
 	}
 }
 
@@ -403,7 +432,7 @@ func (h *host) initWorkspace(req request) {
 	switch {
 	case err == nil:
 	case errors.Is(err, template.ErrNotProtected):
-		h.protocolError("workspace_not_initialized", msgWorkspaceNotProtected, "")
+		h.workspaceProtectionError(err)
 	case errors.Is(err, template.ErrInvalidTools):
 		h.protocolError("invalid_tools", "The tool list is invalid.", "")
 	case errors.Is(err, workspace.ErrFolder):

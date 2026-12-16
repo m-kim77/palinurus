@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react';
 import { t } from '../../../lib/i18n';
 import { editedPersonalField, newPersonalField, PERSONAL_TYPES, withoutAllowedOrigin, type PersonalField } from '../../../lib/vault/personal';
 import { loadPersonalFields, updatePersonalFields, VAULT_STORAGE_KEY } from '../../../lib/vault/store';
+import { MaskedPersonalInput } from '../MaskedPersonalInput';
 
 const blank = () => newPersonalField({ label: '', type: 'text', group: '', value: '' });
 
 export function PersonalSection() {
   const [fields, setFields] = useState<PersonalField[]>([]);
   const [draft, setDraft] = useState<PersonalField | null>(null);
+  const [deleteId, setDeleteId] = useState<string | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
     const refresh = () => void loadPersonalFields().then(list => setFields(list ?? [])).catch(() => setError(true));
@@ -60,8 +62,20 @@ export function PersonalSection() {
             <b className="ell grow">{[field.group, field.label].filter(Boolean).join(' · ')}</b>
             <small>{field.type}{field.aiVisible ? ' · AI' : ''}</small>
             <button className="ghost small-btn" onClick={() => setDraft(field)}>{t('수정', 'Edit')}</button>
-            <button className="ghost small-btn" onClick={() => void write(field.id)}>{t('삭제', 'Delete')}</button>
+            <button className="ghost small-btn" onClick={() => setDeleteId(field.id)}>{t('삭제', 'Delete')}</button>
           </div>
+          {deleteId === field.id && (
+            <div className="warn-box" role="alertdialog" aria-labelledby={`delete-personal-${field.id}`}>
+              <p id={`delete-personal-${field.id}`}>{t(`“${field.label}” 항목을 삭제할까요?`, `Delete “${field.label}”?`)}</p>
+              <div className="row tight">
+                <button className="danger small-btn" onClick={() => {
+                  setDeleteId(null);
+                  void write(field.id);
+                }}>{t('삭제', 'Delete')}</button>
+                <button className="ghost small-btn" onClick={() => setDeleteId(null)}>{t('취소', 'Cancel')}</button>
+              </div>
+            </div>
+          )}
           {field.allowedOrigins?.map(origin => (
             <div key={origin} className="card-head" data-testid="personal-allowed-site">
               <small className="ell grow" dir="ltr">{origin} · {t('항상 허용', 'always allowed')}</small>
@@ -85,8 +99,10 @@ export function PersonalSection() {
             <datalist id="personal-groups">
               {[...new Set([t('개인', 'Personal'), t('회사', 'Work'), t('가족', 'Family'), ...fields.map(f => f.group)])].map(g => <option key={g} value={g} />)}
             </datalist>
-            <input type="password" autoComplete="off" data-testid="personal-value" placeholder={t('값', 'Value')} value={draft.value} onChange={e => setDraft({ ...draft, value: e.target.value })} />
           </div>
+          <MaskedPersonalInput key={draft.id} id="personal-settings-value" data-testid="personal-value"
+            aria-label={t('값', 'Value')} placeholder={t('값', 'Value')}
+            value={draft.value} onChange={e => setDraft({ ...draft, value: e.target.value })} />
           {!!draft.allowedOrigins?.length && <p className="hint small">
             {fields.find(f => f.id === draft.id)?.value === draft.value
               ? t('항상 허용된 사이트는 유지됩니다. 값을 바꾸면 초기화됩니다.', 'Always-allowed sites are kept. Changing the value clears them.')

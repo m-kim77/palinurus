@@ -167,6 +167,7 @@ describe('NativeHostManager', () => {
     expect(host.getStatus().state).toBe('connected');
     expect(nativePorts[0].posted).toEqual([{ type: 'hello', version: '0.1.3' }]);
 
+    nativePorts[0].emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
     // Store a session value to verify revoke wipes it
     await setSessionValue('phone', '010-1234-5678');
 
@@ -176,6 +177,7 @@ describe('NativeHostManager', () => {
     expect(nativePorts[0].disconnect).toHaveBeenCalledTimes(1);
     expect(host.getStatus().state).toBe('disconnected');
     await expect(getSessionValue('phone')).resolves.toBeUndefined();
+    expect(localStore['terminalEndedSession']).toEqual({ workspace_id: 'w1', agent: 'claude', ended_at: expect.any(String) });
     await expect(host.connect()).resolves.toBe(false);
     expect(connectNative).toHaveBeenCalledTimes(1);
   });

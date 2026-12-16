@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -27,12 +28,13 @@ const (
 type Session struct {
 	ID string
 	StartRequest
-	ctl      *controlSocket
-	adapter  Adapter
-	terminal *os.File
-	stop     chan struct{}
-	stopOnce sync.Once
-	done     chan struct{}
+	ctl         *controlSocket
+	adapter     Adapter
+	terminal    *os.File
+	stop        chan struct{}
+	stopOnce    sync.Once
+	userStopped atomic.Bool
+	done        chan struct{}
 
 	inputMu    sync.Mutex
 	terminalMu sync.Mutex
@@ -177,7 +179,7 @@ func (s *Session) stream(output <-chan []byte, exited <-chan int, emit func(Even
 	s.mu.Lock()
 	s.status = Done
 	s.mu.Unlock()
-	emit(Event{Kind: Exited, SessionID: s.ID, WorkspaceID: s.WorkspaceID, Agent: s.Agent, Code: code})
+	emit(Event{Kind: Exited, SessionID: s.ID, WorkspaceID: s.WorkspaceID, Agent: s.Agent, Code: code, UserStopped: s.userStopped.Load()})
 }
 
 func waitProcess(cmd *exec.Cmd, stop <-chan struct{}, end func()) int {
@@ -279,4 +281,11 @@ func (s *Session) Stop() {
 	<-s.done
 }
 
-func (s *Session) RequestStop() error { return s.adapter.Stop(s) }
+func (s *Session) RequestStop() error {
+	s.userStopped.Store(true)
+	if err := s.adapter.Stop(s); err != nil {
+		s.userStopped.Store(false)
+		return err
+	}
+	return nil
+}

@@ -107,7 +107,7 @@ It needs a small local program, the **helper** (`palinurus-helper`), which start
    curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh
    ```
 
-   It downloads the helper for your Mac, verifies its SHA-256 checksum against the release's `SHA256SUMS`, signs it ad hoc on your Mac if it has no valid signature (Apple Silicon needs one), and registers it with Chrome. `sh install.sh --uninstall` removes the helper and its registration (your workspace folders, `workspaces.json` and the audit log are kept).
+   It downloads the helper for your Mac, verifies its SHA-256 checksum against the release's `SHA256SUMS`, signs it ad hoc on your Mac if it has no valid signature (Apple Silicon needs one), and registers it with Chrome. `curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh -s -- --uninstall` removes the helper and its registration (your workspace folders, `workspaces.json` and the audit log are kept).
 2. **Turn the terminal on**: Settings → **Terminal (Beta)** → **Enable the side panel Terminal tab**. Chrome asks to let the extension talk to a native app; this is the optional `nativeMessaging` permission, asked for only now and only for this. Without the helper, every other feature works as before.
 3. **Pick a workspace.** A workspace is one folder, and each has its own mode and its own memory and tasks, which do not mix. Add a folder in Settings → Terminal → **Workspaces**, then choose a workspace, an agent and a view mode (**Background**: the agent's tabs sit in a collapsed tab group; **View**: the working tab is brought to the front) in the Terminal tab.
 

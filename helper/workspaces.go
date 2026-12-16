@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/m-kim77/palinurus/helper/memory"
 	"github.com/m-kim77/palinurus/helper/transport"
 	"github.com/m-kim77/palinurus/helper/workspace"
 )
@@ -24,9 +25,7 @@ func (h *host) addWorkspace(req request) {
 		h.workspaceError(workspace.ErrMode)
 		return
 	}
-	name, _ := json.Marshal(req.Name)
-	if len(name) > workspacePageBudget-1024 {
-		h.protocolError("workspace_name_too_long", "The workspace name is too long.", "")
+	if !h.validWorkspaceNameSize(req.Name) {
 		return
 	}
 	if !h.folderDialogOpen.CompareAndSwap(false, true) {
@@ -39,9 +38,33 @@ func (h *host) addWorkspace(req request) {
 	})
 }
 
+func (h *host) renameWorkspace(req request) {
+	if !h.validWorkspaceNameSize(req.Name) {
+		return
+	}
+	if err := h.workspaces.Rename(req.WorkspaceID, req.Name); err != nil {
+		h.workspaceError(err)
+		return
+	}
+	h.sendWorkspaces("")
+}
+
+func (h *host) validWorkspaceNameSize(name string) bool {
+	raw, _ := json.Marshal(name)
+	if len(raw) <= workspacePageBudget-1024 {
+		return true
+	}
+	h.protocolError("workspace_name_too_long", "The workspace name is too long.", "")
+	return false
+}
+
 // chooseAndAdd blocks on the native folder dialog, so it runs off the message loop.
 func (h *host) chooseAndAdd(req request) {
 	path, err := h.folders.Choose(h.ctx)
+	if errors.Is(err, workspace.ErrFolderSelectionCancelled) {
+		h.send(map[string]string{"type": "workspace_add_cancelled"})
+		return
+	}
 	if err != nil {
 		h.protocolError("folder_selection_failed", "Could not select a workspace folder.", "")
 		return
@@ -55,6 +78,9 @@ func (h *host) chooseAndAdd(req request) {
 }
 
 func (h *host) sendWorkspaces(addedID string) {
+	// Keep each list's pages together when the folder dialog completes off-loop.
+	h.workspaceListMu.Lock()
+	defer h.workspaceListMu.Unlock()
 	list, err := h.workspaces.List()
 	if err != nil {
 		h.workspaceError(err)
@@ -102,6 +128,10 @@ func (h *host) workspaceError(err error) {
 	switch {
 	case errors.Is(err, workspace.ErrUnknownID):
 		h.protocolError("unknown_workspace", "Unknown workspace_id.", "")
+	case errors.Is(err, workspace.ErrFolderMissing):
+		h.protocolError("workspace_folder_missing", "This workspace folder no longer exists. Remove it from the list and add its new location.", "")
+	case errors.Is(err, workspace.ErrName):
+		h.protocolError("invalid_workspace_name", "Enter a workspace name.", "")
 	case errors.Is(err, workspace.ErrFolder):
 		h.protocolError("invalid_workspace_folder", "Choose an existing workspace folder other than your home folder or the filesystem root.", "")
 	case errors.Is(err, workspace.ErrMode):
@@ -111,4 +141,35 @@ func (h *host) workspaceError(err error) {
 	default:
 		h.protocolError("workspace_registry_failed", "Could not read or update the workspace registry.", "")
 	}
+}
+
+const (
+	msgWorkspaceInUse           = "End the running session before deleting this workspace's records."
+	msgWorkspaceDataDeleteError = "The workspace was removed, but its records could not be deleted."
+)
+
+// removeWorkspace drops the registry entry. With delete_data it also deletes the
+// records Palinurus keeps outside the user's folder, unless a session is using them.
+func (h *host) removeWorkspace(req request) {
+	h.sessionMu.Lock()
+	defer h.sessionMu.Unlock()
+	if req.DeleteData {
+		if active := h.sessions.Current(); active != nil && active.WorkspaceID == req.WorkspaceID {
+			h.protocolError("workspace_in_use", msgWorkspaceInUse, "")
+			return
+		}
+	}
+	removed, err := h.workspaces.Remove(req.WorkspaceID)
+	if err != nil {
+		h.workspaceError(err)
+		return
+	}
+	var deleteErr error
+	if req.DeleteData {
+		deleteErr = memory.RemoveDeveloperData(h.home, removed)
+	}
+	if deleteErr != nil {
+		h.protocolError("workspace_data_delete_failed", msgWorkspaceDataDeleteError, "")
+	}
+	h.sendWorkspaces("")
 }

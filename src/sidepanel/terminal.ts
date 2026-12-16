@@ -6,7 +6,7 @@ import type { AuditEvent } from '../lib/native/audit-queue';
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../lib/i18n';
-import { chromeEndedSessionStore, type EndedSessionStore } from '../lib/native/ended-session';
+import { chromeEndedSessionStore, type EndedSessionRecord, type EndedSessionStore } from '../lib/native/ended-session';
 import { hasNativeMessagingPermission } from '../lib/native/permissions';
 import {
   TERMINAL_PORT_NAME,
@@ -93,6 +93,24 @@ export function workspaceModeLabel(mode: WorkspaceMode): string {
   return mode === 'assistant' ? t('비서', 'Assistant') : t('개발자', 'Developer');
 }
 
+export function workspaceModeHint(mode: WorkspaceMode): string {
+  return mode === 'assistant'
+    ? t('비서 모드는 Claude Code만 지원하며 작업 폴더를 보호합니다.', 'Assistant mode protects the workspace and supports Claude Code only.')
+    : t('개발자 모드는 CLI의 기본 권한 설정을 사용합니다.', 'Developer mode uses the CLI’s own permission settings.');
+}
+
+export function terminalViewModeHint(mode: 'background' | 'view'): string {
+  return mode === 'background'
+    ? t('에이전트가 작업하는 탭을 접힌 그룹에 모읍니다.', 'Keeps the agent’s working tabs in a collapsed group.')
+    : t('에이전트가 작업하는 탭을 앞으로 가져옵니다.', 'Brings the agent’s working tab to the front.');
+}
+
+/** The workspace name for the status bar; a removed workspace gets a plain label, never its internal id. */
+export function statusWorkspaceLabel(workspace: WorkspaceInfo | undefined, session: RunningSessionInfo | null): string {
+  if (workspace) return workspace.name;
+  return session ? t('삭제된 작업 공간', 'Removed workspace') : '—';
+}
+
 export interface TerminalTaskInfo {
   task_id: string;
   title: string;
@@ -105,8 +123,18 @@ export interface ExitedSessionInfo {
   agent: string;
   /** Absent when the session ended before this panel opened (restored from storage). */
   code?: number;
+  reason?: EndedSessionRecord['reason'];
   signal?: string;
   task_id?: string;
+}
+
+function restoreExited(record: EndedSessionRecord): ExitedSessionInfo {
+  const { workspace_id, agent, reason, task_id } = record;
+  return {
+    session_id: '', workspace_id, agent,
+    ...(reason ? { reason } : {}),
+    ...(task_id ? { task_id } : {}),
+  };
 }
 
 export interface StartSessionOptions {
@@ -126,6 +154,9 @@ export interface TerminalSnapshot {
   workspaces: WorkspaceInfo[];
   workspacesLoaded: boolean;
   lastAddedWorkspaceId?: string;
+  addingWorkspace?: boolean;
+  starting?: boolean;
+  refreshingAgents?: boolean;
   session: RunningSessionInfo | null;
   activity: ActivityState | null;
   task: TerminalTaskInfo | null;
@@ -235,7 +266,11 @@ export class TerminalClient {
     this.endedLoaded = true;
     const record = await this.endedStore.load().catch(() => null);
     if (!record || this.disposed || this.snapshot.session || this.snapshot.exited) return;
-    this.update({ exited: { session_id: '', workspace_id: record.workspace_id, agent: record.agent } });
+    if (this.snapshot.workspacesLoaded && !this.snapshot.workspaces.some(w => w.workspace_id === record.workspace_id)) {
+      this.forgetEnded();
+      return;
+    }
+    this.update({ exited: restoreExited(record) });
   }
 
   private forgetEnded(): void {
@@ -279,9 +314,20 @@ export class TerminalClient {
   }
 
   addWorkspace(mode: WorkspaceMode, name: string): void {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    this.sendHelper({ type: 'add_workspace', mode, name: trimmed });
+    if (this.snapshot.addingWorkspace) return;
+    this.update({ addingWorkspace: true, lastAddedWorkspaceId: undefined, lastError: undefined });
+    if (!this.sendHelper({ type: 'add_workspace', mode, name: name.trim() })) {
+      this.update({ addingWorkspace: false, lastError: describeHelperError(undefined, 'NOT_CONNECTED') });
+    }
+  }
+
+  refreshAgents(): void {
+    if (this.snapshot.refreshingAgents) return;
+    this.update({ refreshingAgents: true, lastError: undefined });
+    const version = chrome.runtime.getManifest().version;
+    if (!this.sendHelper({ type: 'refresh_agents', version })) {
+      this.update({ refreshingAgents: false, lastError: describeHelperError(undefined, 'NOT_CONNECTED') });
+    }
   }
 
   openFolder(workspaceId: string): void {
@@ -289,8 +335,17 @@ export class TerminalClient {
     this.sendHelper({ type: 'open_folder', workspace_id: workspaceId });
   }
 
+  renameWorkspace(workspaceId: string, name: string): void {
+    this.sendHelper({ type: 'rename_workspace', workspace_id: workspaceId, name });
+  }
+
+  removeWorkspace(workspaceId: string, deleteData = false): void {
+    this.sendHelper({ type: 'remove_workspace', workspace_id: workspaceId, ...(deleteData ? { delete_data: true as const } : {}) });
+  }
+
   startSession(opts: StartSessionOptions): void {
-    this.update({ lastError: undefined });
+    if (this.snapshot.starting || this.snapshot.session) return;
+    this.update({ starting: true, lastError: undefined });
     const message: Extract<ExtToHelperMessage, { type: 'start' }> = {
       type: 'start',
       workspace_id: opts.workspace_id,
@@ -307,7 +362,9 @@ export class TerminalClient {
       // The helper initializes the folder synchronously and replies only on failure.
       this.sendHelper({ type: 'init_workspace', workspace_id: workspace.workspace_id, tools: WORKSPACE_TOOLS });
     }
-    this.sendHelper(message);
+    if (!this.sendHelper(message)) {
+      this.update({ starting: false, lastError: describeHelperError(undefined, 'NOT_CONNECTED') });
+    }
   }
 
   auditPersonal(event: PersonalAudit): void {
@@ -353,9 +410,8 @@ export class TerminalClient {
     this.sendHelper({ type: 'replay', session_id: id });
   }
 
-  stopSession(): void {
-    const sessionId = this.snapshot.session?.session_id;
-    if (!sessionId) return;
+  stopSession(sessionId = this.snapshot.session?.session_id): void {
+    if (!sessionId || sessionId !== this.snapshot.session?.session_id) return;
     this.sendHelper({ type: 'stop', session_id: sessionId });
   }
 
@@ -365,17 +421,18 @@ export class TerminalClient {
     }
   }
 
-  private sendHelper(message: ExtToHelperMessage): void {
+  private sendHelper(message: ExtToHelperMessage): boolean {
     this.attach();
-    this.post({ kind: 'helper', message });
+    return this.post({ kind: 'helper', message });
   }
 
-  private post(msg: PanelToSwMessage): void {
-    if (!this.port) return;
+  private post(msg: PanelToSwMessage): boolean {
+    if (!this.port) return false;
     try {
       this.port.postMessage(msg);
+      return true;
     } catch {
-      // Ignore closed port
+      return false;
     }
   }
 
@@ -383,7 +440,7 @@ export class TerminalClient {
     this.port = null;
     this.awaitingReplaySessionId = null;
     if (!this.disposed) {
-      this.update({ connectionState: 'disconnected' });
+      this.update({ connectionState: 'disconnected', starting: false, addingWorkspace: false, refreshingAgents: false });
     }
   };
 
@@ -419,8 +476,12 @@ export class TerminalClient {
       activity: nextSession ? (nextSession.activity ?? this.snapshot.activity ?? 'busy') : null,
       browserWaiting: this.waitingRequests.size > 0,
       task: this.taskForSession(nextSession),
-      ...(nextSession ? { exited: null } : {}),
-      ...(msg.state !== 'connected' ? { workspaces: [], workspacesLoaded: false, lastAddedWorkspaceId: undefined, versionMismatch: undefined } : {}),
+      ...(nextSession ? { exited: null } : msg.ended ? { exited: restoreExited(msg.ended) } : {}),
+      ...(nextSession || msg.state !== 'connected' ? { starting: false } : {}),
+      ...(msg.state !== 'connected' ? {
+        workspaces: [], workspacesLoaded: false, lastAddedWorkspaceId: undefined, versionMismatch: undefined,
+        addingWorkspace: false, refreshingAgents: false,
+      } : {}),
     });
 
     if (msg.state === 'disconnected' && this.autoConnect && !this.autoConnectAttempted) {
@@ -454,6 +515,8 @@ export class TerminalClient {
         return this.onHello(msg);
       case 'workspaces':
         return this.onWorkspaces(msg);
+      case 'workspace_add_cancelled':
+        return this.update({ addingWorkspace: false });
       case 'started':
         return this.onStarted(msg);
       case 'event':
@@ -480,10 +543,11 @@ export class TerminalClient {
     this.update({
       connectionState: 'connected',
       connectionError: undefined,
+      refreshingAgents: false,
       hello: msg,
       session: nextSession,
       activity: nextSession ? (nextSession.activity ?? 'busy') : null,
-      ...(nextSession ? { exited: null } : {}),
+      ...(nextSession ? { exited: null, starting: false } : {}),
     });
     if (nextSession) this.forgetEnded();
     this.listWorkspaces();
@@ -514,7 +578,7 @@ export class TerminalClient {
     this.update({
       workspaces: merged,
       workspacesLoaded: true,
-      ...(addedId !== undefined ? { lastAddedWorkspaceId: addedId } : {}),
+      ...(addedId !== undefined ? { lastAddedWorkspaceId: addedId, addingWorkspace: false } : {}),
       ...(workspaceGone ? { exited: null } : {}),
     });
     if (workspaceGone) this.forgetEnded();
@@ -534,6 +598,7 @@ export class TerminalClient {
       },
       activity: 'busy',
       task: null,
+      starting: false,
       exited: null,
       browserWaiting: false,
     });
@@ -572,11 +637,13 @@ export class TerminalClient {
 
   private onExit(msg: Extract<HelperToExtMessage, { type: 'exit' }>): void {
     const prev = this.snapshot.session;
+    if (prev?.session_id !== msg.session_id) return;
     const exited: ExitedSessionInfo = {
       session_id: msg.session_id,
-      workspace_id: prev?.workspace_id ?? '',
-      agent: prev?.agent ?? '',
+      workspace_id: prev.workspace_id,
+      agent: prev.agent,
       code: msg.code,
+      ...(msg.user_stopped ? { reason: 'user_stopped' } : {}),
       ...(msg.signal ? { signal: msg.signal } : {}),
       ...(this.snapshot.task?.task_id ? { task_id: this.snapshot.task.task_id } : prev?.task_id ? { task_id: prev.task_id } : {}),
     };
@@ -593,11 +660,14 @@ export class TerminalClient {
 
   private onError(msg: Extract<HelperToExtMessage, { type: 'error' }>): void {
     if (msg.code === 'version_mismatch') {
-      this.update({ versionMismatch: msg.message });
+      this.update({ versionMismatch: describeHelperError(msg.message, msg.code) });
       return;
     }
     if (msg.session_id && msg.session_id === this.awaitingReplaySessionId) this.awaitingReplaySessionId = null;
-    this.update({ lastError: describeHelperError(msg.message, msg.code) });
+    this.update({
+      lastError: describeHelperError(msg.message, msg.code, msg.setting_key),
+      ...(!msg.session_id ? { starting: false, addingWorkspace: false, refreshingAgents: false } : {}),
+    });
   }
 
   private onBrowserWaiting(msg: Extract<HelperToExtMessage, { type: 'browser_waiting' }>): void {
@@ -642,15 +712,18 @@ export interface TerminalController extends TerminalSnapshot {
   connect: () => void;
   disconnect: () => void;
   listWorkspaces: () => void;
+  refreshAgents: () => void;
   addWorkspace: (mode: WorkspaceMode, name: string) => void;
   openFolder: (workspaceId: string) => void;
+  renameWorkspace: (workspaceId: string, name: string) => void;
+  removeWorkspace: (workspaceId: string, deleteData?: boolean) => void;
   startSession: (opts: StartSessionOptions) => void;
   auditPersonal: (event: PersonalAudit) => void;
   audit: (event: AuditEvent) => void;
   sendInput: (data: string) => void;
   sendResize: (cols: number, rows: number) => void;
   requestReplay: (sessionId?: string) => void;
-  stopSession: () => void;
+  stopSession: (sessionId?: string) => void;
   subscribeOutput: (fn: OutputListener) => () => void;
   clearError: () => void;
 }
@@ -691,15 +764,18 @@ export function useTerminal(enabled: boolean): TerminalController {
       connect: () => client.connect(),
       disconnect: () => client.disconnect(),
       listWorkspaces: () => client.listWorkspaces(),
+      refreshAgents: () => client.refreshAgents(),
       addWorkspace: (mode: WorkspaceMode, name: string) => client.addWorkspace(mode, name),
       openFolder: (workspaceId: string) => client.openFolder(workspaceId),
+      renameWorkspace: (workspaceId: string, name: string) => client.renameWorkspace(workspaceId, name),
+      removeWorkspace: (workspaceId: string, deleteData?: boolean) => client.removeWorkspace(workspaceId, deleteData),
       startSession: (opts: StartSessionOptions) => client.startSession(opts),
       auditPersonal: (event: PersonalAudit) => client.auditPersonal(event),
       audit: (event: AuditEvent) => client.audit(event),
       sendInput: (data: string) => client.sendInput(data),
       sendResize: (cols: number, rows: number) => client.sendResize(cols, rows),
       requestReplay: (sessionId?: string) => client.requestReplay(sessionId),
-      stopSession: () => client.stopSession(),
+      stopSession: (sessionId?: string) => client.stopSession(sessionId),
       subscribeOutput: (fn: OutputListener) => client.subscribeOutput(fn),
       clearError: () => client.clearError(),
     }),

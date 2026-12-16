@@ -23,18 +23,18 @@ export function blockEnter(e: React.KeyboardEvent<HTMLButtonElement>): void {
 /**
  * The answers to a confirmation before a risky action. Deny and allow-once carry the
  * same weight; the wider grants (this session, this button from now on) sit on a second
- * line. An upload or JavaScript evaluation is asked every time, and so is a pay or buy
- * button unless the user turned that off: the bar says so in place of the wider grants.
+ * line. The pay or buy confirmation offers a one-time answer.
  */
 interface ConfirmButtonsProps {
   kind: AskKind;
   /** Offer "Don't ask again for this button on this site" (a run-right-away rule from the site and the button's name). */
   offerRule?: boolean;
+  ruleSite?: string;
   answer: (c: ConfirmChoice) => void;
   testPrefix: string;
 }
 
-export function ConfirmButtons({ kind, offerRule, answer, testPrefix }: ConfirmButtonsProps) {
+export function ConfirmButtons({ kind, offerRule, ruleSite, answer, testPrefix }: ConfirmButtonsProps) {
   const armed = useClickGuard();
   const beyondOnce = canAllowBeyondOnce(kind);
   return (
@@ -49,7 +49,7 @@ export function ConfirmButtons({ kind, offerRule, answer, testPrefix }: ConfirmB
       </div>
       {kind === 'pay' && (
         <div className="confirm-more muted" data-testid={`${testPrefix}-pay-note`}>
-          {t('결제·구매는 지금 권한 단계에서 매번 묻습니다. 설정 → 안전과 통제 → 권한에서 바꿀 수 있습니다.', 'Pay and buy buttons are asked about every time at your permission level. You can change this in Settings → Safety → Permissions.')}
+          {t('결제·구매 버튼은 항상 매번 묻습니다.', 'Pay and buy buttons always require confirmation.')}
         </div>
       )}
       {offerRule && (
@@ -62,7 +62,9 @@ export function ConfirmButtons({ kind, offerRule, answer, testPrefix }: ConfirmB
             title={t('이번에 허용하고, 이 사이트에서 이름에 이 글자가 들어간 버튼은 앞으로 바로 실행합니다. 설정 → 권한의 버튼별 규칙에서 지울 수 있습니다.', 'Allows it now, and buttons on this site whose name contains this text run right away from now on. You can remove it under Settings → Permissions → Button rules.')}
             onClick={() => answer('rule')}
           >
-            {t('이 사이트의 이 버튼은 앞으로 묻지 않기', "Don't ask again for this button on this site")}
+            {ruleSite
+              ? t(`${ruleSite}에서 이 버튼은 앞으로 묻지 않기`, `Don't ask again for this button on ${ruleSite}`)
+              : t('이 사이트의 이 버튼은 앞으로 묻지 않기', "Don't ask again for this button on this site")}
           </button>
         </div>
       )}
