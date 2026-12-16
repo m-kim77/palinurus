@@ -81,6 +81,15 @@ func TestAssistantStartRefusesFoldersWithoutPalinurusProtection(t *testing.T) {
 		t.Fatalf("init = %+v", init)
 	}
 	requireSafeMessage(t, init, dir)
+	for _, folder := range []struct {
+		path string
+		want string
+	}{{dir, ".claude"}, {filepath.Join(dir, ".claude"), "settings.json"}} {
+		entries, err := os.ReadDir(folder.path)
+		if err != nil || len(entries) != 1 || entries[0].Name() != folder.want {
+			t.Fatalf("rejected initialization changed %s: %v, %v", folder.path, entries, err)
+		}
+	}
 	if got, _ := os.ReadFile(filepath.Join(dir, ".claude", "settings.json")); string(got) != custom {
 		t.Fatalf("settings changed: %q", got)
 	}

@@ -59,16 +59,12 @@ func Init(opts Options) error {
 	}
 	settingsJSON = append(settingsJSON, '\n')
 
-	for _, relDir := range []string{
+	dirs := []string{
 		"memory",
 		"tasks",
 		".claude",
 		filepath.Join(".claude", "hooks"),
 		filepath.Join(".claude", "skills", "palinurus-assistant"),
-	} {
-		if err := ensureDirNoSymlink(opts.Dir, relDir); err != nil {
-			return err
-		}
 	}
 
 	files := []struct {
@@ -84,6 +80,30 @@ func Init(opts Options) error {
 		{relPath: filepath.Join(".claude", "skills", "palinurus-assistant", "SKILL.md"), content: []byte(assistantSkillMarkdown), perm: 0600},
 	}
 
+	// Validate the existing folder before creating any part of the template.
+	for _, dir := range dirs {
+		if err := checkDirNoSymlink(opts.Dir, dir, false); err != nil {
+			return err
+		}
+	}
+	if err := verifyExistingProtection(opts.Dir); err != nil {
+		return err
+	}
+	for _, f := range files {
+		info, err := os.Lstat(filepath.Join(opts.Dir, f.relPath))
+		if err == nil && !info.Mode().IsRegular() {
+			return errors.New("expected regular file inside workspace folder: " + f.relPath)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	for _, dir := range dirs {
+		if err := checkDirNoSymlink(opts.Dir, dir, true); err != nil {
+			return err
+		}
+	}
+
 	for _, f := range files {
 		if err := writeFileIfMissing(opts.Dir, f.relPath, f.content, f.perm); err != nil {
 			return err
@@ -95,7 +115,7 @@ func Init(opts Options) error {
 	return Verify(opts.Dir, helperPath)
 }
 
-func ensureDirNoSymlink(root, relDir string) error {
+func checkDirNoSymlink(root, relDir string, create bool) error {
 	parts := strings.Split(filepath.Clean(relDir), string(filepath.Separator))
 	cur := root
 	for _, part := range parts {
@@ -109,6 +129,9 @@ func ensureDirNoSymlink(root, relDir string) error {
 		info, err := os.Lstat(cur)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
+				if !create {
+					return nil
+				}
 				if mkErr := os.Mkdir(cur, 0700); mkErr != nil {
 					return mkErr
 				}
@@ -129,7 +152,7 @@ func ensureDirNoSymlink(root, relDir string) error {
 func writeFileIfMissing(root, relPath string, content []byte, perm os.FileMode) error {
 	dir := filepath.Dir(relPath)
 	if dir != "." && dir != "" {
-		if err := ensureDirNoSymlink(root, dir); err != nil {
+		if err := checkDirNoSymlink(root, dir, true); err != nil {
 			return err
 		}
 	}

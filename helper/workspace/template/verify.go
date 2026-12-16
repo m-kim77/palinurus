@@ -46,6 +46,36 @@ func Verify(dir, helperPath string) error {
 	if err := verifySharedSettings(shared); err != nil {
 		return err
 	}
+	return verifyLocalSettingsFile(dir)
+}
+
+// Init can supply missing files and refresh an old generated guard. Existing
+// settings and guards must already be compatible with those operations.
+func verifyExistingProtection(dir string) error {
+	settings := filepath.Join(dir, ".claude", "settings.json")
+	if _, err := os.Lstat(settings); !errors.Is(err, os.ErrNotExist) {
+		shared, err := readSettingsObject(settings, true)
+		if err != nil {
+			return err
+		}
+		if err := verifySharedSettings(shared); err != nil {
+			return err
+		}
+	}
+	guard := filepath.Join(dir, ".claude", "hooks", "guard")
+	if info, err := os.Lstat(guard); !errors.Is(err, os.ErrNotExist) {
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			return ErrNotProtected
+		}
+		content, err := os.ReadFile(guard)
+		if _, generated := generatedGuardHelper(content); err != nil || !generated {
+			return ErrNotProtected
+		}
+	}
+	return verifyLocalSettingsFile(dir)
+}
+
+func verifyLocalSettingsFile(dir string) error {
 	local, err := readSettingsObject(filepath.Join(dir, ".claude", "settings.local.json"), false)
 	if err != nil {
 		return err
