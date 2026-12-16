@@ -93,7 +93,7 @@ async function startRig(name: string): Promise<Rig> {
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
 
   const wrapper = join(dir, 'host.sh');
-  const exported = { HOME: homedir(), PATH: process.env.PATH ?? '', PALINURUS_E2E_FOLDER: project };
+  const exported = { HOME: homedir(), PATH: '/usr/bin:/bin:/usr/sbin:/sbin', PALINURUS_E2E_FOLDER: project };
   writeFileSync(wrapper, `#!/bin/sh\n${Object.entries(exported).map(([k, v]) => `export ${k}='${v}'`).join('\n')}\nexec '${helperBinary}' "$@"\n`);
   chmodSync(wrapper, 0o755);
 
@@ -161,6 +161,11 @@ async function say(panel: Page, text: string) {
 const TRUST = /trust (this|the) (folder|files)|Do you trust|Yes, I trust|Yes, proceed|allow Codex to work in this folder/i;
 const CLI_ASKS = /Allow the \S+ MCP server to run tool|Do you want to (proceed|allow|make|run)|Allow this (tool|command)|Would you like to run|Approve\?|1\. Yes/i;
 
+const CODEX_HOOK_REVIEW = /Hooks need review|hooks need review before/i;
+const codexUpdatePrompt = (text: string) => /Update available/i.test(text) && /esc skip/i.test(text);
+const codexPromptIsUnblocked = (text: string) =>
+  !TRUST.test(text) && !CODEX_HOOK_REVIEW.test(text) && !codexUpdatePrompt(text);
+
 /** What the CLI itself asked the user while a step ran: an assistant session must not ask for ordinary browser tools. */
 interface Watch { cliAsked: string[] }
 
@@ -184,7 +189,12 @@ async function until(panel: Page, step: string, done: (text: string) => boolean 
       // Claude Code puts the cursor on "No, exit" for a folder that pre-approves tools and declares hooks.
       if (/❯\s*No, exit/.test(text)) await press(panel, 'ArrowDown');
       await press(panel, 'Enter');
-    } else if (/Hooks need review|hooks need review before/i.test(text) && answered !== text) {
+    } else if (codexUpdatePrompt(text) && answered !== text) {
+      // Codex offers its own update at start when a newer release exists. Esc skips: the test never installs anything.
+      answered = text;
+      note(step + ' (Codex offered an update, skipped with Esc)', text);
+      await press(panel, 'Escape');
+    } else if (CODEX_HOOK_REVIEW.test(text) && answered !== text) {
       // Codex sees the user's own hooks as new in the session's temporary CODEX_HOME. Esc skips: the test runs without them.
       answered = text;
       note(step + ' (Codex asked to review hooks, skipped with Esc)', text);
@@ -291,10 +301,10 @@ test('Codex, developer workspace: starts, reaches the browser tools and reads th
   try {
     const panel = await rig.openPanel();
     await startSession(panel, 'developer', 'codex');
-    await until(panel, 'codex starts', (t) => /send|context left|\? for shortcuts|Ask Codex|To get started/i.test(t) && !TRUST.test(t), { timeout: 90_000 });
-    // The hooks question can come a moment after the first screen and would swallow a prompt typed into it.
+    await until(panel, 'codex starts', (t) => /send|context left|\? for shortcuts|Ask Codex|To get started/i.test(t) && codexPromptIsUnblocked(t), { timeout: 90_000 });
+    // Update and hook prompts can arrive after the first screen and intercept input.
     await panel.waitForTimeout(8000);
-    await until(panel, 'codex is ready for a prompt', (t) => !/Hooks need review|hooks need review before/i.test(t), { timeout: 30_000 });
+    await until(panel, 'codex is ready for a prompt', codexPromptIsUnblocked, { timeout: 30_000 });
     // A developer workspace gets no Palinurus files.
     expect(existsSync(join(rig.project, '.claude'))).toBe(false);
 

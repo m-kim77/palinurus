@@ -206,7 +206,7 @@ func (h *host) handle(frame json.RawMessage) {
 func (h *host) hello(extensionVersion string) {
 	hello := helloMessage{Type: "hello", Version: version, OS: runtime.GOOS, Agents: []detectedAgent{}}
 	for _, agent := range h.presets {
-		if detection, err := agent.adapter.Detect(); err == nil && detection.Installed {
+		if detection, _ := agent.adapter.Detect(); detection.Installed {
 			caps := agent.adapter.Capabilities()
 			hello.Agents = append(hello.Agents, detectedAgent{
 				ID: agent.id, Name: agent.name, Version: detection.Version, Tier: caps.Tier, Modes: caps.Modes,
@@ -260,7 +260,12 @@ func (h *host) start(req request) {
 		h.protocolError("workspace_not_initialized", msgWorkspaceNotProtected, "")
 		return
 	}
-	if detection, err := agent.adapter.Detect(); err != nil || !detection.Installed {
+	detection, err := agent.adapter.Detect()
+	if _, ok := session.AsUserError(err); ok {
+		h.startFailed(err)
+		return
+	}
+	if err != nil || !detection.Installed {
 		h.protocolError("cli_not_installed", agentName(agent)+" is not installed or could not be found. Install it, then try again.", "")
 		return
 	}
@@ -282,7 +287,7 @@ func (h *host) start(req request) {
 
 // msgWorkspaceNotProtected names files relative to the workspace only.
 const msgWorkspaceNotProtected = "This folder's Claude settings were not created by Palinurus or are missing its protection " +
-	"(.claude/settings.json, .claude/hooks/guard). Pick an empty folder, or remove those files and try again."
+	"(.claude/settings.json, .claude/hooks/guard). Choose an empty folder for assistant mode."
 
 func agentName(agent agentPreset) string {
 	if agent.name != "" {

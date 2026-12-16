@@ -13,6 +13,14 @@ import (
 
 const userCodexConfig = "model = \"x\"\n\n[mcp_servers.other]\ncommand = \"/bin/echo\"\n"
 
+func TestMain(m *testing.M) {
+	// A non-absolute SHELL disables login shell lookup in the in-process host.
+	if err := os.Setenv("SHELL", "disabled-in-tests"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
 func TestCodexPresetWritesPalinurusServerOnlyToTemporaryConfig(t *testing.T) {
 	bin, capture, realCodex := t.TempDir(), t.TempDir(), t.TempDir()
 	fake := filepath.Join(bin, "codex")

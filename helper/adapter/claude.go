@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -58,11 +57,8 @@ func (Claude) Capabilities() session.Capabilities {
 }
 
 func (c Claude) Detect() (session.Detection, error) {
-	path, version, ok := detectVersion(c.findBinary(), parseClaudeVersion)
-	if !ok {
-		return session.Detection{}, nil
-	}
-	return session.Detection{Installed: true, Path: path, Version: version}, nil
+	dirs := c.knownDirs()
+	return detectCLI(lookupBinary("claude", c.BinaryPath, dirs), dirs, ClaudeName, parseClaudeVersion)
 }
 
 func (c Claude) ConfigureMcp(s *session.Session) (session.LaunchSpec, error) {
@@ -122,6 +118,11 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
+	cliEnv, _, err := cliEnvironment(claudePath, c.knownDirs(), ClaudeName, shellEnvironment())
+	if err != nil {
+		return session.LaunchSpec{}, err
+	}
+
 	helperPath, err := c.resolveHelperPath(params.HelperPath)
 	if err != nil {
 		return session.LaunchSpec{}, err
@@ -173,7 +174,6 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 		args = append(args, "--continue")
 	}
 
-	var cliEnv []string
 	if _, userSet := os.LookupEnv(mcpAutoBackgroundEnv); !userSet {
 		cliEnv = append(cliEnv, mcpAutoBackgroundEnv+"=0")
 	}
@@ -224,25 +224,6 @@ func (c Claude) resolveHelperPath(override string) (string, error) {
 	return helperPath, nil
 }
 
-func (c Claude) findBinary() string {
-	if c.BinaryPath != "" {
-		if isExecutableFile(c.BinaryPath) {
-			return c.BinaryPath
-		}
-		return ""
-	}
-	if found, err := exec.LookPath("claude"); err == nil && isExecutableFile(found) {
-		return found
-	}
-	for _, dir := range c.knownDirs() {
-		candidate := filepath.Join(dir, "claude")
-		if isExecutableFile(candidate) {
-			return candidate
-		}
-	}
-	return ""
-}
-
 func (c Claude) knownDirs() []string {
 	if len(c.SearchDirs) > 0 {
 		return c.SearchDirs
@@ -251,28 +232,11 @@ func (c Claude) knownDirs() []string {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	var dirs []string
-	if home != "" {
-		dirs = append(dirs,
-			filepath.Join(home, ".local", "bin"),
-			filepath.Join(home, ".claude", "local"),
-			filepath.Join(home, ".claude", "local", "node_modules", ".bin"),
-		)
+	if home == "" {
+		return homeKnownDirs(home)
 	}
-	dirs = append(dirs,
-		"/opt/homebrew/bin",
-		"/usr/local/bin",
-	)
-	if home != "" {
-		dirs = append(dirs,
-			filepath.Join(home, ".npm-global", "bin"),
-			filepath.Join(home, ".bun", "bin"),
-			filepath.Join(home, ".volta", "bin"),
-			filepath.Join(home, ".asdf", "shims"),
-			filepath.Join(home, ".mise", "shims"),
-		)
-	}
-	return dirs
+	return homeKnownDirs(home, filepath.Join(home, ".claude", "local"),
+		filepath.Join(home, ".claude", "local", "node_modules", ".bin"))
 }
 
 func isExecutableFile(path string) bool {

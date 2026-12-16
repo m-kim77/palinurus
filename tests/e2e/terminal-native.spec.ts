@@ -4,7 +4,7 @@
 // (which holds the Native Messaging manifest), a throwaway HOME for the helper, a patched copy of the build.
 import { chromium, expect, test, type BrowserContext, type Page, type Worker } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { freePort } from './mcp-client';
@@ -32,12 +32,14 @@ test.afterAll(async () => {
 });
 
 interface Rig {
+  codexVersionProbe: string;
   context: BrowserContext;
   sw: Worker;
   extensionId: string;
   target: Page;
   tabId: number;
   ctlDir: string;
+  project: string;
   port: number;
   token: string;
   openPanel: () => Promise<Page>;
@@ -46,7 +48,7 @@ interface Rig {
 }
 
 /** Chrome with a patched copy of the build, a host manifest in its own user-data-dir and a helper whose HOME is a temp folder. */
-async function startRig(name: string): Promise<Rig> {
+async function startRig(name: string, npmCodex = false): Promise<Rig> {
   const dir = mkdtempSync(join(root, `${name}-`));
   const [userData, home, project, ctlDir, extDir] = ['user-data', 'home', 'project', 'ctl', 'ext'].map((n) => join(dir, n));
   for (const d of [userData, home, project, ctlDir]) mkdirSync(d);
@@ -65,7 +67,35 @@ async function startRig(name: string): Promise<Rig> {
   chmodSync(cli, 0o755);
   // Chrome starts this wrapper as the native host: it fixes HOME and the fake CLI's locations, then becomes the helper.
   const wrapper = join(dir, 'host.sh');
-  const exported = { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, PALINURUS_E2E_CLI: cli, PALINURUS_E2E_FOLDER: project, PALINURUS_E2E_DIR: ctlDir };
+  const codexVersionProbe = join(dir, 'codex-version-probe');
+  const exported: Record<string, string> = { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, PALINURUS_E2E_CLI: cli, PALINURUS_E2E_FOLDER: project, PALINURUS_E2E_DIR: ctlDir };
+  if (npmCodex) {
+    const tools = join(home, 'shell-tools');
+    const npmBin = join(home, '.npm-global', 'bin');
+    mkdirSync(tools);
+    mkdirSync(npmBin, { recursive: true });
+    symlinkSync(process.execPath, join(tools, 'node'));
+    writeFileSync(join(npmBin, 'codex'), `#!/usr/bin/env node
+if (process.argv.includes('--version')) {
+  if (process.argv[1].endsWith('/codex')) require('node:fs').writeFileSync(${JSON.stringify(codexVersionProbe)}, '1.2.3');
+  console.log('codex-cli 1.2.3');
+}
+else if (!process.argv.includes('--help')) {
+  const nodeFromPath = process.env.PATH.split(':').some((dir) => dir === ${JSON.stringify(tools)});
+  if (nodeFromPath) console.log('NPM-CODEX-READY');
+  setInterval(() => {}, 1000);
+}
+`, { mode: 0o755 });
+    symlinkSync(join(npmBin, 'codex'), join(npmBin, 'claude'));
+    const shell = join(home, 'login-shell');
+    writeFileSync(shell, `#!/bin/sh
+printf 'shell startup banner\\n'
+export PATH='${npmBin}:${tools}':"$PATH"
+exec /bin/sh -c "$2"
+`, { mode: 0o755 });
+    exported.SHELL = shell;
+    exported.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+  }
   writeFileSync(wrapper, `#!/bin/sh\n${Object.entries(exported).map(([k, v]) => `export ${k}='${v}'`).join('\n')}\nexec '${helperBinary}' "$@"\n`);
   chmodSync(wrapper, 0o755);
 
@@ -105,7 +135,7 @@ async function startRig(name: string): Promise<Rig> {
     return panel;
   };
   return {
-    context, sw, extensionId, target, tabId, ctlDir, port, token, openPanel,
+    context, sw, extensionId, target, tabId, ctlDir, project, codexVersionProbe, port, token, openPanel,
     sendToCli: (...lines) => appendFileSync(join(ctlDir, 'cmd'), lines.map((l) => l + '\n').join('')),
     dispose: async () => {
       await context.close().catch(() => {});
@@ -130,19 +160,60 @@ async function type(panel: Page, text: string) {
   await panel.keyboard.press('Enter');
 }
 
-/** Adds a developer workspace through the panel (the e2e helper answers the folder dialog), picks the fake CLI and starts. */
-async function startSession(panel: Page) {
+/** The e2e helper answers the folder dialog. */
+async function addWorkspace(panel: Page, mode: 'assistant' | 'developer') {
   await expect(panel.getByTestId('terminal-setup')).toBeVisible({ timeout: 30_000 });
   await panel.getByTestId('terminal-add-ws-toggle').click();
   await panel.getByTestId('terminal-tab-ws-name').fill('e2e project');
-  await panel.getByTestId('terminal-tab-ws-mode').selectOption('developer');
+  await panel.getByTestId('terminal-tab-ws-mode').selectOption(mode);
   await panel.getByTestId('terminal-tab-ws-submit').click();
   await expect(panel.getByTestId('terminal-workspace-select')).toContainText('e2e project');
+}
+
+async function startSession(panel: Page) {
+  await addWorkspace(panel, 'developer');
   await expect(panel.getByTestId('terminal-agent-select')).toContainText('Fake CLI');
   await panel.getByTestId('terminal-agent-select').selectOption('fake-cli');
   await panel.getByTestId('terminal-start').click();
   await expect(panel.locator('.xterm-rows')).toContainText('FAKE-CLI-READY', { timeout: 15_000 });
 }
+
+test('npm-style Codex runs through the native host with Chrome’s minimal PATH', async () => {
+  const rig = await startRig('npm-codex', true);
+  try {
+    const panel = await rig.openPanel();
+    await addWorkspace(panel, 'developer');
+    const agent = panel.getByTestId('terminal-agent-select');
+    await expect(agent.locator('option[value="codex"]')).toBeAttached();
+    expect(readFileSync(rig.codexVersionProbe, 'utf8')).toBe('1.2.3');
+    await agent.selectOption('codex');
+    await panel.getByTestId('terminal-start').click();
+    await expect.poll(() => termText(panel)).toContain('NPM-CODEX-READY');
+  } finally {
+    await rig.dispose();
+  }
+});
+
+test('rejecting existing Claude settings leaves the assistant folder untouched', async () => {
+  const rig = await startRig('existing-settings', true);
+  try {
+    const claude = join(rig.project, '.claude');
+    mkdirSync(claude);
+    const settings = join(claude, 'settings.json');
+    const original = '{"permissions":{"allow":["Bash"]}}\n';
+    writeFileSync(settings, original);
+    const panel = await rig.openPanel();
+    await addWorkspace(panel, 'assistant');
+    await panel.getByTestId('terminal-agent-select').selectOption('claude');
+    await panel.getByTestId('terminal-start').click();
+    await expect(panel.getByTestId('terminal-error')).toContainText('빈 폴더를 선택하세요');
+    expect(readdirSync(rig.project)).toEqual(['.claude']);
+    expect(readdirSync(claude)).toEqual(['settings.json']);
+    expect(readFileSync(settings, 'utf8')).toBe(original);
+  } finally {
+    await rig.dispose();
+  }
+});
 
 test('panel -> service worker -> real helper -> PTY -> fake CLI: input is echoed and a panel resize reaches the PTY', async () => {
   const rig = await startRig('chain');

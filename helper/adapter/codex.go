@@ -55,11 +55,8 @@ func (Codex) Capabilities() session.Capabilities {
 }
 
 func (c Codex) Detect() (session.Detection, error) {
-	path, version, ok := detectVersion(lookupBinary("codex", c.BinaryPath, c.knownDirs()), parseCodexVersion)
-	if !ok {
-		return session.Detection{}, nil
-	}
-	return session.Detection{Installed: true, Path: path, Version: version}, nil
+	dirs := c.knownDirs()
+	return detectCLI(lookupBinary("codex", c.BinaryPath, dirs), dirs, CodexName, parseCodexVersion)
 }
 
 func (c Codex) ConfigureMcp(s *session.Session) (session.LaunchSpec, error) {
@@ -103,6 +100,11 @@ func (c Codex) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error) 
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
+	cliEnv, searchPath, err := cliEnvironment(codexPath, c.knownDirs(), CodexName, shellEnvironment())
+	if err != nil {
+		return session.LaunchSpec{}, err
+	}
+
 	helperPath, err := helperExecutable(c.HelperPath, params.HelperPath)
 	if err != nil {
 		return session.LaunchSpec{}, err
@@ -130,13 +132,13 @@ func (c Codex) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error) 
 	}
 	// Codex 0.177+ otherwise starts a shared app-server daemon from the session's
 	// CODEX_HOME that outlives the session and the deleted temporary folder.
-	if helpOffers(codexPath, codexNoDaemonFlag) {
+	if helpOffers(codexPath, codexNoDaemonFlag, cliEnv, searchPath) {
 		args = append(args, codexNoDaemonFlag)
 	}
 	return session.LaunchSpec{
 		Path:      codexPath,
 		Args:      args,
-		Env:       []string{"CODEX_HOME=" + tempHome},
+		Env:       append([]string{"CODEX_HOME=" + tempHome}, cliEnv...),
 		TempFiles: []string{tempHome},
 	}, nil
 }
@@ -145,7 +147,11 @@ func (c Codex) realCodexHome() (string, error) {
 	if c.CodexHome != "" {
 		return c.CodexHome, nil
 	}
-	if env := os.Getenv("CODEX_HOME"); env != "" {
+	if env, inherited := os.LookupEnv("CODEX_HOME"); inherited {
+		if env != "" {
+			return env, nil
+		}
+	} else if env := shellEnvironment()["CODEX_HOME"]; env != "" {
 		return env, nil
 	}
 	home := c.Home

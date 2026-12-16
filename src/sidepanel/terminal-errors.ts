@@ -6,8 +6,12 @@ export const MAX_ERROR_TEXT_LENGTH = 300;
 /** The helper's start errors in the panel's language, by code; other codes show the helper's own message. */
 const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
   workspace_not_initialized: () => t(
-    '이 폴더의 Claude 설정(.claude/settings.json, .claude/hooks/guard)이 Palinurus가 만든 것이 아니거나 보호 규칙이 빠져 있습니다. 빈 폴더를 고르거나 그 파일들을 지운 뒤 다시 시도하세요.',
-    'This folder\'s Claude settings (.claude/settings.json, .claude/hooks/guard) were not created by Palinurus or are missing its protection. Pick an empty folder, or remove those files and try again.',
+    '이 폴더의 Claude 설정(.claude/settings.json, .claude/hooks/guard)이 Palinurus가 만든 것이 아니거나 보호 규칙이 빠져 있습니다. 비서 모드에서 쓸 빈 폴더를 선택하세요.',
+    'This folder\'s Claude settings (.claude/settings.json, .claude/hooks/guard) were not created by Palinurus or are missing its protection. Choose an empty folder for assistant mode.',
+  ),
+  cli_node_not_found: () => t(
+    '선택한 에이전트를 실행할 Node.js를 찾을 수 없습니다. Node.js를 설치하거나 셸 PATH에 추가한 뒤 헬퍼를 다시 연결하세요.',
+    'The selected agent requires Node.js, but node was not found. Install Node.js or add it to your shell PATH, then reconnect the helper.',
   ),
   cli_not_installed: () => t(
     '선택한 에이전트가 설치되어 있지 않거나 찾을 수 없습니다. 설치한 뒤 다시 시도하세요.',
