@@ -194,7 +194,13 @@ test('create a vault in the drawer, edit its metadata, unlock during fill and de
     expect(echo).not.toContain(phone);
     expect(echo).toContain('••••');
     await openSettings(page, 'vault');
-    await row.getByText('삭제').click();
+    await row.getByRole('button', { name: '삭제', exact: true }).click();
+    const confirmDelete = row.getByRole('alertdialog');
+    await expect(confirmDelete).toContainText('“Work mobile” 항목을 삭제할까요?');
+    await confirmDelete.getByRole('button', { name: '취소', exact: true }).click();
+    await expect(row).toBeVisible();
+    await row.getByRole('button', { name: '삭제', exact: true }).click();
+    await confirmDelete.getByRole('button', { name: '삭제', exact: true }).click();
     await expect(row).toHaveCount(0);
     expect(textOf(await client.callTool({ name: 'list_personal', arguments: {} }))).toBe('[]');
   });

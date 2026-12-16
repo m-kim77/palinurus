@@ -60,6 +60,10 @@ func (h *host) validWorkspaceNameSize(name string) bool {
 // chooseAndAdd blocks on the native folder dialog, so it runs off the message loop.
 func (h *host) chooseAndAdd(req request) {
 	path, err := h.folders.Choose(h.ctx)
+	if errors.Is(err, workspace.ErrFolderSelectionCancelled) {
+		h.send(map[string]string{"type": "workspace_add_cancelled"})
+		return
+	}
 	if err != nil {
 		h.protocolError("folder_selection_failed", "Could not select a workspace folder.", "")
 		return

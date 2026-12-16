@@ -195,6 +195,39 @@ test('npm-style Codex runs through the native host with Chrome’s minimal PATH'
   }
 });
 
+test('adds a workspace with its folder name and rescans a changed shell PATH', async () => {
+  const rig = await startRig('rescan-agents', true);
+  try {
+    const panel = await rig.openPanel();
+    await expect(panel.getByTestId('terminal-onboarding')).toBeVisible();
+    await panel.getByTestId('terminal-add-ws-toggle').click();
+    const name = panel.getByTestId('terminal-tab-ws-name');
+    await expect(name).toHaveValue('');
+    const fillsRow = await name.evaluate(input => input.getBoundingClientRect().width >= input.parentElement!.clientWidth - 1);
+    expect(fillsRow).toBe(true);
+    await panel.getByTestId('terminal-tab-ws-mode').selectOption('developer');
+    await panel.getByTestId('terminal-tab-ws-submit').click();
+    await expect(panel.getByTestId('terminal-workspace-select')).toContainText('project');
+
+    await openSettings(panel, 'terminal');
+    const agents = panel.getByTestId('terminal-detected-agents');
+    await expect(agents).toContainText('1.2.3');
+    const home = join(dirname(rig.ctlDir), 'home');
+    const newBin = join(home, 'new-bin');
+    mkdirSync(newBin);
+    writeFileSync(join(newBin, 'codex'), "#!/bin/sh\nprintf 'codex-cli 9.9.9\\n'\n", { mode: 0o755 });
+    const login = join(home, 'login-shell');
+    const original = readFileSync(login, 'utf8');
+    writeFileSync(login, original.replace("export PATH='", `export PATH='${newBin}:`));
+    const pid = readFileSync(join(rig.ctlDir, 'host-pid'), 'utf8');
+    await panel.getByTestId('terminal-refresh-agents').click();
+    await expect(agents).toContainText('9.9.9');
+    expect(readFileSync(join(rig.ctlDir, 'host-pid'), 'utf8')).toBe(pid);
+  } finally {
+    await rig.dispose();
+  }
+});
+
 test('rejecting existing Claude settings leaves the assistant folder untouched', async () => {
   const rig = await startRig('existing-settings', true);
   try {
@@ -257,6 +290,13 @@ test('a helper crash leaves the interruption and Resume available after reopenin
     await expect(panel.getByTestId('terminal-exited')).toContainText('헬퍼가 멈춰 세션이 끝났습니다');
     await panel.getByTestId('terminal-resume').click();
     await expect(panel.locator('.xterm-rows')).toContainText('FAKE-CLI-READY');
+    await panel.getByTestId('terminal-stop').click();
+    await expect(panel.getByTestId('terminal-stop-prompt')).toBeVisible();
+    await panel.getByTestId('terminal-stop-confirm').click();
+    await expect(panel.getByTestId('terminal-exited')).toContainText('세션을 끝냈습니다.');
+    await panel.close();
+    panel = await rig.openPanel();
+    await expect(panel.getByTestId('terminal-exited')).toContainText('세션을 끝냈습니다.');
   } finally {
     await rig.dispose();
   }

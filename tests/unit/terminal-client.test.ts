@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getLang, setLang } from '../../src/lib/i18n';
 import type { EndedSessionRecord, EndedSessionStore } from '../../src/lib/native/ended-session';
 import type { DetectedAgent, PanelToSwMessage, SwToPanelMessage } from '../../src/lib/native/protocol';
 import {
@@ -8,6 +9,7 @@ import {
   filterAgentsForWorkspace,
   isMacPlatform,
 } from '../../src/sidepanel/terminal';
+import { describeHelperError } from '../../src/sidepanel/terminal-errors';
 
 interface FakePort {
   name: string;
@@ -315,7 +317,7 @@ describe('TerminalClient', () => {
     const snap = client.getSnapshot();
     expect(snap.connectionState).toBe('connected');
     expect(snap.hello?.version).toBe('0.1.3');
-    expect(snap.versionMismatch).toBe('extension 0.1.2 differs from helper 0.1.3');
+    expect(snap.versionMismatch).toBe('The extension and helper versions differ.');
     expect(snap.lastError).toBeUndefined();
 
     // Starting a session still works normally
@@ -412,6 +414,7 @@ describe('TerminalClient', () => {
       kind: 'helper',
       message: { type: 'error', code: 'init_workspace_failed', message: 'Could not initialize the workspace folder.' },
     });
+    expect(client.getSnapshot().starting).toBe(false);
     port.emit({
       kind: 'helper',
       message: { type: 'started', session_id: 's-assist', workspace_id: 'w-assist', agent: 'claude' },
@@ -563,6 +566,27 @@ describe('TerminalClient resume after the panel closes', () => {
 });
 
 describe('TerminalClient helper error text', () => {
+  it('localizes all workspace, start, and connection errors in both languages', () => {
+    const codes = [
+      'folder_selection_failed', 'invalid_workspace_folder', 'workspace_mode_conflict',
+      'unknown_workspace', 'start_in_progress', 'start_failed', 'unknown_agent',
+      'open_folder_failed', 'workspace_registry_failed', 'init_workspace_failed',
+      'invalid_tools', 'NOT_CONNECTED', 'version_mismatch',
+    ];
+    const previous = getLang();
+    try {
+      for (const code of codes) {
+        setLang('ko');
+        expect(describeHelperError('raw helper text', code)).toMatch(/[가-힣]/);
+        setLang('en');
+        expect(describeHelperError('raw helper text', code)).toMatch(/^[A-Z].+.$/);
+        expect(describeHelperError('raw helper text', code)).not.toContain('raw helper text');
+      }
+    } finally {
+      setLang(previous);
+    }
+  });
+
   const setup = () => {
     const port = makeFakePort();
     const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: makeEndedStore() });
@@ -580,7 +604,7 @@ describe('TerminalClient helper error text', () => {
 
   it('shows the helper message as plain text, cleaned and length-capped', () => {
     const { port, client } = setup();
-    port.emit({ kind: 'helper', message: { type: 'error', code: 'start_failed', message: `claude is not installed\n<b>x</b>${'y'.repeat(1000)}` } });
+    port.emit({ kind: 'helper', message: { type: 'error', code: 'unrecognized_error', message: `claude is not installed\n<b>x</b>${'y'.repeat(1000)}` } });
     const text = client.getSnapshot().lastError!;
     expect(text.startsWith('claude is not installed <b>x</b>')).toBe(true);
     expect(text.length).toBeLessThanOrEqual(MAX_ERROR_TEXT_LENGTH);

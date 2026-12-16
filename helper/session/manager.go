@@ -26,6 +26,7 @@ type Event struct {
 	Data        []byte
 	Status      Status
 	Code        int
+	UserStopped bool
 }
 
 type StartRequest struct {

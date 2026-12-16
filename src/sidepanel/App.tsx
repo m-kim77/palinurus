@@ -24,6 +24,7 @@ import {
   useTargetTab,
 } from './hooks';
 import { useTerminal } from './terminal';
+import { terminalNotificationKey } from '../lib/native/notifications';
 
 const LazyTerminalTab = lazy(() => import('./components/TerminalTab'));
 
@@ -40,6 +41,7 @@ const tabs = (showTerminal: boolean, showDevtools: boolean): { key: Tab; label: 
 
 export function App() {
   const [chosenTab, setTab] = useState<Tab>('chat');
+  const [notifiedSessionId, setNotifiedSessionId] = useState<string>();
   const [settingsSection, setSettingsSection] = useState<string | null>(null);
   const [devView, setDevView] = useState<DevView>('network');
   /** Requests kept from an automation case, opened from its result row ('missing' once they were deleted). */
@@ -51,6 +53,36 @@ export function App() {
   const chat = useChat(settings, target, folders);
   // Kept by the panel, not the service worker (which Chrome stops when idle): runs while the panel is open.
   const terminal = useTerminal(!!settings?.terminal?.enabled);
+  useEffect(() => {
+    const storage = chrome.storage.session;
+    if (!storage || !chrome.windows?.getCurrent) return;
+    let key: string | undefined;
+    let stopped = false;
+    const receive = (value: unknown) => {
+      if (stopped || !key || typeof value !== 'string') return;
+      setNotifiedSessionId(value);
+      void storage.remove(key).catch(() => {});
+    };
+    const changed = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'session' && key) receive(changes[key]?.newValue);
+    };
+    void chrome.windows.getCurrent().then(async ({ id }) => {
+      if (stopped || id === undefined) return;
+      key = terminalNotificationKey(id);
+      chrome.storage.onChanged.addListener(changed);
+      receive((await storage.get(key))[key]);
+    }).catch(() => {});
+    return () => {
+      stopped = true;
+      chrome.storage.onChanged.removeListener(changed);
+    };
+  }, []);
+  useEffect(() => {
+    if (notifiedSessionId && settings?.terminal?.enabled && terminal.session?.session_id === notifiedSessionId) {
+      setTab('terminal');
+      setNotifiedSessionId(undefined);
+    }
+  }, [notifiedSessionId, settings?.terminal?.enabled, terminal.session?.session_id]);
   const bridge = useBridge(settings, target, folders, agentTabs, terminal);
   useDetachOnClose();
   // The auto-allow rule another panel (or this one, before it was closed) switched on, and its countdown.

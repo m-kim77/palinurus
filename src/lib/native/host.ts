@@ -348,7 +348,7 @@ export class NativeHostManager {
 
       case 'exit':
         if (this.session?.session_id !== msg.session_id) return;
-        this.rememberEnded(this.session);
+        this.rememberEnded(this.session, msg.user_stopped ? 'user_stopped' : undefined);
         this.replayRequesters.delete(msg.session_id);
         this.session = null;
         this.badge.clearTerminalState();
@@ -368,6 +368,7 @@ export class NativeHostManager {
         return;
 
       case 'workspaces':
+      case 'workspace_add_cancelled':
       case 'error':
         this.broadcastHelper(msg);
         return;

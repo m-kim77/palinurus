@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { t } from '../../../lib/i18n';
 import { disableNativeMessaging, enableNativeMessaging } from '../../../lib/native/permissions';
 import type { WorkspaceMode } from '../../../lib/native/protocol';
@@ -14,10 +14,13 @@ import {
   HELPER_INSTALL_CMD,
   agentTierLabel,
   isMacPlatform,
+  terminalViewModeHint,
+  workspaceModeHint,
   workspaceModeLabel,
   type TerminalController,
 } from '../../terminal';
 import { CopyBlock } from '../Bridge';
+import { TerminalVersionNotice } from '../TerminalVersionNotice';
 import { Check } from './fields';
 import { Info } from './Info';
 
@@ -45,6 +48,10 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
 
   const patch = (next: Partial<TerminalSettings>) => save({ ...settings, terminal: { ...cfg, ...next } });
 
+  useEffect(() => {
+    if (terminal?.lastAddedWorkspaceId) setWsName('');
+  }, [terminal?.lastAddedWorkspaceId]);
+
   const onToggle = async (next: boolean) => {
     setBusy(true);
     setPermError(null);
@@ -71,11 +78,7 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
   };
 
   const handleAddWorkspace = () => {
-    const trimmed = wsName.trim();
-    if (!trimmed || !terminal) return;
-    terminal.clearError();
-    terminal.addWorkspace(wsMode, trimmed);
-    setWsName('');
+    if (terminal?.connectionState === 'connected' && !terminal.addingWorkspace) terminal.addWorkspace(wsMode, wsName);
   };
 
   const detectedAgents = terminal?.hello?.agents ?? [];
@@ -168,20 +171,16 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
                   {t('다시 연결', 'Reconnect')}
                 </button>
               )}
+              {terminal.hello && (
+                <button className="ghost small-btn" data-testid="terminal-refresh-agents"
+                  disabled={terminal.refreshingAgents || terminal.starting || terminal.addingWorkspace}
+                  onClick={() => terminal.refreshAgents()}>
+                  {terminal.refreshingAgents ? t('찾는 중…', 'Scanning…') : t('다시 찾기', 'Scan again')}
+                </button>
+              )}
             </div>
 
-            {terminal.versionMismatch && (
-              <div className="warn-box" data-testid="terminal-version-mismatch" role="status">
-                <b>{t('확장과 헬퍼 버전이 다릅니다', 'Extension and helper versions differ')}</b>
-                <p className="small">{terminal.versionMismatch}</p>
-                <p className="small">
-                  {t(
-                    '터미널 기능은 그대로 사용할 수 있으며, 업데이트 후 버전이 맞춰집니다.',
-                    'You can continue using the terminal; updating will bring them in sync.',
-                  )}
-                </p>
-              </div>
-            )}
+            <TerminalVersionNotice helperVersion={terminal.hello?.version} mismatch={terminal.versionMismatch} testId="terminal-version-mismatch" />
 
             {terminal.connectionState === 'connected' && terminal.hello ? (
               <div className="terminal-agent-list" data-testid="terminal-detected-agents">
@@ -319,34 +318,38 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
                 ))}
               </ul>
             )}
-            <div className="row tight terminal-ws-add-row">
+            <form className="terminal-workspace-form" onSubmit={e => { e.preventDefault(); handleAddWorkspace(); }}>
               <input
                 type="text"
                 data-testid="terminal-ws-name"
                 value={wsName}
                 onChange={(e) => setWsName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleAddWorkspace();
-                }}
-                placeholder={t('새 작업 공간 이름', 'New workspace name')}
+                aria-label={t('새 작업 공간 이름', 'New workspace name')}
+                placeholder={t('새 작업 공간 이름 (선택 사항)', 'New workspace name (optional)')}
+                disabled={terminal.addingWorkspace}
               />
-              <select
-                data-testid="terminal-ws-mode"
-                value={wsMode}
-                onChange={(e) => setWsMode(e.target.value as WorkspaceMode)}
-              >
-                <option value="assistant">{t('비서', 'Assistant')}</option>
-                <option value="developer">{t('개발자', 'Developer')}</option>
-              </select>
-              <button
-                className="ghost"
-                data-testid="terminal-ws-add"
-                disabled={terminal.connectionState !== 'connected' || !wsName.trim()}
-                onClick={handleAddWorkspace}
-              >
-                {t('추가', 'Add')}
-              </button>
-            </div>
+              <div className="terminal-setup-row">
+                <select
+                  data-testid="terminal-ws-mode"
+                  aria-label={t('작업 공간 모드', 'Workspace mode')}
+                  value={wsMode}
+                  disabled={terminal.addingWorkspace}
+                  onChange={(e) => setWsMode(e.target.value as WorkspaceMode)}
+                >
+                  <option value="assistant">{t('비서', 'Assistant')}</option>
+                  <option value="developer">{t('개발자', 'Developer')}</option>
+                </select>
+                <button
+                  className="ghost"
+                  type="submit"
+                  data-testid="terminal-ws-add"
+                  disabled={terminal.connectionState !== 'connected' || terminal.addingWorkspace}
+                >
+                  {t('추가', 'Add')}
+                </button>
+              </div>
+              <small className="hint">{workspaceModeHint(wsMode)}</small>
+            </form>
           </div>
 
           <label className="field">
@@ -376,6 +379,7 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
               <option value="background">{t('백그라운드 모드 (접힌 탭 그룹)', 'Background mode (collapsed tab group)')}</option>
               <option value="view">{t('보기 모드 (작업 탭을 앞에 표시)', 'View mode (bring working tab to front)')}</option>
             </select>
+            <small className="hint">{terminalViewModeHint(viewMode)}</small>
           </label>
 
           <label className="field">

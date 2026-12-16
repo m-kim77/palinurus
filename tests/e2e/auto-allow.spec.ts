@@ -242,7 +242,7 @@ test('an MCP client reads in the result whether it was auto-allowed or waited, a
     await expect(page.getByTestId('bridge-confirm-bar')).toContainText('Pay now');
     await expect(target.locator('#paid')).toHaveText('0');
     // A short button name: the MCP bar offers a rule for it too.
-    await expect(page.getByTestId('bridge-confirm-allow-rule')).toBeVisible();
+    await expect(page.getByTestId('bridge-confirm-allow-rule')).toContainText(new URL(target.url()).hostname);
     await page.getByTestId('bridge-confirm-allow').click();
     const paid = await paying;
     expect(textOf(paid)).toContain("waited for the user's confirmation");

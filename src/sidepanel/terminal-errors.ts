@@ -13,6 +13,23 @@ const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
   workspace_registry_failed: () => t('작업 공간 목록을 읽거나 저장하지 못했습니다.', 'Could not read or save the workspace list.'),
   invalid_workspace_name: () => t('작업 공간 이름을 입력하세요.', 'Enter a workspace name.'),
   workspace_name_too_long: () => t('작업 공간 이름이 너무 깁니다.', 'The workspace name is too long.'),
+  folder_selection_failed: () => t('작업 공간 폴더를 선택하지 못했습니다.', 'Could not select a workspace folder.'),
+  invalid_workspace_folder: () => t(
+    '홈 폴더나 파일 시스템의 최상위 폴더를 제외한 기존 폴더를 선택하세요.',
+    'Choose an existing folder other than your home folder or the filesystem root.',
+  ),
+  workspace_mode_conflict: () => t(
+    '이 폴더가 이미 다른 모드로 등록되어 있습니다.',
+    'This folder is already registered in a different mode.',
+  ),
+  start_in_progress: () => t('에이전트를 시작하는 중입니다. 잠시 후 다시 시도하세요.', 'An agent is already starting. Try again in a moment.'),
+  start_failed: () => t('선택한 에이전트를 시작하지 못했습니다.', 'Could not start the selected agent.'),
+  unknown_agent: () => t('선택한 에이전트를 찾을 수 없습니다.', 'Could not find the selected agent.'),
+  open_folder_failed: () => t('작업 공간 폴더를 열지 못했습니다.', 'Could not open the workspace folder.'),
+  init_workspace_failed: () => t('작업 공간 폴더를 초기화하지 못했습니다.', 'Could not initialize the workspace folder.'),
+  invalid_tools: () => t('작업 공간의 도구 목록이 올바르지 않습니다.', 'The workspace tool list is invalid.'),
+  NOT_CONNECTED: () => t('로컬 헬퍼에 연결되지 않았습니다.', 'The local helper is not connected.'),
+  version_mismatch: () => t('확장과 헬퍼의 버전이 다릅니다.', 'The extension and helper versions differ.'),
   workspace_not_initialized: () => t(
     '이 폴더의 Claude 설정(.claude/settings.json, .claude/hooks/guard)이 Palinurus가 만든 것이 아니거나 보호 규칙이 빠져 있습니다. 비서 모드에서 쓸 빈 폴더를 선택하세요.',
     'This folder\'s Claude settings (.claude/settings.json, .claude/hooks/guard) were not created by Palinurus or are missing its protection. Choose an empty folder for assistant mode.',
@@ -60,7 +77,7 @@ export function describeHelperError(message: string | undefined, code?: string, 
         'Assistant mode could not read .claude/settings.local.json. Check that it is a regular file containing a valid JSON object.',
       );
   }
-  const known = code ? HELPER_ERROR_TEXT[code]?.() : undefined;
+  const known = code && Object.hasOwn(HELPER_ERROR_TEXT, code) ? HELPER_ERROR_TEXT[code]?.() : undefined;
   if (known) return known;
   // eslint-disable-next-line no-control-regex
   const cleaned = (message ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();

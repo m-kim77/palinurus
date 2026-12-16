@@ -75,6 +75,7 @@ export interface WorkspaceInfo {
 
 export type ExtToHelperMessage =
   | { type: 'hello'; version: string }
+  | { type: 'refresh_agents'; version: string }
   | { type: 'list_workspaces' }
   | { type: 'add_workspace'; mode: WorkspaceMode; name: string }
   | { type: 'rename_workspace'; workspace_id: string; name: string }
@@ -116,6 +117,7 @@ export type HelperHelloMessage = {
 
 export type HelperToExtMessage =
   | HelperHelloMessage
+  | { type: 'workspace_add_cancelled' }
   | { type: 'workspaces'; workspaces: WorkspaceInfo[]; workspace_id?: string; seq?: number; done?: boolean }
   | { type: 'started'; session_id: string; workspace_id: string; agent: string }
   | { type: 'event'; session_id: string; event: 'pty_output'; data: string }
@@ -124,7 +126,7 @@ export type HelperToExtMessage =
   | { type: 'task_changed'; session_id?: string; task_id: string; title: string; status: TaskStatus }
   | { type: 'browser_waiting'; session_id?: string; request_id: string; tool: string }
   | { type: 'browser_resumed'; session_id?: string; request_id: string; tool?: string }
-  | { type: 'exit'; session_id: string; code: number; signal?: string }
+  | { type: 'exit'; session_id: string; code: number; signal?: string; user_stopped?: boolean }
   /** An absent or empty message arrives as ''; the panel then shows its own generic text. */
   | { type: 'error'; message: string; code?: string; session_id?: string; setting_key?: string };
 
@@ -244,6 +246,9 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
   if (!isRecord(raw) || typeof raw.type !== 'string') return null;
 
   switch (raw.type) {
+    case 'workspace_add_cancelled':
+      return { type: 'workspace_add_cancelled' };
+
     case 'hello': {
       if (!isNonEmptyString(raw.version) || !isNonEmptyString(raw.os) || !Array.isArray(raw.agents)) return null;
       const agents: DetectedAgent[] = [];
@@ -354,12 +359,14 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
       if (!isNonEmptyString(raw.session_id)) return null;
       if (typeof raw.code !== 'number' || !Number.isInteger(raw.code)) return null;
       if (!isOptionalNonEmptyString(raw.signal)) return null;
+      if (raw.user_stopped !== undefined && typeof raw.user_stopped !== 'boolean') return null;
       const out: Extract<HelperToExtMessage, { type: 'exit' }> = {
         type: 'exit',
         session_id: raw.session_id,
         code: raw.code,
       };
       if (raw.signal !== undefined) out.signal = raw.signal;
+      if (raw.user_stopped !== undefined) out.user_stopped = raw.user_stopped;
       return out;
     }
 
@@ -384,15 +391,16 @@ export function parseExtMessage(raw: unknown): ExtToHelperMessage | null {
 
   switch (raw.type) {
     case 'hello':
-      return isNonEmptyString(raw.version) ? { type: 'hello', version: raw.version } : null;
+    case 'refresh_agents':
+      return isNonEmptyString(raw.version) ? { type: raw.type, version: raw.version } : null;
 
     case 'list_workspaces':
       return { type: 'list_workspaces' };
 
     case 'add_workspace': {
       const mode = parseWorkspaceMode(raw.mode);
-      if (!mode || !isNonEmptyString(raw.name)) return null;
-      return { type: 'add_workspace', mode, name: raw.name };
+      if (!mode || !isOptionalString(raw.name)) return null;
+      return { type: 'add_workspace', mode, name: raw.name?.trim() ?? '' };
     }
 
     case 'rename_workspace':

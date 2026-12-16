@@ -18,12 +18,15 @@ import {
   agentTierLabel,
   filterAgentsForWorkspace,
   isMacPlatform,
+  terminalViewModeHint,
+  workspaceModeHint,
   workspaceModeLabel,
   type TerminalController,
 } from '../terminal';
 import { describeHelperError } from '../terminal-errors';
 import { BridgeConfirmBar, CopyBlock, hasBridgeWaitingCard } from './Bridge';
 import { TerminalCanvas, type TerminalAdapter } from './TerminalCanvas';
+import { TerminalVersionNotice } from './TerminalVersionNotice';
 
 export interface TerminalTabProps {
   active: boolean;
@@ -73,28 +76,30 @@ export function TerminalTab({
   const [addingWs, setAddingWs] = useState(false);
   const [newWsName, setNewWsName] = useState('');
   const [newWsMode, setNewWsMode] = useState<WorkspaceMode>('assistant');
-  const [starting, setStarting] = useState(false);
+  const [savingStartSettings, setSavingStartSettings] = useState(false);
   const [cleaningUp, setCleaningUp] = useState(false);
-  const [stopPromptOpen, setStopPromptOpen] = useState(false);
+  const [stopPromptSessionId, setStopPromptSessionId] = useState<string | null>(null);
   const [rememberStopChoice, setRememberStopChoice] = useState(false);
 
   const termSizeRef = useRef<{ cols: number; rows: number }>({ cols: 80, rows: 24 });
-  const lastAutoSelectedRef = useRef<string | undefined>(undefined);
+  const savingStartRef = useRef(false);
 
   const viewMode = terminalViewMode(settings);
   const closeTabsPolicy = terminalCloseTabsPolicy(settings);
   const drawerOpen = hasBridgeWaitingCard(bridge);
   const workspaces = terminal.workspaces;
   const detectedAgents = terminal.hello?.agents ?? [];
+  const starting = savingStartSettings || !!terminal.starting;
 
   // Select newly added workspace automatically when the helper replies with workspace_id.
   useEffect(() => {
     const added = terminal.lastAddedWorkspaceId;
-    if (added && added !== lastAutoSelectedRef.current && workspaces.some((w) => w.workspace_id === added)) {
-      lastAutoSelectedRef.current = added;
+    if (added) {
       setSelectedWsId(added);
+      setNewWsName('');
+      setAddingWs(false);
     }
-  }, [terminal.lastAddedWorkspaceId, workspaces]);
+  }, [terminal.lastAddedWorkspaceId]);
 
   // Resolve effective selected workspace id cleanly when workspaces load or change.
   const effectiveWsId = useMemo(() => {
@@ -155,11 +160,7 @@ export function TerminalTab({
   };
 
   const handleAddWorkspace = () => {
-    const trimmed = newWsName.trim();
-    if (!trimmed) return;
-    terminal.addWorkspace(newWsMode, trimmed);
-    setNewWsName('');
-    setAddingWs(false);
+    if (!terminal.addingWorkspace) terminal.addWorkspace(newWsMode, newWsName);
   };
 
   const requiresConfirmation = (id: string) =>
@@ -169,11 +170,12 @@ export function TerminalTab({
   const handleStart = async (resume = false) => {
     const wsId = resume ? resumeWsId : effectiveWsId;
     const agentId = resume ? (terminal.exited?.agent || effectiveAgentId) : effectiveAgentId;
-    if (!wsId || !agentId || requiresConfirmation(wsId)) return;
+    if (savingStartRef.current || starting || !wsId || !agentId || requiresConfirmation(wsId)) return;
 
     terminal.clearError();
-    setStopPromptOpen(false);
-    setStarting(true);
+    setStopPromptSessionId(null);
+    savingStartRef.current = true;
+    setSavingStartSettings(true);
     try {
       const port = bridgePort(settings);
       const token = settings.bridge?.token || newBridgeToken();
@@ -196,7 +198,8 @@ export function TerminalTab({
         ...(resume ? { resume: true, task_id: terminal.exited?.task_id } : {}),
       });
     } finally {
-      setStarting(false);
+      savingStartRef.current = false;
+      setSavingStartSettings(false);
     }
   };
 
@@ -210,8 +213,8 @@ export function TerminalTab({
     }
   };
 
-  const finishStop = async (choice: Exclude<TerminalCloseTabsPolicy, 'ask'>, remember: boolean) => {
-    setStopPromptOpen(false);
+  const finishStop = async (sessionId: string, choice: Exclude<TerminalCloseTabsPolicy, 'ask'>, remember: boolean) => {
+    setStopPromptSessionId(null);
     if (remember) {
       await saveSettings({
         ...settings,
@@ -221,24 +224,17 @@ export function TerminalTab({
     if (choice === 'cleanup' && agentTabs.count > 0) {
       await handleCleanupTabs();
     }
-    terminal.stopSession();
+    terminal.stopSession(sessionId);
   };
 
   const handleStopClick = () => {
-    if (agentTabs.count === 0) {
-      terminal.stopSession();
-      return;
-    }
-    if (closeTabsPolicy === 'cleanup' || closeTabsPolicy === 'keep') {
-      void finishStop(closeTabsPolicy, false);
-      return;
-    }
     setRememberStopChoice(false);
-    setStopPromptOpen(true);
+    setStopPromptSessionId(terminal.session?.session_id ?? null);
   };
 
   const connected = terminal.connectionState === 'connected' && !!terminal.hello;
   const session = terminal.session;
+  const askAboutTabs = agentTabs.count > 0 && closeTabsPolicy === 'ask';
   const activeAgentObj = detectedAgents.find((a) => a.id === (session?.agent ?? effectiveAgentId));
   const activeAgentLabel = activeAgentObj?.name ?? session?.agent ?? effectiveAgentId ?? '—';
   const statusModeLabel = activeWorkspace ? workspaceModeLabel(activeWorkspace.mode) : t('작업 공간 없음', 'No workspace');
@@ -310,43 +306,60 @@ export function TerminalTab({
         </div>
       )}
 
-      {stopPromptOpen && session && (
-        <div className="terminal-stop-prompt" data-testid="terminal-stop-cleanup-prompt" role="alertdialog">
-          <span className="small">
-            {t(
-              `이 세션에서 에이전트가 연 탭 ${agentTabs.count}개를 어떻게 할까요?`,
-              `What should we do with the ${agentTabs.count} agent-opened tabs from this session?`,
-            )}
-          </span>
-          <label className="terminal-stop-remember small">
-            <input
-              type="checkbox"
-              data-testid="terminal-stop-remember"
-              checked={rememberStopChoice}
-              onChange={(e) => setRememberStopChoice(e.target.checked)}
-            />
-            <span>{t('이 선택 기억하기', 'Remember this choice')}</span>
-          </label>
+      {session && stopPromptSessionId === session.session_id && (
+        <div className="terminal-stop-prompt" data-testid={askAboutTabs ? 'terminal-stop-cleanup-prompt' : 'terminal-stop-prompt'}
+          role="alertdialog" aria-labelledby="terminal-stop-heading">
+          <b className="small" id="terminal-stop-heading">{t('이 세션을 끝낼까요?', 'End this session?')}</b>
+          {askAboutTabs ? <>
+            <span className="small">
+              {t(
+                `이 세션에서 에이전트가 연 탭 ${agentTabs.count}개를 어떻게 할까요?`,
+                `What should we do with the ${agentTabs.count} agent-opened tabs from this session?`,
+              )}
+            </span>
+            <label className="terminal-stop-remember small">
+              <input
+                type="checkbox"
+                data-testid="terminal-stop-remember"
+                checked={rememberStopChoice}
+                onChange={(e) => setRememberStopChoice(e.target.checked)}
+              />
+              <span>{t('이 선택 기억하기', 'Remember this choice')}</span>
+            </label>
+          </> : agentTabs.count > 0 && (
+            <span className="small">
+              {closeTabsPolicy === 'cleanup'
+                ? t('에이전트가 연 탭도 정리합니다.', 'The agent’s tabs will also be cleaned up.')
+                : t('에이전트가 연 탭은 열어 둡니다.', 'The agent’s tabs will stay open.')}
+            </span>
+          )}
           <div className="row tight">
-            <button
-              className="danger small-btn"
-              data-testid="terminal-stop-cleanup"
-              disabled={cleaningUp}
-              onClick={() => void finishStop('cleanup', rememberStopChoice)}
-            >
-              {t('에이전트 탭 정리', 'Clean up tabs')}
-            </button>
-            <button
-              className="ghost small-btn"
-              data-testid="terminal-stop-keep"
-              onClick={() => void finishStop('keep', rememberStopChoice)}
-            >
-              {t('남겨 두기', 'Keep tabs')}
-            </button>
+            {askAboutTabs ? <>
+              <button
+                className="danger small-btn"
+                data-testid="terminal-stop-cleanup"
+                disabled={cleaningUp}
+                onClick={() => void finishStop(session.session_id, 'cleanup', rememberStopChoice)}
+              >
+                {t('끝내고 탭 정리', 'End and clean up tabs')}
+              </button>
+              <button
+                className="ghost small-btn"
+                data-testid="terminal-stop-keep"
+                onClick={() => void finishStop(session.session_id, 'keep', rememberStopChoice)}
+              >
+                {t('끝내고 탭 유지', 'End and keep tabs')}
+              </button>
+            </> : (
+              <button className="danger small-btn" data-testid="terminal-stop-confirm"
+                onClick={() => void finishStop(session.session_id, closeTabsPolicy === 'cleanup' ? 'cleanup' : 'keep', false)}>
+                {t('끝내기', 'End session')}
+              </button>
+            )}
             <button
               className="ghost small-btn"
               data-testid="terminal-stop-cancel"
-              onClick={() => setStopPromptOpen(false)}
+              onClick={() => setStopPromptSessionId(null)}
             >
               {t('취소', 'Cancel')}
             </button>
@@ -376,10 +389,14 @@ export function TerminalTab({
         </div>
       )}
 
+      <TerminalVersionNotice helperVersion={terminal.hello?.version} mismatch={terminal.versionMismatch} testId="terminal-tab-version-mismatch" />
+
       {!session && terminal.exited && (
         <div className="terminal-exited-bar" data-testid="terminal-exited">
           <span className="small grow">
-            {terminal.exited.reason === 'helper_disconnected'
+            {terminal.exited.reason === 'user_stopped'
+              ? t('세션을 끝냈습니다.', 'You ended the session.')
+              : terminal.exited.reason === 'helper_disconnected'
               ? t('헬퍼가 멈춰 세션이 끝났습니다.', 'The helper stopped, ending the session.')
               : terminal.exited.code === undefined
                 ? t('세션이 끝났습니다', 'Session ended')
@@ -391,7 +408,7 @@ export function TerminalTab({
             disabled={!connected || !workspaces.some(w => w.workspace_id === resumeWsId) || starting || requiresConfirmation(resumeWsId)}
             onClick={() => void handleStart(true)}
           >
-            {t('이어서 하기', 'Resume')}
+            {starting ? t('시작 중…', 'Starting…') : t('이어서 하기', 'Resume')}
           </button>
         </div>
       )}
@@ -432,37 +449,43 @@ export function TerminalTab({
           </div>
 
           {addingWs && (
-            <div className="terminal-setup-row" data-testid="terminal-add-ws-form">
+            <form className="terminal-workspace-form" data-testid="terminal-add-ws-form"
+              onSubmit={e => { e.preventDefault(); handleAddWorkspace(); }}>
               <input
                 className="grow"
                 type="text"
                 data-testid="terminal-tab-ws-name"
                 value={newWsName}
                 onChange={(e) => setNewWsName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleAddWorkspace();
-                }}
-                placeholder={t('작업 공간 이름', 'Workspace name')}
+                aria-label={t('작업 공간 이름', 'Workspace name')}
+                placeholder={t('작업 공간 이름 (선택 사항)', 'Workspace name (optional)')}
+                disabled={terminal.addingWorkspace}
               />
-              <select
-                data-testid="terminal-tab-ws-mode"
-                value={newWsMode}
-                onChange={(e) => setNewWsMode(e.target.value as WorkspaceMode)}
-              >
-                <option value="assistant">{t('비서', 'Assistant')}</option>
-                <option value="developer">{t('개발자', 'Developer')}</option>
-              </select>
-              <button
-                className="small-btn"
-                data-testid="terminal-tab-ws-submit"
-                disabled={!newWsName.trim()}
-                onClick={handleAddWorkspace}
-              >
-                {t('폴더 고르기', 'Choose folder')}
-              </button>
-            </div>
+              <div className="terminal-setup-row">
+                <select
+                  data-testid="terminal-tab-ws-mode"
+                  aria-label={t('작업 공간 모드', 'Workspace mode')}
+                  value={newWsMode}
+                  disabled={terminal.addingWorkspace}
+                  onChange={(e) => setNewWsMode(e.target.value as WorkspaceMode)}
+                >
+                  <option value="assistant">{t('비서', 'Assistant')}</option>
+                  <option value="developer">{t('개발자', 'Developer')}</option>
+                </select>
+                <button
+                  className="small-btn"
+                  type="submit"
+                  data-testid="terminal-tab-ws-submit"
+                  disabled={terminal.addingWorkspace}
+                >
+                  {t('폴더 고르기', 'Choose folder')}
+                </button>
+              </div>
+              <small className="hint">{workspaceModeHint(newWsMode)}</small>
+            </form>
           )}
 
+          {activeWorkspace && <small className="hint" data-testid="terminal-workspace-mode-hint">{workspaceModeHint(activeWorkspace.mode)}</small>}
           <div className="terminal-setup-row">
             <select
               className="grow"
@@ -501,9 +524,10 @@ export function TerminalTab({
               disabled={starting || !effectiveWsId || !effectiveAgentId || requiresConfirmation(effectiveWsId)}
               onClick={() => void handleStart(false)}
             >
-              {t('시작', 'Start')}
+              {starting ? t('시작 중…', 'Starting…') : t('시작', 'Start')}
             </button>
           </div>
+          <small className="hint" data-testid="terminal-view-mode-hint">{terminalViewModeHint(viewMode)}</small>
         </div>
       )}
 
@@ -522,7 +546,16 @@ export function TerminalTab({
         </div>
       )}
 
-      <div className="terminal-viewport">
+      <div className={`terminal-viewport${!session && !terminal.exited ? ' terminal-viewport-idle' : ''}`}>
+        {!session && !terminal.exited && connected && (
+          <div className="terminal-onboarding" data-testid="terminal-onboarding">
+            <ol>
+              <li>{t('작업 공간을 추가하거나 선택하세요.', 'Add or select a workspace.')}</li>
+              <li>{t('에이전트를 선택하세요.', 'Select an agent.')}</li>
+              <li>{t('시작을 누르세요.', 'Press Start.')}</li>
+            </ol>
+          </div>
+        )}
         <TerminalCanvas
           active={active}
           sessionId={session?.session_id ?? null}

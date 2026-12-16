@@ -13,6 +13,7 @@ const removePerm = vi.fn<() => Promise<boolean>>();
 const containsPerm = vi.fn<() => Promise<boolean>>();
 
 vi.stubGlobal('chrome', {
+  runtime: { getManifest: () => ({ version: '0.1.3' }) },
   permissions: {
     request: requestPerm,
     remove: removePerm,
@@ -34,6 +35,7 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}): Terminal
     connect: vi.fn(),
     disconnect: vi.fn(),
     listWorkspaces: vi.fn(),
+    refreshAgents: vi.fn(),
     addWorkspace: vi.fn(),
     openFolder: vi.fn(),
     renameWorkspace: vi.fn(),
@@ -245,7 +247,7 @@ describe('TerminalSection (Settings -> Terminal Beta)', () => {
       connectionState: 'connected',
       hello: {
         type: 'hello',
-        version: '0.1.3',
+        version: '0.1.2',
         os: 'darwin',
         agents: [{ id: 'claude', name: 'Claude Code', tier: 'full' }],
       },
@@ -258,7 +260,8 @@ describe('TerminalSection (Settings -> Terminal Beta)', () => {
 
     const notice = host.querySelector('[data-testid="terminal-version-mismatch"]');
     expect(notice).not.toBeNull();
-    expect(notice?.textContent).toContain('extension 0.1.2 differs from helper 0.1.3');
+    expect(notice?.textContent).toContain('확장 0.1.3 · 헬퍼 0.1.2');
+    expect(notice?.textContent).toContain(HELPER_INSTALL_CMD);
     // Agents and workspaces are still shown and usable
     expect(host.querySelector('[data-testid="terminal-detected-agents"]')?.textContent).toContain('Claude Code');
     expect(host.querySelectorAll('[data-testid="terminal-workspace-row"]')).toHaveLength(1);

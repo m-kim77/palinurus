@@ -44,6 +44,7 @@ type testFolders struct {
 	dir           string
 	opened        chan string
 	chooseStarted chan struct{}
+	chooseErr     error
 }
 
 func (f testFolders) Choose(ctx context.Context) (string, error) {
@@ -52,7 +53,7 @@ func (f testFolders) Choose(ctx context.Context) (string, error) {
 		<-ctx.Done()
 		return "", ctx.Err()
 	}
-	return f.dir, nil
+	return f.dir, f.chooseErr
 }
 func (f testFolders) Open(_ context.Context, path string) error {
 	f.opened <- path
@@ -111,6 +112,18 @@ type wireReply struct {
 	Event       string
 	Workspaces  []workspace.Summary
 	Session     *runningSession
+}
+
+func TestCancelledFolderSelectionRepliesWithoutAddingWorkspace(t *testing.T) {
+	home := t.TempDir()
+	store := workspace.NewStore(workspace.DefaultPath(home), home)
+	c := newTestClient(t, hostConfig{workspaces: store, folders: testFolders{chooseErr: workspace.ErrFolderSelectionCancelled}})
+	c.send(map[string]any{"type": "add_workspace", "mode": "developer", "name": "Keep this name"})
+	c.receive("workspace_add_cancelled")
+	c.send(map[string]any{"type": "list_workspaces"})
+	if reply := c.receive("workspaces"); len(reply.Workspaces) != 0 {
+		t.Fatalf("unexpected workspace after cancelling: %+v", reply.Workspaces)
+	}
 }
 
 func (c testClient) receive(kind string) wireReply {

@@ -9,6 +9,7 @@ const blank = () => newPersonalField({ label: '', type: 'text', group: '', value
 export function PersonalSection() {
   const [fields, setFields] = useState<PersonalField[]>([]);
   const [draft, setDraft] = useState<PersonalField | null>(null);
+  const [deleteId, setDeleteId] = useState<string | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
     const refresh = () => void loadPersonalFields().then(list => setFields(list ?? [])).catch(() => setError(true));
@@ -61,8 +62,20 @@ export function PersonalSection() {
             <b className="ell grow">{[field.group, field.label].filter(Boolean).join(' · ')}</b>
             <small>{field.type}{field.aiVisible ? ' · AI' : ''}</small>
             <button className="ghost small-btn" onClick={() => setDraft(field)}>{t('수정', 'Edit')}</button>
-            <button className="ghost small-btn" onClick={() => void write(field.id)}>{t('삭제', 'Delete')}</button>
+            <button className="ghost small-btn" onClick={() => setDeleteId(field.id)}>{t('삭제', 'Delete')}</button>
           </div>
+          {deleteId === field.id && (
+            <div className="warn-box" role="alertdialog" aria-labelledby={`delete-personal-${field.id}`}>
+              <p id={`delete-personal-${field.id}`}>{t(`“${field.label}” 항목을 삭제할까요?`, `Delete “${field.label}”?`)}</p>
+              <div className="row tight">
+                <button className="danger small-btn" onClick={() => {
+                  setDeleteId(null);
+                  void write(field.id);
+                }}>{t('삭제', 'Delete')}</button>
+                <button className="ghost small-btn" onClick={() => setDeleteId(null)}>{t('취소', 'Cancel')}</button>
+              </div>
+            </div>
+          )}
           {field.allowedOrigins?.map(origin => (
             <div key={origin} className="card-head" data-testid="personal-allowed-site">
               <small className="ell grow" dir="ltr">{origin} · {t('항상 허용', 'always allowed')}</small>

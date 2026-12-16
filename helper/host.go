@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/m-kim77/palinurus/helper/adapter"
 	"github.com/m-kim77/palinurus/helper/audit"
 	"github.com/m-kim77/palinurus/helper/session"
 	"github.com/m-kim77/palinurus/helper/transport"
@@ -179,6 +180,11 @@ func (h *host) handle(frame json.RawMessage) {
 	switch req.Type {
 	case "hello":
 		h.offLoop(func() { h.hello(req.Version) })
+	case "refresh_agents":
+		h.offLoop(func() {
+			adapter.RefreshCLIProbes()
+			h.hello(req.Version)
+		})
 	case "list_workspaces":
 		h.sendWorkspaces("")
 	case "add_workspace":
@@ -396,10 +402,11 @@ func (h *host) onEvent(event session.Event) {
 	case session.Exited:
 		h.recordAudit(audit.SourceHost, "session_exited", event.SessionID, event.WorkspaceID, "", map[string]any{"agent": event.Agent, "exit_code": event.Code})
 		h.send(struct {
-			Type      string `json:"type"`
-			SessionID string `json:"session_id"`
-			Code      int    `json:"code"`
-		}{"exit", event.SessionID, event.Code})
+			Type        string `json:"type"`
+			SessionID   string `json:"session_id"`
+			Code        int    `json:"code"`
+			UserStopped bool   `json:"user_stopped,omitempty"`
+		}{"exit", event.SessionID, event.Code, event.UserStopped})
 	}
 }
 

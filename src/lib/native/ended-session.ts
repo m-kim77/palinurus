@@ -8,7 +8,7 @@ export interface EndedSessionRecord {
   workspace_id: string;
   agent: string;
   ended_at: string;
-  reason?: 'helper_disconnected';
+  reason?: 'helper_disconnected' | 'user_stopped';
   task_id?: string;
 }
 
@@ -26,7 +26,7 @@ function parseRecord(raw: unknown): EndedSessionRecord | null {
   if (typeof ended_at !== 'string') return null;
   return {
     workspace_id, agent, ended_at,
-    ...(reason === 'helper_disconnected' ? { reason } : {}),
+    ...(reason === 'helper_disconnected' || reason === 'user_stopped' ? { reason } : {}),
     ...(typeof task_id === 'string' && task_id ? { task_id } : {}),
   };
 }

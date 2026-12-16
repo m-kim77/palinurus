@@ -42,7 +42,7 @@ The terminal is off by default. When you turn it on, Chrome asks for the optiona
 - **Personal info cards.** They are encrypted in the vault. The list (label, group, kind) is stored unencrypted so it can be shown while the vault is locked. Only items you marked as visible to the AI have their values passed to the AI, and a value that was filled can reach the AI through later page reads.
 - **Audit log.** The helper keeps a local log of what the tool did (what happened, when, in which session and workspace). It records no page contents and no values.
 
-Removing the extension does not remove the helper: run `install.sh --uninstall`. Your workspace folders, `workspaces.json` and the audit log are kept until you delete them.
+Removing the extension does not remove the helper: run `curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh -s -- --uninstall`. Your workspace folders, `workspaces.json` and the audit log are kept until you delete them.
 
 ## What the extension does not do
 
@@ -106,7 +106,7 @@ Recon 도구로 계정 정보(테스트하는 사이트에서 두 계정이 볼 
 - **개인 정보 카드.** 볼트 안에서 암호화됩니다. 목록(라벨, 그룹, 종류)은 보관함이 잠겨 있어도 보이도록 암호화하지 않고 저장합니다. AI에게 보이도록 켠 항목만 값이 AI에 전달되며, 채운 값이 이후 페이지 읽기로 AI에 전달될 수 있습니다.
 - **감사 로그.** 헬퍼는 도구가 한 일(무슨 일이, 언제, 어느 세션·작업 공간에서)을 로컬 로그로 남깁니다. 페이지 내용과 값은 기록하지 않습니다.
 
-확장을 삭제해도 헬퍼는 지워지지 않습니다. `install.sh --uninstall`을 실행하세요. 작업 공간 폴더, `workspaces.json`, 감사 로그는 직접 지울 때까지 남습니다.
+확장을 삭제해도 헬퍼는 지워지지 않습니다. `curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh -s -- --uninstall`을 실행하세요. 작업 공간 폴더, `workspaces.json`, 감사 로그는 직접 지울 때까지 남습니다.
 
 ## 하지 않는 것
 
