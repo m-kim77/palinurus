@@ -1,0 +1,443 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"runtime"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/m-kim77/palinurus/helper/adapter"
+	"github.com/m-kim77/palinurus/helper/audit"
+	"github.com/m-kim77/palinurus/helper/session"
+	"github.com/m-kim77/palinurus/helper/transport"
+	"github.com/m-kim77/palinurus/helper/workspace"
+	"github.com/m-kim77/palinurus/helper/workspace/template"
+)
+
+const version = "0.1.3"
+
+type agentPreset struct {
+	id      string
+	name    string
+	adapter session.Adapter
+}
+
+type hostConfig struct {
+	workspaces workspace.Store
+	folders    workspace.FolderAccess
+	presets    []agentPreset
+	audit      *audit.Log
+	// home locates Palinurus's application-support folder for workspace records.
+	home string
+}
+
+type host struct {
+	hostConfig
+	sessions session.AgentManager
+	ctx      context.Context
+	out      chan transport.Outbound
+
+	// folderDialogOpen allows one native folder dialog at a time.
+	folderDialogOpen atomic.Bool
+	workspaceListMu  sync.Mutex
+	// startInFlight allows one start to be prepared at a time.
+	startInFlight atomic.Bool
+	// sessionMu is held from before sessions.Start until `started` is queued,
+	// and while hello snapshots the session and queues its reply, so hello
+	// and started/exit are ordered consistently.
+	sessionMu sync.Mutex
+}
+
+// inlineWait is how long the message loop waits for slow work before moving
+// on; quick work finishes inside it and so keeps its reply in order.
+const inlineWait = 100 * time.Millisecond
+
+// offLoop runs slow work (a folder dialog, CLI detection) on its own goroutine
+// so the message loop keeps draining the input queue. Its reply is sent when
+// the work is done. Everything it touches is safe for concurrent use.
+func (h *host) offLoop(work func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		work()
+	}()
+	wait := time.NewTimer(inlineWait)
+	defer wait.Stop()
+	select {
+	case <-done:
+	case <-wait.C:
+	case <-h.ctx.Done():
+	}
+}
+
+func serve(parent context.Context, input io.ReadCloser, output io.WriteCloser, config hostConfig) error {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	defer input.Close()
+	defer output.Close()
+
+	h := host{hostConfig: config, ctx: ctx, out: make(chan transport.Outbound, 64)}
+	unsubscribe := h.sessions.Subscribe(h.onEvent)
+	defer unsubscribe()
+	defer h.sessions.Close()
+
+	in := make(chan json.RawMessage, 16)
+	go func() { cancel(transport.ReadMessages(ctx, input, in)) }()
+	go func() { cancel(transport.WriteMessages(ctx, output, h.out)) }()
+
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case frame := <-in:
+			if ctx.Err() == nil {
+				h.handle(frame)
+			}
+		}
+	}
+	err := context.Cause(ctx)
+	if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
+}
+
+type request struct {
+	MCP         session.MCPEndpoint `json:"mcp"`
+	Type        string              `json:"type"`
+	Version     string              `json:"version"`
+	WorkspaceID string              `json:"workspace_id"`
+	SessionID   string              `json:"session_id"`
+	Agent       string              `json:"agent"`
+	Mode        string              `json:"mode"`
+	Name        string              `json:"name"`
+	TaskID      string              `json:"task_id"`
+	Resume      bool                `json:"resume"`
+	DeleteData  bool                `json:"delete_data"`
+	Cols        uint16              `json:"cols"`
+	Rows        uint16              `json:"rows"`
+	Data        string              `json:"data"`
+	Action      string              `json:"action"`
+	At          string              `json:"at"`
+	Details     map[string]any      `json:"details"`
+
+	Tools []template.ToolSpec `json:"tools"`
+}
+
+type detectedAgent struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name,omitempty"`
+	Version string   `json:"version,omitempty"`
+	Tier    string   `json:"tier"`
+	Modes   []string `json:"modes,omitempty"`
+}
+
+type runningSession struct {
+	SessionID   string `json:"session_id"`
+	WorkspaceID string `json:"workspace_id"`
+	Agent       string `json:"agent"`
+	Activity    string `json:"activity"`
+	TaskID      string `json:"task_id,omitempty"`
+}
+
+type helloMessage struct {
+	Type    string          `json:"type"`
+	Version string          `json:"version"`
+	OS      string          `json:"os"`
+	Agents  []detectedAgent `json:"agents"`
+	Session *runningSession `json:"session"`
+}
+
+type errorMessage struct {
+	Type       string `json:"type"`
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	SessionID  string `json:"session_id,omitempty"`
+	SettingKey string `json:"setting_key,omitempty"`
+}
+
+func (h *host) send(message any) { h.enqueue(transport.Outbound{Message: message}) }
+
+func (h *host) enqueue(message transport.Outbound) {
+	select {
+	case h.out <- message:
+	case <-h.ctx.Done():
+	}
+}
+
+func (h *host) protocolError(code, message, sessionID string) {
+	h.send(errorMessage{Type: "error", Code: code, Message: message, SessionID: sessionID})
+}
+
+func (h *host) handle(frame json.RawMessage) {
+	var req request
+	if err := json.Unmarshal(frame, &req); err != nil || req.Type == "" {
+		h.protocolError("invalid_message", "Invalid Native Messaging request.", "")
+		return
+	}
+	switch req.Type {
+	case "hello":
+		h.offLoop(func() { h.hello(req.Version) })
+	case "refresh_agents":
+		h.offLoop(func() {
+			adapter.RefreshCLIProbes()
+			h.hello(req.Version)
+		})
+	case "list_workspaces":
+		h.sendWorkspaces("")
+	case "add_workspace":
+		h.addWorkspace(req)
+	case "rename_workspace":
+		h.renameWorkspace(req)
+	case "remove_workspace":
+		h.removeWorkspace(req)
+	case "open_folder":
+		record, err := h.workspaces.Lookup(req.WorkspaceID)
+		if err != nil {
+			h.workspaceError(err)
+			return
+		}
+		if err := h.folders.Open(h.ctx, record.Path); err != nil {
+			h.protocolError("open_folder_failed", "Could not open the workspace folder.", "")
+		}
+	case "init_workspace":
+		h.initWorkspace(req)
+	case "start":
+		h.offLoop(func() { h.start(req) })
+	case "input", "resize", "replay", "stop":
+		h.control(req)
+	case "audit":
+		h.recordAudit(audit.SourceExtension, req.Action, req.SessionID, req.WorkspaceID, req.At, req.Details)
+	default:
+		h.protocolError("unknown_message", "Unknown Native Messaging request type.", "")
+	}
+}
+
+func (h *host) hello(extensionVersion string) {
+	hello := helloMessage{Type: "hello", Version: version, OS: runtime.GOOS, Agents: []detectedAgent{}}
+	for _, agent := range h.presets {
+		if detection, _ := agent.adapter.Detect(); detection.Installed {
+			caps := agent.adapter.Capabilities()
+			hello.Agents = append(hello.Agents, detectedAgent{
+				ID: agent.id, Name: agent.name, Version: detection.Version, Tier: caps.Tier, Modes: caps.Modes,
+			})
+		}
+	}
+	h.sessionMu.Lock()
+	if active := h.sessions.Current(); active != nil {
+		hello.Session = &runningSession{
+			SessionID: active.ID, WorkspaceID: active.WorkspaceID, Agent: active.Agent,
+			TaskID: active.TaskID, Activity: activityState(active.Status()),
+		}
+	}
+	h.send(hello)
+	h.sessionMu.Unlock()
+	if extensionVersion != "" && extensionVersion != version {
+		h.protocolError("version_mismatch", "Update the Palinurus extension and helper to matching versions.", "")
+	}
+}
+
+func (h *host) preset(id string) (agentPreset, bool) {
+	for _, agent := range h.presets {
+		if agent.id == id {
+			return agent, true
+		}
+	}
+	return agentPreset{}, false
+}
+
+func (h *host) start(req request) {
+	if !h.startInFlight.CompareAndSwap(false, true) {
+		h.protocolError("start_in_progress", "Another agent is still starting. Wait a moment, then try again.", "")
+		return
+	}
+	defer h.startInFlight.Store(false)
+	record, err := h.workspaces.Lookup(req.WorkspaceID)
+	if err != nil {
+		h.workspaceError(err)
+		return
+	}
+	agent, ok := h.preset(req.Agent)
+	if !ok {
+		h.protocolError("unknown_agent", "Unknown agent preset.", "")
+		return
+	}
+	if !slices.Contains(agent.adapter.Capabilities().Modes, record.Mode) {
+		h.protocolError("unsupported_workspace_mode", agentName(agent)+" cannot run in a "+record.Mode+" workspace. Choose another agent or workspace.", "")
+		return
+	}
+	if record.Mode == "assistant" {
+		if err := template.Verify(record.Path, ""); err != nil {
+			h.workspaceProtectionError(err)
+			return
+		}
+	}
+	detection, err := agent.adapter.Detect()
+	if _, ok := session.AsUserError(err); ok {
+		h.startFailed(err)
+		return
+	}
+	if err != nil || !detection.Installed {
+		h.protocolError("cli_not_installed", agentName(agent)+" is not installed or could not be found. Install it, then try again.", "")
+		return
+	}
+
+	h.sessionMu.Lock()
+	active, err := h.sessions.Start(session.StartRequest{
+		MCP: req.MCP, WorkspaceID: record.ID, Mode: record.Mode, Dir: record.Path, Agent: req.Agent,
+		TaskID: req.TaskID, Resume: req.Resume, Cols: req.Cols, Rows: req.Rows,
+	}, agent.adapter)
+	h.sessionMu.Unlock()
+	if err != nil {
+		h.startFailed(err)
+		return
+	}
+	if err := h.workspaces.MarkUsed(record.ID); err != nil {
+		h.protocolError("workspace_save_failed", "Could not update the workspace registry.", active.ID)
+	}
+}
+
+// msgWorkspaceNotProtected names files relative to the workspace only.
+const msgWorkspaceNotProtected = "This folder's Claude settings were not created by Palinurus or are missing its protection " +
+	"(.claude/settings.json, .claude/hooks/guard). Choose an empty folder for assistant mode."
+
+func (h *host) workspaceProtectionError(err error) {
+	var local *template.LocalSettingsError
+	if errors.As(err, &local) {
+		h.send(errorMessage{
+			Type: "error", Code: "workspace_local_settings_conflict", Message: local.Error(), SettingKey: local.Key,
+		})
+		return
+	}
+	h.protocolError("workspace_not_initialized", msgWorkspaceNotProtected, "")
+}
+
+func agentName(agent agentPreset) string {
+	if agent.name != "" {
+		return agent.name
+	}
+	return "The selected agent"
+}
+
+// startFailed reports a start error. Only errors that carry a safe message
+// are explained; anything else stays generic so nothing internal leaks.
+func (h *host) startFailed(err error) {
+	if errors.Is(err, session.ErrManagerClosed) {
+		return
+	}
+	if userErr, ok := session.AsUserError(err); ok {
+		h.protocolError(userErr.Code, userErr.Message, "")
+		return
+	}
+	h.protocolError("start_failed", "Could not start the selected agent.", "")
+}
+
+func (h *host) control(req request) {
+	active := h.sessions.Find(req.SessionID)
+	if active == nil {
+		h.protocolError("unknown_session", "Unknown session_id.", "")
+		return
+	}
+	var err error
+	switch req.Type {
+	case "input":
+		err = active.Input([]byte(req.Data))
+	case "resize":
+		err = active.Resize(req.Cols, req.Rows)
+	case "replay":
+		active.QueueReplay(func(data []byte) {
+			h.enqueue(transport.Outbound{SessionID: active.ID, Output: data, Replay: true})
+		})
+	case "stop":
+		err = active.RequestStop()
+	}
+	if err != nil {
+		h.protocolError(req.Type+"_failed", "Could not "+req.Type+" the terminal session.", active.ID)
+	}
+}
+
+func activityState(status session.Status) string {
+	if status == session.Idle {
+		return "idle"
+	}
+	return "busy"
+}
+
+func (h *host) onEvent(event session.Event) {
+	switch event.Kind {
+	case session.Control:
+		e := event.Control
+		switch e.Type {
+		case "task_changed":
+			h.send(map[string]string{"type": e.Type, "session_id": event.SessionID, "task_id": e.TaskID, "title": e.Title, "status": e.Status})
+		case "browser_waiting", "browser_resumed":
+			reply := map[string]string{"type": e.Type, "session_id": event.SessionID, "request_id": e.RequestID}
+			if e.Tool != "" {
+				reply["tool"] = e.Tool
+			}
+			h.send(reply)
+		case "audit":
+			// Never forwarded to the extension; only written to the audit log.
+			var details map[string]any
+			_ = json.Unmarshal(e.Details, &details)
+			h.recordAudit(audit.SourceMCP, e.Action, event.SessionID, event.WorkspaceID, "", details)
+		}
+	case session.Started:
+		h.recordAudit(audit.SourceHost, "session_started", event.SessionID, event.WorkspaceID, "", map[string]any{"agent": event.Agent})
+		h.send(map[string]string{
+			"type": "started", "session_id": event.SessionID, "workspace_id": event.WorkspaceID, "agent": event.Agent,
+		})
+	case session.PTYOutput:
+		h.enqueue(transport.Outbound{SessionID: event.SessionID, Output: event.Data})
+	case session.Activity:
+		h.send(map[string]string{
+			"type": "activity", "session_id": event.SessionID, "state": activityState(event.Status),
+		})
+	case session.Exited:
+		h.recordAudit(audit.SourceHost, "session_exited", event.SessionID, event.WorkspaceID, "", map[string]any{"agent": event.Agent, "exit_code": event.Code})
+		h.send(struct {
+			Type        string `json:"type"`
+			SessionID   string `json:"session_id"`
+			Code        int    `json:"code"`
+			UserStopped bool   `json:"user_stopped,omitempty"`
+		}{"exit", event.SessionID, event.Code, event.UserStopped})
+	}
+}
+
+// recordAudit never fails the caller: a broken audit file must not stop the CLI.
+func (h *host) recordAudit(source, action, sessionID, workspaceID, at string, details map[string]any) {
+	entry := audit.Entry{Source: source, Action: action, SessionID: sessionID, WorkspaceID: workspaceID, Details: details}
+	if t, err := time.Parse(time.RFC3339, at); err == nil {
+		entry.At = t
+	}
+	if err := h.audit.Record(entry); err != nil {
+		log.Printf("could not write audit log: %v", err)
+	}
+}
+
+// initWorkspace writes the assistant workspace template for a registered
+// workspace. Developer workspaces never get files in the project folder.
+func (h *host) initWorkspace(req request) {
+	record, err := h.workspaces.Lookup(req.WorkspaceID)
+	if err != nil {
+		h.workspaceError(err)
+		return
+	}
+	err = template.Init(template.Options{Dir: record.Path, Mode: record.Mode, Tools: req.Tools})
+	switch {
+	case err == nil:
+	case errors.Is(err, template.ErrNotProtected):
+		h.workspaceProtectionError(err)
+	case errors.Is(err, template.ErrInvalidTools):
+		h.protocolError("invalid_tools", "The tool list is invalid.", "")
+	case errors.Is(err, workspace.ErrFolder):
+		h.workspaceError(err)
+	default:
+		h.protocolError("init_workspace_failed", "Could not initialize the workspace folder.", "")
+	}
+}

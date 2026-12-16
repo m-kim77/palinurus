@@ -4,6 +4,7 @@ import { setLang } from '../../src/lib/i18n';
 // A few fake tabs; the scope and the tab tools only reach for chrome.tabs.
 const open = new Map<number, { id: number; title: string; url: string; windowId: number; index: number; autoDiscardable?: boolean; status?: string }>();
 const updates: [number, object][] = [];
+const creates: Array<{ url?: string; active?: boolean; windowId?: number; index?: number }> = [];
 let nextId = 50;
 type NewTab = { id?: number; openerTabId?: number; url?: string; pendingUrl?: string; active?: boolean; windowId?: number };
 const onCreated: ((tab: NewTab) => void)[] = [];
@@ -23,7 +24,8 @@ vi.stubGlobal('chrome', {
       if (!t) throw new Error(`No tab with id: ${id}`);
       return { status: 'complete', ...t };
     },
-    create: async (p: { url: string; windowId?: number; index?: number }) => {
+    create: async (p: { url: string; active?: boolean; windowId?: number; index?: number }) => {
+      creates.push({ ...p });
       const id = nextId++;
       open.set(id, { id, title: '', url: p.url, windowId: p.windowId ?? 1, index: p.index ?? 0 });
       return open.get(id);
@@ -40,7 +42,9 @@ vi.stubGlobal('chrome', {
   },
   scripting: { executeScript: vi.fn(async () => [{ result: undefined }]) },
 });
+const { BrowserController } = await import('../../src/lib/browser/actions');
 const { TabScope, aliasFor } = await import('../../src/lib/browser/tabscope');
+const { MAX_AGENT_TABS } = await import('../../src/lib/browser/agent-tabs');
 const { ActivityReporter, activityEntries } = await import('../../src/lib/activity/activity');
 const { DEFAULT_BRAND } = await import('../../src/lib/activity/brand');
 const { makeSitePolicy } = await import('../../src/lib/agent/sites');
@@ -53,6 +57,7 @@ setLang('en');
 beforeEach(() => {
   open.clear();
   updates.length = 0;
+  creates.length = 0;
   open.set(1, { id: 1, title: 'Mail', url: 'chrome://newtab/', windowId: 1, index: 0 });
   open.set(2, { id: 2, title: 'Docs', url: 'chrome://version/', windowId: 1, index: 1 });
   open.set(3, { id: 3, title: 'Bank', url: 'chrome://settings/', windowId: 1, index: 2 });
@@ -206,6 +211,7 @@ describe('tab tools', () => {
     expect(ctx.browser.tabId).toBe(id);
     expect(out.text).toContain('Opened T2');
     expect(out.step).toMatchObject({ action: 'tab', value: 'T2', opened: true });
+    expect(creates[0]).toMatchObject({ active: false });
     // Only web pages: a local file or a browser page is refused before any tab is made.
     for (const url of ['file:///etc/passwd', 'chrome://settings', 'javascript:alert(1)']) {
       const refused = await executeTool('open_tab', { url }, ctx);
@@ -213,6 +219,78 @@ describe('tab tools', () => {
       expect(refused.text).toContain('Only http and https');
     }
     expect(scope.all()).toEqual([1, id]);
+  });
+
+  it('switch_tab does not bring the tab to the front', async () => {
+    const used: number[] = [];
+    const scope = new TabScope([1, 2], 1, new Map(), { onTabUsed: (id) => used.push(id) });
+    const ctx = ctxFor(scope);
+    const out = await executeTool('switch_tab', { tab: 'T2' }, ctx);
+    expect(out.error).toBeUndefined();
+    expect(updates.some(([, p]) => 'active' in p)).toBe(false);
+    expect(used).toContain(2);
+  });
+
+  it('limits concurrent agent-opened (closable) tabs to MAX_AGENT_TABS (6) and frees slots when closed', async () => {
+    const navSpy = vi.spyOn(BrowserController.prototype, 'navigate').mockImplementation(async function (this: InstanceType<typeof BrowserController>, url: string) {
+      await chrome.tabs.update(this.tabId, { url });
+      return url;
+    });
+    try {
+      // 3 user-picked tabs in scope do NOT count toward the 6 agent-opened tab limit.
+      const closable = new Set<number>();
+      const opened: number[] = [];
+      const closed: number[] = [];
+      const scope = new TabScope([1, 2, 3], 1, new Map(), {
+        closable,
+        onAgentTabOpened: (id) => opened.push(id),
+        onAgentTabClosed: (id) => closed.push(id),
+      });
+      const ctx = ctxFor(scope);
+
+      // Open MAX_AGENT_TABS (6) tabs with active: false
+      for (let i = 0; i < MAX_AGENT_TABS; i++) {
+        const out = await executeTool('open_tab', { url: `https://chromewebstore.google.com/p${i}` }, ctx);
+        expect(out.error).toBeUndefined();
+      }
+      expect(opened).toHaveLength(MAX_AGENT_TABS);
+      expect(creates).toHaveLength(MAX_AGENT_TABS);
+      expect(creates.every((c) => c.active === false)).toBe(true);
+
+      // 7th open_tab is refused before creating a new Chrome tab
+      const over = await executeTool('open_tab', { url: 'https://chromewebstore.google.com/over' }, ctx);
+      expect(over.error).toBe(true);
+      expect(over.text).toMatch(/close.*tab.*try again/i);
+      expect(creates).toHaveLength(MAX_AGENT_TABS);
+
+      // Closing one agent tab frees a slot
+      const toClose = opened[0];
+      await scope.close(toClose);
+      expect(closed).toEqual([toClose]);
+
+      const afterClose = await executeTool('open_tab', { url: 'https://chromewebstore.google.com/retry' }, ctx);
+      expect(afterClose.error).toBeUndefined();
+      expect(creates).toHaveLength(MAX_AGENT_TABS + 1);
+
+      // An agent tab closed externally by the user also frees a slot
+      open.delete(opened[1]);
+      const afterExternalClose = await executeTool('open_tab', { url: 'https://chromewebstore.google.com/after-ext' }, ctx);
+      expect(afterExternalClose.error).toBeUndefined();
+    } finally {
+      navSpy.mockRestore();
+    }
+  });
+
+  it('refuses close_tab on the last remaining tab in scope even if it is closable (last-tab exception)', async () => {
+    const closable = new Set<number>([1]);
+    const scope = new TabScope([1], 1, new Map(), { closable });
+    const ctx = ctxFor(scope);
+    expect(scope.canClose(1)).toBe(false);
+    const out = await executeTool('close_tab', { tab: 'T1' }, ctx);
+    expect(out.error).toBe(true);
+    expect(out.text).toMatch(/last remaining tab/i);
+    expect(scope.all()).toEqual([1]);
+    expect(open.has(1)).toBe(true);
   });
 });
 

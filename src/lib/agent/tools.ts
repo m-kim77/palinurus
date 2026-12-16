@@ -1,3 +1,5 @@
+import { missingPersonalIds, MASKS_UNAVAILABLE } from '../vault/personal';
+import { PERSONAL_TOOLS, runPersonal, type PersonalAccess } from './personal-tools';
 import { formatConsole } from '../browser/net-copy';
 import type { ActivityReporter } from '../activity/activity';
 import { listSavedRequests, loadSavedRequests } from '../netruns/store';
@@ -76,6 +78,7 @@ export interface ConfirmDetail {
 export type ConfirmAnswer = boolean | { ok: boolean; note?: string };
 
 export interface ToolContext {
+  personal?: PersonalAccess;
   /** The tab actions apply to; with `tabs`, the scope's current tab (switch_tab and open_tab change it). */
   browser: BrowserController;
   /** The tabs a chat may use; absent = only `browser`'s tab (automation runs). */
@@ -279,6 +282,10 @@ async function savedConsole(run: string, level: 'all' | 'error' | 'warning', que
 const optionalText = (v: unknown): string | undefined => (v == null ? undefined : String(v));
 
 export async function executeTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  if (missingPersonalIds.size && !PERSONAL_TOOLS.some(t => t.name === name) &&
+      !['list_files', 'read_file', 'present_table', 'web_search', 'finish_item'].includes(name)) {
+    return { text: MASKS_UNAVAILABLE, error: true };
+  }
   const t0 = Date.now();
   // Indicators are a courtesy: a page that cannot show them does not stop the call.
   await ctx.activity?.step(name, ctx.browser.tabId).catch(() => undefined);
@@ -308,6 +315,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab' || name === 'close_tab') return tabTool(name, args, ctx);
   const b = ctx.browser;
   try {
+    if (PERSONAL_TOOLS.some(tool => tool.name === name)) return await runPersonal(name, args, ctx);
     if (name === 'get_page') return getPage(ctx, args.detail);
     if (name === 'get_page_text') return await pageTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId);
     if (name === 'search_text') return await searchTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId);
@@ -341,7 +349,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'endpoint_map') return await reconSource(args, ctx, (entries) => endpointMapTool(args, entries));
     if (name === 'check_security_headers') return await reconSource({}, ctx, async (entries) => securityHeadersTool(args, entries, (await b.tab().catch(() => undefined))?.url ?? '', maskContextOf(ctx)));
     if (RECON_DEEP_TOOLS.has(name)) return await reconDeepTool(name, args, ctx);
-    if (name === 'screenshot') return await screenshotTool(b, args, collectMaskSecrets(ctx));
+    if (name === 'screenshot') return await screenshotTool(b, args, collectMaskSecrets(ctx, 'screenshot'));
     if (name === 'present_table') {
       const table = normalizeTable(args);
       if (!table.rows.length) return { text: 'present_table needs at least one row (rows: array of arrays of cell texts, columns: array of headers).', error: true };
@@ -582,7 +590,7 @@ async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean, d
     pageUrl = /^URL:\s*(.+)$/m.exec(snap)?.[1]?.trim() ?? '';
   }
   const maskList = collectMaskSecrets(ctx);
-  const shot = ctx.vision ? await pageShot(ctx.browser, maskList) : {};
+  const shot = ctx.vision ? await pageShot(ctx.browser, collectMaskSecrets(ctx, 'screenshot')) : {};
   const images = ctx.vision ? [shot.image ?? ''].filter(Boolean) : undefined;
   const memo = ctx.memo;
   // Store raw unmasked snapshot in memo so future diff baselines stay accurate; mask only what goes to the model.

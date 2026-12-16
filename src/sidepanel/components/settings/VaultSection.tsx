@@ -20,6 +20,7 @@ import {
   type VaultStatus,
 } from '../../../lib/vault/store';
 import { groupLogins } from '../../../lib/vault/logins';
+import { PersonalSection } from './PersonalSection';
 import { IdentitySection } from './IdentitySection';
 import { LoginSection } from './LoginSection';
 import { Info } from './Info';
@@ -249,6 +250,7 @@ export function VaultSection() {
 
           <LoginSection entries={entries} onChange={setEntries} />
           <IdentitySection />
+          <PersonalSection />
 
           <h4>
             {t('값 하나만 저장 (고급)', 'Single values (advanced)')}

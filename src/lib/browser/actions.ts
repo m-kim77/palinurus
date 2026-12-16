@@ -382,7 +382,8 @@ export class BrowserController {
   }
 
   async refOriginInfo(ref: number) {
-    return exec(this.tabId, refOriginInfo, [ref]);
+    const [res] = await chrome.scripting.executeScript({ target: { tabId: this.tabId }, func: refOriginInfo, args: [ref], world: 'ISOLATED' });
+    return { ...res?.result, documentId: res?.documentId };
   }
 
   /** The identity form of this adapter, in whichever frame shows it; undefined when none does. */
@@ -407,8 +408,11 @@ export class BrowserController {
   }
 
   /** Atomically validates origin, overlay coverage and password-field requirement, then sets value directly on [ref]. */
-  async fillSaved(ref: number, value: string, opts: { requirePassword: boolean; allowedOrigins: string[]; submit?: boolean }): Promise<void> {
-    const r = await exec(this.tabId, fillSavedDirect, [ref, value, opts.requirePassword, opts.allowedOrigins]);
+  async fillSaved(ref: number, value: string, opts: { requirePassword: boolean; allowedOrigins: string[]; submit?: boolean; personal?: boolean; documentId?: string }): Promise<void> {
+    const args = [ref, value, opts.requirePassword, opts.allowedOrigins, !!opts.personal] as const;
+    const r = opts.personal
+      ? await this.inDocument(opts.documentId, fillSavedDirect, [...args])
+      : await exec(this.tabId, fillSavedDirect, [...args]);
     if (!r?.ok) throw new Error(r?.error ?? `ref ${ref} not found`);
     this.lastTarget = r.target;
     if (opts.submit) {

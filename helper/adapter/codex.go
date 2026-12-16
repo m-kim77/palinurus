@@ -1,0 +1,270 @@
+package adapter
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/m-kim77/palinurus/helper/session"
+)
+
+const (
+	CodexID   = "codex"
+	CodexName = "Codex"
+
+	codexToolTimeoutSec = DefaultToolTimeoutMs / 1000
+	codexConfigName     = "config.toml"
+	codexNoDaemonFlag   = "--no-daemon"
+)
+
+// codexPrivateEntries are CODEX_HOME entries the session home must not link:
+// Codex 0.177+ keeps its shared app-server daemon's sockets and locks there,
+// refuses a linked folder, and a link would also join the user's own daemon,
+// which has no palinurus server. Codex creates them fresh in the session home.
+var codexPrivateEntries = []string{"app-server-daemon", "app-server-control"}
+
+// Codex implements session.Adapter for the experimental Codex CLI.
+//
+// Codex only takes MCP env values through config.toml or through -c, and -c
+// values show up in `ps`. So the adapter points CODEX_HOME at a private
+// temporary folder: a copy of the user's config.toml plus a palinurus table,
+// with every other entry linked back to the real folder (login, history).
+// The user's own files are never written.
+type Codex struct {
+	session.PTYAdapter
+
+	// Optional overrides used in tests; zero values resolve from the host OS.
+	BinaryPath string
+	HelperPath string
+	Home       string
+	CodexHome  string
+	SearchDirs []string
+	TempDir    string
+}
+
+func (Codex) Capabilities() session.Capabilities {
+	return session.Capabilities{
+		Tier:     "experimental",
+		Modes:    []string{"developer"},
+		Features: []string{"mcp", "resume"},
+	}
+}
+
+func (c Codex) Detect() (session.Detection, error) {
+	dirs := c.knownDirs()
+	return detectCLI(lookupBinary("codex", c.BinaryPath, dirs), dirs, CodexName, parseCodexVersion)
+}
+
+func (c Codex) ConfigureMcp(s *session.Session) (session.LaunchSpec, error) {
+	return c.BuildLaunchSpec(c.paramsFromSession(s))
+}
+
+func (c Codex) Start(s *session.Session) (session.LaunchSpec, error) { return c.ConfigureMcp(s) }
+
+func (c Codex) Resume(s *session.Session, sessionID string) (session.LaunchSpec, error) {
+	params := c.paramsFromSession(s)
+	trimmed := strings.TrimSpace(sessionID)
+	if trimmed == "" {
+		params.Continue = true
+	} else {
+		if err := validateResumeSessionID(trimmed); err != nil {
+			return session.LaunchSpec{}, err
+		}
+		params.ResumeSessionID = trimmed
+	}
+	return c.BuildLaunchSpec(params)
+}
+
+func (c Codex) paramsFromSession(s *session.Session) LaunchParams {
+	var spec session.LaunchSpec
+	if s != nil {
+		s.PrepareMCP(&spec)
+	}
+	return LaunchParams{HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv}
+}
+
+func (c Codex) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error) {
+	if params.ResumeSessionID != "" {
+		if err := validateResumeSessionID(params.ResumeSessionID); err != nil {
+			return session.LaunchSpec{}, err
+		}
+	}
+	codexPath, err := absoluteBinary(CodexName, c.BinaryPath, func() (string, error) {
+		det, err := c.Detect()
+		return det.Path, err
+	})
+	if err != nil {
+		return session.LaunchSpec{}, err
+	}
+	cliEnv, searchPath, err := cliEnvironment(codexPath, c.knownDirs(), CodexName, shellEnvironment())
+	if err != nil {
+		return session.LaunchSpec{}, err
+	}
+
+	helperPath, err := helperExecutable(c.HelperPath, params.HelperPath)
+	if err != nil {
+		return session.LaunchSpec{}, err
+	}
+	env, err := cleanMCPEnv(params.MCPEnv)
+	if err != nil {
+		return session.LaunchSpec{}, err
+	}
+
+	realHome, err := c.realCodexHome()
+	if err != nil {
+		return session.LaunchSpec{}, err
+	}
+	tempHome, err := buildCodexHome(c.TempDir, realHome, codexServerTable(helperPath, env))
+	if err != nil {
+		return session.LaunchSpec{}, err
+	}
+
+	var args []string
+	switch {
+	case params.ResumeSessionID != "":
+		args = []string{"resume", params.ResumeSessionID}
+	case params.Continue:
+		args = []string{"resume", "--last"}
+	}
+	// Codex 0.177+ otherwise starts a shared app-server daemon from the session's
+	// CODEX_HOME that outlives the session and the deleted temporary folder.
+	if helpOffers(codexPath, codexNoDaemonFlag, cliEnv, searchPath) {
+		args = append(args, codexNoDaemonFlag)
+	}
+	return session.LaunchSpec{
+		Path:      codexPath,
+		Args:      args,
+		Env:       append([]string{"CODEX_HOME=" + tempHome}, cliEnv...),
+		TempFiles: []string{tempHome},
+	}, nil
+}
+
+func (c Codex) realCodexHome() (string, error) {
+	if c.CodexHome != "" {
+		return c.CodexHome, nil
+	}
+	if env, inherited := os.LookupEnv("CODEX_HOME"); inherited {
+		if env != "" {
+			return env, nil
+		}
+	} else if env := shellEnvironment()["CODEX_HOME"]; env != "" {
+		return env, nil
+	}
+	home := c.Home
+	if home == "" {
+		var err error
+		if home, err = os.UserHomeDir(); err != nil {
+			return "", err
+		}
+	}
+	return filepath.Join(home, ".codex"), nil
+}
+
+func (c Codex) knownDirs() []string {
+	if len(c.SearchDirs) > 0 {
+		return c.SearchDirs
+	}
+	home := c.Home
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	return homeKnownDirs(home)
+}
+
+// buildCodexHome creates a private CODEX_HOME whose config.toml is the user's
+// config (minus any palinurus server of its own) followed by the session's
+// palinurus table, and links the rest of realHome except the daemon state.
+func buildCodexHome(tempRoot, realHome, serverTable string) (string, error) {
+	userConfig, err := os.ReadFile(filepath.Join(realHome, codexConfigName))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	userConfig, err = withoutPalinurusServer(userConfig)
+	if err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(realHome)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	tempHome, err := os.MkdirTemp(tempRoot, "palinurus-codex-*")
+	if err != nil {
+		return "", err
+	}
+	fail := func(cause error) (string, error) {
+		_ = os.RemoveAll(tempHome)
+		return "", cause
+	}
+	if err := os.Chmod(tempHome, 0700); err != nil {
+		return fail(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == codexConfigName || slices.Contains(codexPrivateEntries, entry.Name()) {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(realHome, entry.Name()), filepath.Join(tempHome, entry.Name())); err != nil {
+			return fail(err)
+		}
+	}
+
+	config := slices.Concat(userConfig, []byte(serverTable))
+	if err := os.WriteFile(filepath.Join(tempHome, codexConfigName), config, 0600); err != nil {
+		return fail(err)
+	}
+	return tempHome, nil
+}
+
+func codexServerTable(helperPath string, env map[string]string) string {
+	names := make([]string, 0, len(env))
+	for name := range env {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	var b strings.Builder
+	b.WriteString("\n[mcp_servers.palinurus]\n")
+	fmt.Fprintf(&b, "command = %s\nargs = [\"mcp\"]\ntool_timeout_sec = %d\n", tomlString(helperPath), codexToolTimeoutSec)
+	b.WriteString("\n[mcp_servers.palinurus.env]\n")
+	for _, name := range names {
+		fmt.Fprintf(&b, "%s = %s\n", name, tomlString(env[name]))
+	}
+	return b.String()
+}
+
+// tomlString renders a TOML basic string.
+func tomlString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case unicode.IsControl(r):
+			fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// parseCodexVersion reads "codex-cli 0.177.1".
+func parseCodexVersion(raw string) string {
+	return parseClaudeVersion(raw)
+}
+
+func withoutPalinurusServer(config []byte) ([]byte, error) {
+	cleaned, err := dropPalinurusServer(string(config))
+	return []byte(cleaned), err
+}

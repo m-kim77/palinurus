@@ -57,6 +57,24 @@ describe('normalizeSettings', () => {
     expect('allowedRiskySites' in validSettingsFields({ providers: [], allowedRiskySites: ['https://a.com'] })).toBe(false);
     expect('allowedRiskySites' in normalizeSettings({ providers: [], allowedRiskySites: ['example.com', 'https://a.com'] })).toBe(false);
   });
+
+  it('normalizes terminal settings and drops invalid fields', () => {
+    expect(
+      normalizeSettings({
+        providers: [],
+        terminal: { enabled: true, defaultAgent: 'claude', viewMode: 'view', lastWorkspaceId: 'ws-1', closeTabsOnStop: 'cleanup' },
+      }).terminal,
+    ).toEqual({ enabled: true, defaultAgent: 'claude', viewMode: 'view', lastWorkspaceId: 'ws-1', closeTabsOnStop: 'cleanup' });
+
+    expect(
+      normalizeSettings({
+        providers: [],
+        terminal: { enabled: 'yes', defaultAgent: 42, viewMode: 'floating', lastWorkspaceId: '', closeTabsOnStop: 'delete-all' },
+      }).terminal,
+    ).toEqual({});
+
+    expect(normalizeSettings({ providers: [], terminal: 'bad' }).terminal).toBeUndefined();
+  });
 });
 
 describe('sites whose requests are shown unmasked', () => {

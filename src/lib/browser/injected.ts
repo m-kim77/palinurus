@@ -332,13 +332,14 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
       if (rect.width < 1 || rect.height < 1) continue;
       const st = (doc.defaultView ?? window).getComputedStyle(el);
       if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+      if (W.__bpPersonalEls?.has(el)) continue;
       const name = nameOf(el);
       const { hint, hintAttr } = hintOf(el);
       // Credential-named query and fragment values are not searched: hits would spell them out.
       // A credential in the address (user-info or a credential-named parameter) is never searched.
       const href = (el.getAttribute('href') ?? '').replace(/^([a-z][\w+.-]*:\/\/)[^/?#@]*@/i, '$1').replace(CREDENTIAL_PARAM, '$1');
       // A field filled from the vault, or a password field (also one switched to text), is never searched by value.
-      const hidden = isPasswordLike(el) || !!(window as any).__bpSecretEls?.has(el);
+      const hidden = isPasswordLike(el) || !!W.__bpSecretEls?.has(el);
       const val = isInput(el) && !hidden ? ((el as HTMLInputElement).value ?? '') : '';
       const hay = `${name} ${hint ?? ''} ${href} ${val}`.toLowerCase();
       if (!hay.includes(q)) continue;
@@ -377,6 +378,7 @@ export function fillSavedDirect(
   value: string,
   requirePassword: boolean,
   allowedOrigins: string[],
+  personal = false,
 ): { ok: boolean; error?: string; target?: ElementMeta } {
   const W = window as any;
   const el: Element | undefined = W.__bp?.refs?.[ref - 1]?.deref();
@@ -409,10 +411,26 @@ export function fillSavedDirect(
   }
   const tag = el.tagName.toLowerCase();
   const inputType = tag === 'input' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : undefined;
+  if (personal) {
+    const autocomplete = el.getAttribute('autocomplete') ?? '';
+    // The label the user reads counts too: a field named "f12" under "Card number" is still a card field.
+    const labelled = [
+      ...Array.from((el as HTMLInputElement).labels ?? []),
+      ...(el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map(id => el.ownerDocument.getElementById(id)),
+    ].map(l => (l?.textContent ?? '').slice(0, 200));
+    const hints = [...['name', 'id', 'aria-label', 'placeholder'].map(k => el.getAttribute(k) ?? ''), ...labelled].join(' ');
+    if (W.__bpWasPassword?.has(el) || /password|one-time-code|cc-/i.test(autocomplete) ||
+        /card.?(num|no|digits|expir)|(credit|debit).?card|cc.?(num|exp|csc)|account.?(num|no)|cvc|cvv|\biban\b|security.?code|captcha|신용.?카드|체크.?카드|보안.?코드|passw(or)?d|passcode|\b(otp|pin|ssn)\b|카드.?번호|주민.?(등록.?)?번호|계좌.?번호|비밀.?번호|인증.?번호/i.test(hints)) {
+      return { ok: false, error: 'This field needs manual input from the user.' };
+    }
+  }
+  if (personal && tag !== 'textarea' && (tag !== 'input' || !['text', 'tel', 'email', 'date', 'number', 'url', 'search'].includes(inputType ?? ''))) {
+    return { ok: false, error: 'Personal information needs a regular input field.' };
+  }
   if (requirePassword && (tag !== 'input' || inputType !== 'password')) {
     return { ok: false, error: `Target is not a password field (<${tag}${inputType ? ` type="${inputType}"` : ''}>).` };
   }
-  if (requirePassword) {
+  if (requirePassword || personal) {
     const form: HTMLFormElement | null = (el as HTMLInputElement).form ?? el.closest('form');
     if (form) {
       const baseHref =
@@ -506,6 +524,35 @@ export function fillSavedDirect(
     else (el as HTMLInputElement).value = value;
   } else {
     (el as HTMLElement).textContent = value;
+  }
+  if (personal) {
+    // Some forms replace the node synchronously on input. Re-identify only a unique
+    // field within the original document/shadow root, never by its personal value.
+    const selectors: WeakMap<Node, Set<string>> = W.__bpPersonalSelectors ??= new WeakMap();
+    const protectedFields: WeakSet<Element> = W.__bpPersonalEls ??= new class extends WeakSet<Element> {
+      override has(candidate: Element) {
+        if (super.has(candidate)) return true;
+        if (!['INPUT', 'TEXTAREA'].includes(candidate.tagName)) return false;
+        const root = candidate.getRootNode() as Document | ShadowRoot;
+        for (const selector of selectors.get(root) ?? []) {
+          if (candidate.matches(selector) && root.querySelectorAll(selector).length === 1) {
+            this.add(candidate);
+            return true;
+          }
+        }
+        return false;
+      }
+    }();
+    protectedFields.add(el);
+    const root = el.getRootNode() as Document | ShadowRoot;
+    for (const attr of ['id', 'data-testid', 'name', 'aria-label']) {
+      const key = el.getAttribute(attr);
+      if (!key || !/^[\p{L}\p{N}_.:@ -]{1,128}$/u.test(key)) continue;
+      const selector = `${tag}[${attr}="${key}"]`;
+      if (root.querySelectorAll(selector).length !== 1) continue;
+      selectors.set(root, (selectors.get(root) ?? new Set()).add(selector));
+      break;
+    }
   }
   if (requirePassword) {
     const secretEls: WeakSet<Element> = W.__bpSecretEls ?? (W.__bpSecretEls = new WeakSet<Element>());
@@ -910,13 +957,13 @@ export function readValue(ref: number): { value: string; type: string; editable:
   }
   if (isText(el)) {
     // `secret`: filled from the vault, so the caller must not repeat the value to the model.
-    return { value: el.value, type: el.tagName === 'INPUT' ? (el as HTMLInputElement).type : 'textarea', editable: !el.readOnly && !el.disabled, secret: !!W.__bpSecretEls?.has(el) };
+    return { value: el.value, type: el.tagName === 'INPUT' ? (el as HTMLInputElement).type : 'textarea', editable: !el.readOnly && !el.disabled, secret: !!W.__bpSecretEls?.has(el) || !!W.__bpPersonalEls?.has(el) };
   }
   if (el.isContentEditable) return { value: el.innerText, type: 'contenteditable', editable: true };
   const inner = el.querySelector('input,textarea,[contenteditable=true],[contenteditable=""]') as HTMLElement | null;
   if (inner) {
     const v = isText(inner) ? inner.value : inner.innerText;
-    return { value: v, type: 'nested', editable: true, secret: !!W.__bpSecretEls?.has(inner) };
+    return { value: v, type: 'nested', editable: true, secret: !!W.__bpSecretEls?.has(inner) || !!W.__bpPersonalEls?.has(inner) };
   }
   return { value: '', type: el.tagName.toLowerCase(), editable: false };
 }

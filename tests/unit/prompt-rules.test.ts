@@ -71,3 +71,18 @@ describe("the user's permission level and rules", () => {
     expect(INSTRUCTIONS).toMatch(/the user's rule refuses this/);
   });
 });
+
+it('keeps the personal workflow in both MCP servers and the interactive chat prompt', async () => {
+  const { readFileSync } = await import('node:fs');
+  const go = readFileSync(new URL('../../helper/mcpserver/server.go', import.meta.url), 'utf8');
+  const chat = buildSystemPrompt({ folders: [], vision: false, reader });
+  for (const text of [chat, INSTRUCTIONS]) {
+    expect(text).toMatch(/list_personal.*memory_query.*ask_user_info.*fill_personal/s);
+    expect(text).toContain('wait_user');
+    expect(text).toContain('10 minutes');
+    expect(text).toContain('Prefer ask_page');
+    expect(text).toContain('avoid screenshots');
+    expect(text).not.toContain('90 seconds');
+  }
+  expect(go).toContain(INSTRUCTIONS);
+});

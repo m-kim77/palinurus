@@ -55,6 +55,14 @@ npm run build
 
 > 🔌 **To use it from Claude Code or Codex**, follow [How to connect over MCP](docs/mcp.md#connect) after installing. It goes step by step, with pictures.
 
+**Optional: the terminal (macOS).** To run an AI command-line tool you already use right in the side panel, install the small local helper, then turn on Settings → **Terminal (Beta)**:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh
+```
+
+It verifies the download's SHA-256 checksum against the release's `SHA256SUMS` and, if Apple Silicon needs it, signs it ad hoc on your Mac; `curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh -s -- --uninstall` removes it. See [Use right in the terminal](docs/mcp.md#use-right-in-the-terminal).
+
 ### 2. Connect a model
 
 In the **Settings** tab → **Model connections**, press **Find models on this computer** to find the model servers running on your machine. For a cloud model, pick the provider on the same screen and enter your API key. The addresses of each server are in [the table below](#connect-a-model).
@@ -167,6 +175,7 @@ Every request an AI action triggered, with headers and bodies; copy them as a su
 
 - **Files**: connect a folder with the **Folders** button in the chat box, and the AI can read its files and upload one into a file input on the page.
 - **MCP**: Claude Code, Codex and other MCP clients can use the same browser tools in your own Chrome. See [docs/mcp.md](docs/mcp.md).
+- **Terminal (optional, off by default)**: run an AI command-line tool you already use right in the side panel, with Palinurus already connected, on a folder you choose. It needs the local helper above. See [docs/mcp.md](docs/mcp.md#use-right-in-the-terminal).
 
 ## Connect a model
 

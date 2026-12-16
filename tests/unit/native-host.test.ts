@@ -1,0 +1,545 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLang } from '../../src/lib/i18n';
+
+interface FakePort {
+  name: string;
+  posted: unknown[];
+  disconnected: boolean;
+  postMessage: ReturnType<typeof vi.fn>;
+  disconnect: ReturnType<typeof vi.fn>;
+  onMessage: { addListener: (fn: (msg: unknown) => void) => void; removeListener: (fn: (msg: unknown) => void) => void };
+  onDisconnect: { addListener: (fn: () => void) => void; removeListener: (fn: () => void) => void };
+  emitMessage: (msg: unknown) => void;
+  emitDisconnect: (lastErrorMessage?: string) => void;
+}
+
+let lastError: { message: string } | undefined;
+let permissionGranted = false;
+let nativePorts: FakePort[] = [];
+let badgeText = '';
+let badgeColor = '';
+const notificationsCreated = new Map<string, chrome.notifications.NotificationOptions>();
+const sessionStore: Record<string, unknown> = {};
+const localStore: Record<string, unknown> = {};
+
+function makePort(name: string): FakePort {
+  const msgListeners = new Set<(msg: unknown) => void>();
+  const discListeners = new Set<() => void>();
+  const posted: unknown[] = [];
+  const port: FakePort = {
+    name,
+    posted,
+    disconnected: false,
+    postMessage: vi.fn((msg: unknown) => {
+      if (port.disconnected) throw new Error('Port disconnected');
+      posted.push(msg);
+    }),
+    disconnect: vi.fn(() => {
+      port.disconnected = true;
+    }),
+    onMessage: {
+      addListener: (fn) => msgListeners.add(fn),
+      removeListener: (fn) => msgListeners.delete(fn),
+    },
+    onDisconnect: {
+      addListener: (fn) => discListeners.add(fn),
+      removeListener: (fn) => discListeners.delete(fn),
+    },
+    emitMessage: (msg) => {
+      for (const fn of msgListeners) fn(msg);
+    },
+    emitDisconnect: (errMsg) => {
+      port.disconnected = true;
+      lastError = errMsg ? { message: errMsg } : undefined;
+      for (const fn of discListeners) fn();
+      lastError = undefined;
+    },
+  };
+  return port;
+}
+
+const connectNative = vi.fn((host: string) => {
+  if (!permissionGranted) throw new Error('Missing nativeMessaging permission');
+  const port = makePort(host);
+  nativePorts.push(port);
+  return port;
+});
+
+vi.stubGlobal('chrome', {
+  runtime: {
+    get lastError() {
+      return lastError;
+    },
+    getManifest: () => ({ version: '0.1.3' }),
+    getURL: (p: string) => `chrome-extension://ext/${p}`,
+    connectNative,
+  },
+  permissions: {
+    contains: vi.fn(async () => permissionGranted),
+  },
+  action: {
+    setBadgeText: vi.fn(async ({ text }: { text: string }) => {
+      badgeText = text;
+    }),
+    setBadgeBackgroundColor: vi.fn(async ({ color }: { color: string }) => {
+      badgeColor = color;
+    }),
+  },
+  notifications: {
+    create: vi.fn(async (id: string, opts: chrome.notifications.NotificationOptions) => {
+      notificationsCreated.set(id, opts);
+      return id;
+    }),
+    clear: vi.fn(async (id: string) => {
+      notificationsCreated.delete(id);
+      return true;
+    }),
+  },
+  storage: {
+    local: {
+      get: vi.fn(async (key: string) => (key in localStore ? { [key]: structuredClone(localStore[key]) } : {})),
+      set: vi.fn(async (items: Record<string, unknown>) => {
+        Object.assign(localStore, structuredClone(items));
+      }),
+      remove: vi.fn(async (key: string) => {
+        delete localStore[key];
+      }),
+    },
+    session: {
+      setAccessLevel: vi.fn(async () => {}),
+      get: vi.fn(async (key?: string) => (key && key in sessionStore ? { [key]: structuredClone(sessionStore[key]) } : {})),
+      set: vi.fn(async (items: Record<string, unknown>) => {
+        Object.assign(sessionStore, structuredClone(items));
+      }),
+      remove: vi.fn(async (key: string | string[]) => {
+        for (const k of [key].flat()) delete sessionStore[k];
+      }),
+    },
+  },
+});
+
+const { BADGE_COLORS, BADGE_TEXT, BadgeController } = await import('../../src/lib/badge');
+const { NotificationController } = await import('../../src/lib/native/notifications');
+const { SESSION_VALUES_KEY, getSessionValue, setSessionValue } = await import('../../src/lib/native/session-values');
+const { NativeHostManager } = await import('../../src/lib/native/host');
+
+describe('NativeHostManager', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setLang('ko');
+    lastError = undefined;
+    permissionGranted = false;
+    nativePorts = [];
+    badgeText = '';
+    badgeColor = '';
+    notificationsCreated.clear();
+    for (const k of Object.keys(sessionStore)) delete sessionStore[k];
+    for (const k of Object.keys(localStore)) delete localStore[k];
+    connectNative.mockClear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function setup(opts?: { sidePanelOpen?: () => boolean }) {
+    const badge = new BadgeController();
+    let host!: InstanceType<typeof NativeHostManager>;
+    const notifications = new NotificationController({
+      isPanelOpen: () => (opts?.sidePanelOpen?.() ?? false) || host.hasPanelPorts(),
+    });
+    host = new NativeHostManager({ badge, notifications });
+    return { badge, notifications, host };
+  }
+
+  it('refuses to connect without nativeMessaging permission, connects immediately on permission grant, and disconnects on revoke', async () => {
+    const { host } = setup();
+
+    // No permission yet -> connect fails cleanly
+    await expect(host.connect()).resolves.toBe(false);
+    expect(connectNative).not.toHaveBeenCalled();
+    expect(host.getStatus().state).toBe('disconnected');
+
+    // Runtime permission granted -> connects immediately and sends hello
+    permissionGranted = true;
+    await host.handlePermissionAdded({ permissions: ['nativeMessaging'] });
+    expect(connectNative).toHaveBeenCalledWith('com.palinurus.helper');
+    expect(host.getStatus().state).toBe('connected');
+    expect(nativePorts[0].posted).toEqual([{ type: 'hello', version: '0.1.3' }]);
+
+    nativePorts[0].emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    // Store a session value to verify revoke wipes it
+    await setSessionValue('phone', '010-1234-5678');
+
+    // Runtime permission revoked -> disconnects immediately, clears session values, and refuses reconnect
+    permissionGranted = false;
+    await host.handlePermissionRemoved({ permissions: ['nativeMessaging'] });
+    expect(nativePorts[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(host.getStatus().state).toBe('disconnected');
+    await expect(getSessionValue('phone')).resolves.toBeUndefined();
+    expect(localStore['terminalEndedSession']).toEqual({ workspace_id: 'w1', agent: 'claude', ended_at: expect.any(String) });
+    await expect(host.connect()).resolves.toBe(false);
+    expect(connectNative).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues audit events while disconnected and sends them in order once connected', async () => {
+    const { host } = setup();
+    await host.recordAudit({ type: 'audit', action: 'first' });
+    await host.recordAudit({ type: 'audit', action: 'second' });
+    expect(connectNative).not.toHaveBeenCalled();
+
+    permissionGranted = true;
+    await host.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const sent = nativePorts[0].posted.filter((m) => (m as { type: string }).type === 'audit');
+    expect(sent.map((m) => (m as { action: string }).action)).toEqual(['first', 'second']);
+
+    await host.recordAudit({ type: 'audit', action: 'third' });
+    expect(nativePorts[0].posted.at(-1)).toMatchObject({ type: 'audit', action: 'third' });
+  });
+
+  it('queues an audit event a panel sends while the helper is absent and delivers it after connect', async () => {
+    const { host } = setup();
+    const panelPort = makePort('terminal');
+    host.attachPanelPort(panelPort as unknown as chrome.runtime.Port);
+    panelPort.emitMessage({ kind: 'audit', event: { type: 'audit', action: 'risky_action', details: { decision: 'approved', kind: 'click' } } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(panelPort.posted.some((m) => (m as { kind: string }).kind === 'error')).toBe(false);
+    expect(connectNative).not.toHaveBeenCalled();
+
+    permissionGranted = true;
+    await host.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const sent = nativePorts[0].posted.filter((m) => (m as { type: string }).type === 'audit');
+    expect(sent).toEqual([expect.objectContaining({ action: 'risky_action', details: { decision: 'approved', kind: 'click' } })]);
+  });
+
+  it('ignores a panel audit message whose event is not an audit', async () => {
+    const { host } = setup();
+    const panelPort = makePort('terminal');
+    host.attachPanelPort(panelPort as unknown as chrome.runtime.Port);
+    panelPort.emitMessage({ kind: 'audit', event: { type: 'stop', session_id: 's1' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(localStore['nativeAuditQueue']).toBeUndefined();
+  });
+
+  it('drops pty_output events while the panel is closed and relays them when a panel port is connected', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    // Panel is closed: pty_output must be dropped, never buffered for later replay by SW
+    native.emitMessage({ type: 'event', session_id: 's1', event: 'pty_output', data: 'aGVsbG8=' });
+
+    // Panel opens and connects a terminal port
+    const panelPort = makePort('terminal');
+    host.attachPanelPort(panelPort as unknown as chrome.runtime.Port);
+
+    // Panel receives current status snapshot only (not the dropped pty_output)
+    expect(panelPort.posted).toHaveLength(1);
+    expect(panelPort.posted[0]).toMatchObject({
+      kind: 'status',
+      state: 'connected',
+      session: { session_id: 's1', workspace_id: 'w1', agent: 'claude' },
+    });
+
+    // While panel is open, new pty_output and the replay it asked for are relayed
+    panelPort.emitMessage({ kind: 'helper', message: { type: 'replay', session_id: 's1' } });
+    native.emitMessage({ type: 'replay', session_id: 's1', data: 'aGVsbG8=', seq: 0, done: true });
+    native.emitMessage({ type: 'event', session_id: 's1', event: 'pty_output', data: 'd29ybGQ=' });
+    expect(panelPort.posted[1]).toEqual({
+      kind: 'helper',
+      message: { type: 'replay', session_id: 's1', data: 'aGVsbG8=', seq: 0, done: true },
+    });
+    expect(panelPort.posted[2]).toEqual({
+      kind: 'helper',
+      message: { type: 'event', session_id: 's1', event: 'pty_output', data: 'd29ybGQ=' },
+    });
+
+    // Panel closes: native port stays connected, subsequent pty_output is dropped again
+    panelPort.emitDisconnect();
+    expect(native.disconnected).toBe(false);
+    native.emitMessage({ type: 'event', session_id: 's1', event: 'pty_output', data: 'YWZ0ZXI=' });
+    expect(panelPort.posted).toHaveLength(3);
+  });
+
+  it('sends replay chunks only to the panel that asked, until the last chunk; live output still goes to every panel', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    const first = makePort('terminal');
+    const second = makePort('terminal');
+    host.attachPanelPort(first as unknown as chrome.runtime.Port);
+    host.attachPanelPort(second as unknown as chrome.runtime.Port);
+    first.posted.length = 0;
+    second.posted.length = 0;
+
+    second.emitMessage({ kind: 'helper', message: { type: 'replay', session_id: 's1' } });
+    native.emitMessage({ type: 'replay', session_id: 's1', data: 'YQ==', seq: 0 });
+    native.emitMessage({ type: 'event', session_id: 's1', event: 'pty_output', data: 'Yg==' });
+    native.emitMessage({ type: 'replay', session_id: 's1', data: 'Yw==', seq: 1, done: true });
+    native.emitMessage({ type: 'replay', session_id: 's1', data: 'ZA==', seq: 0, done: true });
+
+    const replays = (port: FakePort) => port.posted.filter((m) => (m as { message?: { type: string } }).message?.type === 'replay');
+    expect(replays(first)).toEqual([]);
+    expect(replays(second)).toHaveLength(2);
+    expect(first.posted.filter((m) => (m as { message?: { type: string } }).message?.type === 'event')).toHaveLength(1);
+    expect(second.posted.filter((m) => (m as { message?: { type: string } }).message?.type === 'event')).toHaveLength(1);
+  });
+
+  it('drops the remaining replay chunks when the requesting panel disconnects', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    const requester = makePort('terminal');
+    const other = makePort('terminal');
+    host.attachPanelPort(requester as unknown as chrome.runtime.Port);
+    host.attachPanelPort(other as unknown as chrome.runtime.Port);
+    requester.emitMessage({ kind: 'helper', message: { type: 'replay', session_id: 's1' } });
+    requester.emitDisconnect();
+    other.posted.length = 0;
+    native.emitMessage({ type: 'replay', session_id: 's1', data: 'YQ==', seq: 0, done: true });
+    expect(other.posted).toEqual([]);
+  });
+
+  it('saves the ended-session record when the CLI exits with no panel open, and only for the running session', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    native.emitMessage({ type: 'exit', session_id: 's1', code: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(localStore['terminalEndedSession']).toMatchObject({ workspace_id: 'w1', agent: 'claude' });
+    expect(Object.keys(localStore['terminalEndedSession'] as object).sort()).toEqual(['agent', 'ended_at', 'workspace_id']);
+
+    delete localStore['terminalEndedSession'];
+    native.emitMessage({ type: 'exit', session_id: 'unknown', code: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(localStore['terminalEndedSession']).toBeUndefined();
+  });
+
+  it('validates messages in both directions and drops malformed helper payloads', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    const panelPort = makePort('terminal');
+    host.attachPanelPort(panelPort as unknown as chrome.runtime.Port);
+    panelPort.posted.length = 0;
+
+    // Untrusted/malformed messages from helper are silently dropped
+    native.emitMessage({ type: 'event', session_id: 's1', event: 'pty_output', data: '!!!not-base64!!!' });
+    native.emitMessage({ type: 'evil_command', exec: 'rm -rf /' });
+    expect(panelPort.posted).toEqual([]);
+
+    // Valid panel -> helper message is forwarded; invalid outbound message is rejected
+    panelPort.emitMessage({ kind: 'helper', message: { type: 'replay', session_id: 's1' } });
+    panelPort.emitMessage({ kind: 'helper', message: { type: 'exec', command: 'whoami' } });
+    expect(native.posted).toEqual([
+      { type: 'hello', version: '0.1.3' },
+      { type: 'replay', session_id: 's1' },
+    ]);
+  });
+
+  it.each(['hello', 'started', 'disconnect'])('clears orphaned session data on %s after a worker restart', async event => {
+    await setSessionValue('email', 'old@example.test');
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    if (event === 'disconnect') native.emitDisconnect('Native host has exited.');
+    else if (event === 'hello') native.emitMessage({ type: 'hello', version: '0.1.3', os: 'darwin', agents: [] });
+    else native.emitMessage({ type: 'started', session_id: 'fresh', workspace_id: 'w1', agent: 'claude' });
+    expect(await getSessionValue('email')).toBeUndefined();
+  });
+
+  it('keeps the live session on reconnect and duplicate starts but wipes it on a different start', async () => {
+    await setSessionValue('email', 'live@example.test');
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const session = { session_id: 'live', workspace_id: 'w1', agent: 'claude' };
+    nativePorts[0].emitMessage({ type: 'hello', version: '0.1.3', os: 'darwin', agents: [], session });
+    nativePorts[0].emitMessage({ type: 'started', ...session });
+    expect(await getSessionValue('email')).toBe('live@example.test');
+    nativePorts[0].emitMessage({ type: 'started', ...session, session_id: 'next' });
+    expect(await getSessionValue('email')).toBeUndefined();
+  });
+
+  it('updates badge, notifies when closed on browser_waiting, and clears session values on exit', async () => {
+    permissionGranted = true;
+    const { badge, host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+
+    // Session starts -> busy dot
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    await setSessionValue('email', 'user@example.com');
+    await badge.flush();
+    expect(badgeText).toBe(BADGE_TEXT.dot);
+    expect(badgeColor).toBe(BADGE_COLORS.busy);
+
+    // Idle after 30s -> gray dot
+    native.emitMessage({ type: 'activity', session_id: 's1', state: 'idle' });
+    await badge.flush();
+    expect(badgeText).toBe(BADGE_TEXT.dot);
+    expect(badgeColor).toBe(BADGE_COLORS.idle);
+
+    // Panel closed + browser_waiting -> badge "!" + notification
+    native.emitMessage({ type: 'browser_waiting', session_id: 's1', request_id: 'req-1', tool: 'click' });
+    await badge.flush();
+    expect(badgeText).toBe('!');
+    expect(badgeColor).toBe(BADGE_COLORS.waiting);
+    expect(notificationsCreated.size).toBe(1);
+
+    // browser_resumed -> notification cleared, badge returns to idle gray dot
+    native.emitMessage({ type: 'browser_resumed', session_id: 's1', request_id: 'req-1' });
+    await badge.flush();
+    expect(badgeText).toBe(BADGE_TEXT.dot);
+    expect(badgeColor).toBe(BADGE_COLORS.idle);
+    expect(notificationsCreated.size).toBe(0);
+
+    // Session values still present while running
+    expect(SESSION_VALUES_KEY in sessionStore).toBe(true);
+
+    // Exit -> badge cleared and session values wiped
+    native.emitMessage({ type: 'exit', session_id: 's1', code: 0 });
+    await badge.flush();
+    await vi.runAllTimersAsync();
+    expect(badgeText).toBe('');
+    expect(SESSION_VALUES_KEY in sessionStore).toBe(false);
+  });
+
+  it('reconnects with exponential backoff on unexpected disconnect, and stops if host is not installed', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    expect(nativePorts).toHaveLength(1);
+
+    nativePorts[0].emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    await setSessionValue('phone', 'test-mobile');
+    // Unexpected crash -> schedules reconnect after 1000ms
+    nativePorts[0].emitDisconnect('Native host has exited.');
+    expect(host.getStatus().state).toBe('connecting');
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(await getSessionValue('phone')).toBeUndefined();
+    expect(connectNative).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(connectNative).toHaveBeenCalledTimes(2);
+    expect(host.getStatus().state).toBe('connected');
+
+    // Host not installed error -> marks not_installed and does NOT spin reconnect loop
+    nativePorts[1].emitDisconnect('Specified native messaging host not found.');
+    expect(host.getStatus().state).toBe('not_installed');
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connectNative).toHaveBeenCalledTimes(2);
+  });
+
+  it('backs off exponentially and stops after maxReconnectAttempts if host keeps crashing before responding', async () => {
+    permissionGranted = true;
+    const badge = new BadgeController();
+    const notifications = new NotificationController({ isPanelOpen: () => false });
+    const host = new NativeHostManager({
+      badge,
+      notifications,
+      baseReconnectMs: 1000,
+      maxReconnectMs: 10_000,
+      maxReconnectAttempts: 3,
+    });
+
+    await host.connect();
+    expect(connectNative).toHaveBeenCalledTimes(1);
+
+    // Crash #1 -> waits 1000ms
+    nativePorts[0].emitDisconnect('Native host has exited.');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(connectNative).toHaveBeenCalledTimes(2);
+
+    // Crash #2 (without hello) -> waits 2000ms
+    nativePorts[1].emitDisconnect('Native host has exited.');
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(connectNative).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(connectNative).toHaveBeenCalledTimes(3);
+
+    // Crash #3 -> waits 4000ms
+    nativePorts[2].emitDisconnect('Native host has exited.');
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(connectNative).toHaveBeenCalledTimes(4);
+
+    // Crash #4 -> cap reached, stays disconnected
+    nativePorts[3].emitDisconnect('Native host has exited.');
+    expect(host.getStatus().state).toBe('disconnected');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connectNative).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps the last task title for the running session so a reopened panel shows it', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    native.emitMessage({ type: 'task_changed', session_id: 's1', task_id: 't1', title: '전입신고', status: 'running' });
+    // A change that names another session must not overwrite it.
+    native.emitMessage({ type: 'task_changed', session_id: 'other', task_id: 't9', title: 'x', status: 'running' });
+
+    const panel = makePort('terminal');
+    host.attachPanelPort(panel as unknown as chrome.runtime.Port);
+    expect(panel.posted[0]).toMatchObject({
+      kind: 'status',
+      session: { session_id: 's1', task_id: 't1', task_title: '전입신고', task_status: 'running' },
+    });
+
+    native.emitMessage({ type: 'started', session_id: 's2', workspace_id: 'w1', agent: 'claude' });
+    expect(host.getStatus().session?.task_title).toBeUndefined();
+  });
+
+  it('retains session values across panel close and reopen, then clears them on session exit', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+
+    const panel1 = makePort('terminal');
+    host.attachPanelPort(panel1 as unknown as chrome.runtime.Port);
+    native.emitMessage({ type: 'started', session_id: 's-keep', workspace_id: 'w1', agent: 'claude' });
+    await setSessionValue('phone', '010-1234-5678', { label: 'Mobile', type: 'phone' });
+
+    // Close panel -> native port stays up and session values survive.
+    panel1.emitDisconnect();
+    expect(native.disconnected).toBe(false);
+    await expect(getSessionValue('phone')).resolves.toBe('010-1234-5678');
+
+    // Reopen panel -> session values are still intact.
+    const panel2 = makePort('terminal');
+    host.attachPanelPort(panel2 as unknown as chrome.runtime.Port);
+    await expect(getSessionValue('phone')).resolves.toBe('010-1234-5678');
+
+    // Session ends -> session values are cleared.
+    native.emitMessage({ type: 'exit', session_id: 's-keep', code: 0 });
+    await vi.runAllTimersAsync();
+    await expect(getSessionValue('phone')).resolves.toBeUndefined();
+  });
+
+  it('handles synchronous connectNative failure right after revocation without leaving a broken state', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    connectNative.mockImplementationOnce(() => {
+      throw new Error('Missing nativeMessaging permission');
+    });
+    await expect(host.connect()).resolves.toBe(false);
+    expect(host.getStatus().state).toBe('disconnected');
+    expect(host.getStatus().error).toContain('nativeMessaging');
+  });
+});

@@ -1,3 +1,4 @@
+import { PersonalCard } from './PersonalCard';
 import { useEffect, useRef, useState } from 'react';
 import type { LinkStatus } from '../../lib/bridge/link';
 import { t } from '../../lib/i18n';
@@ -112,15 +113,22 @@ function Record({ r }: { r: BridgeRecord }) {
   );
 }
 
+/** True while the MCP broker has any waiting approval / identity / vault / CAPTCHA card. */
+export function hasBridgeWaitingCard(bridge?: BridgeState): boolean {
+  return !!(bridge?.personalPending || bridge?.pending || bridge?.identityPending || bridge?.unlockPending || bridge?.captchaPending);
+}
+
 /** Shown above every tab while an MCP client waits for the user's yes or no. */
 export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
   const p = bridge.pending;
+  if (bridge.personalPending) return <PersonalCard key={bridge.personalPending.id} pending={bridge.personalPending} />;
   if (bridge.captchaPending) return <CaptchaCard pending={bridge.captchaPending} testPrefix="bridge-captcha" />;
   if (bridge.unlockPending) return <VaultUnlockCard pending={bridge.unlockPending} testPrefix="bridge-vault-unlock" />;
   if (bridge.identityPending) return <IdentityConfirm key={`${bridge.identityPending.request.origin} ${bridge.identityPending.request.suggestedId}`} pending={bridge.identityPending} testPrefix="bridge-identity-confirm" />;
   if (!p) return null;
   return (
     <div className="confirm-bar" data-testid="bridge-confirm-bar" role="alertdialog">
+      {(p.tab || p.site) && <small className="muted" data-testid="bridge-confirm-target" dir="ltr">{[p.tab, p.site].filter(Boolean).join(' · ')}</small>}
       <span className="confirm-text">
         {p.kind === 'upload'
           ? t(`${p.client}가 내 파일을 이 사이트에 올리려고 합니다`, `${p.client} is about to upload your file to this site`)
@@ -131,7 +139,7 @@ export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
               : t(`${p.client}가 누르려고 합니다`, `${p.client} is about to click`)}
         : {p.kind === 'eval' ? <pre className="eval-code">{p.what}</pre> : <b>{p.what}</b>}
       </span>
-      <ConfirmButtons kind={p.kind} offerRule={p.offerRule} answer={p.answer} testPrefix="bridge-confirm" />
+      <ConfirmButtons kind={p.kind} offerRule={p.offerRule} ruleSite={p.site} answer={p.answer} testPrefix="bridge-confirm" />
     </div>
   );
 }

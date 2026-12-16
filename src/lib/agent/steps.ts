@@ -66,6 +66,13 @@ export function secretRanges(text: string, secrets: Iterable<string>): [number, 
   const found: [number, number][] = [];
   for (const v of secrets) {
     if (v.length < MIN_SECRET) continue;
+    // Email echoes may change case in either part, including in a form body.
+    // Match the escaped literal so Unicode case folding keeps the original offsets.
+    if (v.includes('@') || v.includes('%40')) {
+      const literal = new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+      for (const match of text.matchAll(literal)) found.push([match.index, match.index + match[0].length]);
+      continue;
+    }
     for (let i = text.indexOf(v); i >= 0; i = text.indexOf(v, i + v.length)) found.push([i, i + v.length]);
   }
   found.sort((a, b) => a[0] - b[0]);

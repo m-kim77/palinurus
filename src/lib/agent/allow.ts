@@ -140,6 +140,18 @@ export interface AutoAllowHook {
   /** Who is pressing, for the record: 'chat', or the MCP client's name. */
   by: string;
   check(action: PressedAction): Promise<Decision>;
+  /** Told how each risky press ended, without its text: the MCP bridge's audit trail. */
+  record?(outcome: RiskyOutcome): void;
+}
+
+/** How a risky press ended; no button text, typed text or URL path ever goes in here. */
+export interface RiskyOutcome {
+  decision: 'approved' | 'denied' | 'auto_allowed';
+  kind: ConfirmKind;
+  /** The page's origin (scheme, host, port), when known. */
+  site?: string;
+  /** Auto-allow only: the level and kind that covered it ("level:category"), 'user_rule' for the user's own button rule, 'session' for an earlier "allow this session". */
+  rule?: string;
 }
 
 /** Why a rule that is on did not answer, for the agent reading the tool result. */
@@ -174,6 +186,18 @@ async function autoDecision(auto: AutoAllowHook, what: string, detail: ConfirmDe
     return { allow: false, reason: 'off' };
   }
 }
+
+function emit(auto: AutoAllowHook | undefined, kind: ConfirmKind, host: string | undefined, detail: ConfirmDetail | undefined, decision: RiskyOutcome['decision'], rule?: string): void {
+  if (!auto?.record) return;
+  const site = originOfUrl(detail?.url) ?? (siteKey(host) || undefined);
+  try {
+    auto.record({ decision, kind, ...(site ? { site } : {}), ...(rule ? { rule } : {}) });
+  } catch {
+    // An audit that cannot be written never stops the press.
+  }
+}
+
+const ruleName = (decision: Extract<Decision, { allow: true }>): string => (decision.rule ? 'user_rule' : `${decision.level}:${decision.category}`);
 
 const autoNote = (decision: Extract<Decision, { allow: true }>): string =>
   decision.rule
@@ -210,18 +234,31 @@ export function allowingConfirm(
     // Clicks and resends only: JavaScript is always the user's to answer, and uploads have their own confirmer (allowingUpload).
     // Judged before the session grant: the user's "always refuse" and "ask first" rules win over it too.
     const decision = auto && (click || kind === 'request') ? await autoDecision(auto, what, detail, click ? 'click' : 'request') : undefined;
-    if (decision?.allow) return { ok: true, note: autoNote(decision) };
-    if (decision?.reason === 'rule-refuse') return { ok: false, note: refusedNote(decision.rule) };
-    if (beyondOnce && decision?.reason !== 'rule-ask' && session.clicksAllowed) return true;
+    if (decision?.allow) {
+      emit(auto, kind, host, detail, 'auto_allowed', ruleName(decision));
+      return { ok: true, note: autoNote(decision) };
+    }
+    if (decision?.reason === 'rule-refuse') {
+      emit(auto, kind, host, detail, 'denied', 'user_rule');
+      return { ok: false, note: refusedNote(decision.rule) };
+    }
+    if (beyondOnce && decision?.reason !== 'rule-ask' && session.clicksAllowed) {
+      emit(auto, kind, host, detail, 'auto_allowed', 'session');
+      return true;
+    }
     // Not where an "ask first" rule asked: a run-right-away rule would never act there.
     const offer = decision?.reason === 'rule-ask' ? null : offersRule(kind, what, host, detail);
     // The question names the step of a batch; the rules above judged the control's own name.
     const question = detail?.step ? `${what} (${detail.step})` : what;
     const choice = offer ? await ask(question, asked, host, { rule: true }) : await ask(question, asked, host);
     const why = decision ? NOT_COVERED[decision.reason] : '';
-    if (choice === 'deny') return auto ? { ok: false, note: `${WAITED_NO}${why}` } : false;
+    if (choice === 'deny') {
+      emit(auto, kind, host, detail, 'denied');
+      return auto ? { ok: false, note: `${WAITED_NO}${why}` } : false;
+    }
     if (beyondOnce && choice === 'session') session.clicksAllowed = true;
     if (offer && choice === 'rule') await rememberRule(deps, offer);
+    emit(auto, kind, host, detail, 'approved');
     return auto ? { ok: true, note: `${WAITED_YES}${why}` } : true;
   };
 }
@@ -233,8 +270,12 @@ export function allowingConfirm(
 export function allowingUpload(ask: (what: string, host?: string) => Promise<boolean>, auto?: AutoAllowHook): (what: string, host?: string, detail?: ConfirmDetail) => Promise<ConfirmAnswer> {
   return async (what, host, detail) => {
     const decision = auto ? await autoDecision(auto, what, detail, 'upload') : undefined;
-    if (decision?.allow) return { ok: true, note: autoNote(decision) };
+    if (decision?.allow) {
+      emit(auto, 'upload', host, detail, 'auto_allowed', ruleName(decision));
+      return { ok: true, note: autoNote(decision) };
+    }
     const ok = await ask(what, host);
+    emit(auto, 'upload', host, detail, ok ? 'approved' : 'denied');
     if (!auto) return ok;
     const why = decision ? NOT_COVERED[decision.reason] : '';
     return { ok, note: `${ok ? WAITED_YES : WAITED_NO}${why}` };

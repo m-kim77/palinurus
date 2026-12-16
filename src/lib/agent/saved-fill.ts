@@ -2,7 +2,7 @@
 import { getVaultStatus, isAllowedSecretOrigin, loadVaultEntries, originMatches, type VaultEntry } from '../vault/store';
 
 /** What the vault is needed for, so the password card can say it. */
-export type UnlockReason = 'identity' | 'login';
+export type UnlockReason = 'identity' | 'login' | 'personal' | 'setup';
 
 /** Asks the user for the vault password; true once the vault is open. `site`: the page the saved value would go to. */
 export type VaultUnlock = (why?: UnlockReason, site?: string) => Promise<boolean>;

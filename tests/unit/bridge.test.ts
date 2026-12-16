@@ -14,9 +14,17 @@ vi.stubGlobal('chrome', {
     onReplaced: { addListener: () => {}, removeListener: () => {} },
   },
 });
-const { bridgeToolDefs } = await import('../../src/lib/bridge/tools');
+const { bridgeToolDefs, personalSession } = await import('../../src/lib/bridge/tools');
 
 const FOLDER = { name: 'Docs' } as FolderSource;
+const FULL_TOOL_CONTEXT = {
+  folders: [FOLDER],
+  toolGroups: { qa: true, dev: true, recon: true },
+  hasVault: true,
+  personal: true,
+  identity: [{ label: 'x' }],
+  reader: {},
+};
 const names = (defs: { name: string }[]) => defs.map((d) => d.name);
 
 describe('bridge handshake proofs', () => {
@@ -64,9 +72,52 @@ describe('bridge tools', () => {
     expect(names(bridgeToolDefs({ folders: [], toolGroups: {}, reader }))).toContain('ask_page');
   });
 
+  it('requires a live assistant workspace or explicit per-workspace developer opt-in', () => {
+    const session = { session_id: 's', workspace_id: 'w', agent: 'agent' };
+    const workspace = { workspace_id: 'w', name: 'work', mode: 'developer' as const, last_used: '' };
+    const terminal = { session, workspaces: [workspace] };
+    expect(personalSession(terminal, { enabled: true })).toBeUndefined();
+    expect(personalSession(terminal, { enabled: true, personalWorkspaces: ['other'] })).toBeUndefined();
+    expect(personalSession(terminal, { enabled: true, personalWorkspaces: ['w'] })).toBe('s');
+    expect(personalSession({ session, workspaces: [{ ...workspace, mode: 'assistant' }] }, { enabled: true })).toBe('s');
+    expect(personalSession({ session, workspaces: [] }, { enabled: true })).toBeUndefined();
+  });
+
+  it('gates the three personal tools as one group', () => {
+    const personal = ['list_personal', 'fill_personal', 'ask_user_info'];
+    expect(names(bridgeToolDefs({ folders: [], personal: true }))).toEqual(expect.arrayContaining(personal));
+    expect(names(bridgeToolDefs({ folders: [], personal: false })).filter(n => personal.includes(n))).toEqual([]);
+  });
+
   it("the bridge's list for before the panel connects is the full list (vitest run -u rewrites it)", async () => {
-    const full = JSON.stringify(bridgeToolDefs({ folders: [FOLDER], toolGroups: { qa: true, dev: true, recon: true }, hasVault: true, identity: [{ label: 'x' }], reader: {} }), null, 2) + '\n';
+    const full = JSON.stringify(bridgeToolDefs(FULL_TOOL_CONTEXT), null, 2) + '\n';
     await expect(full).toMatchFileSnapshot('../../mcp-bridge/src/tools.json');
+    await expect(full).toMatchFileSnapshot('../../helper/mcpserver/tools.json');
+  });
+
+  it('classifies every MCP bridge tool for assistant workspace initialization', async () => {
+    const { WORKSPACE_TOOLS } = await import('../../src/lib/native/workspace-tools');
+    const categorized = new Set(WORKSPACE_TOOLS.filter(({ category }) => category).map(({ name }) => name));
+    expect(names(bridgeToolDefs(FULL_TOOL_CONTEXT)).filter((name) => !categorized.has(name))).toEqual([]);
+    expect(new Set(names(WORKSPACE_TOOLS)).size).toBe(WORKSPACE_TOOLS.length);
+  });
+
+  it('uses the design permissions for the browser and helper tools listed in Section 4.5', async () => {
+    const { WORKSPACE_TOOLS } = await import('../../src/lib/native/workspace-tools');
+    const categories = new Map(WORKSPACE_TOOLS.map(({ name, category }) => [name, category]));
+    const allow = [
+      'get_page', 'get_page_text', 'list_tabs', 'find', 'search_text', 'get_html', 'list_images',
+      'view_images', 'screenshot', 'ask_page', 'memory_query', 'memory_get', 'task_get', 'task_list',
+      'list_personal', 'memory_log', 'task_create', 'task_update', 'task_handoff', 'ask_user_info',
+      'wait_user', 'click', 'type', 'fill_form', 'fill_personal', 'select_option', 'press_key',
+      'scroll', 'hover', 'navigate', 'open_tab', 'switch_tab', 'run_steps',
+    ];
+    const ask = [
+      'evaluate_js', 'upload_file', 'resend_request', 'list_requests', 'get_request',
+      'inspect_request', 'get_console',
+    ];
+    for (const name of allow) expect(['read', 'memory', 'ask_user', 'action'], name).toContain(categories.get(name));
+    for (const name of ask) expect(['raw', 'high_risk'], name).toContain(categories.get(name));
   });
 });
 

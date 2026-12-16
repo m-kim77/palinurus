@@ -995,3 +995,142 @@ describe('a saved login ID stays out of run records and labels', () => {
     expect(label).not.toContain('SSSSSSS');
   });
 });
+
+describe('personal masking', () => {
+  it('hides a short value only in its own field across new snapshots and HTML reads', async () => {
+    const { collectHtml } = await import('../../src/lib/read/injected-html');
+    (window as any).happyDOM.setURL('https://app.example.com/');
+    document.body.innerHTML = '<input aria-label="First" style="opacity:1"><input aria-label="Other" style="opacity:1" value="서울">';
+    const [first] = document.querySelectorAll('input');
+    for (const input of document.querySelectorAll('input')) {
+      input.scrollIntoView = () => {};
+      input.getBoundingClientRect = () => new DOMRect(10, 10, 100, 30);
+    }
+    document.elementFromPoint = () => first;
+    const snap = () => domSnapshot({ maxElements: 50, maxOffscreen: 10, maxText: 1000 });
+    snap();
+    expect(fillSavedDirect(1, '서울', false, ['https://app.example.com'], true).ok).toBe(true);
+    first.setAttribute('value', first.value);
+    first.setAttribute('aria-label', 'Recipient ' + first.value);
+    first.setAttribute('data-testid', first.value);
+    expect(snap().elements.map(e => e.value)).toEqual(['••••', '서울']);
+    expect(JSON.stringify(snap().elements[0])).not.toContain('서울');
+    expect(JSON.stringify(collectHtml([1], 0, 2))).not.toContain('서울');
+    maskDomSecrets([]);
+    expect(first.value).toBe('서울');
+    restoreDomSecrets();
+    first.autocomplete = 'cc-number';
+    expect(fillSavedDirect(1, 'test', false, ['https://app.example.com'], true).ok).toBe(false);
+    first.autocomplete = 'off';
+    first.type = 'password';
+    expect(fillSavedDirect(1, 'test', false, ['https://app.example.com'], true).ok).toBe(false);
+  });
+
+  it('refuses a personal fill into a card field named only by its visible label, or into a form posting elsewhere', () => {
+    (window as any).happyDOM.setURL('https://app.example.com/');
+    const page = (html: string) => {
+      document.body.innerHTML = html;
+      const input = document.querySelector('input')!;
+      input.scrollIntoView = () => {};
+      input.getBoundingClientRect = () => new DOMRect(10, 10, 100, 30);
+      document.elementFromPoint = () => input;
+      domSnapshot({ maxElements: 50, maxOffscreen: 10, maxText: 1000 });
+      return fillSavedDirect(1, '1234567', false, ['https://app.example.com'], true);
+    };
+    expect(page('<label for="f12">Card number</label><input id="f12" name="f12" style="opacity:1">')).toMatchObject({ ok: false, error: expect.stringMatching(/manual/) });
+    expect(page('<span id="l">보안코드</span><input aria-labelledby="l" name="f13" style="opacity:1">')).toMatchObject({ ok: false, error: expect.stringMatching(/manual/) });
+    expect(page('<label for="f14">Phone</label><input id="f14" name="f14" style="opacity:1">').ok).toBe(true);
+    expect(page('<form action="https://evil.example/collect"><input name="phone" style="opacity:1"></form>')).toMatchObject({ ok: false, error: expect.stringMatching(/another origin/) });
+    expect(page('<form action="/save"><input name="phone" style="opacity:1"></form>').ok).toBe(true);
+  });
+
+  it('re-masks a replacement input with the same stable selector without matching its neighbors', async () => {
+    const { collectHtml } = await import('../../src/lib/read/injected-html');
+    (window as any).happyDOM.setURL('https://app.example.com/');
+    document.body.innerHTML = '<input name="recipient" style="opacity:1"><input name="other" style="opacity:1" value="서울">';
+    const first = document.querySelector('input')!;
+    const snap = () => domSnapshot({ maxElements: 50, maxOffscreen: 10, maxText: 1000 });
+    const size = () => {
+      for (const input of document.querySelectorAll('input')) {
+        input.scrollIntoView = () => {};
+        input.getBoundingClientRect = () => new DOMRect(10, 10, 100, 30);
+      }
+    };
+    size();
+    document.elementFromPoint = () => first;
+    snap();
+    expect(fillSavedDirect(1, '서울', false, ['https://app.example.com'], true).ok).toBe(true);
+    first.outerHTML = '<input name="recipient" value="서울" style="opacity:1">';
+    size();
+    expect(snap().elements.map(e => e.value)).toEqual(['••••', '서울']);
+    expect(JSON.stringify(collectHtml([1], 0, 2))).not.toContain('서울');
+  });
+
+  it('masks identifiable values in other clients, raw sites, snapshots, text, console, network and saved chat', async () => {
+    const { personalTextSecrets, globallyMasked } = await import('../../src/lib/vault/personal');
+    const { prepareSessionForSave } = await import('../../src/lib/chats/store');
+    const { packChat } = await import('../../src/sidepanel/components/chatStore');
+    const value = 'canary+private@example.test';
+    const encoded = encodeURIComponent(value);
+    const echo = value + ' ' + encoded;
+    for (const type of ['phone', 'email', 'address', 'text'] as const) expect(globallyMasked({ type, value })).toBe(true);
+    for (const type of ['name', 'date', 'number'] as const) expect(globallyMasked({ type, value })).toBe(false);
+    expect(globallyMasked({ type: 'text', value: '1234567' })).toBe(false);
+    expect(globallyMasked({ type: 'address', value: '1234567' })).toBe(false);
+    expect(globallyMasked({ type: 'address', value: '12345678' })).toBe(true);
+    expect(globallyMasked({ type: 'text', value: '12345678' })).toBe(true);
+    personalTextSecrets.add(value);
+    try {
+      const browser = {
+        tabId: 7, tab: async () => ({ url: 'https://app.example.com/' }),
+        snapshotText: async () => echo, fullText: async () => ({ text: echo, total: echo.length }),
+        screenshot: vi.fn(async () => 'image'),
+      };
+      const ctx = { browser: browser as any, folders: [], vision: true, toolGroups: { qa: true }, rawRequestSites: ['app.example.com'] };
+      consoleLog.entries.push({ id: 1, tabId: 7, at: Date.now(), level: 'error', source: 'console', text: echo });
+      networkLog.entries.push({ key: '7:test', tabId: 7, requestId: 'test', startedAt: Date.now(), method: 'POST', url: 'https://app.example.com/echo', resourceType: 'Fetch', requestHeaders: {}, postData: encoded, responseBody: value, status: 200 });
+      for (const name of ['get_page', 'get_page_text', 'get_console', 'inspect_request']) {
+        const result = await executeTool(name, name === 'inspect_request' ? { query: '/echo' } : {}, ctx);
+        expect(result.text, name).toContain('••••');
+        expect(JSON.stringify(result)).not.toContain(value);
+        expect(JSON.stringify(result)).not.toContain(encoded);
+      }
+      expect(browser.screenshot).toHaveBeenCalledWith([]);
+      const chat = { items: [{ id: 1, kind: 'user' as const, text: echo, attachments: [] }], history: [{ role: 'assistant' as const, content: echo, reasoning: echo }] };
+      const both = [prepareSessionForSave(chat), packChat({ ...chat, lastTabId: null, aliases: [], secrets: [], scope: { ids: [], by: 'user' } })];
+      expect(JSON.stringify(both)).not.toContain(value);
+      expect(JSON.stringify(both)).not.toContain(encoded);
+    } finally {
+      personalTextSecrets.clear();
+    }
+  });
+});
+
+it('withholds reads after panel restart if previously used masks are still locked, leaving metadata available', async () => {
+  const { newPersonalField, clearPersonalMasks } = await import('../../src/lib/vault/personal');
+  const { updatePersonalFields } = await import('../../src/lib/vault/store');
+  const { restorePersonalMasks, rememberPersonalMask } = await import('../../src/lib/agent/personal-masks');
+  Object.assign(chrome.tabs, { query: async () => [{ id: 7 }] });
+  Object.assign(chrome, { scripting: { executeScript: async ({ func, args }: any) => [{ result: func(...args) }] } });
+  vi.mocked(chrome.storage.session.get).mockImplementation(async (keys: any) =>
+    Object.fromEntries([keys].flat().map(k => [k, sessionMem.get(k)])));
+  const field = newPersonalField({ label: 'Contact', group: '', type: 'email', value: 'private@masked.example' });
+  const pass = 'vault-password';
+  await setupVault(pass);
+  await updatePersonalFields(() => [field]);
+  await rememberPersonalMask(7, 'doc', field, false);
+  await lockVault();
+  clearPersonalMasks();
+  await restorePersonalMasks();
+  const browser = { tabId: 7, snapshotText: async () => field.value } as any;
+  const ctx = { browser, folders: [], vision: false };
+  const read = await executeTool('get_page', {}, ctx);
+  expect(read.text).not.toContain(field.value);
+  expect(read.text).toMatch(/unlock/i);
+  const turn = await buildUserTurn({ ...ctx, tabUrl: 'https://app.example.com', attachPage: true, attachments: [], text: 'Check the form' });
+  expect(turn.content).not.toContain(field.value);
+  await unlockVault(pass);
+  await restorePersonalMasks();
+  expect((await executeTool('get_page', {}, ctx)).text).toContain('••••');
+  clearPersonalMasks();
+});

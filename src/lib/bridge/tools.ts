@@ -1,3 +1,6 @@
+import type { RunningSessionInfo, WorkspaceInfo } from '../native/protocol';
+import type { TerminalSettings } from '../settings-store';
+import { PERSONAL_TOOLS } from '../agent/personal-tools';
 import { getToolDefs, type ToolContext } from '../agent/tools';
 import { TabScope } from '../browser/tabscope';
 import type { ToolDef } from '../providers/types';
@@ -16,8 +19,8 @@ const SOME_TABS = new TabScope([], 0, new Map());
 export const IMAGE_TOOLS = new Set(['screenshot', 'read_file', 'view_images']);
 
 /** The tools an MCP client gets: the chat's (getToolDefs) under the same site limit, vault and tool-group settings. */
-export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'>): ToolDef[] {
-  return getToolDefs({
+export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'> & { personal?: boolean }): ToolDef[] {
+  const defs = getToolDefs({
     folders: ctx.folders,
     vision: true,
     tabs: SOME_TABS,
@@ -30,6 +33,7 @@ export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'lin
     identity: ctx.identity,
     reader: ctx.reader,
   }).filter((d) => !LEFT_OUT.has(d.name));
+  return ctx.personal ? [...defs, ...PERSONAL_TOOLS] : defs;
 }
 
 /** The vault as an MCP call sees it: the open vault's entries, or that one exists but is locked. */
@@ -46,4 +50,15 @@ export async function bridgeVault(): Promise<BridgeVault> {
   const entries = await loadVaultEntries().catch(() => null);
   if (entries) return { vault: entries, vaultLocked: false };
   return { vaultLocked: (await getVaultStatus().catch(() => 'empty')) === 'locked' };
+}
+
+/** Only a running terminal's own calls can use that workspace's personal permissions. */
+export function personalSession(
+  terminal?: { session: RunningSessionInfo | null; workspaces: WorkspaceInfo[] },
+  enabled?: TerminalSettings,
+): string | undefined {
+  const session = terminal?.session;
+  if (!enabled?.enabled || !session) return;
+  const ws = terminal.workspaces.find(w => w.workspace_id === session.workspace_id);
+  if (ws && (ws.mode === 'assistant' || enabled.personalWorkspaces?.includes(ws.workspace_id))) return session.session_id;
 }

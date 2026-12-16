@@ -1,0 +1,505 @@
+/**
+ * Native Messaging message types (Section 4.1 & 3.1) and strict validators.
+ * Helper inputs are treated as untrusted: every field is validated and reconstructed
+ * into a clean object so unexpected fields (such as filesystem paths) never pass through.
+ */
+
+import type { EndedSessionRecord } from './ended-session';
+
+export const TERMINAL_PORT_NAME = 'terminal';
+
+/**
+ * Whether a runtime port was opened by one of the extension's own pages. A content script runs in a web
+ * page's process and may connect too; its sender carries the page's address, so it is refused: the
+ * terminal port can type into the CLI.
+ */
+export function fromExtensionPage(sender: { id?: string; url?: string } | undefined, extensionId: string): boolean {
+  return sender?.id === extensionId && !!sender.url?.startsWith(`chrome-extension://${extensionId}/`);
+}
+
+/** Chrome Native Messaging enforces a 1 MiB limit per helper -> extension message. */
+export const MAX_NATIVE_PAYLOAD_BYTES = 1024 * 1024;
+
+export type WorkspaceMode = 'assistant' | 'developer';
+
+export type ToolCategory = 'read' | 'memory' | 'ask_user' | 'action' | 'raw' | 'high_risk';
+
+export interface ToolSpec {
+  name: string;
+  /** The helper treats an empty category as ask. */
+  category: ToolCategory | '';
+}
+
+export type AgentTier = 'experimental' | 'full' | 'integrated';
+
+export type ActivityState = 'busy' | 'idle';
+
+export type TaskStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting_user_input'
+  | 'waiting_approval'
+  | 'waiting_browser'
+  | 'quota_exhausted'
+  | 'paused'
+  | 'failed'
+  | 'completed';
+
+export interface DetectedAgent {
+  id: string;
+  name?: string;
+  version?: string;
+  tier: AgentTier;
+  modes?: WorkspaceMode[];
+}
+
+export interface RunningSessionInfo {
+  session_id: string;
+  workspace_id: string;
+  agent: string;
+  activity?: ActivityState;
+  task_id?: string;
+  /** Set only by the service worker from the last task_changed, so a reopened panel can show the title. */
+  task_title?: string;
+  task_status?: TaskStatus;
+}
+
+export interface WorkspaceInfo {
+  workspace_id: string;
+  mode: WorkspaceMode;
+  name: string;
+  last_used: string;
+}
+
+// ---------- Extension -> Helper (Section 4.1) ----------
+
+export type ExtToHelperMessage =
+  | { type: 'hello'; version: string }
+  | { type: 'refresh_agents'; version: string }
+  | { type: 'list_workspaces' }
+  | { type: 'add_workspace'; mode: WorkspaceMode; name: string }
+  | { type: 'rename_workspace'; workspace_id: string; name: string }
+  | { type: 'remove_workspace'; workspace_id: string; delete_data?: true }
+  | { type: 'open_folder'; workspace_id: string }
+  | { type: 'init_workspace'; workspace_id: string; tools: ToolSpec[] }
+  | {
+      type: 'start';
+      workspace_id: string;
+      agent: string;
+      task_id?: string;
+      resume?: boolean;
+      cols: number;
+      rows: number;
+      mcp: { port: number; token: string };
+    }
+  | { type: 'input'; session_id: string; data: string }
+  | { type: 'resize'; session_id: string; cols: number; rows: number }
+  | { type: 'replay'; session_id: string }
+  | { type: 'stop'; session_id: string }
+  | {
+      type: 'audit';
+      action: string;
+      at?: string;
+      session_id?: string;
+      workspace_id?: string;
+      details?: Record<string, unknown>;
+    };
+
+// ---------- Helper -> Extension (Section 4.1 & 3.1) ----------
+
+export type HelperHelloMessage = {
+  type: 'hello';
+  version: string;
+  os: string;
+  agents: DetectedAgent[];
+  session?: RunningSessionInfo | null;
+};
+
+export type HelperToExtMessage =
+  | HelperHelloMessage
+  | { type: 'workspace_add_cancelled' }
+  | { type: 'workspaces'; workspaces: WorkspaceInfo[]; workspace_id?: string; seq?: number; done?: boolean }
+  | { type: 'started'; session_id: string; workspace_id: string; agent: string }
+  | { type: 'event'; session_id: string; event: 'pty_output'; data: string }
+  | { type: 'replay'; session_id: string; data: string; seq?: number; done?: boolean }
+  | { type: 'activity'; session_id: string; state: ActivityState }
+  | { type: 'task_changed'; session_id?: string; task_id: string; title: string; status: TaskStatus }
+  | { type: 'browser_waiting'; session_id?: string; request_id: string; tool: string }
+  | { type: 'browser_resumed'; session_id?: string; request_id: string; tool?: string }
+  | { type: 'exit'; session_id: string; code: number; signal?: string; user_stopped?: boolean }
+  /** An absent or empty message arrives as ''; the panel then shows its own generic text. */
+  | { type: 'error'; message: string; code?: string; session_id?: string; setting_key?: string };
+
+// ---------- Panel <-> Service Worker Port Protocol ----------
+
+export type NativeConnectionState = 'disconnected' | 'connecting' | 'connected' | 'not_installed';
+
+export type PanelToSwMessage =
+  | { kind: 'connect' }
+  | { kind: 'disconnect' }
+  | { kind: 'status' }
+  | { kind: 'helper'; message: ExtToHelperMessage }
+  /** An audit event: the service worker queues it in storage and sends it once the helper is connected. */
+  | { kind: 'audit'; event: Extract<ExtToHelperMessage, { type: 'audit' }> };
+
+export type SwToPanelMessage =
+  | { kind: 'helper'; message: HelperToExtMessage }
+  | {
+      kind: 'status';
+      state: NativeConnectionState;
+      error?: string;
+      hello?: HelperHelloMessage;
+      session?: RunningSessionInfo | null;
+      ended?: EndedSessionRecord;
+    };
+
+// ---------- Validation Helpers ----------
+
+const WORKSPACE_MODES = new Set<string>(['assistant', 'developer']);
+const TOOL_CATEGORIES = new Set<string>(['read', 'memory', 'ask_user', 'action', 'raw', 'high_risk']);
+const TOOL_NAME_RE = /^[A-Za-z0-9_-]+$/;
+const AGENT_TIERS = new Set<string>(['experimental', 'full', 'integrated']);
+const ACTIVITY_STATES = new Set<string>(['busy', 'idle']);
+const TASK_STATUSES = new Set<string>([
+  'queued',
+  'running',
+  'waiting_user_input',
+  'waiting_approval',
+  'waiting_browser',
+  'quota_exhausted',
+  'paused',
+  'failed',
+  'completed',
+]);
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+const isOptionalString = (v: unknown): v is string | undefined => v === undefined || typeof v === 'string';
+const isOptionalNonEmptyString = (v: unknown): v is string | undefined => v === undefined || isNonEmptyString(v);
+const isPositiveInt = (v: unknown, max: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= max;
+
+function isValidBase64(v: unknown): v is string {
+  if (typeof v !== 'string') return false;
+  if (v.length > MAX_NATIVE_PAYLOAD_BYTES) return false;
+  if (v.length === 0) return true;
+  return v.length % 4 === 0 && BASE64_RE.test(v);
+}
+
+function parseWorkspaceMode(v: unknown): WorkspaceMode | null {
+  return typeof v === 'string' && WORKSPACE_MODES.has(v) ? (v as WorkspaceMode) : null;
+}
+
+function parseAgent(raw: unknown): DetectedAgent | null {
+  if (!isRecord(raw)) return null;
+  if (!isNonEmptyString(raw.id)) return null;
+  if (typeof raw.tier !== 'string' || !AGENT_TIERS.has(raw.tier)) return null;
+  if (!isOptionalString(raw.name) || !isOptionalString(raw.version)) return null;
+  let modes: WorkspaceMode[] | undefined;
+  if (raw.modes !== undefined) {
+    if (!Array.isArray(raw.modes)) return null;
+    modes = [];
+    for (const m of raw.modes) {
+      const parsed = parseWorkspaceMode(m);
+      if (!parsed) return null;
+      modes.push(parsed);
+    }
+  }
+  const out: DetectedAgent = { id: raw.id, tier: raw.tier as AgentTier };
+  if (raw.name !== undefined) out.name = raw.name;
+  if (raw.version !== undefined) out.version = raw.version;
+  if (modes !== undefined) out.modes = modes;
+  return out;
+}
+
+function parseRunningSession(raw: unknown): RunningSessionInfo | null {
+  if (!isRecord(raw)) return null;
+  if (!isNonEmptyString(raw.session_id) || !isNonEmptyString(raw.workspace_id) || !isNonEmptyString(raw.agent)) return null;
+  if (raw.activity !== undefined && (typeof raw.activity !== 'string' || !ACTIVITY_STATES.has(raw.activity))) return null;
+  if (!isOptionalNonEmptyString(raw.task_id)) return null;
+  const out: RunningSessionInfo = {
+    session_id: raw.session_id,
+    workspace_id: raw.workspace_id,
+    agent: raw.agent,
+  };
+  if (raw.activity !== undefined) out.activity = raw.activity as ActivityState;
+  if (raw.task_id !== undefined) out.task_id = raw.task_id;
+  return out;
+}
+
+function parseWorkspaceInfo(raw: unknown): WorkspaceInfo | null {
+  if (!isRecord(raw)) return null;
+  const mode = parseWorkspaceMode(raw.mode);
+  if (!isNonEmptyString(raw.workspace_id) || !mode || !isNonEmptyString(raw.name)) return null;
+  if (raw.last_used !== undefined && typeof raw.last_used !== 'string') return null;
+  // Never copy filesystem paths or extra fields from helper responses.
+  return {
+    workspace_id: raw.workspace_id,
+    mode,
+    name: raw.name,
+    last_used: raw.last_used ?? '',
+  };
+}
+
+/** Validates an untrusted message received from the native helper. Returns null if invalid. */
+export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
+  if (!isRecord(raw) || typeof raw.type !== 'string') return null;
+
+  switch (raw.type) {
+    case 'workspace_add_cancelled':
+      return { type: 'workspace_add_cancelled' };
+
+    case 'hello': {
+      if (!isNonEmptyString(raw.version) || !isNonEmptyString(raw.os) || !Array.isArray(raw.agents)) return null;
+      const agents: DetectedAgent[] = [];
+      for (const a of raw.agents) {
+        const parsed = parseAgent(a);
+        if (!parsed) return null;
+        agents.push(parsed);
+      }
+      let session: RunningSessionInfo | null | undefined;
+      if (raw.session === null) {
+        session = null;
+      } else if (raw.session !== undefined) {
+        const parsed = parseRunningSession(raw.session);
+        if (!parsed) return null;
+        session = parsed;
+      }
+      const out: HelperHelloMessage = { type: 'hello', version: raw.version, os: raw.os, agents };
+      if (session !== undefined) out.session = session;
+      return out;
+    }
+
+    case 'workspaces': {
+      if (!Array.isArray(raw.workspaces)) return null;
+      if (!isOptionalNonEmptyString(raw.workspace_id)) return null;
+      if (raw.seq !== undefined && (typeof raw.seq !== 'number' || !Number.isInteger(raw.seq) || raw.seq < 0)) return null;
+      if (raw.done !== undefined && typeof raw.done !== 'boolean') return null;
+      const workspaces: WorkspaceInfo[] = [];
+      for (const w of raw.workspaces) {
+        const parsed = parseWorkspaceInfo(w);
+        if (!parsed) return null;
+        workspaces.push(parsed);
+      }
+      const out: Extract<HelperToExtMessage, { type: 'workspaces' }> = { type: 'workspaces', workspaces };
+      if (raw.workspace_id !== undefined) out.workspace_id = raw.workspace_id;
+      if (raw.seq !== undefined) out.seq = raw.seq;
+      if (raw.done !== undefined) out.done = raw.done;
+      return out;
+    }
+
+    case 'started': {
+      if (!isNonEmptyString(raw.session_id) || !isNonEmptyString(raw.workspace_id) || !isNonEmptyString(raw.agent)) return null;
+      return { type: 'started', session_id: raw.session_id, workspace_id: raw.workspace_id, agent: raw.agent };
+    }
+
+    case 'event': {
+      if (!isNonEmptyString(raw.session_id) || raw.event !== 'pty_output' || !isValidBase64(raw.data)) return null;
+      return { type: 'event', session_id: raw.session_id, event: 'pty_output', data: raw.data };
+    }
+
+    case 'replay': {
+      if (!isNonEmptyString(raw.session_id) || !isValidBase64(raw.data)) return null;
+      if (raw.seq !== undefined && (typeof raw.seq !== 'number' || !Number.isInteger(raw.seq) || raw.seq < 0)) return null;
+      if (raw.done !== undefined && typeof raw.done !== 'boolean') return null;
+      const out: Extract<HelperToExtMessage, { type: 'replay' }> = {
+        type: 'replay',
+        session_id: raw.session_id,
+        data: raw.data,
+      };
+      if (raw.seq !== undefined) out.seq = raw.seq;
+      if (raw.done !== undefined) out.done = raw.done;
+      return out;
+    }
+
+    case 'activity': {
+      if (!isNonEmptyString(raw.session_id) || typeof raw.state !== 'string' || !ACTIVITY_STATES.has(raw.state)) return null;
+      return { type: 'activity', session_id: raw.session_id, state: raw.state as ActivityState };
+    }
+
+    case 'task_changed': {
+      if (!isOptionalNonEmptyString(raw.session_id)) return null;
+      if (!isNonEmptyString(raw.task_id) || typeof raw.title !== 'string') return null;
+      if (typeof raw.status !== 'string' || !TASK_STATUSES.has(raw.status)) return null;
+      const out: Extract<HelperToExtMessage, { type: 'task_changed' }> = {
+        type: 'task_changed',
+        task_id: raw.task_id,
+        title: raw.title,
+        status: raw.status as TaskStatus,
+      };
+      if (raw.session_id !== undefined) out.session_id = raw.session_id;
+      return out;
+    }
+
+    case 'browser_waiting': {
+      if (!isOptionalNonEmptyString(raw.session_id)) return null;
+      if (!isNonEmptyString(raw.request_id) || !isNonEmptyString(raw.tool)) return null;
+      const out: Extract<HelperToExtMessage, { type: 'browser_waiting' }> = {
+        type: 'browser_waiting',
+        request_id: raw.request_id,
+        tool: raw.tool,
+      };
+      if (raw.session_id !== undefined) out.session_id = raw.session_id;
+      return out;
+    }
+
+    case 'browser_resumed': {
+      if (!isOptionalNonEmptyString(raw.session_id)) return null;
+      if (!isNonEmptyString(raw.request_id) || !isOptionalNonEmptyString(raw.tool)) return null;
+      const out: Extract<HelperToExtMessage, { type: 'browser_resumed' }> = {
+        type: 'browser_resumed',
+        request_id: raw.request_id,
+      };
+      if (raw.session_id !== undefined) out.session_id = raw.session_id;
+      if (raw.tool !== undefined) out.tool = raw.tool;
+      return out;
+    }
+
+    case 'exit': {
+      if (!isNonEmptyString(raw.session_id)) return null;
+      if (typeof raw.code !== 'number' || !Number.isInteger(raw.code)) return null;
+      if (!isOptionalNonEmptyString(raw.signal)) return null;
+      if (raw.user_stopped !== undefined && typeof raw.user_stopped !== 'boolean') return null;
+      const out: Extract<HelperToExtMessage, { type: 'exit' }> = {
+        type: 'exit',
+        session_id: raw.session_id,
+        code: raw.code,
+      };
+      if (raw.signal !== undefined) out.signal = raw.signal;
+      if (raw.user_stopped !== undefined) out.user_stopped = raw.user_stopped;
+      return out;
+    }
+
+    case 'error': {
+      if (!isOptionalString(raw.message)) return null;
+      if (!isOptionalNonEmptyString(raw.code) || !isOptionalNonEmptyString(raw.session_id)) return null;
+      const out: Extract<HelperToExtMessage, { type: 'error' }> = { type: 'error', message: raw.message ?? '' };
+      if (raw.code !== undefined) out.code = raw.code;
+      if (raw.session_id !== undefined) out.session_id = raw.session_id;
+      if (typeof raw.setting_key === 'string' && /^[a-zA-Z.]{1,64}$/.test(raw.setting_key)) out.setting_key = raw.setting_key;
+      return out;
+    }
+
+    default:
+      return null;
+  }
+}
+
+/** Validates and strips unknown fields from an outbound Extension -> Helper message. */
+export function parseExtMessage(raw: unknown): ExtToHelperMessage | null {
+  if (!isRecord(raw) || typeof raw.type !== 'string') return null;
+
+  switch (raw.type) {
+    case 'hello':
+    case 'refresh_agents':
+      return isNonEmptyString(raw.version) ? { type: raw.type, version: raw.version } : null;
+
+    case 'list_workspaces':
+      return { type: 'list_workspaces' };
+
+    case 'add_workspace': {
+      const mode = parseWorkspaceMode(raw.mode);
+      if (!mode || !isOptionalString(raw.name)) return null;
+      return { type: 'add_workspace', mode, name: raw.name?.trim() ?? '' };
+    }
+
+    case 'rename_workspace':
+      return isNonEmptyString(raw.workspace_id) && isNonEmptyString(raw.name) && raw.name.trim()
+        ? { type: 'rename_workspace', workspace_id: raw.workspace_id, name: raw.name.trim() }
+        : null;
+
+    case 'remove_workspace':
+      return isNonEmptyString(raw.workspace_id)
+        ? { type: 'remove_workspace', workspace_id: raw.workspace_id, ...(raw.delete_data === true ? { delete_data: true as const } : {}) }
+        : null;
+
+    case 'open_folder':
+      return isNonEmptyString(raw.workspace_id) ? { type: 'open_folder', workspace_id: raw.workspace_id } : null;
+
+    case 'init_workspace': {
+      if (!isNonEmptyString(raw.workspace_id) || !Array.isArray(raw.tools)) return null;
+      const tools: ToolSpec[] = [];
+      for (const item of raw.tools) {
+        if (!isRecord(item) || typeof item.name !== 'string' || !TOOL_NAME_RE.test(item.name) || !isOptionalString(item.category)) {
+          return null;
+        }
+        const category = item.category !== undefined && TOOL_CATEGORIES.has(item.category) ? item.category as ToolCategory : '';
+        tools.push({ name: item.name, category });
+      }
+      return { type: 'init_workspace', workspace_id: raw.workspace_id, tools };
+    }
+
+    case 'start': {
+      if (!isNonEmptyString(raw.workspace_id) || !isNonEmptyString(raw.agent)) return null;
+      if (!isOptionalNonEmptyString(raw.task_id)) return null;
+      if (raw.resume !== undefined && typeof raw.resume !== 'boolean') return null;
+      if (!isPositiveInt(raw.cols, 1000) || !isPositiveInt(raw.rows, 1000)) return null;
+      if (!isRecord(raw.mcp) || !isPositiveInt(raw.mcp.port, 65535) || !isNonEmptyString(raw.mcp.token)) return null;
+      const out: Extract<ExtToHelperMessage, { type: 'start' }> = {
+        type: 'start',
+        workspace_id: raw.workspace_id,
+        agent: raw.agent,
+        cols: raw.cols,
+        rows: raw.rows,
+        mcp: { port: raw.mcp.port, token: raw.mcp.token },
+      };
+      if (raw.task_id !== undefined) out.task_id = raw.task_id;
+      if (raw.resume !== undefined) out.resume = raw.resume;
+      return out;
+    }
+
+    case 'input': {
+      if (!isNonEmptyString(raw.session_id) || typeof raw.data !== 'string' || raw.data.length > MAX_NATIVE_PAYLOAD_BYTES) return null;
+      return { type: 'input', session_id: raw.session_id, data: raw.data };
+    }
+
+    case 'resize': {
+      if (!isNonEmptyString(raw.session_id) || !isPositiveInt(raw.cols, 1000) || !isPositiveInt(raw.rows, 1000)) return null;
+      return { type: 'resize', session_id: raw.session_id, cols: raw.cols, rows: raw.rows };
+    }
+
+    case 'replay':
+      return isNonEmptyString(raw.session_id) ? { type: 'replay', session_id: raw.session_id } : null;
+
+    case 'stop':
+      return isNonEmptyString(raw.session_id) ? { type: 'stop', session_id: raw.session_id } : null;
+
+    case 'audit': {
+      if (!isNonEmptyString(raw.action)) return null;
+      if (!isOptionalString(raw.at) || !isOptionalNonEmptyString(raw.session_id) || !isOptionalNonEmptyString(raw.workspace_id)) return null;
+      if (raw.details !== undefined && !isRecord(raw.details)) return null;
+      const out: Extract<ExtToHelperMessage, { type: 'audit' }> = { type: 'audit', action: raw.action };
+      if (raw.at !== undefined) out.at = raw.at;
+      if (raw.session_id !== undefined) out.session_id = raw.session_id;
+      if (raw.workspace_id !== undefined) out.workspace_id = raw.workspace_id;
+      if (raw.details !== undefined) out.details = { ...raw.details };
+      return out;
+    }
+
+    default:
+      return null;
+  }
+}
+
+/** Validates a message sent from a panel over the terminal runtime port. */
+export function parsePanelMessage(raw: unknown): PanelToSwMessage | null {
+  if (!isRecord(raw) || typeof raw.kind !== 'string') return null;
+  switch (raw.kind) {
+    case 'connect':
+      return { kind: 'connect' };
+    case 'disconnect':
+      return { kind: 'disconnect' };
+    case 'status':
+      return { kind: 'status' };
+    case 'helper': {
+      const message = parseExtMessage(raw.message);
+      return message ? { kind: 'helper', message } : null;
+    }
+    case 'audit': {
+      const event = parseExtMessage(raw.event);
+      return event?.type === 'audit' ? { kind: 'audit', event } : null;
+    }
+    default:
+      return null;
+  }
+}

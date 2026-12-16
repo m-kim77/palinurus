@@ -1,16 +1,23 @@
+import type { TerminalController } from './terminal';
+import type { PersonalPending } from './components/PersonalCard';
+import type { PersonalAnswer } from '../lib/agent/personal-tools';
+import { endPersonalSessionMasks } from '../lib/agent/personal-masks';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityReporter } from '../lib/activity/activity';
 import { brandOf } from '../lib/activity/brand';
 import { clientLabel, DEFAULT_PORT, type CallResult } from '../../mcp-bridge/src/protocol';
-import { autoAllow } from '../lib/autoallow/store';
-import { allowingConfirm, allowingUpload, newSessionAllowance, type AskKind, type AskOffer, type SessionAllowance } from '../lib/agent/allow';
+import { autoAllow, type PressedAction } from '../lib/autoallow/store';
+import { allowingConfirm, allowingUpload, hostOfUrl, newSessionAllowance, type AskKind, type AskOffer, type RiskyOutcome, type SessionAllowance } from '../lib/agent/allow';
 import { runLock } from '../lib/agent/runlock';
 import { describeCall, executeTool, type ToolContext } from '../lib/agent/tools';
 import { MASK } from '../lib/agent/steps';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
-import { bridgeToolDefs, bridgeVault, IMAGE_TOOLS } from '../lib/bridge/tools';
+import { bridgeToolDefs, bridgeVault, personalSession, IMAGE_TOOLS } from '../lib/bridge/tools';
+import { confirmRiskyInForce, endedTerminalSession } from '../lib/bridge/terminal-mode';
+import { riskyAuditEvent } from '../lib/bridge/risky-audit';
 import type { SnapshotMemo } from '../lib/browser/delta';
 import { endClient, forgetClient } from '../lib/read/store';
+import { MAX_AGENT_TABS } from '../lib/browser/agent-tabs';
 import { TabScope } from '../lib/browser/tabscope';
 import { isFolderPermissionError, type FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
@@ -19,8 +26,8 @@ import { VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
 import type { IdentityHint } from '../lib/identity/profile';
 import { loadIdentityHints } from '../lib/identity/store';
 import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from './identity-ask';
-import type { TargetTab } from './hooks';
-import { ANSWER_WAIT_MS, attention, bridgeAsk, type BridgePending } from './bridge-ask';
+import type { AgentTabsController, TargetTab } from './hooks';
+import { ANSWER_WAIT_MS, PANEL_CLOSED, waitingCards, waitForCard, attention, bridgeAsk, type BridgePending } from './bridge-ask';
 import { captchaAsker, type CaptchaPending } from './captcha-ask';
 
 /** How long an MCP client's indicators stay after its last call. */
@@ -68,18 +75,38 @@ const BUSY =
  * of Claude Code, Codex and other MCP clients with the chat's tools, in the chat's tabs, under the
  * same site limit and with the same question before risky clicks.
  */
-export function useBridge(settings: Settings | null, target: TargetTab, folders: FolderSource[]) {
+export function useBridge(
+  settings: Settings | null,
+  target: TargetTab,
+  folders: FolderSource[],
+  agentTabs?: AgentTabsController,
+  terminal?: TerminalController,
+) {
   const [status, setStatus] = useState<LinkStatus>({ state: 'off' });
   const [records, setRecords] = useState<BridgeRecord[]>([]);
+  const [personalPending, setPersonalPending] = useState<PersonalPending | null>(null);
+  const personalId = personalSession(terminal, settings?.terminal);
   const [pending, setPending] = useState<BridgePending | null>(null);
   const [identityPending, setIdentityPending] = useState<IdentityPending | null>(null);
   const [captchaPending, setCaptchaPending] = useState<CaptchaPending | null>(null);
   const [unlockPending, setUnlockPending] = useState<UnlockPending | null>(null);
   const [hasVault, setHasVault] = useState(false);
   const [identity, setIdentity] = useState<IdentityHint[]>([]);
-  const latest = useRef({ settings, target, folders });
-  latest.current = { settings, target, folders };
+  const latest = useRef({ settings, target, folders, agentTabs, personalId, terminal });
+  latest.current = { settings, target, folders, agentTabs, personalId, terminal };
   const link = useRef<BridgeLink | null>(null);
+  const terminalId = terminal?.session?.session_id;
+  useEffect(() => () => {
+    if (terminalId) link.current?.cancelTerminal(terminalId);
+  }, [terminalId]);
+  const maskedTerminal = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    // Masks follow the terminal session itself, not personal access: switching that off or a workspace list
+    // change must not unmask what was already filled. A closing panel keeps the stored references too.
+    const ended = endedTerminalSession(maskedTerminal.current, terminalId);
+    maskedTerminal.current = terminalId;
+    if (ended) void endPersonalSessionMasks(ended);
+  }, [terminalId]);
   useEffect(() => {
     const refresh = () => {
       // Offered while the vault is locked too: the call gets the user to open it in the panel.
@@ -106,12 +133,40 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   /** T1, T2… for the clients' tabs, shared by all clients while the panel is open. */
   const aliases = useRef(new Map<number, number>());
 
+  useEffect(() => {
+    if (!agentTabs) return;
+    const offRemoved = agentTabs.onRemoved((tabId) => {
+      for (const session of sessions.current.values()) {
+        session.closable.delete(tabId);
+        if (session.current === tabId) session.current = null;
+      }
+    });
+    const offReplaced = agentTabs.onReplaced((oldId, newId) => {
+      for (const session of sessions.current.values()) {
+        if (session.closable.has(oldId)) {
+          session.closable.delete(oldId);
+          session.closable.add(newId);
+        }
+        if (session.current === oldId) session.current = newId;
+      }
+      const n = aliases.current.get(oldId);
+      if (n != null) {
+        aliases.current.delete(oldId);
+        aliases.current.set(newId, n);
+      }
+    });
+    return () => {
+      offRemoved();
+      offReplaced();
+    };
+  }, [agentTabs]);
+
   const cfg = settings?.bridge;
   const enabled = !!cfg?.enabled && !!cfg.token;
   const port = cfg?.port ?? DEFAULT_PORT;
   const token = cfg?.token ?? '';
   const sites = settings ? sitePolicy(settings) : undefined;
-  const tools = settings ? bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings) }) : [];
+  const tools = settings ? bridgeToolDefs({ personal: !!personalId, folders, sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings) }) : [];
   const toolsKey = JSON.stringify(tools);
 
   const push = (r: Omit<BridgeRecord, 'id' | 'at'>) => {
@@ -121,12 +176,14 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   };
   const patch = (id: number, p: Partial<BridgeRecord>) => setRecords((xs) => xs.map((x) => (x.id === id ? { ...x, ...p } : x)));
 
-  const ask = (what: string, kind: AskKind, client: string, signal: AbortSignal, offer?: AskOffer) =>
+  const ask = (what: string, kind: AskKind, client: string, signal: AbortSignal, tab: string, site?: string, offer?: AskOffer) =>
     bridgeAsk({
       what,
       kind,
       client,
       offer,
+      tab,
+      site,
       signal,
       show: setPending,
       // The user is likely in the terminal, not looking at the panel.
@@ -173,7 +230,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
   };
 
   const run = async (call: BridgeCall, signal: AbortSignal): Promise<CallResult> => {
-    const { settings, target, folders } = latest.current;
+    const { settings, target, folders, agentTabs: tabsCtrl } = latest.current;
     if (!settings) return { text: 'Palinurus is still starting.', error: true };
     const sites = sitePolicy(settings);
     // The same reading as the offered list's: a locked vault is offered, and so it is run.
@@ -181,7 +238,9 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     const identityNow = await loadIdentityHints();
     // Enforced here, not only by the list: a client may call a tool it was not offered.
     const reader = readerChoice(settings);
-    if (!bridgeToolDefs({ folders, sites, toolGroups: settings.toolGroups, vault, vaultLocked, identity: identityNow, reader }).some((d) => d.name === call.name)) {
+    const sessionId = call.sessionId;
+    const personal = !!sessionId && sessionId === latest.current.personalId;
+    if (!bridgeToolDefs({ personal, folders, sites, toolGroups: settings.toolGroups, vault, vaultLocked, identity: identityNow, reader }).some((d) => d.name === call.name)) {
       return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected: the user connects one with the Folders button under the chat box in the Palinurus side panel)' : ''}.`, error: true };
     }
     if (runLock.busy) return { text: BUSY, error: true };
@@ -201,6 +260,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     if (!session) sessions.current.set(call.session, (session = newBridgeSession()));
     const own = session;
     runLock.set(true);
+    tabsCtrl?.setRunning(true);
     // The user's CAPTCHA answer: hidden for this call only, kept nowhere, gone when it returns.
     const turnSecrets = new Set<string>();
     const work = activityOf(client);
@@ -208,13 +268,30 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       signal,
       // Its own: one client cannot close a tab another client opened.
       closable: own.closable,
+      maxAgentTabs: MAX_AGENT_TABS,
       onChange: (next, cur) => {
         latest.current.target.setScope(next);
         own.current = cur;
       },
+      onAgentTabOpened: (tabId) => latest.current.agentTabs?.register(tabId),
+      onAgentTabClosed: (tabId) => latest.current.agentTabs?.unregister(tabId),
+      onTabUsed: (tabId) => latest.current.agentTabs?.touch(tabId),
+      onTabReplaced: (oldId, newId) => latest.current.agentTabs?.replace(oldId, newId),
     });
     try {
       await scope.begin();
+      const askInScope = async (what: string, kind: AskKind, host?: string, offer?: AskOffer) => {
+        const browser = scope.browser();
+        const tab = scope.alias(browser.tabId);
+        const site = hostOfUrl(host) ?? host ?? hostOfUrl((await browser.tab().catch(() => undefined))?.url);
+        return ask(what, kind, client, signal, tab, site, offer);
+      };
+      // Each risky press by this client ends in one audit event, queued until the helper is there.
+      const autoHook = {
+        by: client,
+        check: (action: PressedAction) => autoAllow.check(action),
+        record: (outcome: RiskyOutcome) => latest.current.terminal?.audit(riskyAuditEvent(outcome, client)),
+      };
       const ctx: ToolContext = {
         browser: scope.browser(),
         tabs: scope,
@@ -242,14 +319,31 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
         captchaWaitMs: ANSWER_WAIT_MS,
         confirmIdentity: identityAsker(signal, setIdentityPending, client, () => notifyIdentity(client)),
         unlockVault: vaultUnlocker(signal, setUnlockPending, client, () => notifyIdentity(client)),
+        personal: personal && sessionId ? {
+          sessionId,
+          audit: event => {
+            if (latest.current.personalId === sessionId) latest.current.terminal?.auditPersonal(event);
+          },
+          current: () => latest.current.personalId === sessionId,
+          confirmFill: rows => waitForCard<boolean[] | null>(signal, null, answer => {
+            setPersonalPending({ rows, client, id: call.id, answer });
+            const hide = attention(`bridge-fill-${uid++}`, t('개인 정보를 입력할 사이트를 확인하세요.', 'Review the site requesting personal information.'));
+            return () => { setPersonalPending(null); hide(); };
+          }),
+          ask: request => waitForCard<PersonalAnswer | null>(signal, null, answer => {
+            setPersonalPending({ ...request, client, id: call.id, answer });
+            const hide = attention(`bridge-personal-${uid++}`, t('사이드 패널에서 개인 정보 요청을 확인하세요.', 'Check the personal information request in the side panel.'));
+            return () => { setPersonalPending(null); hide(); };
+          }),
+        } : undefined,
         activeSecrets: own.secrets,
         turnSecrets,
-        confirmEval: (expression) => ask(expression, 'eval', client, signal).then((c) => c !== 'deny'),
-        confirm: settings.confirmRisky === false ? undefined : allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, { by: client, check: (action) => autoAllow.check(action) }),
+        confirmEval: expression => askInScope(expression, 'eval').then(c => c !== 'deny'),
+        confirm: !confirmRiskyInForce(settings.confirmRisky, latest.current.terminal, sessionId) ? undefined : allowingConfirm(askInScope, own.allowance, undefined, autoHook),
         // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
-        confirmResend: allowingConfirm((what, kind, _host, offer) => ask(what, kind, client, signal, offer), own.allowance, undefined, { by: client, check: (action) => autoAllow.check(action) }),
+        confirmResend: allowingConfirm(askInScope, own.allowance, undefined, autoHook),
         // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
-        confirmUpload: allowingUpload((what) => ask(what, 'upload', client, signal).then((c) => c !== 'deny'), { by: client, check: (action) => autoAllow.check(action) }),
+        confirmUpload: allowingUpload((what, host) => askInScope(what, 'upload', host).then(c => c !== 'deny'), autoHook),
         activity: work.reporter,
       };
       const out = await executeTool(call.name, call.args, ctx);
@@ -277,6 +371,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       }, MCP_IDLE_MS);
       scope.end();
       own.current = scope.current;
+      latest.current.agentTabs?.setRunning(false);
       runLock.set(false);
     }
   };
@@ -290,7 +385,10 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       return;
     }
     // A new link (turned on again, other port or token): the sessions of the old one are gone.
-    for (const session of sessions.current.keys()) endClient(readClient(session));
+    for (const session of sessions.current.keys()) {
+      endClient(readClient(session));
+      void endPersonalSessionMasks(session);
+    }
     sessions.current = new Map();
     const l = new BridgeLink({
       port,
@@ -300,6 +398,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
       // A client that left takes its read state (collected text, image ids) and its session with it.
       onSessionEnd: (session) => {
         endClient(readClient(session));
+        void endPersonalSessionMasks(session);
         sessions.current.delete(session);
       },
       // The bridge itself went away, and with it every client behind it.
@@ -312,7 +411,10 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     l.setTools(JSON.parse(toolsKey));
     setStatus({ state: 'waiting' });
     l.start();
+    const closeCards = () => l.closeCards(waitingCards, PANEL_CLOSED);
+    window.addEventListener('pagehide', closeCards);
     return () => {
+      window.removeEventListener('pagehide', closeCards);
       l.stop();
       link.current = null;
     };
@@ -323,7 +425,7 @@ export function useBridge(settings: Settings | null, target: TargetTab, folders:
     link.current?.setTools(JSON.parse(toolsKey));
   }, [toolsKey]);
 
-  return { enabled, status, records, pending, identityPending, unlockPending, captchaPending, port, clear: () => setRecords([]) };
+  return { enabled, status, records, pending, personalPending, identityPending, unlockPending, captchaPending, port, clear: () => setRecords([]) };
 }
 
 export type BridgeState = ReturnType<typeof useBridge>;

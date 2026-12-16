@@ -11,7 +11,7 @@ export function collectHtml(refs: number[], up: number, depth: number): HtmlItem
   /** Characters of one text or attribute value sent; its full length is sent too. */
   const VALUE_CAP = 5000;
   const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
-  const W = window as unknown as { __bp?: { refs?: WeakRef<Element>[] } };
+  const W = window as unknown as { __bpPersonalEls?: WeakSet<Element>; __bp?: { refs?: WeakRef<Element>[] } };
   const list = W.__bp?.refs ?? [];
   const seen = new Map<Element, number>();
   const out: HtmlItem[] = [];
@@ -43,6 +43,11 @@ export function collectHtml(refs: number[], up: number, depth: number): HtmlItem
       childCount: kids.length,
       inner: 0,
     };
+    if (W.__bpPersonalEls?.has(e)) {
+      node.attrs = [];
+      node.childCount = 0;
+      return { node, outer: tagsLength(e) };
+    }
     if (level >= depth) {
       node.inner = kids.length ? e.innerHTML.length : 0;
       return { node, outer: tagsLength(e) + node.inner };
