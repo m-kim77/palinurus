@@ -36,6 +36,8 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}): Terminal
     listWorkspaces: vi.fn(),
     addWorkspace: vi.fn(),
     openFolder: vi.fn(),
+    renameWorkspace: vi.fn(),
+    removeWorkspace: vi.fn(),
     startSession: vi.fn(),
     auditPersonal: vi.fn(),
     audit: vi.fn(),
@@ -121,6 +123,28 @@ describe('TerminalSection (Settings -> Terminal Beta)', () => {
     act(() => root.render(<TerminalSection settings={{ ...DEFAULT_SETTINGS }} save={vi.fn()} terminal={terminal} isMac={true} />));
     expect(host.querySelector('[data-testid="terminal-risk-note"]')?.textContent).toContain('shell commands');
     expect(host.querySelector('[data-testid="terminal-risk-note"]')?.textContent).toContain('took over this extension');
+  });
+
+  it('keeps a running session until turning off Terminal is confirmed', async () => {
+    const settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
+    const terminal = makeTerminalMock({
+      connectionState: 'connected', session: { session_id: 's', workspace_id: 'w', agent: 'claude' },
+    });
+    const save = vi.fn();
+    act(() => root.render(<TerminalSection settings={settings} save={save} terminal={terminal} isMac={true} />));
+    const toggle = host.querySelector<HTMLInputElement>('[data-testid="terminal-enabled"]')!;
+    const prompt = () => host.querySelector('[role="alertdialog"]')!;
+    act(() => toggle.click());
+    expect(prompt().textContent).toContain('실행 중인 세션이 끝납니다');
+    act(() => prompt().querySelectorAll('button')[1].click());
+    expect(removePerm).not.toHaveBeenCalled();
+    expect(terminal.disconnect).not.toHaveBeenCalled();
+
+    act(() => toggle.click());
+    removePerm.mockResolvedValueOnce(true);
+    await act(async () => prompt().querySelector('button')!.click());
+    expect(terminal.disconnect).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ terminal: { enabled: false } }));
   });
 
   it('shows install.sh one-liner when helper is not connected', () => {

@@ -5,6 +5,14 @@ export const MAX_ERROR_TEXT_LENGTH = 300;
 
 /** The helper's start errors in the panel's language, by code; other codes show the helper's own message. */
 const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
+  workspace_folder_missing: () => t(
+    '이 작업 공간의 폴더가 더 이상 없습니다. 목록에서 삭제한 뒤 새 위치를 추가하세요.',
+    'This workspace folder no longer exists. Remove it from the list and add its new location.',
+  ),
+  unknown_workspace: () => t('등록된 작업 공간을 찾을 수 없습니다.', 'This workspace is no longer registered.'),
+  workspace_registry_failed: () => t('작업 공간 목록을 읽거나 저장하지 못했습니다.', 'Could not read or save the workspace list.'),
+  invalid_workspace_name: () => t('작업 공간 이름을 입력하세요.', 'Enter a workspace name.'),
+  workspace_name_too_long: () => t('작업 공간 이름이 너무 깁니다.', 'The workspace name is too long.'),
   workspace_not_initialized: () => t(
     '이 폴더의 Claude 설정(.claude/settings.json, .claude/hooks/guard)이 Palinurus가 만든 것이 아니거나 보호 규칙이 빠져 있습니다. 비서 모드에서 쓸 빈 폴더를 선택하세요.',
     'This folder\'s Claude settings (.claude/settings.json, .claude/hooks/guard) were not created by Palinurus or are missing its protection. Choose an empty folder for assistant mode.',
@@ -40,7 +48,18 @@ const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
 };
 
 /** Plain, length-capped text for a helper error; control characters are dropped, empty falls back to a generic line. */
-export function describeHelperError(message: string | undefined, code?: string): string {
+export function describeHelperError(message: string | undefined, code?: string, settingKey?: string): string {
+  if (code === 'workspace_local_settings_conflict') {
+    return settingKey
+      ? t(
+        `비서 모드에서 .claude/settings.local.json의 ${settingKey} 설정을 허용할 수 없습니다. 해당 설정을 검토하거나 비서 모드에 쓸 다른 폴더를 선택하세요.`,
+        `Assistant mode does not allow ${settingKey} in .claude/settings.local.json. Review that setting or choose another folder for assistant mode.`,
+      )
+      : t(
+        '비서 모드에서 .claude/settings.local.json을 읽을 수 없습니다. 일반 파일인지, 내용이 올바른 JSON 객체인지 확인하세요.',
+        'Assistant mode could not read .claude/settings.local.json. Check that it is a regular file containing a valid JSON object.',
+      );
+  }
   const known = code ? HELPER_ERROR_TEXT[code]?.() : undefined;
   if (known) return known;
   // eslint-disable-next-line no-control-regex

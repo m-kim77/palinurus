@@ -4,11 +4,12 @@
 // (which holds the Native Messaging manifest), a throwaway HOME for the helper, a patched copy of the build.
 import { chromium, expect, test, type BrowserContext, type Page, type Worker } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { freePort } from './mcp-client';
 import { startSite } from './servers';
+import { openSettings } from './fixtures';
 
 const EXT_DIR = process.env.EXT_DIR ?? join(import.meta.dirname, '../../dist');
 const HELPER_SRC = join(import.meta.dirname, '../../helper');
@@ -96,7 +97,7 @@ exec /bin/sh -c "$2"
     exported.SHELL = shell;
     exported.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
   }
-  writeFileSync(wrapper, `#!/bin/sh\n${Object.entries(exported).map(([k, v]) => `export ${k}='${v}'`).join('\n')}\nexec '${helperBinary}' "$@"\n`);
+  writeFileSync(wrapper, `#!/bin/sh\n${Object.entries(exported).map(([k, v]) => `export ${k}='${v}'`).join('\n')}\nprintf '%s' "$$" > '${join(ctlDir, 'host-pid')}'\nexec '${helperBinary}' "$@"\n`);
   chmodSync(wrapper, 0o755);
 
   const context = await chromium.launchPersistentContext(userData, {
@@ -209,6 +210,74 @@ test('rejecting existing Claude settings leaves the assistant folder untouched',
     await expect(panel.getByTestId('terminal-error')).toContainText('빈 폴더를 선택하세요');
     expect(readdirSync(rig.project)).toEqual(['.claude']);
     expect(readdirSync(claude)).toEqual(['settings.json']);
+    expect(readFileSync(settings, 'utf8')).toBe(original);
+  } finally {
+    await rig.dispose();
+  }
+});
+
+test('renames a workspace and removes it from the list after its folder moves', async () => {
+  const rig = await startRig('workspace-list');
+  try {
+    const panel = await rig.openPanel();
+    await addWorkspace(panel, 'developer');
+    await openSettings(panel, 'terminal');
+    const row = panel.getByTestId('terminal-workspace-row');
+    const folderContents = 'Keep this file';
+    writeFileSync(join(rig.project, 'notes.txt'), folderContents);
+    await row.getByRole('button', { name: '이름 변경' }).click();
+    await row.getByRole('textbox', { name: '작업 공간 이름' }).fill('새 이름');
+    await row.getByRole('button', { name: '저장' }).click();
+    await expect(row).toContainText('새 이름');
+
+    const moved = rig.project + '-moved';
+    renameSync(rig.project, moved);
+    await row.getByRole('button', { name: '폴더 열기' }).click();
+    await expect(panel.getByTestId('terminal-workspaces').getByRole('alert')).toContainText('폴더가 더 이상 없습니다');
+    await row.getByRole('button', { name: '삭제', exact: true }).click();
+    await expect(row).toContainText('폴더와 그 안의 파일은 그대로 둡니다');
+    await row.getByRole('button', { name: '목록에서 삭제' }).click();
+    await expect(row).toHaveCount(0);
+    expect(readFileSync(join(moved, 'notes.txt'), 'utf8')).toBe(folderContents);
+  } finally {
+    await rig.dispose();
+  }
+});
+
+test('a helper crash leaves the interruption and Resume available after reopening the panel', async () => {
+  const rig = await startRig('helper-crash');
+  try {
+    let panel = await rig.openPanel();
+    await startSession(panel);
+    const pid = Number(readFileSync(join(rig.ctlDir, 'host-pid'), 'utf8'));
+    process.kill(pid, 'SIGKILL');
+    await expect(panel.getByTestId('terminal-exited')).toContainText('헬퍼가 멈춰 세션이 끝났습니다');
+    await panel.close();
+    panel = await rig.openPanel();
+    await expect(panel.getByTestId('terminal-exited')).toContainText('헬퍼가 멈춰 세션이 끝났습니다');
+    await panel.getByTestId('terminal-resume').click();
+    await expect(panel.locator('.xterm-rows')).toContainText('FAKE-CLI-READY');
+  } finally {
+    await rig.dispose();
+  }
+});
+
+test('the assistant start error identifies a refused local settings key', async () => {
+  const rig = await startRig('local-settings', true);
+  try {
+    const claude = join(rig.project, '.claude');
+    mkdirSync(claude);
+    const settings = join(claude, 'settings.local.json');
+    const original = '{"permissions":{"additionalDirectories":["/tmp"],"allow":["Read"]}}';
+    writeFileSync(settings, original);
+    const panel = await rig.openPanel();
+    await addWorkspace(panel, 'assistant');
+    await panel.getByTestId('terminal-agent-select').selectOption('claude');
+    await panel.getByTestId('terminal-start').click();
+    const error = panel.getByTestId('terminal-error');
+    await expect(error).toContainText('.claude/settings.local.json');
+    await expect(error).toContainText('permissions.additionalDirectories');
+    expect(readdirSync(claude)).toEqual(['settings.local.json']);
     expect(readFileSync(settings, 'utf8')).toBe(original);
   } finally {
     await rig.dispose();

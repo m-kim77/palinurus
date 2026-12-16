@@ -21,6 +21,7 @@ import {
   workspaceModeLabel,
   type TerminalController,
 } from '../terminal';
+import { describeHelperError } from '../terminal-errors';
 import { BridgeConfirmBar, CopyBlock, hasBridgeWaitingCard } from './Bridge';
 import { TerminalCanvas, type TerminalAdapter } from './TerminalCanvas';
 
@@ -170,6 +171,7 @@ export function TerminalTab({
     const agentId = resume ? (terminal.exited?.agent || effectiveAgentId) : effectiveAgentId;
     if (!wsId || !agentId || requiresConfirmation(wsId)) return;
 
+    terminal.clearError();
     setStopPromptOpen(false);
     setStarting(true);
     try {
@@ -361,6 +363,7 @@ export function TerminalTab({
                 ? t('로컬 헬퍼가 설치되어 있지 않습니다. macOS 터미널에서 아래 한 줄을 실행하세요.', 'The local helper is not installed. Run this one-line command in your macOS terminal.')
                 : t('로컬 헬퍼에 연결되지 않았습니다.', 'Not connected to the local helper.')}
           </p>
+          {terminal.connectionError && <p className="hint small">{describeHelperError(terminal.connectionError)}</p>}
           {terminal.connectionState !== 'connecting' && <CopyBlock wrap testId="terminal-tab-install-cmd" text={HELPER_INSTALL_CMD} />}
           <div className="row tight">
             <button className="ghost small-btn" data-testid="terminal-tab-reconnect" onClick={() => terminal.connect()}>
@@ -373,6 +376,26 @@ export function TerminalTab({
         </div>
       )}
 
+      {!session && terminal.exited && (
+        <div className="terminal-exited-bar" data-testid="terminal-exited">
+          <span className="small grow">
+            {terminal.exited.reason === 'helper_disconnected'
+              ? t('헬퍼가 멈춰 세션이 끝났습니다.', 'The helper stopped, ending the session.')
+              : terminal.exited.code === undefined
+                ? t('세션이 끝났습니다', 'Session ended')
+                : t(`세션이 끝났습니다 (코드 ${terminal.exited.code})`, `Session exited (code ${terminal.exited.code})`)}
+          </span>
+          <button
+            className="small-btn"
+            data-testid="terminal-resume"
+            disabled={!connected || !workspaces.some(w => w.workspace_id === resumeWsId) || starting || requiresConfirmation(resumeWsId)}
+            onClick={() => void handleStart(true)}
+          >
+            {t('이어서 하기', 'Resume')}
+          </button>
+        </div>
+      )}
+
       {connected && !session && (
         <div className="terminal-setup" data-testid="terminal-setup">
           {(requiresConfirmation(effectiveWsId) || (terminal.exited && requiresConfirmation(resumeWsId))) && (
@@ -381,24 +404,6 @@ export function TerminalTab({
               <button className="ghost small-btn" onClick={() => openSettings('confirm')}>{t('확인 설정', 'Confirmation settings')}</button>
             </div>
           )}
-          {terminal.exited && (
-            <div className="terminal-exited-bar" data-testid="terminal-exited">
-              <span className="small grow">
-                {terminal.exited.code === undefined
-                  ? t('세션이 끝났습니다', 'Session ended')
-                  : t(`세션이 끝났습니다 (코드 ${terminal.exited.code})`, `Session exited (code ${terminal.exited.code})`)}
-              </span>
-              <button
-                className="small-btn"
-                data-testid="terminal-resume"
-                disabled={starting || requiresConfirmation(resumeWsId)}
-                onClick={() => void handleStart(true)}
-              >
-                {t('이어서 하기', 'Resume')}
-              </button>
-            </div>
-          )}
-
           <div className="terminal-setup-row">
             <select
               className="grow"

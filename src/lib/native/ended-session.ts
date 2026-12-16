@@ -1,6 +1,6 @@
 /**
  * The last ended terminal session, kept so "Resume" survives a closed panel or a Chrome restart
- * (design 0.1.3 section 2, "세션 수명"). Only ids and a time: no paths, tokens, or output.
+ * (design 0.1.3 section 2, "세션 수명"). Contains session metadata only.
  */
 export const ENDED_SESSION_KEY = 'terminalEndedSession';
 
@@ -8,6 +8,8 @@ export interface EndedSessionRecord {
   workspace_id: string;
   agent: string;
   ended_at: string;
+  reason?: 'helper_disconnected';
+  task_id?: string;
 }
 
 export interface EndedSessionStore {
@@ -18,11 +20,15 @@ export interface EndedSessionStore {
 
 function parseRecord(raw: unknown): EndedSessionRecord | null {
   if (typeof raw !== 'object' || raw === null) return null;
-  const { workspace_id, agent, ended_at } = raw as Record<string, unknown>;
+  const { workspace_id, agent, ended_at, reason, task_id } = raw as Record<string, unknown>;
   if (typeof workspace_id !== 'string' || !workspace_id) return null;
   if (typeof agent !== 'string' || !agent) return null;
   if (typeof ended_at !== 'string') return null;
-  return { workspace_id, agent, ended_at };
+  return {
+    workspace_id, agent, ended_at,
+    ...(reason === 'helper_disconnected' ? { reason } : {}),
+    ...(typeof task_id === 'string' && task_id ? { task_id } : {}),
+  };
 }
 
 function storageArea(): chrome.storage.LocalStorageArea | null {
@@ -43,6 +49,8 @@ export const chromeEndedSessionStore: EndedSessionStore = {
       workspace_id: record.workspace_id,
       agent: record.agent,
       ended_at: record.ended_at,
+      ...(record.reason ? { reason: record.reason } : {}),
+      ...(record.task_id ? { task_id: record.task_id } : {}),
     };
     await area.set({ [ENDED_SESSION_KEY]: clean });
   },

@@ -4,6 +4,8 @@
  * into a clean object so unexpected fields (such as filesystem paths) never pass through.
  */
 
+import type { EndedSessionRecord } from './ended-session';
+
 export const TERMINAL_PORT_NAME = 'terminal';
 
 /**
@@ -75,6 +77,8 @@ export type ExtToHelperMessage =
   | { type: 'hello'; version: string }
   | { type: 'list_workspaces' }
   | { type: 'add_workspace'; mode: WorkspaceMode; name: string }
+  | { type: 'rename_workspace'; workspace_id: string; name: string }
+  | { type: 'remove_workspace'; workspace_id: string }
   | { type: 'open_folder'; workspace_id: string }
   | { type: 'init_workspace'; workspace_id: string; tools: ToolSpec[] }
   | {
@@ -122,7 +126,7 @@ export type HelperToExtMessage =
   | { type: 'browser_resumed'; session_id?: string; request_id: string; tool?: string }
   | { type: 'exit'; session_id: string; code: number; signal?: string }
   /** An absent or empty message arrives as ''; the panel then shows its own generic text. */
-  | { type: 'error'; message: string; code?: string; session_id?: string };
+  | { type: 'error'; message: string; code?: string; session_id?: string; setting_key?: string };
 
 // ---------- Panel <-> Service Worker Port Protocol ----------
 
@@ -144,6 +148,7 @@ export type SwToPanelMessage =
       error?: string;
       hello?: HelperHelloMessage;
       session?: RunningSessionInfo | null;
+      ended?: EndedSessionRecord;
     };
 
 // ---------- Validation Helpers ----------
@@ -364,6 +369,7 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
       const out: Extract<HelperToExtMessage, { type: 'error' }> = { type: 'error', message: raw.message ?? '' };
       if (raw.code !== undefined) out.code = raw.code;
       if (raw.session_id !== undefined) out.session_id = raw.session_id;
+      if (typeof raw.setting_key === 'string' && /^[a-zA-Z.]{1,64}$/.test(raw.setting_key)) out.setting_key = raw.setting_key;
       return out;
     }
 
@@ -389,8 +395,14 @@ export function parseExtMessage(raw: unknown): ExtToHelperMessage | null {
       return { type: 'add_workspace', mode, name: raw.name };
     }
 
+    case 'rename_workspace':
+      return isNonEmptyString(raw.workspace_id) && isNonEmptyString(raw.name) && raw.name.trim()
+        ? { type: 'rename_workspace', workspace_id: raw.workspace_id, name: raw.name.trim() }
+        : null;
+
+    case 'remove_workspace':
     case 'open_folder':
-      return isNonEmptyString(raw.workspace_id) ? { type: 'open_folder', workspace_id: raw.workspace_id } : null;
+      return isNonEmptyString(raw.workspace_id) ? { type: raw.type, workspace_id: raw.workspace_id } : null;
 
     case 'init_workspace': {
       if (!isNonEmptyString(raw.workspace_id) || !Array.isArray(raw.tools)) return null;

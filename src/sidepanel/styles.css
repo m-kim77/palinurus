@@ -730,10 +730,12 @@ details.fold[open] > summary { border-bottom: 1px solid var(--border); }
 .terminal-agent-list { display: flex; flex-direction: column; gap: 4px; }
 .terminal-agent-list .row { margin: 2px 0; }
 .terminal-ws-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.terminal-ws-row { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-top: 1px solid var(--border); font-size: 12px; }
+.terminal-ws-row { display: grid; gap: 6px; padding: 5px 8px; border-top: 1px solid var(--border); font-size: 12px; }
+.terminal-ws-details { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .terminal-ws-row:first-child { border-top: 0; }
 .terminal-ws-add-row { gap: 4px; }
 .terminal-ws-add-row select { flex: none; }
 
 .personal-card { overflow-wrap: anywhere; }
+.personal-value-hidden { -webkit-text-security: disc; }
 .app > .personal-card { max-height: 50vh; overflow-y: auto; flex: none; }

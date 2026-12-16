@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { FillPrompt, PersonalAnswer, PersonalRequest } from '../../lib/agent/personal-tools';
 import { t } from '../../lib/i18n';
+import { MaskedPersonalInput } from './MaskedPersonalInput';
 
 interface AnswerPending extends PersonalRequest {
   id: string;
@@ -45,7 +46,9 @@ function FillCard({ pending }: { pending: FillPending }) {
 
 function AnswerCard({ pending }: { pending: AnswerPending }) {
   const [save, setSave] = useState(pending.defaultSave);
-  const [answers, setAnswers] = useState(() => pending.items.map(() => ({ value: '', aiVisible: false })));
+  const [answers, setAnswers] = useState(() =>
+    pending.initialAnswers ?? pending.items.map(() => ({ value: '', aiVisible: false })),
+  );
   return (
     <div className="confirm-bar personal-card" data-testid="personal-card" role="alertdialog">
       <b>{t(`${pending.client}에서 다음 정보가 필요합니다`, `${pending.client} requests these details`)}</b>
@@ -62,7 +65,7 @@ function AnswerCard({ pending }: { pending: AnswerPending }) {
         <div key={i} className="identity-confirm-body">
           <label htmlFor={`personal-answer-${i}`}><b>{[group, label].filter(Boolean).join(' · ')}</b> ({type})</label>
           <span>{why}</span>
-          <input type="password" autoComplete="off" id={`personal-answer-${i}`} data-testid={`personal-answer-${i}`}
+          <MaskedPersonalInput id={`personal-answer-${i}`} data-testid={`personal-answer-${i}`}
             value={answers[i].value} onChange={e => setAnswers(answers.map((a, j) => j === i ? { ...a, value: e.target.value } : a))} />
           <label><input type="checkbox" checked={answers[i].aiVisible}
             onChange={e => setAnswers(answers.map((a, j) => j === i ? { ...a, aiVisible: e.target.checked } : a))} />
@@ -71,8 +74,11 @@ function AnswerCard({ pending }: { pending: AnswerPending }) {
       ))}
       <select aria-label={t('저장 방법', 'Storage')} data-testid="personal-storage" value={save ? 'vault' : 'session'} onChange={e => setSave(e.target.value === 'vault')}>
         <option value="session">{t('이번 세션만 사용', 'This session only')}</option>
-        <option value="vault">{t('앞으로도 저장', 'Save in vault')}</option>
+        <option value="vault">{t('보관함에 저장', 'Save in vault')}</option>
       </select>
+      {save && pending.status !== 'unlocked' && (
+        <small>{t('보관함에 저장하려면 비밀번호가 필요합니다.', 'A password is required to save in the vault.')}</small>
+      )}
       <div className="row tight">
         <button className="ghost" onClick={() => pending.answer(null)}>{t('취소', 'Cancel')}</button>
         <button data-testid="personal-continue" disabled={answers.some(a => !a.value.trim())}

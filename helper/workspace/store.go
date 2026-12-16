@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -15,10 +16,12 @@ import (
 )
 
 var (
-	ErrUnknownID    = errors.New("unknown workspace_id")
-	ErrFolder       = errors.New("choose an existing folder other than the home folder or filesystem root")
-	ErrMode         = errors.New("workspace mode must be assistant or developer")
-	ErrModeConflict = errors.New("this folder is already registered in a different mode")
+	ErrUnknownID     = errors.New("unknown workspace_id")
+	ErrFolder        = errors.New("choose an existing folder other than the home folder or filesystem root")
+	ErrFolderMissing = errors.New("the workspace folder no longer exists")
+	ErrName          = errors.New("workspace name cannot be empty")
+	ErrMode          = errors.New("workspace mode must be assistant or developer")
+	ErrModeConflict  = errors.New("this folder is already registered in a different mode")
 )
 
 type Summary struct {
@@ -65,7 +68,10 @@ func (s Store) Lookup(id string) (Record, error) {
 	for _, record := range records {
 		if id != "" && record.ID == id {
 			path, err := s.checkFolder(record.Path)
-			if err != nil || path != record.Path {
+			if err != nil {
+				return Record{}, err
+			}
+			if path != record.Path {
 				return Record{}, ErrFolder
 			}
 			return record, nil
@@ -81,6 +87,9 @@ func (s Store) Add(path, mode, name string) (Summary, error) {
 		return Summary{}, ErrMode
 	}
 	path, err := s.checkFolder(path)
+	if errors.Is(err, ErrFolderMissing) {
+		err = ErrFolder
+	}
 	if err != nil {
 		return Summary{}, err
 	}
@@ -106,11 +115,34 @@ func (s Store) Add(path, mode, name string) (Summary, error) {
 	return added, err
 }
 
+func (s Store) Rename(id, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ErrName
+	}
+	return s.updateRecord(id, func(record *Record) { record.Name = name })
+}
+
+func (s Store) Remove(id string) error {
+	return s.update(func(records []Record) ([]Record, error) {
+		for i, record := range records {
+			if record.ID == id {
+				return slices.Delete(records, i, i+1), nil
+			}
+		}
+		return nil, ErrUnknownID
+	})
+}
+
 func (s Store) MarkUsed(id string) error {
+	return s.updateRecord(id, func(record *Record) { record.LastUsed = time.Now().UTC() })
+}
+
+func (s Store) updateRecord(id string, change func(*Record)) error {
 	return s.update(func(records []Record) ([]Record, error) {
 		for i := range records {
 			if records[i].ID == id {
-				records[i].LastUsed = time.Now().UTC()
+				change(&records[i])
 				return records, nil
 			}
 		}
@@ -123,12 +155,21 @@ func (s Store) checkFolder(path string) (string, error) {
 		return "", ErrFolder
 	}
 	path, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) {
+		return "", ErrFolderMissing
+	}
 	if err != nil || path == string(filepath.Separator) {
 		return "", ErrFolder
 	}
 	info, err := os.Stat(path)
-	if err != nil || !info.IsDir() {
+	if errors.Is(err, os.ErrNotExist) {
+		return "", ErrFolderMissing
+	}
+	if err != nil {
 		return "", ErrFolder
+	}
+	if !info.IsDir() {
+		return "", ErrFolderMissing
 	}
 	home, err := os.Stat(s.home)
 	if err != nil || os.SameFile(info, home) {

@@ -39,6 +39,7 @@ export interface PersonalRequest {
   items: Question[];
   status: VaultStatus;
   defaultSave: boolean;
+  initialAnswers?: PersonalAnswer['answers'];
   /** The one origin the answers will be allowed on without asking again; absent grants nothing. */
   site?: string;
 }
@@ -113,18 +114,31 @@ export async function runPersonal(name: string, args: Record<string, unknown>, c
     access.audit({ action: 'ask_user_info', labels: items.map(i => i.label) });
     const site = await currentSite(ctx);
     check();
-    const answer = await access.ask({ items, status, defaultSave: status === 'unlocked', ...(site ? { site } : {}) });
-    check();
-    if (!answer) return declined;
+    let request: PersonalRequest = { items, status, defaultSave: status === 'unlocked', ...(site ? { site } : {}) };
+    let answer: PersonalAnswer | null;
+    while (true) {
+      answer = await access.ask(request);
+      check();
+      if (!answer) return declined;
+      if (!answer.save) break;
+
+      const now = await getVaultStatus();
+      check();
+      if (now === 'unlocked') break;
+      if (!ctx.unlockVault) return declined;
+      const unlocked = await ctx.unlockVault(now === 'empty' ? 'setup' : 'personal');
+      check();
+      if (unlocked) break;
+      request = { ...request, status: now, defaultSave: answer.save, initialAnswers: answer.answers };
+    }
+    const { save, answers } = answer;
     const fields = items.map((item, i) => {
-      const a = answer.answers[i];
+      const a = answers[i];
       if (!a?.value.trim()) throw new Error('Missing personal information.');
       const field = newPersonalField({ ...item, value: a.value, aiVisible: a.aiVisible === true });
       return site ? { ...field, allowedOrigins: [site] } : field;
     });
-    if (answer.save) {
-      const now = await getVaultStatus();
-      if (now !== 'unlocked' && !(await ctx.unlockVault?.(now === 'empty' ? 'setup' : 'personal'))) return declined;
+    if (save) {
       await updatePersonalFields(current => { check(); return [...current, ...fields]; });
     } else {
       await setSessionValues(fields, access.sessionId, check);

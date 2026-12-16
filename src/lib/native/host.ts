@@ -25,7 +25,7 @@ import {
   type RunningSessionInfo,
   type SwToPanelMessage,
 } from './protocol';
-import { chromeEndedSessionStore } from './ended-session';
+import { chromeEndedSessionStore, type EndedSessionRecord } from './ended-session';
 import { clearSessionValues } from './session-values';
 
 const NOT_INSTALLED_RE = /not found|forbidden|not allowed|cannot find/i;
@@ -105,6 +105,7 @@ export class NativeHostManager {
     this.intentionalDisconnect = false;
 
     const granted = await hasNativeMessagingPermission();
+    if (this.intentionalDisconnect) return false;
     if (!granted) {
       this.state = 'disconnected';
       this.lastErrorMessage = 'nativeMessaging permission is not granted.';
@@ -152,6 +153,7 @@ export class NativeHostManager {
     this.intentionalDisconnect = true;
     this.clearReconnectTimer();
     const port = this.nativePort;
+    const ended = this.rememberEnded(this.session);
     this.nativePort = null;
     this.hello = undefined;
     this.session = null;
@@ -169,9 +171,9 @@ export class NativeHostManager {
     }
 
     this.badge.clearTerminalState();
+    this.broadcastStatus(ended);
     await this.notifications.clearAllWaiting();
     await clearSessionValues().catch(() => {});
-    this.broadcastStatus();
   }
 
   async handlePermissionAdded(perms: chrome.permissions.Permissions): Promise<void> {
@@ -245,11 +247,15 @@ export class NativeHostManager {
   }
 
   /** The ended-session record behind "Resume": saved here so it exists even when no panel was open at the exit. */
-  private rememberEnded(session: RunningSessionInfo | null): void {
+  private rememberEnded(session: RunningSessionInfo | null, reason?: EndedSessionRecord['reason']): EndedSessionRecord | undefined {
     if (!session?.workspace_id || !session.agent) return;
-    void chromeEndedSessionStore
-      .save({ workspace_id: session.workspace_id, agent: session.agent, ended_at: new Date().toISOString() })
-      .catch(() => {});
+    const record: EndedSessionRecord = {
+      workspace_id: session.workspace_id, agent: session.agent, ended_at: new Date().toISOString(),
+      ...(reason ? { reason } : {}),
+      ...(session.task_id ? { task_id: session.task_id } : {}),
+    };
+    void chromeEndedSessionStore.save(record).catch(() => {});
+    return record;
   }
 
   /** Validates and sends an Extension -> Helper message over the native port. */
@@ -341,7 +347,8 @@ export class NativeHostManager {
         return;
 
       case 'exit':
-        if (this.session?.session_id === msg.session_id) this.rememberEnded(this.session);
+        if (this.session?.session_id !== msg.session_id) return;
+        this.rememberEnded(this.session);
         this.replayRequesters.delete(msg.session_id);
         this.session = null;
         this.badge.clearTerminalState();
@@ -374,23 +381,18 @@ export class NativeHostManager {
 
     this.nativePort = null;
     this.hello = undefined;
+    const ended = this.rememberEnded(this.session, 'helper_disconnected');
     void clearSessionValues().catch(() => {});
     this.session = null;
     this.replayRequesters.clear();
     this.badge.clearTerminalState();
-
-    if (this.intentionalDisconnect) {
-      this.state = 'disconnected';
-      this.lastErrorMessage = undefined;
-      this.broadcastStatus();
-      return;
-    }
+    void this.notifications.clearAllWaiting();
 
     this.lastErrorMessage = err;
 
     if (err && NOT_INSTALLED_RE.test(err)) {
       this.state = 'not_installed';
-      this.broadcastStatus();
+      this.broadcastStatus(ended);
       return;
     }
 
@@ -398,7 +400,7 @@ export class NativeHostManager {
       const delay = Math.min(this.baseReconnectMs * 2 ** this.reconnectAttempt, this.maxReconnectMs);
       this.reconnectAttempt += 1;
       this.state = 'connecting';
-      this.broadcastStatus();
+      this.broadcastStatus(ended);
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null;
         if (!this.intentionalDisconnect) void this.connect(true);
@@ -407,7 +409,7 @@ export class NativeHostManager {
     }
 
     this.state = 'disconnected';
-    this.broadcastStatus();
+    this.broadcastStatus(ended);
   }
 
   private clearReconnectTimer(): void {
@@ -429,8 +431,8 @@ export class NativeHostManager {
     return out;
   }
 
-  private broadcastStatus(): void {
-    const msg = this.buildStatusMessage();
+  private broadcastStatus(ended?: EndedSessionRecord): void {
+    const msg = { ...this.buildStatusMessage(), ...(ended ? { ended } : {}) };
     for (const port of this.panelPorts) this.postToPanel(port, msg);
   }
 

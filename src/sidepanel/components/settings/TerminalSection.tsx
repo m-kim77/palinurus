@@ -35,9 +35,13 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
   const viewMode = terminalViewMode(settings);
   const closeTabsPolicy = terminalCloseTabsPolicy(settings);
   const [busy, setBusy] = useState(false);
+  const [confirmDisable, setConfirmDisable] = useState<string | null>(null);
   const [permError, setPermError] = useState<string | null>(null);
   const [wsName, setWsName] = useState('');
   const [wsMode, setWsMode] = useState<WorkspaceMode>('assistant');
+  const [workspaceEdit, setWorkspaceEdit] = useState<
+    { id: string; action: 'rename'; name: string } | { id: string; action: 'remove' } | null
+  >(null);
 
   const patch = (next: Partial<TerminalSettings>) => save({ ...settings, terminal: { ...cfg, ...next } });
 
@@ -69,6 +73,7 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
   const handleAddWorkspace = () => {
     const trimmed = wsName.trim();
     if (!trimmed || !terminal) return;
+    terminal.clearError();
     terminal.addWorkspace(wsMode, trimmed);
     setWsName('');
   };
@@ -92,6 +97,11 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
         checked={enabled}
         disabled={busy}
         onChange={(on) => {
+          if (!on && terminal?.session) {
+            setConfirmDisable(terminal.session.session_id);
+            return;
+          }
+          setConfirmDisable(null);
           void onToggle(on);
         }}
         label={t('사이드 패널 터미널 탭 켜기', 'Enable the side panel Terminal tab')}
@@ -100,6 +110,24 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
           'Communicates with the local helper to run AI CLIs you choose. Requests the optional nativeMessaging permission when turned on and revokes it immediately when turned off.',
         )}
       />
+      {enabled && confirmDisable && confirmDisable === terminal?.session?.session_id && (
+        <div className="terminal-stop-prompt" role="alertdialog" aria-labelledby="terminal-disable-warning">
+          <p id="terminal-disable-warning">
+            {t('터미널을 끄면 실행 중인 세션이 끝납니다.', 'Turning off Terminal will end the running session.')}
+          </p>
+          <div className="row tight">
+            <button className="small-btn" onClick={() => {
+              setConfirmDisable(null);
+              void onToggle(false);
+            }}>
+              {t('터미널 끄기', 'Turn off Terminal')}
+            </button>
+            <button className="ghost small-btn" onClick={() => setConfirmDisable(null)}>
+              {t('취소', 'Cancel')}
+            </button>
+          </div>
+        </div>
+      )}
       <div className="warn-box" data-testid="terminal-risk-note">
         {t(
           '터미널을 켜면 이 확장이 도우미 프로그램을 통해 이 컴퓨터에서 명령줄 AI 도구를 실행할 수 있습니다. 그 도구는 사용자 계정의 권한으로 셸 명령을 실행하고 파일을 읽고 쓸 수 있으므로, 이 확장을 장악한 사람도 같은 일을 할 수 있습니다. 쓰지 않는다면 꺼 두세요.',
@@ -198,6 +226,9 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
                 {t('새로고침', 'Refresh')}
               </button>
             </div>
+            {terminal.lastError && (
+              <div className="status bad" role="alert">{terminal.lastError}</div>
+            )}
             {terminal.workspaces.length === 0 ? (
               <p className="hint small">
                 {t('등록된 작업 공간이 없습니다. 아래에서 폴더를 추가하세요.', 'No workspaces yet. Add one below.')}
@@ -206,28 +237,84 @@ export function TerminalSection({ settings, save, terminal, isMac = isMacPlatfor
               <ul className="terminal-ws-list">
                 {terminal.workspaces.map((ws) => (
                   <li key={ws.workspace_id} className="terminal-ws-row" data-testid="terminal-workspace-row">
-                    <span className="ell grow">{ws.name}</span>
-                    <span className="tag">{workspaceModeLabel(ws.mode)}</span>
-                    {ws.mode === 'developer' && (
-                      <label className="small">
-                        <input type="checkbox" data-testid={`terminal-personal-${ws.workspace_id}`}
-                          checked={cfg.personalWorkspaces?.includes(ws.workspace_id) ?? false}
-                          onChange={e => {
-                            const ids = new Set(cfg.personalWorkspaces);
-                            if (e.target.checked) ids.add(ws.workspace_id);
-                            else ids.delete(ws.workspace_id);
-                            void patch({ personalWorkspaces: [...ids] });
-                          }} />
-                        {t('개인 정보', 'Personal info')}
-                      </label>
+                    <div className="terminal-ws-details">
+                      <span className="ell grow">{ws.name}</span>
+                      <span className="tag">{workspaceModeLabel(ws.mode)}</span>
+                      {ws.mode === 'developer' && (
+                        <label className="small">
+                          <input type="checkbox" data-testid={`terminal-personal-${ws.workspace_id}`}
+                            checked={cfg.personalWorkspaces?.includes(ws.workspace_id) ?? false}
+                            onChange={e => {
+                              const ids = new Set(cfg.personalWorkspaces);
+                              if (e.target.checked) ids.add(ws.workspace_id);
+                              else ids.delete(ws.workspace_id);
+                              void patch({ personalWorkspaces: [...ids] });
+                            }} />
+                          {t('개인 정보', 'Personal info')}
+                        </label>
+                      )}
+                      <button
+                        className="ghost small-btn"
+                        data-testid={`terminal-open-folder-${ws.workspace_id}`}
+                        onClick={() => {
+                          terminal.clearError();
+                          terminal.openFolder(ws.workspace_id);
+                        }}
+                      >
+                        {t('폴더 열기', 'Open folder')}
+                      </button>
+                    </div>
+                    <div className="row tight">
+                      <button className="ghost small-btn" onClick={() => {
+                        terminal.clearError();
+                        setWorkspaceEdit({ id: ws.workspace_id, action: 'rename', name: ws.name });
+                      }}>
+                        {t('이름 변경', 'Rename')}
+                      </button>
+                      <button className="ghost small-btn" onClick={() => {
+                        terminal.clearError();
+                        setWorkspaceEdit({ id: ws.workspace_id, action: 'remove' });
+                      }}>
+                        {t('삭제', 'Remove')}
+                      </button>
+                    </div>
+                    {workspaceEdit?.id === ws.workspace_id && (
+                      <form onSubmit={e => {
+                        e.preventDefault();
+                        if (workspaceEdit.action === 'rename') {
+                          const name = workspaceEdit.name.trim();
+                          if (!name) return;
+                          terminal.renameWorkspace(ws.workspace_id, name);
+                        } else {
+                          terminal.removeWorkspace(ws.workspace_id);
+                        }
+                        setWorkspaceEdit(null);
+                      }}>
+                        {workspaceEdit.action === 'rename' ? (
+                          <input
+                            type="text"
+                            aria-label={t('작업 공간 이름', 'Workspace name')}
+                            autoFocus
+                            value={workspaceEdit.name}
+                            onChange={e => setWorkspaceEdit({ ...workspaceEdit, name: e.target.value })}
+                          />
+                        ) : (
+                          <p className="hint small">
+                            {t(`“${ws.name}”을 작업 공간 목록에서 삭제할까요? 폴더와 그 안의 파일은 그대로 둡니다.`,
+                              `Remove “${ws.name}” from the workspace list? The folder and its files will be kept.`)}
+                          </p>
+                        )}
+                        <div className="row tight">
+                          <button className="ghost small-btn" type="submit"
+                            disabled={workspaceEdit.action === 'rename' && !workspaceEdit.name.trim()}>
+                            {workspaceEdit.action === 'rename' ? t('저장', 'Save') : t('목록에서 삭제', 'Remove from list')}
+                          </button>
+                          <button className="ghost small-btn" type="button" onClick={() => setWorkspaceEdit(null)}>
+                            {t('취소', 'Cancel')}
+                          </button>
+                        </div>
+                      </form>
                     )}
-                    <button
-                      className="ghost small-btn"
-                      data-testid={`terminal-open-folder-${ws.workspace_id}`}
-                      onClick={() => terminal.openFolder(ws.workspace_id)}
-                    >
-                      {t('폴더 열기', 'Open folder')}
-                    </button>
                   </li>
                 ))}
               </ul>

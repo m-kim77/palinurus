@@ -24,9 +24,7 @@ func (h *host) addWorkspace(req request) {
 		h.workspaceError(workspace.ErrMode)
 		return
 	}
-	name, _ := json.Marshal(req.Name)
-	if len(name) > workspacePageBudget-1024 {
-		h.protocolError("workspace_name_too_long", "The workspace name is too long.", "")
+	if !h.validWorkspaceNameSize(req.Name) {
 		return
 	}
 	if !h.folderDialogOpen.CompareAndSwap(false, true) {
@@ -37,6 +35,26 @@ func (h *host) addWorkspace(req request) {
 		defer h.folderDialogOpen.Store(false)
 		h.chooseAndAdd(req)
 	})
+}
+
+func (h *host) renameWorkspace(req request) {
+	if !h.validWorkspaceNameSize(req.Name) {
+		return
+	}
+	if err := h.workspaces.Rename(req.WorkspaceID, req.Name); err != nil {
+		h.workspaceError(err)
+		return
+	}
+	h.sendWorkspaces("")
+}
+
+func (h *host) validWorkspaceNameSize(name string) bool {
+	raw, _ := json.Marshal(name)
+	if len(raw) <= workspacePageBudget-1024 {
+		return true
+	}
+	h.protocolError("workspace_name_too_long", "The workspace name is too long.", "")
+	return false
 }
 
 // chooseAndAdd blocks on the native folder dialog, so it runs off the message loop.
@@ -55,6 +73,9 @@ func (h *host) chooseAndAdd(req request) {
 }
 
 func (h *host) sendWorkspaces(addedID string) {
+	// Keep each list's pages together when the folder dialog completes off-loop.
+	h.workspaceListMu.Lock()
+	defer h.workspaceListMu.Unlock()
 	list, err := h.workspaces.List()
 	if err != nil {
 		h.workspaceError(err)
@@ -102,6 +123,10 @@ func (h *host) workspaceError(err error) {
 	switch {
 	case errors.Is(err, workspace.ErrUnknownID):
 		h.protocolError("unknown_workspace", "Unknown workspace_id.", "")
+	case errors.Is(err, workspace.ErrFolderMissing):
+		h.protocolError("workspace_folder_missing", "This workspace folder no longer exists. Remove it from the list and add its new location.", "")
+	case errors.Is(err, workspace.ErrName):
+		h.protocolError("invalid_workspace_name", "Enter a workspace name.", "")
 	case errors.Is(err, workspace.ErrFolder):
 		h.protocolError("invalid_workspace_folder", "Choose an existing workspace folder other than your home folder or the filesystem root.", "")
 	case errors.Is(err, workspace.ErrMode):

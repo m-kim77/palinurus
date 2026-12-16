@@ -6,7 +6,7 @@ import type { AuditEvent } from '../lib/native/audit-queue';
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../lib/i18n';
-import { chromeEndedSessionStore, type EndedSessionStore } from '../lib/native/ended-session';
+import { chromeEndedSessionStore, type EndedSessionRecord, type EndedSessionStore } from '../lib/native/ended-session';
 import { hasNativeMessagingPermission } from '../lib/native/permissions';
 import {
   TERMINAL_PORT_NAME,
@@ -105,8 +105,18 @@ export interface ExitedSessionInfo {
   agent: string;
   /** Absent when the session ended before this panel opened (restored from storage). */
   code?: number;
+  reason?: EndedSessionRecord['reason'];
   signal?: string;
   task_id?: string;
+}
+
+function restoreExited(record: EndedSessionRecord): ExitedSessionInfo {
+  const { workspace_id, agent, reason, task_id } = record;
+  return {
+    session_id: '', workspace_id, agent,
+    ...(reason ? { reason } : {}),
+    ...(task_id ? { task_id } : {}),
+  };
 }
 
 export interface StartSessionOptions {
@@ -235,7 +245,11 @@ export class TerminalClient {
     this.endedLoaded = true;
     const record = await this.endedStore.load().catch(() => null);
     if (!record || this.disposed || this.snapshot.session || this.snapshot.exited) return;
-    this.update({ exited: { session_id: '', workspace_id: record.workspace_id, agent: record.agent } });
+    if (this.snapshot.workspacesLoaded && !this.snapshot.workspaces.some(w => w.workspace_id === record.workspace_id)) {
+      this.forgetEnded();
+      return;
+    }
+    this.update({ exited: restoreExited(record) });
   }
 
   private forgetEnded(): void {
@@ -287,6 +301,14 @@ export class TerminalClient {
   openFolder(workspaceId: string): void {
     if (!workspaceId) return;
     this.sendHelper({ type: 'open_folder', workspace_id: workspaceId });
+  }
+
+  renameWorkspace(workspaceId: string, name: string): void {
+    this.sendHelper({ type: 'rename_workspace', workspace_id: workspaceId, name });
+  }
+
+  removeWorkspace(workspaceId: string): void {
+    this.sendHelper({ type: 'remove_workspace', workspace_id: workspaceId });
   }
 
   startSession(opts: StartSessionOptions): void {
@@ -419,7 +441,7 @@ export class TerminalClient {
       activity: nextSession ? (nextSession.activity ?? this.snapshot.activity ?? 'busy') : null,
       browserWaiting: this.waitingRequests.size > 0,
       task: this.taskForSession(nextSession),
-      ...(nextSession ? { exited: null } : {}),
+      ...(nextSession ? { exited: null } : msg.ended ? { exited: restoreExited(msg.ended) } : {}),
       ...(msg.state !== 'connected' ? { workspaces: [], workspacesLoaded: false, lastAddedWorkspaceId: undefined, versionMismatch: undefined } : {}),
     });
 
@@ -572,10 +594,11 @@ export class TerminalClient {
 
   private onExit(msg: Extract<HelperToExtMessage, { type: 'exit' }>): void {
     const prev = this.snapshot.session;
+    if (prev?.session_id !== msg.session_id) return;
     const exited: ExitedSessionInfo = {
       session_id: msg.session_id,
-      workspace_id: prev?.workspace_id ?? '',
-      agent: prev?.agent ?? '',
+      workspace_id: prev.workspace_id,
+      agent: prev.agent,
       code: msg.code,
       ...(msg.signal ? { signal: msg.signal } : {}),
       ...(this.snapshot.task?.task_id ? { task_id: this.snapshot.task.task_id } : prev?.task_id ? { task_id: prev.task_id } : {}),
@@ -597,7 +620,7 @@ export class TerminalClient {
       return;
     }
     if (msg.session_id && msg.session_id === this.awaitingReplaySessionId) this.awaitingReplaySessionId = null;
-    this.update({ lastError: describeHelperError(msg.message, msg.code) });
+    this.update({ lastError: describeHelperError(msg.message, msg.code, msg.setting_key) });
   }
 
   private onBrowserWaiting(msg: Extract<HelperToExtMessage, { type: 'browser_waiting' }>): void {
@@ -644,6 +667,8 @@ export interface TerminalController extends TerminalSnapshot {
   listWorkspaces: () => void;
   addWorkspace: (mode: WorkspaceMode, name: string) => void;
   openFolder: (workspaceId: string) => void;
+  renameWorkspace: (workspaceId: string, name: string) => void;
+  removeWorkspace: (workspaceId: string) => void;
   startSession: (opts: StartSessionOptions) => void;
   auditPersonal: (event: PersonalAudit) => void;
   audit: (event: AuditEvent) => void;
@@ -693,6 +718,8 @@ export function useTerminal(enabled: boolean): TerminalController {
       listWorkspaces: () => client.listWorkspaces(),
       addWorkspace: (mode: WorkspaceMode, name: string) => client.addWorkspace(mode, name),
       openFolder: (workspaceId: string) => client.openFolder(workspaceId),
+      renameWorkspace: (workspaceId: string, name: string) => client.renameWorkspace(workspaceId, name),
+      removeWorkspace: (workspaceId: string) => client.removeWorkspace(workspaceId),
       startSession: (opts: StartSessionOptions) => client.startSession(opts),
       auditPersonal: (event: PersonalAudit) => client.auditPersonal(event),
       audit: (event: AuditEvent) => client.audit(event),

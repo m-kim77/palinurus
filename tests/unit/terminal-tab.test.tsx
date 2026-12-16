@@ -120,6 +120,8 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}) {
     listWorkspaces: vi.fn(),
     addWorkspace: vi.fn(),
     openFolder: vi.fn(),
+    renameWorkspace: vi.fn(),
+    removeWorkspace: vi.fn(),
     startSession: vi.fn(),
     auditPersonal: vi.fn(),
     audit: vi.fn(),

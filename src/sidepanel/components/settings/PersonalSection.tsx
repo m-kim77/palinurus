@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { t } from '../../../lib/i18n';
 import { editedPersonalField, newPersonalField, PERSONAL_TYPES, withoutAllowedOrigin, type PersonalField } from '../../../lib/vault/personal';
 import { loadPersonalFields, updatePersonalFields, VAULT_STORAGE_KEY } from '../../../lib/vault/store';
+import { MaskedPersonalInput } from '../MaskedPersonalInput';
 
 const blank = () => newPersonalField({ label: '', type: 'text', group: '', value: '' });
 
@@ -85,8 +86,10 @@ export function PersonalSection() {
             <datalist id="personal-groups">
               {[...new Set([t('개인', 'Personal'), t('회사', 'Work'), t('가족', 'Family'), ...fields.map(f => f.group)])].map(g => <option key={g} value={g} />)}
             </datalist>
-            <input type="password" autoComplete="off" data-testid="personal-value" placeholder={t('값', 'Value')} value={draft.value} onChange={e => setDraft({ ...draft, value: e.target.value })} />
           </div>
+          <MaskedPersonalInput key={draft.id} id="personal-settings-value" data-testid="personal-value"
+            aria-label={t('값', 'Value')} placeholder={t('값', 'Value')}
+            value={draft.value} onChange={e => setDraft({ ...draft, value: e.target.value })} />
           {!!draft.allowedOrigins?.length && <p className="hint small">
             {fields.find(f => f.id === draft.id)?.value === draft.value
               ? t('항상 허용된 사이트는 유지됩니다. 값을 바꾸면 초기화됩니다.', 'Always-allowed sites are kept. Changing the value clears them.')
