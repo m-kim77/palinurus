@@ -78,13 +78,19 @@ describe('Anthropic client', () => {
 });
 
 describe('cloud presets', () => {
-  it('xAI, DeepSeek, Groq and Mistral use the OpenAI-compatible client with a key', () => {
-    for (const key of ['xai', 'deepseek', 'groq', 'mistral']) {
+  it('xAI, DeepSeek, Groq, Mistral and OpenGateway use the OpenAI-compatible client with a key', () => {
+    for (const key of ['xai', 'deepseek', 'groq', 'mistral', 'opengateway']) {
       const p = PRESETS.find((x) => x.key === key)!;
       expect(p).toMatchObject({ kind: 'openai', local: false, needsKey: true });
       expect(p.baseUrl).toMatch(/^https:\/\/.+\/v1$/);
       expect(p.keyUrl).toMatch(/^https:\/\//);
     }
+  });
+
+  it('points OpenGateway at its OpenAI-compatible API and console', () => {
+    const p = PRESETS.find((x) => x.key === 'opengateway')!;
+    expect(p.baseUrl).toBe('https://apis.opengateway.ai/v1');
+    expect(p.keyUrl).toBe('https://opengateway.ai/api-keys');
   });
 
   it('sends no local-only fields to a cloud preset', async () => {

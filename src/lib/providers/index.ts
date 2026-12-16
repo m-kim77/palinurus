@@ -94,6 +94,19 @@ export const PRESETS: Preset[] = [
     keyUrl: 'https://openrouter.ai/keys',
   },
   {
+    key: 'opengateway',
+    label: 'OpenGateway',
+    kind: 'openai',
+    baseUrl: 'https://apis.opengateway.ai/v1',
+    local: false,
+    needsKey: true,
+    keyUrl: 'https://opengateway.ai/api-keys',
+    note: {
+      ko: '모델 이름은 만든 회사를 앞에 붙여 씁니다 (예: openai/gpt-5-mini).',
+      en: 'Model IDs carry the maker as a prefix (e.g. openai/gpt-5-mini).',
+    },
+  },
+  {
     key: 'xai',
     label: 'xAI (Grok)',
     kind: 'openai',
