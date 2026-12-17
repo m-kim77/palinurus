@@ -35,9 +35,11 @@ let stopping = false;
 const stop = () => {
   if (stopping) return;
   stopping = true;
-  // Frees the port at once, so a relay of another client takes over as the hub.
-  bridge.close();
-  process.exit(0);
+  // Frees the port at once, so a relay of another client takes over as the hub. The panel hears the
+  // session ended (a clean exit, not a drop); the wait for that message to leave is short and bounded.
+  const exit = () => process.exit(0);
+  setTimeout(exit, 1000).unref();
+  void bridge.close().finally(exit);
 };
 // The client closes our stdin when it exits.
 process.stdin.on('end', stop);

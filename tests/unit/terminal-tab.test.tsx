@@ -90,6 +90,7 @@ function makeAgentTabsMock(overrides: Partial<AgentTabsController> = {}): AgentT
     onRemoved: vi.fn(() => () => {}),
     onReplaced: vi.fn(() => () => {}),
     cleanup: vi.fn(async () => ({ closed: [], ungrouped: [] })),
+    current: () => ({ ids: [], count: 0, max: MAX_AGENT_TABS, discardedCount: 0 }),
     ...overrides,
   };
 }

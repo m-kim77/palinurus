@@ -27,5 +27,12 @@ export async function mcpClient(name: string, port: number, token: string): Prom
   return client;
 }
 
+/** The bridge process behind a client (to pause it, as a frozen or sleeping machine would). */
+export function pidOf(client: Client): number {
+  const pid = (client.transport as StdioClientTransport | undefined)?.pid;
+  if (pid == null) throw new Error('The bridge process is not running.');
+  return pid;
+}
+
 export type Content = { type: string; text?: string; data?: string; mimeType?: string }[];
 export const textOf = (r: { content?: unknown }): string => ((r.content as Content)[0]?.text ?? '') as string;

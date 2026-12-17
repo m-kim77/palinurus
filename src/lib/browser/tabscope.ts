@@ -58,6 +58,8 @@ export class TabScope {
       onAgentTabClosed?: (tabId: number) => void;
       onTabUsed?: (tabId: number) => void;
       onTabReplaced?: (oldId: number, newId: number) => void;
+      /** Adopt a tab a page opened only when Chrome names one of this scope's tabs as its opener (MCP lanes). */
+      ownOpenerOnly?: boolean;
     } = {},
   ) {
     this.ids = [...new Set(ids)];
@@ -274,7 +276,7 @@ export class TabScope {
     this.guarded.set(id, undefined);
     // Answer page dialogs, and add the tabs and windows the page opens to the scope.
     dialogs.begin(id);
-    newTabs.begin(id, (opened) => this.pageOpened(opened));
+    newTabs.begin(id, (opened) => this.pageOpened(opened), { ownOpener: this.opts.ownOpenerOnly });
     void debuggerManager.setFocusEmulation(id, true);
     // A background tab must not be discarded to save memory halfway through a run.
     const tab = await chrome.tabs.get(id).catch(() => null);

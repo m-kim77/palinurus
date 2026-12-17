@@ -3,7 +3,7 @@
  * it has the pairing token and checks that the hub has it too, then runs the hub's tool calls one
  * at a time. The panel does this, not the service worker, which Chrome stops when idle.
  */
-import { CLOSE, makeProof, PROTOCOL_VERSION, randomHex, sameProof, validNonce, type CallResult, type WireTool } from '../../../mcp-bridge/src/protocol';
+import { CLOSE, makeProof, PROTOCOL_VERSION, randomHex, sameProof, SESSION_PROOF_CAP, validNonce, type CallResult, type WireTool } from '../../../mcp-bridge/src/protocol';
 
 export type LinkStatus =
   | { state: 'off' }
@@ -29,8 +29,19 @@ export interface LinkOptions {
   token: string;
   onStatus: (s: LinkStatus) => void;
   run: (call: BridgeCall, signal: AbortSignal) => Promise<CallResult>;
-  /** The client of this session disconnected from the bridge. */
+  /**
+   * Runs before a call takes its turn in the queue (e.g. waiting for its session's proof), so a
+   * call held up there holds up only its own session's calls, not every session's.
+   */
+  admit?: (call: BridgeCall, signal: AbortSignal) => Promise<void>;
+  /** The client of this session ended (it said so, or an older hub saw it leave). */
   onSessionEnd?: (session: string) => void;
+  /** The connection of this session dropped; its process may come back on a new session (§3.4). */
+  onSessionDrop?: (session: string) => void;
+  /** The process of this session registered its public key. */
+  onRegister?: (session: string, key: string) => void;
+  /** The session's answer to the panel's challenge. Never logged or shown. */
+  onAnswer?: (session: string, nonce: string, signature: string) => void;
   /** The connection to the bridge closed: every client's session is unreachable until it reconnects. */
   onDisconnect?: () => void;
 }
@@ -80,6 +91,11 @@ export class BridgeLink {
     this.opts.onStatus({ state: 'off' });
   }
 
+  /** Sends a one-time challenge to a session's process (through the hub). */
+  challenge(session: string, nonce: string) {
+    if (this.ready(this.ws)) this.ws!.send(JSON.stringify({ type: 'challenge', session, nonce }));
+  }
+
   /** The tools to offer; sent now if connected, else on connecting. */
   setTools(tools: WireTool[]) {
     this.tools = tools;
@@ -114,7 +130,8 @@ export class BridgeLink {
           if (!validNonce(msg.nonce)) return ws.close(CLOSE.protocol);
           const mine = randomHex();
           expected = await makeProof(token, 'hub', msg.nonce, mine);
-          ws.send(JSON.stringify({ type: 'auth', role: 'panel', nonce: mine, proof: await makeProof(token, 'panel', msg.nonce, mine) }));
+          // caps: an older hub ignores it; a newer one then registers sessions and reports drops (§3.4).
+          ws.send(JSON.stringify({ type: 'auth', role: 'panel', nonce: mine, proof: await makeProof(token, 'panel', msg.nonce, mine), caps: [SESSION_PROOF_CAP] }));
         } else if (msg.type === 'ready' && expected) {
           // Nothing is run for a program that cannot prove it has the token.
           if (!sameProof(msg.proof, expected)) return refuse('hub-auth', CLOSE.auth);
@@ -129,9 +146,7 @@ export class BridgeLink {
         this.enqueue(ws, { id: msg.id, name: msg.name, args, sessionId: typeof msg.session_id === 'string' ? msg.session_id : undefined, client: typeof msg.client === 'string' ? msg.client : undefined, session: typeof msg.session === 'string' ? msg.session : '' });
       } else if (msg.type === 'cancel' && typeof msg.id === 'string') {
         this.running.get(msg.id)?.abort();
-      } else if (msg.type === 'session-end' && typeof msg.session === 'string') {
-        this.opts.onSessionEnd?.(msg.session);
-      }
+      } else if (typeof msg.session === 'string') this.sessionMessage(msg.session, msg);
     };
     ws.onclose = (ev) => {
       if (this.ws === ws) this.ws = null;
@@ -145,11 +160,26 @@ export class BridgeLink {
     };
   }
 
-  /** Browser actions on the same tabs cannot overlap: calls run one after another. */
+  private sessionMessage(session: string, msg: Record<string, unknown>) {
+    if (msg.type === 'session-end') this.opts.onSessionEnd?.(session);
+    else if (msg.type === 'session-drop') this.opts.onSessionDrop?.(session);
+    else if (msg.type === 'register' && typeof msg.key === 'string') this.opts.onRegister?.(session, msg.key);
+    else if (msg.type === 'answer' && typeof msg.nonce === 'string' && typeof msg.signature === 'string') this.opts.onAnswer?.(session, msg.nonce, msg.signature);
+  }
+
+  /** Browser actions on the same tabs cannot overlap: calls run one after another, once admitted. */
   private enqueue(ws: WebSocket, call: BridgeCall) {
     const ctrl = new AbortController();
     this.running.set(call.id, ctrl);
     if (call.sessionId) this.terminalCalls.set(call.id, call.sessionId);
+    const admit = this.opts.admit;
+    if (!admit) return this.take(ws, call, ctrl);
+    void admit(call, ctrl.signal)
+      .catch(() => undefined)
+      .then(() => this.take(ws, call, ctrl));
+  }
+
+  private take(ws: WebSocket, call: BridgeCall, ctrl: AbortController) {
     this.queue = this.queue.then(async () => {
       let r: CallResult;
       if (ctrl.signal.aborted) r = { text: 'Cancelled.', error: true };

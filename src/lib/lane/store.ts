@@ -167,6 +167,11 @@ export class LaneStore {
     return owners.aliasOf(this.table, lane, tab);
   }
 
+  /** The lane's alias numbers (tab id → n of "T<n>"), including those of tabs it no longer has. */
+  aliasNumbers(lane: LaneId): ReadonlyMap<TabId, number> {
+    return owners.laneAliases(this.table, lane);
+  }
+
   /** "T1" inside this lane only. */
   resolve(lane: LaneId, alias: string): TabId | undefined {
     return owners.resolveAlias(this.table, lane, alias);

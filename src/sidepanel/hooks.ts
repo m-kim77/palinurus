@@ -14,6 +14,21 @@ import {
   type CleanupResult,
 } from '../lib/browser/agent-tabs';
 import { GROUP_TITLE, ScopeGroup } from '../lib/browser/tabgroup';
+import { liveLaneTabs, scopeEdit } from '../lib/bridge/lane-tabs';
+import type { PanelLanes } from './lanes';
+
+/** The chat's tabs and every live lane's, once each. */
+function combinedTabs(chat: readonly number[], lanes: readonly number[]): number[] {
+  return [...new Set([...chat, ...lanes])];
+}
+
+/** A new combined list for the chat and the lanes: each keeps what is still there, swapped tabs under their new id. */
+function applyCombined(target: TargetTab, lanes: PanelLanes | undefined, before: readonly number[], after: number[]) {
+  const { removed, replaced } = scopeEdit(before, after);
+  const swap = new Map(replaced);
+  target.setScope(target.scopeIds.filter((id) => !removed.includes(id)).map((id) => swap.get(id) ?? id));
+  lanes?.edit(before, after);
+}
 
 export interface TargetTab {
   /** The tab the other panels (translate, network, automation) act on: the first tab the user picked, else the one they are viewing. */
@@ -135,22 +150,28 @@ export interface AgentTabsController extends AgentTabSnapshot {
   onRemoved: (fn: (tabId: number) => void) => () => void;
   onReplaced: (fn: (oldId: number, newId: number) => void) => () => void;
   cleanup: () => Promise<CleanupResult>;
+  /** The tracker's numbers now (the snapshot above can be a render behind). */
+  current: () => AgentTabSnapshot;
 }
 
 /**
  * Tracks agent-opened (closable) tabs in the current session, discards idle ones after 5 minutes
  * while not running, and provides batch cleanup (never closing the last remaining tab).
  */
-export function useAgentTabs(target: TargetTab): AgentTabsController {
+export function useAgentTabs(target: TargetTab, lanes?: PanelLanes): AgentTabsController {
   const targetRef = useRef(target);
   targetRef.current = target;
+  const lanesRef = useRef(lanes);
+  lanesRef.current = lanes;
+  // The tabs the agents work in: the chat's and the MCP sessions' lanes'.
+  const scopeIds = () => combinedTabs(targetRef.current.scopeIds, lanesRef.current ? liveLaneTabs(lanesRef.current.store) : []);
   const removedListeners = useRef(new Set<(tabId: number) => void>());
   const replacedListeners = useRef(new Set<(oldId: number, newId: number) => void>());
   const trackerRef = useRef<AgentTabTracker | null>(null);
   if (!trackerRef.current) {
     trackerRef.current = new AgentTabTracker({
-      getScopeIds: () => targetRef.current.scopeIds,
-      setScopeIds: (ids) => targetRef.current.setScope(ids),
+      getScopeIds: scopeIds,
+      setScopeIds: (ids) => applyCombined(targetRef.current, lanesRef.current, scopeIds(), ids),
       onBeforeDiscard: (id) => debuggerManager.detach(id),
       onTabRemoved: (id) => {
         for (const fn of removedListeners.current) fn(id);
@@ -211,6 +232,7 @@ export function useAgentTabs(target: TargetTab): AgentTabsController {
         };
       },
       cleanup: () => tracker.cleanup(),
+      current: () => tracker.getSnapshot(),
     }),
     [tracker],
   );
@@ -227,6 +249,7 @@ export function useScopeGroup(
   enabled: boolean,
   collapsed = false,
   onTabLeftScope?: (tabId: number) => void,
+  laneTabs: readonly number[] = [],
 ): { collapseDeferred: boolean } {
   const targetRef = useRef(target);
   targetRef.current = target;
@@ -272,10 +295,12 @@ export function useScopeGroup(
     };
   }, []);
 
-  const key = target.scopeIds.join(',');
+  // One group still (per-lane groups come later), showing the chat's tabs and every live lane's.
+  const shown = combinedTabs(target.scopeIds, laneTabs);
+  const key = shown.join(',');
   useEffect(() => {
     if (!chrome.tabGroups) return;
-    if (enabled) void group.current!.sync(target.scopeIds);
+    if (enabled) void group.current!.sync(shown);
     else void group.current!.stop();
   }, [key, enabled]);
 

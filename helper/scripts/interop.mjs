@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { WebSocket, WebSocketServer } from 'ws';
-import { makeProof, randomHex } from '../../mcp-bridge/src/protocol.ts';
+import { makeProof, randomHex, SESSION_PROOF_CAP, verifySessionAnswer } from '../../mcp-bridge/src/protocol.ts';
 import { NOT_CONNECTED } from '../../mcp-bridge/src/hub.ts';
 
 const token = randomHex(32);
@@ -80,7 +80,7 @@ function start(t, impl, port, { tok = token } = {}) {
     kill: async () => { child.kill('SIGKILL'); await exit; } };
 }
 
-async function peer(t, port, role, { key = token, bad, close, origin } = {}) {
+async function peer(t, port, role, { key = token, bad, close, origin, caps } = {}) {
   const ws = new WebSocket('ws://127.0.0.1:' + port + '/', { origin });
   const queue = [];
   const send = m => ws.send(JSON.stringify(m));
@@ -105,7 +105,7 @@ async function peer(t, port, role, { key = token, bad, close, origin } = {}) {
   assert.equal(hello.v, 1);
   assert.match(hello.nonce, /^[a-f0-9]{16,128}$/);
   const nonce = randomHex();
-  send(bad ?? { type: 'auth', role, nonce, proof: await makeProof(key, role, hello.nonce, nonce) });
+  send(bad ?? { type: 'auth', role, nonce, proof: await makeProof(key, role, hello.nonce, nonce), ...(caps ? { caps } : {}) });
   const closed = async expected => {
     await until('close', () => code);
     if (expected) assert.equal(code, expected);
@@ -119,8 +119,8 @@ async function peer(t, port, role, { key = token, bad, close, origin } = {}) {
   return { ws, next, send, closed, queue };
 }
 
-async function panel(t, port) {
-  const p = await peer(t, port, 'panel', { origin: 'chrome-extension://fixture' });
+async function panel(t, port, caps) {
+  const p = await peer(t, port, 'panel', { origin: 'chrome-extension://fixture', caps });
   p.send({ type: 'tools', tools });
   return p;
 }
@@ -318,6 +318,45 @@ for (const [hub, relay] of [['Go', 'Node'], ['Node', 'Go']]) {
     const r = start(t, relay, fake.address().port);
     await until('impostor proof refusal', () => /prove/i.test(r.log()), 8000);
     assert.deepEqual(r.roles, []);
+  });
+}
+
+for (const [hub, relay] of [['Go', 'Node'], ['Node', 'Go']]) {
+  test(hub + ' Hub + ' + relay + ' Relay | session proof: register, challenge, answer, drop and end', { timeout: 30000 }, async t => {
+    const port = await freePort();
+    const h = start(t, hub, port);
+    await h.init('hub');
+    const r = start(t, relay, port);
+    await r.init('relay');
+    const p = await panel(t, port, [SESSION_PROOF_CAP]);
+    const own = await p.next('register');
+    const relayed = await p.next('register');
+    assert.notEqual(own.session, relayed.session);
+    assert.notEqual(own.key, relayed.key);
+    for (const reg of [own, relayed]) {
+      const nonce = randomHex();
+      p.send({ type: 'challenge', session: reg.session, nonce });
+      const a = await p.next('answer');
+      assert.equal(a.session, reg.session);
+      assert.equal(await verifySessionAnswer(reg.key, nonce, reg.session, a.signature), true);
+      assert.equal(await verifySessionAnswer(reg.key, nonce, own === reg ? relayed.session : own.session, a.signature), false);
+    }
+    // The relay's process ends cleanly: bye, so its session ends at once.
+    r.end();
+    await r.exit;
+    assert.equal((await p.next('session-end')).session, relayed.session);
+    // A raw relay that drops is a drop, not an end.
+    const raw = await peer(t, port, 'relay');
+    await raw.next('tools');
+    raw.send({ type: 'call', id: 'x', name: 'click', args: {} });
+    const c = await p.next('call');
+    raw.ws.terminate();
+    assert.equal((await p.next('cancel')).id, c.id);
+    assert.equal((await p.next('session-drop')).session, c.session);
+    // The hub's process ends cleanly: its own session ends before the socket closes.
+    h.end();
+    assert.equal((await p.next('session-end')).session, own.session);
+    await p.closed();
   });
 }
 

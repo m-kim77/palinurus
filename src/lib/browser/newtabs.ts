@@ -12,8 +12,17 @@
 import { debuggerManager } from './debugger';
 
 type OnOpened = (tabId: number) => void;
-/** Watched tabs: with a callback the new tab is handed to it, without one it is folded back. */
-const runs = new Map<number, OnOpened | null>();
+/**
+ * A watched tab: with a callback the new tab is handed to it, without one it is folded back.
+ * `ownOpener`: a new tab is its only when Chrome names it as the opener (an MCP lane must never
+ * adopt a tab another tab opened), not by elimination.
+ */
+interface Run {
+  readonly keep: OnOpened | null;
+  readonly ownOpener: boolean;
+}
+const runs = new Map<number, Run>();
+const ownOpener = (tabId: number) => runs.get(tabId)?.ownOpener === true;
 /** How long a Page.windowOpen and the new tab wait to be paired. */
 const PAIR_MS = 3000;
 /** A new tab no Page.windowOpen named is paired by elimination or openerTabId after this. */
@@ -42,7 +51,7 @@ function pairByUrl() {
   prune();
   for (const c of [...created]) {
     const url = urlOf(c.tab);
-    const i = opens.findIndex((o) => (isBlank(o.url) ? isBlank(url) : o.url === url));
+    const i = opens.findIndex((o) => (isBlank(o.url) ? isBlank(url) : o.url === url) && (!ownOpener(o.opener) || c.tab.openerTabId != null));
     if (i < 0) continue;
     const [o] = opens.splice(i, 1);
     created = created.filter((x) => x !== c);
@@ -50,22 +59,30 @@ function pairByUrl() {
   }
 }
 
-/** The URL differed (a redirect, a normalised address): the oldest open takes it; else openerTabId. */
+/**
+ * The URL differed (a redirect, a normalised address): an open of the tab Chrome names as opener
+ * takes it, else the oldest open of a tab that does not insist on its own opener; else openerTabId.
+ */
 function pairLate(tab: chrome.tabs.Tab) {
   prune();
   const c = created.find((x) => x.tab.id === tab.id);
   if (!c) return;
   created = created.filter((x) => x !== c);
   // A tab with no opener at all (Ctrl+T, one the extension made) was not opened by a page.
-  if (tab.openerTabId == null) return;
-  const o = opens.shift();
-  if (o) return handle(o.opener, tab);
-  if (tab.openerTabId != null && runs.has(tab.openerTabId)) handle(tab.openerTabId, tab);
+  const opener = tab.openerTabId;
+  if (opener == null) return;
+  const own = opens.findIndex((o) => o.opener === opener);
+  const i = own >= 0 ? own : opens.findIndex((o) => !ownOpener(o.opener));
+  if (i >= 0) {
+    const [o] = opens.splice(i, 1);
+    return handle(o.opener, tab);
+  }
+  if (runs.has(opener)) handle(opener, tab);
 }
 
 function handle(opener: number, tab: chrome.tabs.Tab) {
   const id = tab.id;
-  const keep = runs.get(opener);
+  const keep = runs.get(opener)?.keep;
   if (id == null || keep === undefined) return;
   if (keep) {
     quiet.set(id, Date.now() + PAIR_MS);
@@ -132,11 +149,12 @@ function listen() {
 export const newTabs = {
   /**
    * Watch the tabs this tab opens until end(): handed to `onOpened` when given (and kept in the
-   * background), otherwise loaded in this tab and closed.
+   * background), otherwise loaded in this tab and closed. With `ownOpener`, only tabs Chrome
+   * names this tab as the opener of are its own (never one paired by elimination).
    */
-  begin(tabId: number, onOpened?: OnOpened) {
+  begin(tabId: number, onOpened?: OnOpened, opts: { ownOpener?: boolean } = {}) {
     listen();
-    runs.set(tabId, onOpened ?? null);
+    runs.set(tabId, { keep: onOpened ?? null, ownOpener: opts.ownOpener === true });
   },
   end(tabId: number) {
     runs.delete(tabId);

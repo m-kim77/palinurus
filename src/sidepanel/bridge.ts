@@ -29,6 +29,11 @@ import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending 
 import type { AgentTabsController, TargetTab } from './hooks';
 import { ANSWER_WAIT_MS, PANEL_CLOSED, waitingCards, waitForCard, attention, bridgeAsk, type BridgePending } from './bridge-ask';
 import { captchaAsker, type CaptchaPending } from './captcha-ask';
+import { McpLanes, TOO_MANY_SESSIONS, type SessionLifecycle } from '../lib/bridge/mcp-lanes';
+import { keepScopeToLane } from '../lib/bridge/lane-tabs';
+import type { LaneId } from '../lib/lane';
+import { laneRunTabs } from './bridge-lane';
+import type { PanelLanes } from './lanes';
 
 /** How long an MCP client's indicators stay after its last call. */
 const MCP_IDLE_MS = 8000;
@@ -50,7 +55,7 @@ export interface BridgeRecord {
 
 export type { BridgePending } from './bridge-ask';
 
-/** What the panel keeps for one MCP client session (see useBridge's sessions). */
+/** What the panel keeps for one MCP session's lane (see useBridge's sessions). */
 interface BridgeSession {
   memo: SnapshotMemo;
   current: number | null;
@@ -64,23 +69,31 @@ const newBridgeSession = (): BridgeSession => ({ memo: {}, current: null, secret
 const MAX_RECORDS = 300;
 let uid = 1;
 
-/** The read tools' client id of a bridge session (see ToolContext.clientId). */
-const readClient = (session: string) => `mcp:${session}`;
+/** The read tools' client id of an MCP lane (see ToolContext.clientId): it lasts as long as the lane does. */
+const readClient = (lane: LaneId) => `mcp:${lane}`;
+
+const SESSION_GONE = 'This MCP session’s connection to Palinurus changed during the call. Call the tool again.';
+
+/** The result, with the reason the session started in a new tab when it did. */
+const withNote = (text: string, note?: string) => (note ? `${text}\n\n${note}` : text);
 
 const BUSY =
   'Palinurus is busy: a chat or automation run is using the browser in the side panel. Wait until it has finished and call the tool again, or ask the user.';
 
 /**
  * Connects the panel to the MCP bridge while Settings → MCP connection is on, and runs the calls
- * of Claude Code, Codex and other MCP clients with the chat's tools, in the chat's tabs, under the
- * same site limit and with the same question before risky clicks.
+ * of Claude Code, Codex and other MCP clients with the chat's tools, each session in its own
+ * lane's tabs (workspaces §3.1, §3.4), under the same site limit and with the same question before
+ * risky clicks.
  */
 export function useBridge(
   settings: Settings | null,
   target: TargetTab,
   folders: FolderSource[],
+  lanes: PanelLanes,
   agentTabs?: AgentTabsController,
   terminal?: TerminalController,
+  lifecycle?: SessionLifecycle,
 ) {
   const [status, setStatus] = useState<LinkStatus>({ state: 'off' });
   const [records, setRecords] = useState<BridgeRecord[]>([]);
@@ -92,8 +105,8 @@ export function useBridge(
   const [unlockPending, setUnlockPending] = useState<UnlockPending | null>(null);
   const [hasVault, setHasVault] = useState(false);
   const [identity, setIdentity] = useState<IdentityHint[]>([]);
-  const latest = useRef({ settings, target, folders, agentTabs, personalId, terminal });
-  latest.current = { settings, target, folders, agentTabs, personalId, terminal };
+  const latest = useRef({ settings, target, folders, agentTabs, personalId, terminal, lanes, lifecycle });
+  latest.current = { settings, target, folders, agentTabs, personalId, terminal, lanes, lifecycle };
   const link = useRef<BridgeLink | null>(null);
   const terminalId = terminal?.session?.session_id;
   useEffect(() => () => {
@@ -125,13 +138,13 @@ export function useBridge(
     return () => chrome.storage?.onChanged?.removeListener(onChanged);
   }, []);
   /**
-   * Per client process: the last full snapshot it got (so action results can send only what
-   * changed), the tab it last worked in, any active secret values to mask from tool outputs, its own
-   * "allow this session", and the tabs it may close (opened by it, or by a page during its calls).
+   * Per MCP lane: the last full snapshot it got (so action results can send only what changed),
+   * the tab it last worked in, any active secret values to mask from tool outputs, its own "allow
+   * this session", and the tabs it may close (opened by it, or by a page during its calls).
    */
-  const sessions = useRef(new Map<string, BridgeSession>());
-  /** T1, T2… for the clients' tabs, shared by all clients while the panel is open. */
-  const aliases = useRef(new Map<number, number>());
+  const sessions = useRef(new Map<LaneId, BridgeSession>());
+  /** Which hub session works in which lane, and the proofs that bring a lane back (§3.4). */
+  const mcp = useRef<McpLanes | null>(null);
 
   useEffect(() => {
     if (!agentTabs) return;
@@ -148,11 +161,6 @@ export function useBridge(
           session.closable.add(newId);
         }
         if (session.current === oldId) session.current = newId;
-      }
-      const n = aliases.current.get(oldId);
-      if (n != null) {
-        aliases.current.delete(oldId);
-        aliases.current.set(newId, n);
       }
     });
     return () => {
@@ -243,40 +251,55 @@ export function useBridge(
     if (!bridgeToolDefs({ personal, folders, sites, toolGroups: settings.toolGroups, vault, vaultLocked, identity: identityNow, reader }).some((d) => d.name === call.name)) {
       return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected: the user connects one with the Folders button under the chat box in the Palinurus side panel)' : ''}.`, error: true };
     }
+    // The session's lane: made on its first call, or the one it proved it had before (§3.4).
+    // Its proof was waited for before the call joined the queue (see admit).
+    const found = await mcp.current?.laneFor(call.session, call.client, signal);
+    if (!found || signal.aborted) return { text: SESSION_GONE, error: true };
+    if (!found.ok) return { text: found.reason === 'full' ? TOO_MANY_SESSIONS : found.reason === 'cancelled' ? 'Cancelled.' : SESSION_GONE, error: true };
+    const lane = found.lane;
     if (runLock.busy) return { text: BUSY, error: true };
-    // The chat's tabs; with none picked, the tab being viewed now, kept for the next calls.
-    let ids = target.scopeIds;
-    if (!ids.length) {
-      const viewing = target.viewing?.id;
-      if (viewing == null) return { text: 'Palinurus has no tab to work in: the user should open a web page in this Chrome window.', error: true };
-      ids = [viewing];
-      target.setScope(ids, 'chat');
-    }
+    // The lane's own tabs; its first call claims the picked tab, else the viewed one, else a new tab.
+    const laneStore = latest.current.lanes.store;
+    const start = await laneRunTabs(latest.current.lanes, lane.id, target, tabsCtrl?.current).catch((e: Error) => ({ error: `Error: ${e.message}` }));
+    if ('error' in start) return { text: start.error, error: true };
+    const ids = [...start.ids];
     const client = clientLabel(call.client);
     // A typed value may go into a password field: shown once known not to be one.
     const label = describeCall(call.name, call.name === 'type' ? { ...call.args, text: MASK } : call.args);
     const id = push({ client, name: call.name, label, status: 'running' });
-    let session = sessions.current.get(call.session);
-    if (!session) sessions.current.set(call.session, (session = newBridgeSession()));
+    let session = sessions.current.get(lane.id);
+    if (!session) sessions.current.set(lane.id, (session = newBridgeSession()));
     const own = session;
+    if (start.opened != null) {
+      own.closable.add(start.opened);
+      tabsCtrl?.register(start.opened);
+    }
     runLock.set(true);
     tabsCtrl?.setRunning(true);
     // The user's CAPTCHA answer: hidden for this call only, kept nowhere, gone when it returns.
     const turnSecrets = new Set<string>();
     const work = activityOf(client);
-    const scope = new TabScope(ids, own.current ?? ids[0], aliases.current, {
+    // T1, T2… are the lane's: numbered by the lane store, resolved only among the lane's tabs.
+    const scope = new TabScope(ids, own.current ?? ids[0], new Map(laneStore.aliasNumbers(lane.id)), {
       signal,
       // Its own: one client cannot close a tab another client opened.
       closable: own.closable,
       maxAgentTabs: MAX_AGENT_TABS,
-      onChange: (next, cur) => {
-        latest.current.target.setScope(next);
+      onChange: (_next, cur) => {
+        // Tabs it opened (or a page opened) join the lane; tabs it closed leave it. A tab another
+        // lane has is taken out of the scope again (that change reports itself).
+        if (keepScopeToLane(laneStore, lane.id, scope)) return;
+        latest.current.lanes.changed();
         own.current = cur;
       },
+      ownOpenerOnly: true,
       onAgentTabOpened: (tabId) => latest.current.agentTabs?.register(tabId),
       onAgentTabClosed: (tabId) => latest.current.agentTabs?.unregister(tabId),
       onTabUsed: (tabId) => latest.current.agentTabs?.touch(tabId),
-      onTabReplaced: (oldId, newId) => latest.current.agentTabs?.replace(oldId, newId),
+      onTabReplaced: (oldId, newId) => {
+        laneStore.tabReplaced(oldId, newId);
+        latest.current.agentTabs?.replace(oldId, newId);
+      },
     });
     try {
       await scope.begin();
@@ -301,7 +324,7 @@ export function useBridge(
         memo: own.memo,
         // The session's own record: it lasts as long as the client's session does.
         conversation: own,
-        clientId: readClient(call.session),
+        clientId: readClient(lane.id),
         sites,
         toolGroups: settings.toolGroups,
         rawRequestSites: rawRequestSites(settings),
@@ -357,7 +380,7 @@ export function useBridge(
         tab: scope.alias(ctx.browser.tabId),
         images: out.images?.length || undefined,
       });
-      return { text: out.text, images: out.images, error: out.error, declined: out.declined };
+      return { text: withNote(out.text, start.note), images: out.images, error: out.error, declined: out.declined };
     } catch (e) {
       patch(id, { status: 'error', detail: (e as Error).message });
       return { text: `Error: ${(e as Error).message}`, error: true };
@@ -384,27 +407,58 @@ export function useBridge(
       setStatus({ state: 'off' });
       return;
     }
-    // A new link (turned on again, other port or token): the sessions of the old one are gone.
-    for (const session of sessions.current.keys()) {
-      endClient(readClient(session));
-      void endPersonalSessionMasks(session);
-    }
+    // A new link (turned on again, other port or token): the lanes of the old one ended with it.
     sessions.current = new Map();
+    const lanes = new McpLanes({
+      store: latest.current.lanes.store,
+      challenge: (session, nonce) => link.current?.challenge(session, nonce),
+      lifecycle: {
+        bridgeDropped: (owner) => latest.current.lifecycle?.bridgeDropped(owner),
+        bridgeReturned: (owner) => latest.current.lifecycle?.bridgeReturned(owner),
+        endSession: (owner) => latest.current.lifecycle?.endSession(owner),
+      },
+      // The lane is gone for good: its read state (collected text, image ids) and its session go too.
+      onEnded: (lane) => {
+        endClient(readClient(lane));
+        void endPersonalSessionMasks(lane);
+        sessions.current.delete(lane);
+        latest.current.lanes.store.forget(lane);
+      },
+      // Back on a proven new connection: the tabs stay, approvals and the last snapshot do not.
+      onReturned: (lane) => {
+        const kept = sessions.current.get(lane);
+        if (kept) sessions.current.set(lane, { ...kept, memo: {}, allowance: newSessionAllowance() });
+      },
+      onChange: () => latest.current.lanes.changed(),
+    });
+    mcp.current = lanes;
+    const forgetRead = (session: string) => {
+      const lane = lanes.laneOf(session);
+      if (lane) forgetClient(readClient(lane));
+    };
     const l = new BridgeLink({
       port,
       token,
       onStatus: setStatus,
       run: (c, s) => runRef.current(c, s),
-      // A client that left takes its read state (collected text, image ids) and its session with it.
-      onSessionEnd: (session) => {
-        endClient(readClient(session));
-        void endPersonalSessionMasks(session);
-        sessions.current.delete(session);
+      // A session whose proof is under way waits here, outside the queue, so it holds up only itself.
+      admit: async (c, s) => {
+        await lanes.laneFor(c.session, c.client, s);
       },
-      // The bridge itself went away, and with it every client behind it.
+      onRegister: (session, key) => lanes.register(session, key),
+      onAnswer: (session, nonce, signature) => void lanes.answer(session, nonce, signature),
+      // A client that said it is done takes its lane with it at once.
+      onSessionEnd: (session) => lanes.end(session),
+      // A client whose connection dropped keeps its lane for a while; it gets it back by proving its key.
+      onSessionDrop: (session) => {
+        forgetRead(session);
+        lanes.drop(session);
+      },
+      // The bridge itself went away, and with it the connection of every client behind it.
       onDisconnect: () => {
         endActivities();
-        for (const session of sessions.current.keys()) forgetClient(readClient(session));
+        for (const lane of sessions.current.keys()) forgetClient(readClient(lane));
+        lanes.disconnect();
       },
     });
     link.current = l;
@@ -417,6 +471,8 @@ export function useBridge(
       window.removeEventListener('pagehide', closeCards);
       l.stop();
       link.current = null;
+      lanes.endAll();
+      if (mcp.current === lanes) mcp.current = null;
     };
   }, [enabled, port, token]);
 

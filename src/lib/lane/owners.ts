@@ -101,6 +101,11 @@ export function resolveAlias(t: OwnerTable, lane: LaneId, text: string): TabId |
   return tab != null && ownerOf(t, tab) === lane ? tab : undefined;
 }
 
+/** Every alias number the lane has handed out, also for tabs it no longer has: numbers are never reused. */
+export function laneAliases(t: OwnerTable, lane: LaneId): AliasMap {
+  return aliasesOf(t, lane);
+}
+
 /** "T1" for a tab the lane owns. */
 export function aliasOf(t: OwnerTable, lane: LaneId, tab: TabId): string | undefined {
   const n = aliasesOf(t, lane).get(tab);

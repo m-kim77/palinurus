@@ -163,6 +163,43 @@ describe('TabScope', () => {
     expect(scope.has(63)).toBe(false);
     scope.end();
   });
+
+  it('an MCP lane adopts a tab whose address differs only when Chrome names one of its tabs as the opener', async () => {
+    // Tab 2 is the lane's; tab 3 is not watched (another session's, or the user's).
+    const scope = new TabScope([2], 2, new Map(), { ownOpenerOnly: true });
+    await scope.begin();
+    await new Promise((r) => setTimeout(r, 0));
+    // Tab 2 asks to open a page; a tab with another address comes, opened by tab 3: not the lane's.
+    for (const f of onDebuggerEvent) f({ tabId: 2 }, 'Page.windowOpen', { url: 'https://example.com/asked' });
+    open.set(64, { id: 64, title: '', url: 'https://example.com/other', windowId: 1, index: 3 });
+    for (const f of onCreated) f({ id: 64, openerTabId: 3, url: 'https://example.com/other', windowId: 1 });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(scope.has(64)).toBe(false);
+    // A redirected tab Chrome says tab 2 opened is the lane's.
+    open.set(65, { id: 65, title: '', url: 'https://example.com/redirected', windowId: 1, index: 4 });
+    for (const f of onCreated) f({ id: 65, openerTabId: 2, url: 'https://example.com/redirected', windowId: 1 });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(scope.has(65)).toBe(true);
+    // A blank tab with no opener (one the extension made for another session) is never paired, not even with window.open('').
+    for (const f of onDebuggerEvent) f({ tabId: 2 }, 'Page.windowOpen', { url: '' });
+    open.set(66, { id: 66, title: '', url: 'about:blank', windowId: 1, index: 5 });
+    for (const f of onCreated) f({ id: 66, url: 'about:blank', windowId: 1 });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(scope.has(66)).toBe(false);
+    scope.end();
+  });
+
+  it('a chat scope still takes a redirected tab by elimination, as before', async () => {
+    const scope = new TabScope([2], 2, new Map());
+    await scope.begin();
+    await new Promise((r) => setTimeout(r, 0));
+    for (const f of onDebuggerEvent) f({ tabId: 2 }, 'Page.windowOpen', { url: 'https://example.com/asked2' });
+    open.set(67, { id: 67, title: '', url: 'https://example.com/landed', windowId: 1, index: 6 });
+    for (const f of onCreated) f({ id: 67, openerTabId: 1, url: 'https://example.com/landed', windowId: 1 });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(scope.has(67)).toBe(true);
+    scope.end();
+  });
 });
 
 describe('tab tools', () => {

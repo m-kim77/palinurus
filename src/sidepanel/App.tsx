@@ -24,6 +24,7 @@ import {
   useTargetTab,
 } from './hooks';
 import { useTerminal } from './terminal';
+import { usePanelLanes } from './lanes';
 import { terminalNotificationKey } from '../lib/native/notifications';
 
 const LazyTerminalTab = lazy(() => import('./components/TerminalTab'));
@@ -48,7 +49,9 @@ export function App() {
   const [savedRequests, setSavedRequests] = useState<SavedRequests | 'missing' | null>(null);
   const [settings, saveSettings] = useSettings();
   const target = useTargetTab();
-  const agentTabs = useAgentTabs(target);
+  // The panel's lanes (workspaces §3): one store while the panel is open; MCP sessions work in theirs.
+  const lanes = usePanelLanes();
+  const agentTabs = useAgentTabs(target, lanes);
   const [folders, reloadFolders] = useFolders();
   const chat = useChat(settings, target, folders);
   // Kept by the panel, not the service worker (which Chrome stops when idle): runs while the panel is open.
@@ -83,7 +86,7 @@ export function App() {
       setNotifiedSessionId(undefined);
     }
   }, [notifiedSessionId, settings?.terminal?.enabled, terminal.session?.session_id]);
-  const bridge = useBridge(settings, target, folders, agentTabs, terminal);
+  const bridge = useBridge(settings, target, folders, lanes, agentTabs, terminal);
   useDetachOnClose();
   // The auto-allow rule another panel (or this one, before it was closed) switched on, and its countdown.
   useEffect(() => {
@@ -98,7 +101,7 @@ export function App() {
     terminalEnabled: !!settings?.terminal?.enabled,
     viewMode: settings ? terminalViewMode(settings) : 'background',
     hasTerminalSession: !!terminal.session,
-    hasTerminalExited: !!terminal.exited && (agentTabs.count > 0 || target.scopeIds.length > 0),
+    hasTerminalExited: !!terminal.exited && (agentTabs.count > 0 || target.scopeIds.length > 0 || lanes.tabs.length > 0),
     terminalTabActive: chosenTab === 'terminal',
     chatActive,
   });
@@ -113,8 +116,16 @@ export function App() {
         browserWaiting: !!terminal.browserWaiting,
       })
     : null;
-  const { collapseDeferred } = useScopeGroup(target, !!settings && settings.groupTabs !== false, bgModeActive, (id) =>
-    agentTabs.unregister(id),
+  const { collapseDeferred } = useScopeGroup(
+    target,
+    !!settings && settings.groupTabs !== false,
+    bgModeActive,
+    (id) => {
+      agentTabs.unregister(id);
+      // Taken out of the group by the user: its lane lets go of it too.
+      lanes.leave(id);
+    },
+    lanes.tabs,
   );
   useActivityDisplay(settings, work, backgroundStatus);
   // Local servers serve what is loaded in their own app (Unsloth Studio, LM Studio, Ollama):

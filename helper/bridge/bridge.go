@@ -42,6 +42,10 @@ type Bridge struct {
 	session  string
 	seq      uint64
 	pending  map[string]pending
+	// This process's session key (nil if it could not be made: then it never registers).
+	key *sessionKey
+	// The connected panel announced the session-proof capability.
+	panelProves bool
 }
 
 type pending struct {
@@ -66,6 +70,11 @@ func Start(port int, token string, log func(string)) *Bridge {
 	}
 	b := &Bridge{addr: "127.0.0.1:" + strconv.Itoa(port), token: token, log: log, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		changed: make(chan struct{}), relays: make(map[*peer]bool), pending: make(map[string]pending), session: randomHex(6)}
+	if key, err := newSessionKey(); err == nil {
+		b.key = key
+	} else {
+		log("no session key (" + err.Error() + "); this client's tabs will not survive a bridge change")
+	}
 	if len(utf16.Encode([]rune(token))) < 32 {
 		b.problem = NoToken
 		log(NoToken)
@@ -76,7 +85,8 @@ func Start(port int, token string, log func(string)) *Bridge {
 	return b
 }
 
-func (b *Bridge) Close() { b.cancel(); <-b.done }
+// Close ends this client's session cleanly (the panel cleans up at once, §3.4) and stops.
+func (b *Bridge) Close() { b.farewell(); b.cancel(); <-b.done }
 
 func (b *Bridge) State() State {
 	b.mu.Lock()
@@ -207,6 +217,7 @@ func (b *Bridge) finishLocked(m Message) {
 
 func (b *Bridge) disconnectLocked(reason string) {
 	b.upstream = nil
+	b.panelProves = false
 	for id, p := range b.pending {
 		delete(b.pending, id)
 		if p.relay == nil || b.ctx.Err() == nil {

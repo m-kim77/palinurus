@@ -63,24 +63,48 @@ export type HubMessage =
   | { type: 'call'; id: string; name: string; args: Record<string, unknown>; client?: string; session?: string }
   | { type: 'cancel'; id: string }
   /**
-   * To the panel: the client of this session disconnected (its relay closed); what the panel kept
-   * for it can be dropped. The hub's own client ends with the hub, which closes the panel's socket.
+   * To the panel: the client of this session ended (its relay said `bye`, or closed when the panel
+   * is an older one); what the panel kept for it can be dropped. A hub that exits cleanly sends it
+   * for its own session before it closes the panel's socket.
    */
   | { type: 'session-end'; session: string }
   /** To a relay: the answer to its call. */
   | ({ type: 'result'; id: string } & CallResult)
   /** To a relay: the panel's tool list changed (null: no panel). */
-  | { type: 'tools'; tools: WireTool[] | null };
+  | { type: 'tools'; tools: WireTool[] | null }
+  /**
+   * To a panel that announced SESSION_PROOF_CAP: the session's MCP process holds this public key
+   * (its own or a relay's `register`). Sent when the panel attaches and when a relay registers.
+   */
+  | { type: 'register'; session: string; key: string }
+  /** To a relay: the panel's challenge for its session, to sign (see signSessionChallenge). */
+  | { type: 'challenge'; session: string; nonce: string }
+  /** To the panel: the session's signed answer to its challenge. The hub sets `session`. */
+  | { type: 'answer'; session: string; nonce: string; signature: string }
+  /**
+   * To a panel that announced SESSION_PROOF_CAP: the relay's connection dropped without `bye`. The
+   * client may come back on a new session and prove the same key. Older panels get `session-end`.
+   */
+  | { type: 'session-drop'; session: string };
 
 export type PeerMessage =
-  | { type: 'auth'; role: PeerRole; nonce: string; proof: string }
+  /** `caps` (panel only, optional): what the panel understands beyond protocol 1, e.g. SESSION_PROOF_CAP. */
+  | { type: 'auth'; role: PeerRole; nonce: string; proof: string; caps?: string[] }
   /** From the panel: the tools it offers now. */
   | { type: 'tools'; tools: WireTool[] }
   /** From the panel: the answer to a call. */
   | ({ type: 'result'; id: string } & CallResult)
   /** From a relay: a call of its client, to pass on to the panel. */
   | { type: 'call'; id: string; name: string; args: Record<string, unknown>; client?: string }
-  | { type: 'cancel'; id: string };
+  | { type: 'cancel'; id: string }
+  /** From a relay, first after `ready`: its process's public session key. One per connection. */
+  | { type: 'register'; key: string }
+  /** From a relay: its signature over the hub's `challenge` (the hub adds the session). */
+  | { type: 'answer'; nonce: string; signature: string }
+  /** From a relay that exits cleanly: end its session at once instead of keeping it for a return. */
+  | { type: 'bye' }
+  /** From the panel: a fresh one-time challenge for a registered session. */
+  | { type: 'challenge'; session: string; nonce: string };
 
 const hex = (bytes: ArrayBuffer | Uint8Array) => Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -119,4 +143,73 @@ export function clientLabel(name?: string): string {
   if (/claude/i.test(name)) return 'Claude Code';
   if (/codex/i.test(name)) return 'Codex';
   return name;
+}
+
+/**
+ * Session proof (workspaces §3.4). Each MCP process makes one ECDSA P-256 key pair when it starts
+ * and keeps the private key in memory only (WebCrypto, not extractable). It sends the public key
+ * in `register`; the panel answers every registration with a one-time challenge, and the process
+ * signs "challenge + session". A process that comes back on a new session after its connection
+ * dropped proves the same key and gets its lane back; a new process cannot. The proof never goes
+ * into tool arguments, results or logs.
+ */
+export const SESSION_PROOF_CAP = 'session-proof';
+
+const ECDSA_KEY = { name: 'ECDSA', namedCurve: 'P-256' } as const;
+const ECDSA_SIGN = { name: 'ECDSA', hash: 'SHA-256' } as const;
+
+/** The process's signing key: the public half to register, and a signer for challenges. */
+export interface SessionKey {
+  /** The uncompressed P-256 point, hex (130 characters, starts with 04). */
+  readonly publicKey: string;
+  /** Signs a challenge for a session: an IEEE P1363 (r || s) signature, hex (128 characters). */
+  sign(nonce: string, session: string): Promise<string>;
+}
+
+/** A public key as `register` carries it. */
+export function validSessionKey(k: unknown): k is string {
+  return typeof k === 'string' && /^04[0-9a-f]{128}$/.test(k);
+}
+
+/** A signature as `answer` carries it. */
+export function validSignature(s: unknown): s is string {
+  return typeof s === 'string' && /^[0-9a-f]{128}$/.test(s);
+}
+
+/** A hub-made session id (12 hex today); the panel and relays accept 8–64 hex characters. */
+export function validSessionId(s: unknown): s is string {
+  return typeof s === 'string' && /^[0-9a-f]{8,64}$/.test(s);
+}
+
+/** What is signed: the label keeps a session proof from meaning anything else. */
+export function sessionProofData(nonce: string, session: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(`palinurus-session/${PROTOCOL_VERSION}\n${nonce}\n${session}`);
+}
+
+function fromHex(h: string): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(h.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+/** A new key pair for this process. The private key cannot be exported. */
+export async function newSessionKey(): Promise<SessionKey> {
+  const pair = await crypto.subtle.generateKey(ECDSA_KEY, false, ['sign', 'verify']);
+  const publicKey = hex(await crypto.subtle.exportKey('raw', pair.publicKey));
+  const privateKey = pair.privateKey;
+  return {
+    publicKey,
+    sign: async (nonce, session) => hex(await crypto.subtle.sign(ECDSA_SIGN, privateKey, sessionProofData(nonce, session))),
+  };
+}
+
+/** Whether `signature` is the holder of `key` signing `nonce` for `session`. False for anything malformed. */
+export async function verifySessionAnswer(key: unknown, nonce: unknown, session: unknown, signature: unknown): Promise<boolean> {
+  if (!validSessionKey(key) || !validNonce(nonce) || !validSessionId(session) || !validSignature(signature)) return false;
+  try {
+    const pub = await crypto.subtle.importKey('raw', fromHex(key), ECDSA_KEY, false, ['verify']);
+    return await crypto.subtle.verify(ECDSA_SIGN, pub, fromHex(signature), sessionProofData(nonce, session));
+  } catch {
+    return false;
+  }
 }

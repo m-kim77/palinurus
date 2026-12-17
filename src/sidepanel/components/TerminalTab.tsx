@@ -58,6 +58,7 @@ const EMPTY_AGENT_TABS: AgentTabsController = {
   onRemoved: () => () => {},
   onReplaced: () => () => {},
   cleanup: async () => ({ closed: [], ungrouped: [] }),
+  current: () => ({ ids: [], count: 0, max: MAX_AGENT_TABS, discardedCount: 0 }),
 };
 
 export function TerminalTab({

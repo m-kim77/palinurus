@@ -89,6 +89,10 @@ func (b *Bridge) runRelay(ws *websocket.Conn) {
 	b.mu.Lock()
 	b.upstream = p
 	b.role, b.problem = "relay", ""
+	// First after ready: the key this process proves its session with (§3.4).
+	if b.key != nil {
+		p.send(Message{"type": "register", "key": b.key.pub})
+	}
 	b.changedLocked()
 	b.mu.Unlock()
 	for {
@@ -105,6 +109,8 @@ func (b *Bridge) runRelay(ws *websocket.Conn) {
 			b.setToolsLocked(validTools(m["tools"]), m)
 		case "result":
 			b.finishLocked(m)
+		case "challenge":
+			b.answerLocked(m)
 		}
 		b.mu.Unlock()
 	}

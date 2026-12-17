@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { makeProof, PROTOCOL_VERSION, randomHex } from '../../mcp-bridge/src/protocol';
+import { makeProof, PROTOCOL_VERSION, randomHex, SESSION_PROOF_CAP } from '../../mcp-bridge/src/protocol';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../../src/lib/bridge/link';
 import { PANEL_CLOSED, waitingCards } from '../../src/sidepanel/bridge-ask';
 
@@ -105,6 +105,84 @@ describe('BridgeLink', () => {
     controllers[2].resolve('ok-c');
     await vi.waitFor(() => expect(ws.sent).toContainEqual({ type: 'result', id: 'c-c', text: 'ok-c' }));
 
+    link.stop();
+  });
+
+  it('announces session proofs, passes register, answer, drop and end on, and sends challenges', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const token = randomHex(32);
+    const events: unknown[][] = [];
+    const link = new BridgeLink({
+      port: 18741,
+      token,
+      onStatus: () => {},
+      run: async () => ({ text: 'ok' }),
+      onRegister: (...a) => events.push(['register', ...a]),
+      onAnswer: (...a) => events.push(['answer', ...a]),
+      onSessionDrop: (...a) => events.push(['drop', ...a]),
+      onSessionEnd: (...a) => events.push(['end', ...a]),
+    });
+    link.challenge('aaaaaaaaaaaa', 'ff'.repeat(16));
+    link.start();
+    const ws = FakeWebSocket.last!;
+    await authenticate(ws, token);
+    expect(ws.sent.find((m) => m.type === 'auth')?.caps).toEqual([SESSION_PROOF_CAP]);
+    // Nothing goes out before the hub proved the token.
+    expect(ws.sent.some((m) => m.type === 'challenge')).toBe(false);
+
+    await ws.deliver({ type: 'register', session: 's1', key: '04ab' });
+    await ws.deliver({ type: 'answer', session: 's1', nonce: 'n', signature: 'sig' });
+    await ws.deliver({ type: 'answer', session: 's1', nonce: 'n' });
+    await ws.deliver({ type: 'session-drop', session: 's1' });
+    await ws.deliver({ type: 'session-end', session: 's2' });
+    await ws.deliver({ type: 'register', key: '04ab' });
+    expect(events).toEqual([
+      ['register', 's1', '04ab'],
+      ['answer', 's1', 'n', 'sig'],
+      ['drop', 's1'],
+      ['end', 's2'],
+    ]);
+    link.challenge('aaaaaaaaaaaa', 'ff'.repeat(16));
+    expect(ws.sent.at(-1)).toEqual({ type: 'challenge', session: 'aaaaaaaaaaaa', nonce: 'ff'.repeat(16) });
+    link.stop();
+  });
+
+  it('a call held up before the queue (its session proof) does not hold up another session, and is cancelled there', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const token = randomHex(32);
+    const ran: string[] = [];
+    const held = new Map<string, () => void>();
+    const link = new BridgeLink({
+      port: 18741,
+      token,
+      onStatus: () => {},
+      admit: (call, signal) =>
+        call.session === 'slow'
+          ? new Promise<void>((resolve) => {
+              held.set(call.id, resolve);
+              signal.addEventListener('abort', () => resolve());
+            })
+          : Promise.resolve(),
+      run: async (call) => {
+        ran.push(call.id);
+        return { text: `done ${call.id}` };
+      },
+    });
+    link.start();
+    const ws = FakeWebSocket.last!;
+    await authenticate(ws, token);
+    await ws.deliver({ type: 'call', id: 's1', name: 'get_page', args: {}, session: 'slow' });
+    await ws.deliver({ type: 'call', id: 'f1', name: 'get_page', args: {}, session: 'fast' });
+    await vi.waitFor(() => expect(ran).toEqual(['f1']));
+    expect(ws.sent.filter((m) => m.type === 'result').map((m) => m.id)).toEqual(['f1']);
+    // Cancelled while held: it never runs.
+    await ws.deliver({ type: 'cancel', id: 's1' });
+    await vi.waitFor(() => expect(ws.sent.find((m) => m.type === 'result' && m.id === 's1')).toMatchObject({ text: 'Cancelled.', error: true }));
+    expect(ran).toEqual(['f1']);
+    // A held call that is let through runs in turn.
+    await ws.deliver({ type: 'call', id: 's2', name: 'get_page', args: {}, session: 'slow' });
+    held.get('s2')!();
+    await vi.waitFor(() => expect(ran).toEqual(['f1', 's2']));
     link.stop();
   });
 });
