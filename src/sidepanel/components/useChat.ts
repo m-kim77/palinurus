@@ -7,13 +7,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { AgentEvent, StepStatus } from '../../lib/agent/agent';
 import { runTask } from '../../lib/agent/split';
 import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
-import { autoAllow } from '../../lib/autoallow/store';
-import { allowingConfirm, allowingUpload, newSessionAllowance, type AskKind, type AskOffer, type ConfirmChoice } from '../../lib/agent/allow';
+import { buildChatToolContext } from '../../lib/agent/chat-tool-context';
+import { newSessionAllowance, type AskKind, type AskOffer, type ConfirmChoice } from '../../lib/agent/allow';
 import { runLock } from '../../lib/agent/runlock';
 import { describeCall } from '../../lib/agent/tools';
 import type { SnapshotMemo } from '../../lib/browser/delta';
 import { aliasFor, TabScope } from '../../lib/browser/tabscope';
-import type { ToolContext, UserActionReason, UserActionResult } from '../../lib/agent/tools';
+import type { UserActionReason, UserActionResult } from '../../lib/agent/tools';
 import { forgetCaptures } from '../../lib/files/captures';
 import type { FolderSource } from '../../lib/files/store';
 import { createClient, type ChatMessage } from '../../lib/providers';
@@ -25,7 +25,7 @@ import { ChatSessionDeletedError, deleteChatSession, listChatSessions, loadChatS
 import { getVaultStatus, loadVaultEntries } from '../../lib/vault/store';
 import { loadIdentityHints } from '../../lib/identity/store';
 import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from '../identity-ask';
-import { activeProvider, rawRequestSites, readerChoice, sitePolicy, webToolOptions, type Settings } from '../../lib/settings';
+import { activeProvider, rawRequestSites, type Settings } from '../../lib/settings';
 import type { TargetTab } from '../hooks';
 import type { UIItem } from './chatItems';
 import type { ChatSnapshot, RestoredChat } from './chatStore';
@@ -382,44 +382,33 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         ctrl.signal.addEventListener('abort', onAbort);
         setPending({ what, kind, offerRule: !!offer?.rule, answer: done });
       });
-    const vision = !!provider.vision;
     const worker = connectionWorker(provider, isLocalUrl);
     const activity = new ActivityReporter('chat', worker.who, worker.brand, () => ctrl.abort());
     // The user's CAPTCHA answer: hidden for this request only, never in the chat's snapshot, gone when it ends.
     const turnSecrets = new Set<string>();
-    const ctx: ToolContext = {
+    const ctx = buildChatToolContext({
+      settings,
+      provider,
       browser: scope.browser(),
       tabs: scope,
       folders,
-      vision,
       signal: ctrl.signal,
       memo: memo.current,
       conversation: conversation.current,
-      web: webToolOptions(settings),
-      sites: sitePolicy(settings),
-      toolGroups: settings.toolGroups,
-      rawRequestSites: rawRequestSites(settings),
-      resendLimits: { perSecond: settings.resendPerSecond, cap: settings.resendCap },
-      pageDetail: settings.pageDetail,
       vault,
       vaultLocked,
       identity,
       confirmIdentity: identityAsker(ctrl.signal, setIdentityPending),
       // Waits until the user solves it or presses Skip (or Stop): the user is here, in the panel.
       captchaNotice: captchaAsker(setCaptchaPending),
-      reader: readerChoice(settings, provider),
       unlockVault: vaultUnlocker(ctrl.signal, setUnlockPending),
       activeSecrets: secrets.current,
       turnSecrets,
       requestUserAction: (reason, message) => waitForResume('tool', reason, message),
-      confirmEval: (expression) => ask(expression, 'eval').then((c) => c !== 'deny'),
-      confirm: settings.confirmRisky === false ? undefined : allowingConfirm(ask, allowance.current, undefined, { by: 'chat', check: (action) => autoAllow.check(action) }),
-      // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
-      // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
-      confirmResend: allowingConfirm(ask, allowance.current, undefined, { by: 'chat', check: (action) => autoAllow.check(action) }),
-      confirmUpload: allowingUpload((what) => ask(what, 'upload').then((c) => c !== 'deny'), { by: 'chat', check: (action) => autoAllow.check(action) }),
+      ask,
+      allowance: allowance.current,
       activity,
-    };
+    });
 
     // The user's own images are reference material and must survive screenshot pruning.
     const keepImages = attachments.some((a) => !!a.image) || undefined;
@@ -432,7 +421,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         tabs: scope,
         tabUrl,
         attachPage: settings.autoAttachPage,
-        vision,
+        vision: ctx.vision,
         attachments,
         text: request,
         memo: memo.current,
