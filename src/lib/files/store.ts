@@ -60,21 +60,24 @@ export function supportsDirectoryPicker() {
 }
 
 export async function loadFolders(): Promise<FolderSource[]> {
-  let stored: { id: string; name: string; handle: PermHandle; addedAt: number }[] = [];
+  let stored: { id: string; name: string; handle: PermHandle; addedAt: number; projectOnly?: boolean }[] = [];
   try {
     stored = await idb('readonly', (s) => s.getAll());
   } catch {
     stored = [];
   }
+  // A folder registered only in a project is not "connected": it stays out of this list until a session allows it.
   const handles = await Promise.all(
-    stored.map(async (f) => ({
-      id: f.id,
-      name: f.name,
-      kind: 'handle' as const,
-      handle: f.handle,
-      addedAt: f.addedAt,
-      permission: ((await f.handle.queryPermission?.({ mode: 'read' })) ?? 'granted') as FolderSource['permission'],
-    })),
+    stored
+      .filter((f) => !f.projectOnly)
+      .map(async (f) => ({
+        id: f.id,
+        name: f.name,
+        kind: 'handle' as const,
+        handle: f.handle,
+        addedAt: f.addedAt,
+        permission: ((await f.handle.queryPermission?.({ mode: 'read' })) ?? 'granted') as FolderSource['permission'],
+      })),
   );
   return uniqueNames([...handles, ...memoryFolders].sort((a, b) => a.addedAt - b.addedAt));
 }
@@ -96,6 +99,43 @@ export function uniqueNames(folders: FolderSource[]): FolderSource[] {
 export async function addFolderViaPicker(): Promise<void> {
   const handle: PermHandle = await (window as any).showDirectoryPicker({ mode: 'read', id: 'browser-pilot' });
   await idb('readwrite', (s) => s.put({ id: crypto.randomUUID(), name: handle.name, handle, addedAt: Date.now() }));
+}
+
+/** A handle a project registered. Kept apart from the connected-folders list: registering is not allowing. Returns the key for `ProjectFolder.handleId`. */
+export async function saveProjectHandle(handle: FileSystemDirectoryHandle): Promise<string> {
+  const id = crypto.randomUUID();
+  await idb('readwrite', (s) => s.put({ id, name: handle.name, handle, addedAt: Date.now(), projectOnly: true }));
+  return id;
+}
+
+export interface StoredHandle {
+  handle: FileSystemDirectoryHandle;
+  permission: FolderSource['permission'];
+  /** True when only a project refers to it (see saveProjectHandle). */
+  projectOnly: boolean;
+}
+
+/** The stored handle for a project folder, or undefined when it is gone (the folder was disconnected). */
+export async function loadStoredHandle(id: string): Promise<StoredHandle | undefined> {
+  let rec: { handle: PermHandle; projectOnly?: boolean } | undefined;
+  try {
+    rec = await idb('readonly', (s) => s.get(id));
+  } catch {
+    return undefined;
+  }
+  if (!rec) return undefined;
+  const permission = ((await rec.handle.queryPermission?.({ mode: 'read' })) ?? 'granted') as FolderSource['permission'];
+  return { handle: rec.handle, permission, projectOnly: rec.projectOnly === true };
+}
+
+export async function requestHandlePermission(handle: FileSystemDirectoryHandle): Promise<boolean> {
+  return ((await (handle as PermHandle).requestPermission?.({ mode: 'read' })) ?? 'granted') === 'granted';
+}
+
+/** Deletes a handle only a project referred to. A connected folder stays connected. */
+export async function dropProjectHandle(id: string): Promise<void> {
+  const rec = await loadStoredHandle(id).catch(() => undefined);
+  if (rec?.projectOnly) await idb('readwrite', (s) => s.delete(id));
 }
 
 export function addFolderFromFileList(list: FileList | File[]) {

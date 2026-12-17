@@ -432,6 +432,22 @@ test('connected folder: model lists and reads a file; node_modules is skipped', 
   expect(tools).toEqual(expect.arrayContaining(['list_files', 'read_file']));
 });
 
+test('settings: create a project, refuse a duplicate name, confirm before delete', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await openSettings(page, 'files');
+  await expect(page.getByTestId('projects-hint')).toContainText('읽을 수 있게 되지는 않습니다');
+  await page.getByTestId('project-create-input').fill('쇼핑몰');
+  await page.getByTestId('project-create-submit').click();
+  await expect(page.getByTestId('project-name')).toHaveText('쇼핑몰');
+  await page.getByTestId('project-create-input').fill('쇼핑몰');
+  await page.getByTestId('project-create-submit').click();
+  await expect(page.getByTestId('project-create-error')).toContainText('같은 이름');
+  await page.getByTestId('project-delete').click();
+  await expect(page.getByTestId('project-delete-confirm')).toBeVisible();
+  await page.getByTestId('project-delete-no').click();
+  await expect(page.getByTestId('project-card')).toHaveCount(1);
+});
+
 test('upload_file puts a file from a connected folder into a file input', async ({ openPanel }) => {
   const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
   await openSettings(page, 'files');

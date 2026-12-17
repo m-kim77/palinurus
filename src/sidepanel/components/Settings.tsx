@@ -7,7 +7,6 @@ import { activeProvider, effectiveQuickPrompts, sitePolicy, webEnabled, type Set
 import type { BridgeState } from '../bridge';
 import type { TargetTab } from '../hooks';
 import type { TerminalController } from '../terminal';
-import { Files } from './Files';
 import { Translate } from './Translate';
 import { AutonomySection, useAutoAllow } from './autoallow/AutoAllow';
 import { BackupButtons } from './settings/BackupButtons';
@@ -15,6 +14,7 @@ import { BridgeSection } from './settings/BridgeSection';
 import { ChatSection } from './settings/ChatSection';
 import { DeveloperSection } from './settings/DeveloperSection';
 import { ModelSection } from './settings/ModelSection';
+import { ProjectsAndFolders } from './settings/ProjectsAndFolders';
 import { ProviderForm } from './settings/ProviderForm';
 import { SiteLimitSection } from './settings/SiteLimitSection';
 import { UsageSection } from './settings/UsageSection';
@@ -171,7 +171,7 @@ export function SettingsView({ settings, save, bridge, terminal, target, folders
       settings.terminal?.enabled ? t('터미널 켜짐', 'Terminal on') : t('터미널', 'Terminal'),
       t('번역', 'translate'),
       webEnabled(settings) ? t('웹 검색 켜짐', 'web search on') : t('웹 검색', 'web search'),
-      t('로컬 폴더', 'local folders'),
+      t('프로젝트와 폴더', 'projects and folders'),
       settings.bridge?.enabled ? t('MCP 켜짐', 'MCP on') : 'MCP',
     ].join(' · ');
     const lang = settings.language === 'ko' ? '한국어' : settings.language === 'en' ? 'English' : t('언어 자동', 'language: auto');
@@ -239,8 +239,8 @@ export function SettingsView({ settings, save, bridge, terminal, target, folders
             <WebSearchSection settings={settings} save={save} />
             {reloadFolders && (
               <section id="set-files" data-testid="settings-files">
-                <h3>{t('로컬 폴더', 'Local folders')}</h3>
-                <Files folders={folders} reload={reloadFolders} />
+                <h3>{t('프로젝트와 폴더', 'Projects and folders')}</h3>
+                <ProjectsAndFolders folders={folders} reload={reloadFolders} />
               </section>
             )}
             {target && (

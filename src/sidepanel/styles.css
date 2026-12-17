@@ -523,6 +523,17 @@ details.opts > summary { padding: 8px 12px; cursor: pointer; font-weight: 600; c
 .tree { margin-top: 6px; max-height: 300px; overflow: auto; font-size: 12px; }
 .tree-row { padding: 1px 0; white-space: nowrap; }
 .tree-row small { color: var(--muted); }
+.proj-name-form { flex: 1; margin: 4px 0; }
+.proj-name-form .row { display: flex; gap: 6px; align-items: center; }
+.proj-name-form input { flex: 1; min-width: 0; }
+.proj-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.proj-folders { margin: 4px 0; }
+.proj-folder { display: flex; gap: 6px; align-items: center; padding: 2px 0; }
+.proj-folder-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.proj-folder > .tag, .proj-folder > button { flex-shrink: 0; white-space: nowrap; }
+.proj-subhead { margin: 14px 0 0; }
+.proj-move { margin-top: 4px; }
+.proj-move .attach-error { padding: 0; }
 .settings { padding: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
 .settings.home, .settings.form { padding: 12px; overflow-y: auto; gap: 12px; }
 .settings.home > *, .settings.form > * { flex: none; }
