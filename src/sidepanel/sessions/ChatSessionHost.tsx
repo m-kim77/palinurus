@@ -22,6 +22,7 @@ import type { TerminalController } from '../terminal-hook';
 import type { ChatViews } from './chat-views';
 import { candidatesFor } from './candidates-input';
 import { FirstStart } from './FirstStart';
+import { ProjectRow } from './ProjectRow';
 import { NewSessionMenu } from './NewSessionMenu';
 import type { AccountOf } from './session-accounts';
 import { ExternalSessionScreen } from './ExternalSessionScreen';
@@ -92,6 +93,7 @@ function ChatSessionView({ view, shown, surface, ...p }: ViewProps & { view: str
   useEffect(() => changed(), [key, changed]);
   return (
     <div className="chat-view" data-testid={`chat-view-${view}`} style={{ display: shown ? 'contents' : 'none' }}>
+      {enabled && <ProjectRow laneId={lane.id} running={chat.running} connected={p.folders} />}
       <Chat
         active={p.active && shown}
         shown={shown}

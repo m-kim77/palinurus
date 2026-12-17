@@ -107,3 +107,15 @@ button.ss-close { flex: none; width: 28px; height: 28px; padding: 0; background:
 .ss-first h3 { margin: 0; font-size: 14px; }
 .ss-first-warn { margin: 0; padding: 6px 10px; border-radius: 8px; background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn); font-size: 12px; }
 button.ss-first-go { padding: 9px 12px; font-size: 13px; font-weight: 650; text-align: left; }
+
+/* Project row and folder-rights sheet (E2). */
+.ss-project { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--border); font-size: 12px; flex: none; }
+button.ss-project-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; background: transparent; color: var(--fg); padding: 3px 4px; border-radius: 6px; text-align: left; }
+button.ss-project-main:hover { background: var(--bg2); }
+.ss-project-detail { color: var(--muted); font-size: 11px; }
+.ss-sheet.ss-rights { width: min(380px, 100%); max-height: 86vh; overflow: auto; }
+.ss-frow { border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px 6px; margin: 0; min-width: 0; }
+.ss-frow legend { font-size: 12px; font-weight: 600; padding: 0 4px; max-width: 100%; }
+.ss-frow-levels { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 12px; }
+.ss-frow-levels label { display: flex; align-items: center; gap: 4px; }
+.ss-frow-levels input:disabled + * , .ss-frow-levels label:has(input:disabled) { opacity: 0.45; }

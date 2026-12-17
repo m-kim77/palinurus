@@ -1,0 +1,226 @@
+/**
+ * The folder-rights sheet of a direct chat (session-screen §6.3; workspaces §3.5): pick the lane's
+ * project, add folders to it with the browser's folder picker, and choose per folder Not used /
+ * Read only / Read and write. The sheet only reads until the user presses Apply: a cancel (or a
+ * closed sheet) stores nothing and grants nothing, and a folder just picked is registered only then.
+ * While the session runs, rights can only be lowered.
+ */
+import { useEffect, useRef, useState } from 'react';
+import { loadStoredHandle, refreshProjectFolders, requestHandlePermission, supportsDirectoryPicker, type FolderSource } from '../../lib/files/store';
+import { setLaneGrant, laneGrant } from '../../lib/files/rights';
+import { t } from '../../lib/i18n';
+import { addHandleToProject, classifyPicked, folderStatuses, toConnections, type FolderStatus } from '../../lib/projects/folders';
+import { folderLabels } from '../../lib/projects/registry';
+import { limitWhileRunning } from '../../lib/projects/rights-change';
+import { createProject, loadPrefill, loadProjects, startWithRights } from '../../lib/projects/store';
+import type { FolderRightLevel, Project, ProjectsState } from '../../lib/projects/types';
+import { own } from '../../lib/projects/validate';
+import { describeProjectError } from '../components/settings/projectErrors';
+import { NameForm } from '../components/settings/NameForm';
+import { FolderRightRow } from './FolderRightRow';
+import type { AppliedProject } from './applied-project';
+
+interface Props {
+  laneId: string;
+  projects: ProjectsState;
+  /** The connected folders (the picked folder is compared with them). */
+  connected: readonly FolderSource[];
+  applied?: AppliedProject;
+  /** Read when Apply is pressed, so a run that started while the sheet was open still counts. */
+  isRunning: () => boolean;
+  onApplied: (applied: AppliedProject) => void;
+  /** The projects changed (a project made, a folder registered). */
+  onProjectsChanged: (next?: ProjectsState) => Promise<void>;
+  onClose: () => void;
+}
+
+/** A folder picked in this sheet, not yet registered. */
+interface Staged {
+  key: string;
+  handle: FileSystemDirectoryHandle;
+  /** The stored id of the connected folder it is the same as. */
+  existingHandleId?: string;
+}
+
+type DirectoryPicker = (options: { mode: 'read'; id: string }) => Promise<FileSystemDirectoryHandle>;
+type Levels = Readonly<Record<string, FolderRightLevel>>;
+
+export function FolderRightsSheet({ laneId, projects, connected, applied, isRunning, onApplied, onProjectsChanged, onClose }: Props) {
+  const [projectId, setProjectId] = useState(applied?.projectId ?? '');
+  const [levels, setLevels] = useState<Levels>({});
+  const [statuses, setStatuses] = useState<Record<string, FolderStatus>>({});
+  const [staged, setStaged] = useState<readonly Staged[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const running = isRunning();
+  const project = projects.projects.find((p) => p.id === projectId);
+  const sameAsApplied = !!project && applied?.projectId === project.id;
+  const current: Levels = sameAsApplied ? applied.session.rights : {};
+
+  // What the project's folders are now, and the levels to start from: this session's own when the
+  // project is the one it has, else what the user last applied to the project (read only).
+  const stagedCount = useRef(0);
+  useEffect(() => {
+    setStaged([]);
+    setError('');
+    if (!project) {
+      setLevels({});
+      setStatuses({});
+      return;
+    }
+    let live = true;
+    void (async () => {
+      const found = await folderStatuses(project);
+      const start = sameAsApplied ? applied.session.rights : await loadPrefill(project.id, toConnections(found), 'session');
+      if (!live) return;
+      setStatuses(found);
+      setLevels(start);
+    })().catch((e) => live && setError(describeProjectError(e)));
+    return () => {
+      live = false;
+    };
+    // The project's folder list changing under an open sheet does not restart it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project?.id]);
+
+  const shownFolders = [
+    ...(project?.folders ?? []).map((f) => ({ rowId: f.id, name: f.name, staged: false })),
+    ...staged.map((s) => ({ rowId: s.key, name: s.handle.name, staged: true })),
+  ];
+  const labels = folderLabels(shownFolders.map((f) => ({ id: f.rowId, name: f.name })));
+
+  const pick = async () => {
+    setError('');
+    if (!project) return;
+    try {
+      const handle = await (window as Window & { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker?.({ mode: 'read', id: 'palinurus-project' });
+      if (!handle) return;
+      const where = await classifyPicked(project, handle, staged.map((s) => s.handle), connected);
+      if (where.kind === 'in-project' || where.kind === 'already-picked') {
+        setError(t('이미 이 프로젝트에 있는 폴더입니다.', 'This folder is already in this project.'));
+        return;
+      }
+      const key = `new-${++stagedCount.current}`;
+      setStaged([...staged, { key, handle, existingHandleId: where.kind === 'connected' ? where.handleId : undefined }]);
+      setLevels({ ...levels, [key]: 'off' });
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === 'AbortError')) setError(describeProjectError(e));
+    }
+  };
+
+  const allowAgain = async (folderId: string) => {
+    const handleId = project?.folders.find((f) => f.id === folderId)?.handleId;
+    if (!project || !handleId) return;
+    const stored = await loadStoredHandle(handleId);
+    if (stored) await requestHandlePermission(stored.handle);
+    setStatuses(await folderStatuses(project));
+  };
+
+  const makeProject = async (name: string) => {
+    const made = await createProject(name);
+    await onProjectsChanged(made.state);
+    setProjectId(made.id);
+  };
+
+  /** The commit point: picked folders are registered, then the rights are applied and remembered. */
+  const apply = async () => {
+    if (!project) return;
+    setBusy(true);
+    setError('');
+    try {
+      let latest: Project = project;
+      const chosen: Record<string, FolderRightLevel> = {};
+      for (const f of project.folders) chosen[f.id] = own(levels, f.id) ?? 'off';
+      for (const s of staged) {
+        const before = new Set(latest.folders.map((f) => f.id));
+        const result = await addHandleToProject(latest.id, s.handle, s.existingHandleId);
+        if (!result.added) continue;
+        const next = result.state.projects.find((p) => p.id === latest.id);
+        const added = next?.folders.find((f) => !before.has(f.id));
+        if (!next || !added) continue;
+        latest = next;
+        chosen[added.id] = own(levels, s.key) ?? 'off';
+      }
+      const limited = limitWhileRunning(sameAsApplied ? applied.session.rights : {}, chosen, isRunning());
+      const found = await folderStatuses(latest);
+      const session = await startWithRights({
+        projectId: latest.id,
+        target: 'session',
+        chosen: limited.rights,
+        connections: toConnections(found),
+        prev: applied?.session,
+        start: async (next) => {
+          // The folders only this project has are resolved first, so the lane's next tool call finds them.
+          await refreshProjectFolders(latest.folders.flatMap((f) => (f.handleId ? [f.handleId] : [])));
+          setLaneGrant(laneId, laneGrant(latest, next));
+        },
+      });
+      onApplied({ projectId: latest.id, session });
+      await onProjectsChanged(await loadProjects());
+      onClose();
+    } catch (e) {
+      setError(describeProjectError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const locked = running && !!applied;
+  return (
+    <div className="ss-sheet-back" data-testid="rights-sheet-back" onClick={onClose}>
+      <div className="ss-sheet ss-rights" role="dialog" aria-label={t('폴더 권한', 'Folder rights')} data-testid="rights-sheet" onClick={(e) => e.stopPropagation()}>
+        <h4>{t('폴더 권한', 'Folder rights')}</h4>
+        <label className="small">
+          {t('프로젝트', 'Project')}
+          <select value={projectId} disabled={running} data-testid="rights-project" onChange={(e) => setProjectId(e.target.value)}>
+            <option value="">{t('프로젝트 없음', 'No project')}</option>
+            {projects.projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {running && (
+          <p className="hint small" data-testid="rights-running-note">
+            {locked ? t('실행 중에는 권한을 줄이기만 할 수 있습니다. 늘리려면 먼저 멈추세요.', 'While it runs you can only lower rights. Stop it first to raise them.') : t('실행 중에는 프로젝트를 고를 수 없습니다. 먼저 멈추세요.', 'You cannot pick a project while it runs. Stop it first.')}
+          </p>
+        )}
+        {!running && <NameForm submitLabel={t('새 프로젝트', 'New project')} placeholder={t('새 프로젝트 이름', 'New project name')} testId="rights-new-project" onSubmit={makeProject} />}
+        {project && !shownFolders.length && <p className="hint small">{t('등록된 폴더가 없습니다.', 'No folders yet.')}</p>}
+        {shownFolders.map((f, i) => (
+          <FolderRightRow
+            key={f.rowId}
+            rowId={f.rowId}
+            label={labels[i].label}
+            level={own(levels, f.rowId) ?? 'off'}
+            current={own(current, f.rowId) ?? 'off'}
+            running={running}
+            status={f.staged ? 'ok' : (own(statuses, f.rowId) ?? 'ok')}
+            onChange={(level) => setLevels({ ...levels, [f.rowId]: level })}
+            onAllow={() => void allowAgain(f.rowId)}
+          />
+        ))}
+        {project && !running && supportsDirectoryPicker() && (
+          <button type="button" className="ghost small-btn" data-testid="rights-add-folder" onClick={() => void pick()}>
+            ＋ {t('폴더 추가', 'Add folder')}
+          </button>
+        )}
+        <p className="hint small">{t('파일 삭제와 외부 업로드는 읽기 및 쓰기여도 따로 허락을 받습니다.', 'Deleting files and uploading them to a site still ask you, even with read and write.')}</p>
+        {error && (
+          <div className="attach-error" role="alert" data-testid="rights-error">
+            {error}
+          </div>
+        )}
+        <div className="row">
+          <button type="button" className="ghost" data-testid="rights-cancel" onClick={onClose}>
+            {t('취소', 'Cancel')}
+          </button>
+          <button type="button" data-testid="rights-apply" disabled={busy || !project} onClick={() => void apply()}>
+            {t('적용', 'Apply')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

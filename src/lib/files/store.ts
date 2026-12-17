@@ -132,6 +132,31 @@ export async function requestHandlePermission(handle: FileSystemDirectoryHandle)
   return ((await (handle as PermHandle).requestPermission?.({ mode: 'read' })) ?? 'granted') === 'granted';
 }
 
+// ---------- project-only handles, resolved for the file tools ----------
+// A file tool asks for its folders synchronously, but a handle is read from IndexedDB. So the panel
+// resolves a lane's project handles when rights are applied (and when the window is looked at
+// again) and keeps them here, by stored id; laneFolderRights falls back to this list for a folder
+// that is not among the connected ones.
+let projectFolders: ReadonlyMap<string, FolderSource> = new Map();
+
+/** Reads the stored handles with their permission now. A handle that is gone is dropped from the list. */
+export async function refreshProjectFolders(handleIds: readonly string[]): Promise<void> {
+  const found = await Promise.all(
+    handleIds.map(async (id): Promise<[string, FolderSource] | undefined> => {
+      const stored = await loadStoredHandle(id);
+      if (!stored) return undefined;
+      return [id, { id, name: stored.handle.name, kind: 'handle', handle: stored.handle, permission: stored.permission, addedAt: 0 }];
+    }),
+  );
+  const next = new Map(projectFolders);
+  handleIds.forEach((id) => next.delete(id));
+  found.forEach((entry) => entry && next.set(entry[0], entry[1]));
+  projectFolders = next;
+}
+
+/** A project folder's handle as last resolved by refreshProjectFolders. */
+export const projectFolderOf = (id: string): FolderSource | undefined => projectFolders.get(id);
+
 /** Deletes a handle only a project referred to. A connected folder stays connected. */
 export async function dropProjectHandle(id: string): Promise<void> {
   const rec = await loadStoredHandle(id).catch(() => undefined);

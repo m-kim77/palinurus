@@ -2,13 +2,13 @@
  * Registering folders in projects, from the side panel. Registering is not allowing: a new folder
  * has no remembered rights, so it starts as 'off' in every session.
  */
-import { dropProjectHandle, loadStoredHandle, saveProjectHandle } from '../files/store';
+import { dropProjectHandle, loadStoredHandle, saveProjectHandle, type FolderSource } from '../files/store';
 import { loadProjects, registerFolder, removeProject, unregisterFolder } from './store';
-import type { Project, ProjectFolder, ProjectsState } from './types';
+import type { FolderConnections, Project, ProjectFolder, ProjectsState } from './types';
 
 export type AddFolderResult = { added: true; state: ProjectsState } | { added: false; reason: 'duplicate' };
 
-async function sameEntry(a: FileSystemDirectoryHandle, b: FileSystemDirectoryHandle): Promise<boolean> {
+export async function sameEntry(a: FileSystemDirectoryHandle, b: FileSystemDirectoryHandle): Promise<boolean> {
   try {
     return await a.isSameEntry(b);
   } catch {
@@ -53,3 +53,42 @@ export async function deleteProjectAndHandles(project: Project): Promise<Project
   await Promise.all(project.folders.flatMap((f) => (f.handleId ? [dropProjectHandle(f.handleId)] : [])));
   return state;
 }
+
+/** Where a picked folder stands against what is already known. Nothing is stored or changed here. */
+export type PickedFolder =
+  | { kind: 'new' }
+  /** Already connected the old way: registering it reuses that stored handle. */
+  | { kind: 'connected'; handleId: string }
+  | { kind: 'in-project' }
+  | { kind: 'already-picked' };
+
+/** Compares a picked handle by `isSameEntry` with the project's folders, the folders picked but not yet registered, and the connected folders. */
+export async function classifyPicked(
+  project: Project,
+  handle: FileSystemDirectoryHandle,
+  staged: readonly FileSystemDirectoryHandle[],
+  connected: readonly FolderSource[],
+): Promise<PickedFolder> {
+  if (await alreadyIn(project, handle)) return { kind: 'in-project' };
+  for (const other of staged) if (await sameEntry(handle, other)) return { kind: 'already-picked' };
+  for (const c of connected) if (c.kind === 'handle' && c.handle && (await sameEntry(handle, c.handle))) return { kind: 'connected', handleId: c.id };
+  return { kind: 'new' };
+}
+
+/** How a project folder stands for direct chat now. */
+export type FolderStatus = 'ok' | 'needs-allow' | 'lost' | 'cli-only';
+
+export async function folderStatuses(project: Project): Promise<Record<string, FolderStatus>> {
+  const entries = await Promise.all(
+    project.folders.map(async (f): Promise<[string, FolderStatus]> => {
+      if (!f.handleId) return [f.id, 'cli-only'];
+      const stored = await loadStoredHandle(f.handleId);
+      return [f.id, !stored ? 'lost' : stored.permission === 'granted' ? 'ok' : 'needs-allow'];
+    }),
+  );
+  return Object.fromEntries(entries);
+}
+
+/** Only a folder that is there and allowed counts as connected; anything else cannot get a right. */
+export const toConnections = (statuses: Readonly<Record<string, FolderStatus>>): FolderConnections =>
+  Object.fromEntries(Object.entries(statuses).map(([id, s]) => [id, s === 'ok' ? 'ok' : 'lost'] as const));

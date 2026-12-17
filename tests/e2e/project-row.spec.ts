@@ -1,0 +1,120 @@
+import type { Page } from '@playwright/test';
+import { expect, mockSettings, test } from './fixtures';
+import { startMockLLM, startSite } from './servers';
+
+// The project row and the folder-rights sheet of a direct chat (workspaces §3.5, session-screen
+// §6.3), behind the sessionScreen setting. The browser's folder picker cannot be driven, so the
+// panel's showDirectoryPicker is replaced by one that hands out real directory handles of the
+// extension's private file system (they clone into IndexedDB and answer isSameEntry like picked ones).
+
+let site: Awaited<ReturnType<typeof startSite>>;
+let llm: Awaited<ReturnType<typeof startMockLLM>>;
+test.beforeAll(async () => {
+  site = await startSite();
+  llm = await startMockLLM();
+});
+test.afterAll(async () => {
+  await site.close();
+  await llm.close();
+});
+
+/** Registers project "shop" with a folder "docs" (a stored handle only the project refers to). Returns the folder id. */
+async function seedProject(page: Page): Promise<string> {
+  return page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const docs = await root.getDirectoryHandle('docs', { create: true });
+    const db: IDBDatabase = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('browser-pilot', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('folders', { keyPath: 'id' });
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('folders', 'readwrite');
+      tx.objectStore('folders').put({ id: 'handle-docs', name: 'docs', handle: docs, addedAt: 1, projectOnly: true });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    await chrome.storage.local.set({ projects: { projects: [{ id: 'shop', name: 'shop', folders: [{ id: 'f-docs', name: 'docs', handleId: 'handle-docs' }] }], remembered: {} } });
+    return 'f-docs';
+  });
+}
+
+/** The panel's next showDirectoryPicker answers with a new private-file-system folder of this name (the same one for the same name). */
+const pickerWill = (page: Page, name: string) =>
+  page.evaluate(async (n) => {
+    const root = await navigator.storage.getDirectory();
+    const handle = await root.getDirectoryHandle(n, { create: true });
+    (window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker = async () => handle;
+  }, name);
+
+const projectsInStorage = (page: Page) => page.evaluate(async () => (await chrome.storage.local.get('projects')).projects);
+
+async function openSheetFor(page: Page, view = 'chat-view-v1') {
+  const row = page.getByTestId(view).getByTestId('project-row');
+  await row.getByTestId('project-row-open').click();
+  await expect(page.getByTestId('rights-project').locator('option[value="shop"]')).toHaveCount(1);
+  await page.getByTestId('rights-project').selectOption('shop');
+  return row;
+}
+
+test('the same project prefills its last rights in a new session, and a cancel leaves no trace', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), sessionScreen: true });
+  const folder = await seedProject(page);
+  const row = page.getByTestId('chat-view-v1').getByTestId('project-row');
+  await expect(row.getByTestId('project-row-summary')).toHaveText('프로젝트 없음');
+
+  // First session: docs starts as "사용 안 함"; read only is applied.
+  await openSheetFor(page);
+  await expect(page.getByTestId(`rights-${folder}-off`)).toBeChecked();
+  await page.getByTestId(`rights-${folder}-ro`).check();
+  await page.getByTestId('rights-apply').click();
+  await expect(page.getByTestId('rights-sheet')).toHaveCount(0);
+  await expect(row.getByTestId('project-row-summary')).toHaveText('shop · 폴더 1개');
+  await expect(row.getByTestId('project-row-rights')).toContainText('docs 읽기 전용');
+
+  // A new conversation tab with the same project starts with the last choice filled in.
+  await page.getByTestId('session-add').click();
+  await expect(page.getByTestId('chat-view-v2')).toBeVisible();
+  await expect(page.getByTestId('chat-view-v2').getByTestId('project-row-summary')).toHaveText('프로젝트 없음');
+  await openSheetFor(page, 'chat-view-v2');
+  await expect(page.getByTestId(`rights-${folder}-ro`)).toBeChecked();
+
+  // Change it, pick another folder, then cancel: the stored projects, the picked folder and both rows stay as they were.
+  const before = await projectsInStorage(page);
+  await page.getByTestId(`rights-${folder}-rw`).check();
+  await pickerWill(page, 'extra');
+  await page.getByTestId('rights-add-folder').click();
+  await expect(page.getByTestId('rights-folder')).toHaveCount(2);
+  await page.getByTestId('rights-cancel').click();
+  await expect(page.getByTestId('rights-sheet')).toHaveCount(0);
+  expect(await projectsInStorage(page)).toEqual(before);
+  await expect(page.getByTestId('chat-view-v2').getByTestId('project-row-summary')).toHaveText('프로젝트 없음');
+  await expect(row.getByTestId('project-row-rights')).toContainText('docs 읽기 전용');
+
+  // Opening it again shows the last applied choice, not the cancelled one.
+  await openSheetFor(page, 'chat-view-v2');
+  await expect(page.getByTestId(`rights-${folder}-ro`)).toBeChecked();
+  await expect(page.getByTestId('rights-folder')).toHaveCount(1);
+});
+
+test('a picked folder is registered only on Apply, and the same folder is refused', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), sessionScreen: true });
+  await seedProject(page);
+  await openSheetFor(page);
+
+  // The folder the project already has (the same directory) is refused.
+  await pickerWill(page, 'docs');
+  await page.getByTestId('rights-add-folder').click();
+  await expect(page.getByTestId('rights-error')).toContainText('이미 이 프로젝트에 있는 폴더');
+  await expect(page.getByTestId('rights-folder')).toHaveCount(1);
+
+  await pickerWill(page, 'extra');
+  await page.getByTestId('rights-add-folder').click();
+  await expect(page.getByTestId('rights-folder')).toHaveCount(2);
+  expect((await projectsInStorage(page)).projects[0].folders).toHaveLength(1);
+  await page.getByTestId('rights-new-1-ro').check();
+  await page.getByTestId('rights-apply').click();
+  await expect(page.getByTestId('project-row-summary').first()).toHaveText('shop · 폴더 1개');
+  expect((await projectsInStorage(page)).projects[0].folders.map((f: { name: string }) => f.name)).toEqual(['docs', 'extra']);
+});

@@ -7,7 +7,7 @@
  * Rights belong to a lane (a chat tab, an MCP session). A lane without a project yet, or the
  * panel with the sessionScreen setting off, keeps the old behaviour: every connected folder, read only.
  */
-import { getFile, listFiles, matchFolder, uniqueNames, type FileEntry, type FolderSource } from './store';
+import { getFile, listFiles, matchFolder, projectFolderOf, uniqueNames, type FileEntry, type FolderSource } from './store';
 import type { Project, SessionFolderRights } from '../projects/types';
 
 /** ro: list, read, upload to a page. rw: ro plus writing (no file tool writes yet). */
@@ -101,11 +101,14 @@ export interface LaneRightsDeps {
   defaultWhenNoGrant?: NoGrantDefault;
   /** Where the lane's grant is found; default: the lane registry. */
   grant?: () => LaneGrant | undefined;
+  /** A folder only a project has (not connected), by its stored id; default: what the panel resolved (files/store.ts). */
+  projectFolder?: (sourceId: string) => FolderSource | undefined;
 }
 
 /**
  * The folders of one lane, resolved at every call: the setting, the lane's grant and the connected
- * folders are all read then. A folder in the grant that is no longer connected is simply absent.
+ * folders are all read then. A folder in the grant is found among the connected folders, then among
+ * the handles only a project has; one found in neither is simply absent.
  */
 export function laneFolderRights(laneId: string | undefined, deps: LaneRightsDeps): FolderRights {
   const all = readOnlyAll(deps.connected);
@@ -114,9 +117,10 @@ export function laneFolderRights(laneId: string | undefined, deps: LaneRightsDep
     const grant = deps.grant ? deps.grant() : laneId ? laneGrants.get(laneId) : undefined;
     if (!grant) return deps.defaultWhenNoGrant === 'none' ? [] : all();
     const connected = deps.connected();
+    const projectOnly = deps.projectFolder ?? projectFolderOf;
     return grant.folders.flatMap((f) => {
       if (f.level === 'off') return [];
-      const folder = connected.find((c) => c.id === f.sourceId);
+      const folder = connected.find((c) => c.id === f.sourceId) ?? projectOnly(f.sourceId);
       return folder ? [{ folder, right: f.level }] : [];
     });
   };
