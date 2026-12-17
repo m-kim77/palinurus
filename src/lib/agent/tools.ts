@@ -37,6 +37,7 @@ import { fillFormTool, runStepsTool } from './run-steps-tool';
 import { checkCaptcha, type CaptchaNotice, type CaptchaNoticeHandle } from './captcha-check';
 import { askPageTool, type ReaderSetup } from './ask-tool';
 import { devToolsEnabled, qaToolsEnabled, READ_ONLY, reconToolsEnabled, REQUEST_TOOL_NAMES, requestToolsEnabled, type ToolGroupFlags } from './tool-defs';
+import { withLatestPolicy } from './live-policy';
 import { resendRequestTool } from './resend-tool';
 import { endpointMapTool, securityHeadersTool } from './recon-tools';
 import { RECON_TOOL_NAMES } from './recon-defs';
@@ -177,7 +178,15 @@ export interface ToolContext {
   conversation?: object;
   /** The chat's or MCP client's activity reports: each call shows in the page and the side panel. Absent in automation runs. */
   activity?: ActivityReporter;
+  /**
+   * The user's rules as they are now (Settings, vault), read right before each action and each step
+   * of a batch, so a change made while the run goes on applies at once. Absent: the rules above stand.
+   */
+  livePolicy?: () => Promise<LivePolicy>;
 }
+
+/** The part of the rules the user can change while a run goes on, read again before every action. */
+export type LivePolicy = Pick<ToolContext, 'sites' | 'toolGroups' | 'confirm' | 'vaultLocked'>;
 
 export interface ToolOutput {
   text: string;
@@ -288,11 +297,21 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
     return { text: MASKS_UNAVAILABLE, error: true };
   }
   const t0 = Date.now();
+  // The whole call runs under the user's rules as they are now (site limit, questions, tool groups, vault).
+  const run = await withLatestPolicy(ctx);
   // Indicators are a courtesy: a page that cannot show them does not stop the call.
-  await ctx.activity?.step(name, ctx.browser.tabId).catch(() => undefined);
-  const out = applyActiveSecretMask(await executeToolInner(name, args, ctx), ctx);
+  await run.activity?.step(name, run.browser.tabId).catch(() => undefined);
+  const inner = await executeToolInner(name, args, run);
+  keepTabSwitch(ctx, run);
+  // Masked with the run's own vault too: a vault locked mid-call still hides its values.
+  const out = applyActiveSecretMask(inner, ctx);
   out.ms = Date.now() - t0;
   return out;
+}
+
+/** switch_tab, open_tab and close_tab move the run to another tab, as they always did on the run's context. */
+function keepTabSwitch(ctx: ToolContext, run: ToolContext): void {
+  if (run !== ctx && run.browser !== ctx.browser) ctx.browser = run.browser;
 }
 
 /** finish_item: hands the item's result to the autopilot runner, which judges it and writes the ledger. */
@@ -428,7 +447,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const note = res.note?.trim();
       const prefix = `User resumed after manual action (${reason}).${note ? `\nUser note: ${note}` : ''}`;
       try {
-        return await withPage(ctx, prefix, false);
+        // The user may have changed the rules (or locked the vault) while the run waited.
+        return await withPage(await withLatestPolicy(ctx), prefix, false);
       } catch (e) {
         return { text: `${prefix}\n\n(Could not read page snapshot: ${(e as Error).message})` };
       }
@@ -452,7 +472,8 @@ async function singleAction(name: string, args: Record<string, unknown>, ctx: To
   if (r.status === 'aborted') return { text: r.msg, error: true, aborted: true, ...(r.step ? { step: r.step } : {}) };
   const extras = extrasText(r.extras);
   const captcha = await checkCaptcha(ctx);
-  const out = await pageAfterAction(ctx, [r.msg, extras, captcha].filter(Boolean).join('\n'), true);
+  // Read again: the site limit may have changed during the action or the CAPTCHA wait.
+  const out = await pageAfterAction(await withLatestPolicy(ctx), [r.msg, extras, captcha].filter(Boolean).join('\n'), true);
   if (out.fatal) return { ...out, step: r.step };
   return {
     ...out,

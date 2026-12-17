@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AgentEvent, StepStatus } from '../../lib/agent/agent';
 import { runTask } from '../../lib/agent/split';
 import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
-import { buildChatToolContext } from '../../lib/agent/chat-tool-context';
+import { liveChatToolContext } from '../../lib/agent/chat-tool-context';
 import { newSessionAllowance, type AskKind, type AskOffer, type ConfirmChoice } from '../../lib/agent/allow';
 import { runLock } from '../../lib/agent/runlock';
 import { describeCall } from '../../lib/agent/tools';
@@ -25,7 +25,7 @@ import { ChatSessionDeletedError, deleteChatSession, listChatSessions, loadChatS
 import { getVaultStatus, loadVaultEntries } from '../../lib/vault/store';
 import { loadIdentityHints } from '../../lib/identity/store';
 import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from '../identity-ask';
-import { activeProvider, rawRequestSites, type Settings } from '../../lib/settings';
+import { activeProvider, loadSettings, rawRequestSites, type Settings } from '../../lib/settings';
 import type { TargetTab } from '../hooks';
 import type { UIItem } from './chatItems';
 import type { ChatSnapshot, RestoredChat } from './chatStore';
@@ -386,41 +386,46 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     const activity = new ActivityReporter('chat', worker.who, worker.brand, () => ctrl.abort());
     // The user's CAPTCHA answer: hidden for this request only, never in the chat's snapshot, gone when it ends.
     const turnSecrets = new Set<string>();
-    const ctx = buildChatToolContext({
-      settings,
-      provider,
-      browser: scope.browser(),
-      tabs: scope,
-      folders,
-      signal: ctrl.signal,
-      memo: memo.current,
-      conversation: conversation.current,
-      vault,
-      vaultLocked,
-      identity,
-      confirmIdentity: identityAsker(ctrl.signal, setIdentityPending),
-      // Waits until the user solves it or presses Skip (or Stop): the user is here, in the panel.
-      captchaNotice: captchaAsker(setCaptchaPending),
-      unlockVault: vaultUnlocker(ctrl.signal, setUnlockPending),
-      activeSecrets: secrets.current,
-      turnSecrets,
-      requestUserAction: (reason, message) => waitForResume('tool', reason, message),
-      ask,
-      allowance: allowance.current,
-      activity,
-    });
+    // Read again before each model call and each action: the user may change settings or open or lock the vault mid-run.
+    const { ctx, refresh } = liveChatToolContext(
+      {
+        provider,
+        browser: scope.browser(),
+        tabs: scope,
+        folders,
+        signal: ctrl.signal,
+        memo: memo.current,
+        conversation: conversation.current,
+        identity,
+        confirmIdentity: identityAsker(ctrl.signal, setIdentityPending),
+        // Waits until the user solves it or presses Skip (or Stop): the user is here, in the panel.
+        captchaNotice: captchaAsker(setCaptchaPending),
+        unlockVault: vaultUnlocker(ctrl.signal, setUnlockPending),
+        activeSecrets: secrets.current,
+        turnSecrets,
+        requestUserAction: (reason, message) => waitForResume('tool', reason, message),
+        ask,
+        allowance: allowance.current,
+        activity,
+      },
+      { settings, vault, vaultLocked },
+      { settings: loadSettings, vault: vaultForTurn },
+    );
 
     // The user's own images are reference material and must survive screenshot pruning.
     const keepImages = attachments.some((a) => !!a.image) || undefined;
     const turn = async (request: string): Promise<ChatMessage> => {
       // A step of a long request starts wherever the previous step left off (tab and page).
-      const browser = ctx.browser;
+      // The scope, not ctx: a tab switch updates the context of the model call it happened in.
+      const browser = scope.browser();
       const tabUrl = (await chrome.tabs.get(browser.tabId).catch(() => null))?.url ?? start?.url;
+      // The latest saved settings, as the tool rules read them: the user may have changed them since the run began.
+      const now = await loadSettings().catch(() => settings);
       const { content, images } = await buildUserTurn({
         browser,
         tabs: scope,
         tabUrl,
-        attachPage: settings.autoAttachPage,
+        attachPage: now.autoAttachPage,
         vision: ctx.vision,
         attachments,
         text: request,
@@ -429,8 +434,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         ...(await vaultForTurn()),
         activeSecrets: secrets.current,
         turnSecrets,
-        detail: settings.pageDetail,
-        rawSites: rawRequestSites(settings),
+        detail: now.pageDetail,
+        rawSites: rawRequestSites(now),
       });
       return { role: 'user', content, images: images.length ? images : undefined, keepImages };
     };
@@ -668,6 +673,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         history: history.current,
         maxSteps: settings.stepLimit,
         waitIfPaused,
+        refresh,
         signal: ctrl.signal,
         onEvent,
       });

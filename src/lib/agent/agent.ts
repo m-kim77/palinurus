@@ -90,6 +90,8 @@ export type AgentEvent =
   | { type: 'context-full'; used: number; limit: number }
   | { type: 'tool-start'; call: ToolCall }
   | { type: 'tool-end'; call: ToolCall; output: ToolOutput }
+  /** The tools offered to the model changed since its previous call (the user changed a setting, or the vault, mid-run). */
+  | { type: 'tools-changed'; added: string[]; removed: string[] }
   /** declined: the user said no to an action; the run ends without asking the model again.
    *  repeating: the model kept doing the same thing with the same result, even after a warning. */
   | { type: 'done'; reason: 'answer' | 'max-steps' | 'repeating' | 'aborted' | 'error' | 'declined'; error?: string };
@@ -110,6 +112,11 @@ export interface RunOptions {
    * Returns null when not paused; otherwise resolves once the user clicks Resume or Stop.
    */
   waitIfPaused?: () => Promise<UserActionResult | null>;
+  /**
+   * Reads the tool rules again before each model call (the user may change settings or the vault
+   * mid-run). The result gives that call its tools and system prompt and is used by its tool calls.
+   */
+  refresh?: (current: ToolContext) => Promise<ToolContext>;
   signal: AbortSignal;
   onEvent: (e: AgentEvent) => void;
 }
@@ -185,18 +192,68 @@ function warnRepeat(history: ChatMessage[]) {
   appendToLastTool(history, REPEAT_WARNING);
 }
 
-export async function runAgent({ client, contextLimit, ctx, history, maxSteps, stream = true, waitIfPaused, signal, onEvent }: RunOptions) {
+/** What one model call is given: the tool context its tool calls use, its tools and its system message. */
+interface CallRules {
+  ctx: ToolContext;
+  tools: ToolDef[];
+  system: ChatMessage;
+}
+
+function rulesOf(ctx: ToolContext): CallRules {
+  return { ctx, tools: getToolDefs(ctx), system: { role: 'system', content: buildSystemPrompt(ctx) } };
+}
+
+/** The tool names offered now and not before (added), and before and not now (removed). */
+function toolsChange(before: ToolDef[], after: ToolDef[]): { added: string[]; removed: string[] } {
+  const was = new Set(before.map((d) => d.name));
+  const now = new Set(after.map((d) => d.name));
+  return { added: [...now].filter((n) => !was.has(n)), removed: [...was].filter((n) => !now.has(n)) };
+}
+
+/** The rules read again for the next model call; a change in offered tools since the previous call is told through onEvent. */
+async function refreshRules(prev: CallRules | undefined, start: ToolContext, refresh: NonNullable<RunOptions['refresh']>, onEvent: RunOptions['onEvent']): Promise<CallRules> {
+  const next = rulesOf(await refresh(prev?.ctx ?? start));
+  if (!prev) return next;
+  const { added, removed } = toolsChange(prev.tools, next.tools);
+  if (added.length || removed.length) onEvent({ type: 'tools-changed', added, removed });
+  return next;
+}
+
+/** After the user resumed a paused run: their note and a fresh snapshot (and screenshot) go into the last tool result. */
+async function appendResumed(history: ChatMessage[], ctx: ToolContext, resumed: UserActionResult): Promise<void> {
+  if (ctx.memo) forgetSnapshot(ctx.memo);
+  const maskList = collectMaskSecrets(ctx);
+  let snap = '';
+  try {
+    const detail = resolveDetail(undefined, ctx.pageDetail);
+    const rawSnap = await ctx.browser.snapshotText(detail, ctx.rawRequestSites, maskList.length ? (s: string) => maskSecrets(s, maskList) : undefined);
+    // Store raw unmasked snapshot in memo so future diff baselines do not drift.
+    if (ctx.memo) rememberSnapshot(ctx.memo, ctx.browser.tabId, rawSnap, detail);
+    snap = maskList.length ? maskSecrets(rawSnap, maskList) : rawSnap;
+  } catch {
+    /* keep going even if the current page is temporarily uncontrollable */
+  }
+  const img = ctx.vision ? await ctx.browser.screenshot(collectMaskSecrets(ctx, 'screenshot')).catch(() => '') : '';
+  const note = resumed.note?.trim();
+  const extra = ['[User paused and resumed]', note ? `User note: ${note}` : '', snap].filter(Boolean).join('\n\n');
+  appendToLastTool(history, extra, img || undefined, !!snap);
+}
+
+export async function runAgent({ client, contextLimit, ctx: startCtx, history, maxSteps, stream = true, waitIfPaused, refresh, signal, onEvent }: RunOptions) {
   let warned = false;
   let nudged = false;
   let repeatWarned = false;
   let seen: readonly string[] = [];
   const hasStepLeft = (step: number) => maxSteps == null || step < maxSteps;
-  const tools = getToolDefs(ctx);
-  const system: ChatMessage = { role: 'system', content: buildSystemPrompt(ctx) };
+  // Without refresh: read once, for the whole run.
+  let rules: CallRules | undefined = refresh ? undefined : rulesOf(startCtx);
   const onDelta = stream ? (d: ChatDelta) => onEvent({ type: 'delta', ...d }) : undefined;
   try {
     for (let step = 0; hasStepLeft(step); step++) {
       if (signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
+      rules = refresh ? await refreshRules(rules, startCtx, refresh, onEvent) : (rules ?? rulesOf(startCtx));
+      if (signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
+      const { ctx, tools, system } = rules;
       onEvent({ type: 'thinking' });
       const t0 = Date.now();
       const res = await chatWithRetry(client, [system, ...pruneHistory(history)], tools, signal, onDelta, () => onEvent({ type: 'thinking' }));
@@ -304,22 +361,9 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
       if (pausedResult) {
         if (!pausedResult.resumed || signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
         if (hasStepLeft(step + 1)) {
-          if (ctx.memo) forgetSnapshot(ctx.memo);
-          const maskList = collectMaskSecrets(ctx);
-          let snap = '';
-          try {
-            const detail = resolveDetail(undefined, ctx.pageDetail);
-            const rawSnap = await ctx.browser.snapshotText(detail, ctx.rawRequestSites, maskList.length ? (s: string) => maskSecrets(s, maskList) : undefined);
-            // Store raw unmasked snapshot in memo so future diff baselines do not drift.
-            if (ctx.memo) rememberSnapshot(ctx.memo, ctx.browser.tabId, rawSnap, detail);
-            snap = maskList.length ? maskSecrets(rawSnap, maskList) : rawSnap;
-          } catch {
-            /* keep going even if the current page is temporarily uncontrollable */
-          }
-          const img = ctx.vision ? await ctx.browser.screenshot(collectMaskSecrets(ctx, 'screenshot')).catch(() => '') : '';
-          const note = pausedResult.note?.trim();
-          const extra = ['[User paused and resumed]', note ? `User note: ${note}` : '', snap].filter(Boolean).join('\n\n');
-          appendToLastTool(history, extra, img || undefined, !!snap);
+          // The user may have changed the rules or the vault while paused: the page is read under the new ones.
+          if (refresh) rules = await refreshRules(rules, startCtx, refresh, onEvent);
+          await appendResumed(history, rules.ctx, pausedResult);
         }
       }
     }

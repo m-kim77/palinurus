@@ -9,6 +9,7 @@ import { formatRunHead, outcomeLines, stopsRun, tagPart, validateSteps, type Pla
 import { MASK, type Step } from './steps';
 import { describeCall } from './tool-labels';
 import { captchaShown, checkCaptcha } from './captcha-check';
+import { withLatestPolicy } from './live-policy';
 import type { ToolContext, ToolOutput } from './tools';
 
 /**
@@ -74,7 +75,8 @@ async function finish(ctx: ToolContext, pageAfter: PageAfter, body: string, got:
   // After a decline the run is over: nobody is waited for.
   const captcha = ctx.signal?.aborted || flags.declined ? '' : await checkCaptcha(ctx);
   const prefix = [body, ...got.extras, captcha].filter(Boolean).join('\n');
-  const page = await pageAfter(ctx, prefix, !flags.navigated, got.acted);
+  // Read again: the site limit may have changed during the steps or the CAPTCHA wait.
+  const page = await pageAfter(await withLatestPolicy(ctx), prefix, !flags.navigated, got.acted);
   return {
     ...page,
     ...(flags.failed || flags.declined ? { error: true } : {}),

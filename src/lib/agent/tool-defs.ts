@@ -555,6 +555,27 @@ export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' 
   return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
 }
 
+type OfferContext = Parameters<typeof getToolDefs>[0];
+
+const NO_GROUPS: ToolGroupFlags = { qa: false, dev: false, recon: false };
+const ALL_GROUPS: ToolGroupFlags = { qa: true, dev: true, recon: true };
+
+function offers(ctx: OfferContext, name: string, toolGroups: ToolGroupFlags | undefined): boolean {
+  return getToolDefs({ ...ctx, toolGroups }).some((d) => d.name === name);
+}
+
+/** Whether the tool belongs to a tool group: offered with every group on, and not with none. */
+export function inToolGroup(ctx: OfferContext, name: string): boolean {
+  return offers(ctx, name, ALL_GROUPS) && !offers(ctx, name, NO_GROUPS);
+}
+
+/** The refusal of a group tool the run's own groups offer and `toolGroups` (the user's now) no longer do; undefined otherwise. */
+export function toolGroupRefusal(ctx: OfferContext, name: string, toolGroups: ToolGroupFlags | undefined): string | undefined {
+  if (!inToolGroup(ctx, name)) return undefined;
+  if (!offers(ctx, name, ctx.toolGroups) || offers(ctx, name, toolGroups)) return undefined;
+  return `${name} was turned off in Settings (Tool groups) while this run was going on. It was not run.`;
+}
+
 /** fill_form with `saved` documented: offered with the vault, as fill_saved is. */
 function fillFormWithSaved(d: ToolDef): ToolDef {
   const props = d.parameters.properties ?? {};

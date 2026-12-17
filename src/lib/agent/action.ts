@@ -31,7 +31,9 @@ import { frameAddresses, frameLeftSites, newOffSiteFrames, siteLimitRefusal, sit
 import { isSecretField, MASK, type Step } from './steps';
 import { describeCall } from './tool-labels';
 import { typedSecretMask } from '../mask/context';
-import type { ConfirmAnswer, ToolContext } from './tools';
+import { toolGroupRefusal } from './tool-defs';
+import { readLivePolicy, underLivePolicy } from './live-policy';
+import type { ConfirmAnswer, LivePolicy, ToolContext } from './tools';
 
 /** The tools that act on the page (or move it) and go through performAction. */
 /** The settle after load_all, at most: it settled the page in every round already. */
@@ -102,9 +104,11 @@ function stoppedIfAborted(r: ActionResult, ctx: ToolContext): ActionResult {
   return r;
 }
 
-/** Refusals before anything happens: unattended vault use, look-only navigation, the site limit. */
-async function preflight(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<string | undefined> {
+/** Refusals before anything happens: a tool group turned off, unattended vault use, look-only navigation, the site limit. */
+async function preflight(name: string, args: Record<string, unknown>, ctx: ToolContext, live?: LivePolicy): Promise<string | undefined> {
   const b = ctx.browser;
+  const turnedOff = live && toolGroupRefusal(ctx, name, live.toolGroups);
+  if (turnedOff) return turnedOff;
   if (ctx.unattended && (name === 'fill_saved' || name === 'fill_identity')) return 'Saved logins and identity profiles are not used in an unattended run.';
   // Dialogs and the network log need the debugger from the first action on, not only once a click
   // or keystroke happens to attach it. Best effort: navigate must still work from a page that can't be attached.
@@ -113,7 +117,8 @@ async function preflight(name: string, args: Record<string, unknown>, ctx: ToolC
     const here = safeOrigin((await b.tab()).url);
     if (!here || safeOrigin(String(args.url ?? '')) !== here) return 'This run may only open pages of the current site.';
   }
-  if (ctx.sites) return siteLimitRefusal(name, args, b, ctx.sites, maskContextOf(ctx));
+  const sites = live ? live.sites : ctx.sites;
+  if (sites) return siteLimitRefusal(name, args, b, sites, maskContextOf(ctx));
   return undefined;
 }
 
@@ -133,9 +138,12 @@ async function askIfRisky(name: string, args: Record<string, unknown>, ctx: Tool
   return answer.ok ? { ok: true, note: answer.note } : { ok: false, what: risky.what, note: answer.note };
 }
 
-async function performChecked(name: string, args: Record<string, unknown>, ctx: ToolContext, opts: ActionOptions): Promise<ActionResult> {
-  const refused = await preflight(name, args, ctx);
+async function performChecked(name: string, args: Record<string, unknown>, runCtx: ToolContext, opts: ActionOptions): Promise<ActionResult> {
+  // Read for every action, also each step of run_steps and fill_form: a change made mid-run applies to the next one.
+  const live = await readLivePolicy(runCtx);
+  const refused = await preflight(name, args, runCtx, live);
   if (refused) return { status: 'refused', msg: refused };
+  const ctx = underLivePolicy(runCtx, live);
   const asked = await askIfRisky(name, args, ctx, opts.stepNote);
   if (ctx.signal?.aborted) return { status: 'aborted', msg: stoppedWhileAsking(name) };
   if (!asked.ok) return { status: 'declined', what: asked.what, msg: `The user declined "${asked.what}". The run was stopped; nothing was done.${asked.note ? ` ${asked.note}` : ''}` };

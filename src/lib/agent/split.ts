@@ -274,9 +274,10 @@ async function runSteps(opts: TaskOptions, plan: string[]) {
   const t0 = Date.now();
   try {
     const onDelta = opts.stream !== false ? (d: { text?: string; reasoning?: string }) => onEvent({ type: 'delta', ...d }) : undefined;
+    const latest = opts.refresh ? await opts.refresh(ctx) : ctx;
     const res = await chatWithRetry(
       client,
-      [{ role: 'system', content: buildSystemPrompt(ctx) }, { role: 'user', content: finalRequest(text, steps, stopped) }],
+      [{ role: 'system', content: buildSystemPrompt(latest) }, { role: 'user', content: finalRequest(text, steps, stopped) }],
       [],
       signal,
       onDelta,

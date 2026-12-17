@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { newSessionAllowance, type AskChoice, type ConfirmChoice } from '../../src/lib/agent/allow';
-import { buildChatToolContext, type ChatToolContextInput } from '../../src/lib/agent/chat-tool-context';
+import { buildChatToolContext, liveChatToolContext, type ChatRunInput, type ChatToolContextInput } from '../../src/lib/agent/chat-tool-context';
 import type { ActivityReporter } from '../../src/lib/activity/activity';
 import type { BrowserController } from '../../src/lib/browser/actions';
 import type { FolderSource } from '../../src/lib/files/store';
@@ -225,5 +225,86 @@ describe('buildChatToolContext', () => {
 
       expect(input).toEqual(before);
     });
+  });
+});
+
+describe('liveChatToolContext', () => {
+  const runInput = (over: Partial<ChatRunInput> = {}): ChatRunInput => {
+    const { settings: _s, ...rest } = makeInput();
+    return { ...rest, ...over };
+  };
+  const SITE_LIMIT = { enabled: true, allow: 'example.com', block: '' };
+
+  it('starts with the settings and vault state the run began with', () => {
+    const live = liveChatToolContext(runInput(), { settings: settings({ toolGroups: { qa: true } }), vaultLocked: true }, { settings: async () => settings(), vault: async () => ({}) });
+
+    expect(live.ctx.toolGroups).toEqual({ qa: true });
+    expect(live.ctx.vaultLocked).toBe(true);
+    expect(live.ctx.livePolicy).toBeTypeOf('function');
+  });
+
+  it('refreshes from the latest saved settings and vault state, keeping the run\'s connection', async () => {
+    const run = provider({ id: 'served', model: 'loaded', vision: true });
+    const latest = settings({ siteLimit: SITE_LIMIT, toolGroups: { dev: true }, providers: [provider({ vision: false })] });
+    const live = liveChatToolContext(runInput({ provider: run }), { settings: settings() }, { settings: async () => latest, vault: async () => ({ vaultLocked: true }) });
+
+    const next = await live.refresh(live.ctx);
+
+    expect(next).not.toBe(live.ctx);
+    expect(next.sites).toBeDefined();
+    expect(next.toolGroups).toEqual({ dev: true });
+    expect(next.vaultLocked).toBe(true);
+    expect(next.vision).toBe(true);
+    expect(next.livePolicy).toBeTypeOf('function');
+    expect(live.ctx.sites).toBeUndefined();
+  });
+
+  it('takes the browser from the tab scope\'s current tab at each refresh', async () => {
+    const first = { tabId: 1 } as unknown as BrowserController;
+    const second = { tabId: 2 } as unknown as BrowserController;
+    let current = first;
+    const tabs = { browser: () => current } as unknown as ChatRunInput['tabs'];
+    const live = liveChatToolContext(runInput({ tabs }), { settings: settings() }, { settings: async () => settings(), vault: async () => ({}) });
+    current = second;
+
+    const next = await live.refresh(live.ctx);
+
+    expect(live.ctx.browser).toBe(first);
+    expect(next.browser).toBe(second);
+  });
+
+  it('falls back to the last refreshed context, not the first one or the one passed in, when the settings cannot be read', async () => {
+    let fail = false;
+    const read = { settings: async () => (fail ? Promise.reject(new Error('storage')) : settings({ siteLimit: SITE_LIMIT })), vault: async () => ({}) };
+    const live = liveChatToolContext(runInput(), { settings: settings() }, read);
+    const refreshed = await live.refresh(live.ctx);
+    fail = true;
+
+    const next = await live.refresh(live.ctx);
+
+    expect(next).toBe(refreshed);
+    expect(next.sites).toBeDefined();
+  });
+
+  it('falls back to the context passed in before any refresh succeeded', async () => {
+    const live = liveChatToolContext(runInput(), { settings: settings() }, { settings: async () => Promise.reject(new Error('storage')), vault: async () => ({}) });
+
+    const next = await live.refresh(live.ctx);
+
+    expect(next).toBe(live.ctx);
+  });
+
+  it('gives a live policy from the latest settings and vault state', async () => {
+    let latest = settings({ confirmRisky: false });
+    const live = liveChatToolContext(runInput(), { settings: latest }, { settings: async () => latest, vault: async () => ({ vaultLocked: true }) });
+    latest = settings({ confirmRisky: true, siteLimit: SITE_LIMIT, toolGroups: { qa: true } });
+
+    const policy = await live.ctx.livePolicy!();
+
+    expect(policy.confirm).toBeTypeOf('function');
+    expect(policy.sites).toBeDefined();
+    expect(policy.toolGroups).toEqual({ qa: true });
+    expect(policy.vaultLocked).toBe(true);
+    expect(live.ctx.confirm).toBeUndefined();
   });
 });
