@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatAgentTabStatus, MAX_AGENT_TABS } from '../../lib/browser/agent-tabs';
 import { t } from '../../lib/i18n';
-import type { WorkspaceMode } from '../../lib/native/protocol';
+import type { AttachMime, WorkspaceMode } from '../../lib/native/protocol';
 import {
   bridgePort,
   newBridgeToken,
@@ -22,9 +22,19 @@ import {
   workspaceModeHint,
   statusWorkspaceLabel,
   workspaceModeLabel,
+  MAX_HELPER_SESSIONS,
   type TerminalController,
 } from '../terminal';
 import { describeHelperError } from '../terminal-errors';
+import { STOP_KEY } from '../terminal-keys';
+import { AllSessionsMenu } from '../sessions/AllSessionsMenu';
+import { allSessions, cliTabs, helperIdOf, openCliSessions, tabIdOf } from '../sessions/cli-tabs';
+import { NewSessionMenu } from '../sessions/NewSessionMenu';
+import { newSessionCandidates, totalLimitReason } from '../sessions/newSessionCandidates';
+import { isPhotoMime, photoRefusal, toBase64, type SessionPhoto } from '../sessions/photos';
+import { SessionMenu } from '../sessions/SessionMenu';
+import { SessionPhotoRow } from '../sessions/SessionPhotoRow';
+import { SessionTabs } from '../sessions/SessionTabs';
 import { BridgeConfirmBar, CopyBlock, hasBridgeWaitingCard } from './Bridge';
 import { TerminalCanvas, type TerminalAdapter } from './TerminalCanvas';
 import { TerminalVersionNotice } from './TerminalVersionNotice';
@@ -82,6 +92,12 @@ export function TerminalTab({
   const [cleaningUp, setCleaningUp] = useState(false);
   const [stopPromptSessionId, setStopPromptSessionId] = useState<string | null>(null);
   const [rememberStopChoice, setRememberStopChoice] = useState(false);
+  const [newOpen, setNewOpen] = useState(false);
+  const [menu, setMenu] = useState<'add' | 'all' | 'session' | null>(null);
+  const [photosBySession, setPhotosBySession] = useState<Record<string, readonly SessionPhoto[]>>({});
+  const [photoError, setPhotoError] = useState<string | undefined>();
+  const photosRef = useRef(photosBySession);
+  photosRef.current = photosBySession;
 
   const termSizeRef = useRef<{ cols: number; rows: number }>({ cols: 80, rows: 24 });
   const savingStartRef = useRef(false);
@@ -92,6 +108,41 @@ export function TerminalTab({
   const workspaces = terminal.workspaces;
   const detectedAgents = terminal.hello?.agents ?? [];
   const starting = savingStartSettings || !!terminal.starting;
+  const tabsMode = !!settings.sessionScreen;
+  const connected = terminal.connectionState === 'connected' && !!terminal.hello;
+  const sessions = terminal.sessions;
+  const session = sessions.find((s) => s.session_id === terminal.selectedSessionId) ?? null;
+  const atSessionCap = sessions.length >= MAX_HELPER_SESSIONS;
+  const tabs = useMemo(
+    () => cliTabs({ running: sessions, ended: terminal.endedSessions, agents: detectedAgents, waitingIds: terminal.waitingSessionIds }),
+    [sessions, terminal.endedSessions, detectedAgents, terminal.waitingSessionIds],
+  );
+  const candidates = useMemo(
+    () => newSessionCandidates({
+      terminalEnabled: true,
+      helperPresent: connected,
+      installedClis: detectedAgents.map((a) => a.id),
+      accounts: [],
+      providers: [],
+      open: openCliSessions(sessions),
+    }),
+    [connected, detectedAgents, sessions],
+  );
+
+  // A session's photos go with it: when it ends, its previews are released.
+  const runningKey = sessions.map((s) => s.session_id).join('\n');
+  useEffect(() => {
+    const live = new Set(runningKey.split('\n'));
+    const stale = Object.keys(photosRef.current).filter((id) => !live.has(id));
+    if (stale.length === 0) return;
+    for (const id of stale) for (const photo of photosRef.current[id] ?? []) URL.revokeObjectURL(photo.url);
+    setPhotosBySession((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => live.has(id))));
+  }, [runningKey]);
+  useEffect(() => () => {
+    for (const list of Object.values(photosRef.current)) for (const photo of list) URL.revokeObjectURL(photo.url);
+  }, []);
+  // Another session's menu is not this one's.
+  useEffect(() => setMenu((m) => (m === 'session' ? null : m)), [terminal.selectedSessionId]);
 
   // Select newly added workspace automatically when the helper replies with workspace_id.
   useEffect(() => {
@@ -113,14 +164,16 @@ export function TerminalTab({
   }, [selectedWsId, workspaces, settings.terminal?.lastWorkspaceId]);
 
   const activeWorkspace = useMemo(() => {
-    const id = terminal.session?.workspace_id ?? effectiveWsId;
+    const id = session?.workspace_id ?? effectiveWsId;
     return workspaces.find((w) => w.workspace_id === id);
-  }, [terminal.session?.workspace_id, effectiveWsId, workspaces]);
+  }, [session?.workspace_id, effectiveWsId, workspaces]);
 
+  // A new session goes into the workspace picked in the setup form, whatever the shown session uses.
+  const setupWorkspace = useMemo(() => workspaces.find((w) => w.workspace_id === effectiveWsId), [workspaces, effectiveWsId]);
   const compatibleAgents = useMemo(() => {
-    if (!activeWorkspace) return [];
-    return filterAgentsForWorkspace(detectedAgents, activeWorkspace.mode);
-  }, [detectedAgents, activeWorkspace]);
+    if (!setupWorkspace) return [];
+    return filterAgentsForWorkspace(detectedAgents, setupWorkspace.mode);
+  }, [detectedAgents, setupWorkspace]);
 
   const effectiveAgentId = useMemo(() => {
     if (selectedAgentId && compatibleAgents.some((a) => a.id === selectedAgentId)) return selectedAgentId;
@@ -199,6 +252,7 @@ export function TerminalTab({
         mcp: { port, token },
         ...(resume ? { resume: true, task_id: terminal.exited?.task_id } : {}),
       });
+      setNewOpen(false);
     } finally {
       savingStartRef.current = false;
       setSavingStartSettings(false);
@@ -231,11 +285,48 @@ export function TerminalTab({
 
   const handleStopClick = () => {
     setRememberStopChoice(false);
-    setStopPromptSessionId(terminal.session?.session_id ?? null);
+    setStopPromptSessionId(session?.session_id ?? null);
   };
 
-  const connected = terminal.connectionState === 'connected' && !!terminal.hello;
-  const session = terminal.session;
+  /** ■: one Esc to the shown session's CLI, which stops its current task but not the CLI. */
+  const handleInterrupt = () => {
+    if (session) terminal.sendInput(STOP_KEY, session.session_id);
+  };
+
+  const handleAddPhotos = async (files: File[]) => {
+    const sid = session?.session_id;
+    if (!sid) return;
+    setPhotoError(undefined);
+    let count = (photosRef.current[sid] ?? []).length;
+    for (const file of files) {
+      const refusal = photoRefusal(file, count);
+      if (refusal || !isPhotoMime(file.type)) {
+        setPhotoError(refusal);
+        return;
+      }
+      try {
+        const path = await terminal.attachImage(sid, file.type as AttachMime, toBase64(new Uint8Array(await file.arrayBuffer())));
+        const photo: SessionPhoto = { id: path, name: file.name, path, url: URL.createObjectURL(file) };
+        setPhotosBySession((prev) => ({ ...prev, [sid]: [...(prev[sid] ?? []), photo] }));
+        count += 1;
+        // The CLI reads the saved file by its path, typed into its input (the user adds the words and sends).
+        terminal.sendInput(`${path} `, sid);
+      } catch (e) {
+        setPhotoError(e instanceof Error ? e.message : String(e));
+        return;
+      }
+    }
+  };
+
+  const handleRemovePhoto = (sid: string, id: string) => {
+    const photo = (photosRef.current[sid] ?? []).find((p) => p.id === id);
+    if (!photo) return;
+    URL.revokeObjectURL(photo.url);
+    setPhotosBySession((prev) => ({ ...prev, [sid]: (prev[sid] ?? []).filter((p) => p.id !== id) }));
+    void terminal.removeImage(sid, photo.path).catch((e: unknown) => setPhotoError(e instanceof Error ? e.message : String(e)));
+  };
+
+  const shownPhotos = session ? (photosBySession[session.session_id] ?? []) : [];
   const askAboutTabs = agentTabs.count > 0 && closeTabsPolicy === 'ask';
   const activeAgentObj = detectedAgents.find((a) => a.id === (session?.agent ?? effectiveAgentId));
   const activeAgentLabel = activeAgentObj?.name ?? session?.agent ?? effectiveAgentId ?? '—';
@@ -247,43 +338,152 @@ export function TerminalTab({
 
   return (
     <div className="terminal-tab" data-testid="terminal-tab">
-      <div className="terminal-status-bar" data-testid="terminal-status-bar">
-        <span
-          className={`terminal-activity-dot ${session ? (terminal.activity ?? 'busy') : 'off'}`}
-          data-testid="terminal-activity"
-          data-state={session ? (terminal.activity ?? 'busy') : 'off'}
-          title={
-            !session
-              ? t('대기 중', 'Ready')
-              : terminal.activity === 'idle'
-                ? t('조용함 (출력 없음 30초)', 'Idle (no output for 30s)')
-                : t('작업 중', 'Busy')
-          }
-        />
-        <span className="terminal-status-text ell grow">
-          {`${statusModeLabel} · ${statusWsLabel} · ${activeAgentLabel} · Task: ${statusTaskLabel}`}
-        </span>
-        {activeWorkspace && (
-          <button
-            className="ghost small-btn"
-            data-testid="terminal-open-folder"
-            onClick={() => terminal.openFolder(activeWorkspace.workspace_id)}
-            title={t('Finder에서 작업 폴더 열기', 'Open workspace folder in Finder')}
-          >
-            {t('폴더 열기', 'Open folder')}
-          </button>
-        )}
-        {session && (
-          <button
-            className="danger small-btn"
-            data-testid="terminal-stop"
-            onClick={handleStopClick}
-          >
-            {t('끝내기', 'Stop')}
-          </button>
-        )}
-      </div>
+      {tabsMode && (connected || tabs.length > 0) && (
+        <div className="ss-anchor" data-testid="terminal-session-strip">
+          <SessionTabs
+            tabs={tabs}
+            activeId={terminal.selectedSessionId === null ? undefined : tabIdOf(terminal.selectedSessionId)}
+            onSelect={(id) => {
+              setMenu(null);
+              setNewOpen(false);
+              terminal.selectSession(helperIdOf(id));
+            }}
+            onAdd={() => setMenu((m) => (m === 'add' ? null : 'add'))}
+            onShowAll={() => setMenu((m) => (m === 'all' ? null : 'all'))}
+            addOpen={menu === 'add'}
+            allOpen={menu === 'all'}
+          />
+          {menu === 'add' && (
+            <div className="ss-pop">
+              <NewSessionMenu
+                candidates={candidates}
+                hideModels
+                onPickModel={() => {}}
+                onPickCli={(cli) => {
+                  setSelectedAgentId(cli);
+                  setNewOpen(true);
+                  setMenu(null);
+                }}
+                onClose={() => setMenu(null)}
+              />
+            </div>
+          )}
+          {menu === 'all' && (
+            <div className="ss-pop">
+              <AllSessionsMenu
+                tabs={allSessions(tabs)}
+                activeId={terminal.selectedSessionId === null ? undefined : tabIdOf(terminal.selectedSessionId)}
+                onSelect={(id) => {
+                  setNewOpen(false);
+                  terminal.selectSession(helperIdOf(id));
+                }}
+                onClose={() => setMenu(null)}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
+      {tabsMode && (
+        <div className="ss-line" data-testid="session-line">
+          <span
+            className={`terminal-activity-dot ${session ? (session.activity ?? 'busy') : 'off'}`}
+            data-testid="terminal-activity"
+            data-state={session ? (session.activity ?? 'busy') : 'off'}
+            title={!session ? t('대기 중', 'Ready') : session.activity === 'idle' ? t('조용함 (출력 없음 30초)', 'Idle (no output for 30s)') : t('작업 중', 'Busy')}
+          />
+          <span className="ss-mode">{statusModeLabel}</span>
+          <span className="terminal-status-text ell grow">{`${statusWsLabel} · ${activeAgentLabel} · Task: ${statusTaskLabel}`}</span>
+          {session && (
+            <>
+              <button
+                type="button"
+                className="ghost small-btn"
+                data-testid="session-interrupt"
+                disabled={session.activity === 'idle'}
+                aria-label={t('작업 중단', 'Stop the current task')}
+                title={t('작업 중단 (Esc 한 번)', 'Stop the current task (one Esc)')}
+                onClick={handleInterrupt}
+              >
+                ■
+              </button>
+              <span className="ss-anchor">
+                <button
+                  type="button"
+                  className="ghost small-btn"
+                  data-testid="session-menu-button"
+                  data-session-menu-button
+                  aria-haspopup="dialog"
+                  aria-expanded={menu === 'session'}
+                  onClick={() => setMenu((m) => (m === 'session' ? null : 'session'))}
+                >
+                  {t('세션 ···', 'Session ···')}
+                </button>
+                {menu === 'session' && (
+                  <div className="ss-pop">
+                    <SessionMenu
+                      agentName={activeAgentLabel}
+                      limitsUnsupported={session.agent === 'opencode'}
+                      noThinkingDepth={session.agent === 'opencode'}
+                      history={bridge.records.filter((r) => r.sessionId === session.session_id)}
+                      protection={session.protection}
+                      limits={terminal.limits[session.session_id]}
+                      photos={shownPhotos}
+                      photoError={photoError}
+                      busy={session.activity !== 'idle'}
+                      onOpenFolder={() => terminal.openFolder(session.workspace_id)}
+                      onEnd={handleStopClick}
+                      onKey={(data) => terminal.sendInput(data, session.session_id)}
+                      onAttach={(files) => void handleAddPhotos(files)}
+                      onRemovePhoto={(id) => handleRemovePhoto(session.session_id, id)}
+                      onClose={() => setMenu(null)}
+                    />
+                  </div>
+                )}
+              </span>
+            </>
+          )}
+        </div>
+      )}
+
+      {!tabsMode && (
+        <div className="terminal-status-bar" data-testid="terminal-status-bar">
+          <span
+            className={`terminal-activity-dot ${session ? (terminal.activity ?? 'busy') : 'off'}`}
+            data-testid="terminal-activity"
+            data-state={session ? (terminal.activity ?? 'busy') : 'off'}
+            title={
+              !session
+                ? t('대기 중', 'Ready')
+                : terminal.activity === 'idle'
+                  ? t('조용함 (출력 없음 30초)', 'Idle (no output for 30s)')
+                  : t('작업 중', 'Busy')
+            }
+          />
+          <span className="terminal-status-text ell grow">
+            {`${statusModeLabel} · ${statusWsLabel} · ${activeAgentLabel} · Task: ${statusTaskLabel}`}
+          </span>
+          {activeWorkspace && (
+            <button
+              className="ghost small-btn"
+              data-testid="terminal-open-folder"
+              onClick={() => terminal.openFolder(activeWorkspace.workspace_id)}
+              title={t('Finder에서 작업 폴더 열기', 'Open workspace folder in Finder')}
+            >
+              {t('폴더 열기', 'Open folder')}
+            </button>
+          )}
+          {session && (
+            <button
+              className="danger small-btn"
+              data-testid="terminal-stop"
+              onClick={handleStopClick}
+            >
+              {t('끝내기', 'Stop')}
+            </button>
+          )}
+        </div>
+      )}
       {(session || agentTabs.count > 0) && (
         <div className="terminal-tabs-bar" data-testid="terminal-tabs-bar">
           <span className="small muted grow ell" data-testid="terminal-agent-tabs-status">
@@ -312,6 +512,9 @@ export function TerminalTab({
         <div className="terminal-stop-prompt" data-testid={askAboutTabs ? 'terminal-stop-cleanup-prompt' : 'terminal-stop-prompt'}
           role="alertdialog" aria-labelledby="terminal-stop-heading">
           <b className="small" id="terminal-stop-heading">{t('이 세션을 끝낼까요?', 'End this session?')}</b>
+          {session.activity !== 'idle' && (
+            <span className="small" data-testid="terminal-stop-running">{t('실행 중인 작업도 중지됩니다.', 'The running task stops too.')}</span>
+          )}
           {askAboutTabs ? <>
             <span className="small">
               {t(
@@ -412,10 +615,15 @@ export function TerminalTab({
           >
             {starting ? t('시작 중…', 'Starting…') : t('이어서 하기', 'Resume')}
           </button>
+          {tabsMode && (
+            <button className="ghost small-btn" data-testid="terminal-dismiss-ended" onClick={() => terminal.dismissEnded(terminal.exited!.session_id)}>
+              {t('닫기', 'Close')}
+            </button>
+          )}
         </div>
       )}
 
-      {connected && !session && (
+      {connected && (!session || newOpen) && (
         <div className="terminal-setup" data-testid="terminal-setup">
           {(requiresConfirmation(effectiveWsId) || (terminal.exited && requiresConfirmation(resumeWsId))) && (
             <div className="warn-box" role="alert" data-testid="terminal-confirm-required">
@@ -523,12 +731,18 @@ export function TerminalTab({
             <button
               className="small-btn"
               data-testid="terminal-start"
-              disabled={starting || !effectiveWsId || !effectiveAgentId || requiresConfirmation(effectiveWsId)}
+              disabled={starting || atSessionCap || !effectiveWsId || !effectiveAgentId || requiresConfirmation(effectiveWsId)}
               onClick={() => void handleStart(false)}
             >
               {starting ? t('시작 중…', 'Starting…') : t('시작', 'Start')}
             </button>
+            {newOpen && sessions.length > 0 && (
+              <button className="ghost small-btn" data-testid="terminal-new-cancel" onClick={() => setNewOpen(false)}>
+                {t('취소', 'Cancel')}
+              </button>
+            )}
           </div>
+          {atSessionCap && <small className="hint" data-testid="terminal-session-cap">{totalLimitReason()}</small>}
           <small className="hint" data-testid="terminal-view-mode-hint">{terminalViewModeHint(viewMode)}</small>
         </div>
       )}
@@ -547,6 +761,8 @@ export function TerminalTab({
           <BridgeConfirmBar bridge={bridge} />
         </div>
       )}
+
+      {session && <SessionPhotoRow photos={shownPhotos} onRemove={(id) => handleRemovePhoto(session.session_id, id)} />}
 
       <div className={`terminal-viewport${!session && !terminal.exited ? ' terminal-viewport-idle' : ''}`}>
         {!session && !terminal.exited && connected && (

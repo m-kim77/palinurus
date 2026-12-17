@@ -1,5 +1,3 @@
-import type { RunningSessionInfo, WorkspaceInfo } from '../native/protocol';
-import type { TerminalSettings } from '../settings-store';
 import { PERSONAL_TOOLS } from '../agent/personal-tools';
 import { getToolDefs, type ToolContext } from '../agent/tools';
 import { TabScope } from '../browser/tabscope';
@@ -56,15 +54,4 @@ export async function bridgeVault(): Promise<BridgeVault> {
   const entries = await loadVaultEntries().catch(() => null);
   if (entries) return { vault: entries, vaultLocked: false };
   return { vaultLocked: (await getVaultStatus().catch(() => 'empty')) === 'locked' };
-}
-
-/** Only a running terminal's own calls can use that workspace's personal permissions. */
-export function personalSession(
-  terminal?: { session: RunningSessionInfo | null; workspaces: WorkspaceInfo[] },
-  enabled?: TerminalSettings,
-): string | undefined {
-  const session = terminal?.session;
-  if (!enabled?.enabled || !session) return;
-  const ws = terminal.workspaces.find(w => w.workspace_id === session.workspace_id);
-  if (ws && (ws.mode === 'assistant' || enabled.personalWorkspaces?.includes(ws.workspace_id))) return session.session_id;
 }

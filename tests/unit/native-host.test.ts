@@ -107,7 +107,7 @@ vi.stubGlobal('chrome', {
     },
     session: {
       setAccessLevel: vi.fn(async () => {}),
-      get: vi.fn(async (key?: string) => (key && key in sessionStore ? { [key]: structuredClone(sessionStore[key]) } : {})),
+      get: vi.fn(async (key?: string | string[]) => Object.fromEntries([key ?? []].flat().filter((k) => k in sessionStore).map((k) => [k, structuredClone(sessionStore[k])]))),
       set: vi.fn(async (items: Record<string, unknown>) => {
         Object.assign(sessionStore, structuredClone(items));
       }),
@@ -120,7 +120,7 @@ vi.stubGlobal('chrome', {
 
 const { BADGE_COLORS, BADGE_TEXT, BadgeController } = await import('../../src/lib/badge');
 const { NotificationController } = await import('../../src/lib/native/notifications');
-const { SESSION_VALUES_KEY, getSessionValue, setSessionValue } = await import('../../src/lib/native/session-values');
+const { SESSION_VALUES_KEY, getSessionValue, setSessionValue, setSessionValues, listSessionValues } = await import('../../src/lib/native/session-values');
 const { NativeHostManager } = await import('../../src/lib/native/host');
 
 describe('NativeHostManager', () => {
@@ -505,7 +505,40 @@ describe('NativeHostManager', () => {
     nativePorts[0].emitMessage({ type: 'started', ...session });
     expect(await getSessionValue('email')).toBe('live@example.test');
     nativePorts[0].emitMessage({ type: 'started', ...session, session_id: 'next' });
-    expect(await getSessionValue('email')).toBeUndefined();
+    // A start wipes nothing but what was left under its own id; values nobody owns stay until the last session ends.
+    expect(await getSessionValue('email')).toBe('live@example.test');
+  });
+
+  describe('session values of several sessions', () => {
+    const owned = (id: string, value: string) => setSessionValues([{ id, value, label: id, type: 'text', aiVisible: false, updatedAt: '2026-01-01T00:00:00Z' }], `owner-${id}`, () => {});
+
+    it('keeps another session\'s values when a new session starts', async () => {
+      permissionGranted = true;
+      const { host } = setup();
+      await host.connect();
+      nativePorts[0].emitMessage({ type: 'started', session_id: 'owner-B', workspace_id: 'w1', agent: 'claude' });
+      await owned('B', 'secret-b');
+      nativePorts[0].emitMessage({ type: 'started', session_id: 'owner-C', workspace_id: 'w1', agent: 'claude' });
+      await vi.runAllTimersAsync();
+      expect(Object.keys(await listSessionValues())).toEqual(['B']);
+    });
+
+    it('clears only the ending session\'s values when it is not the latest', async () => {
+      permissionGranted = true;
+      const { host } = setup();
+      await host.connect();
+      nativePorts[0].emitMessage({ type: 'started', session_id: 'owner-B', workspace_id: 'w1', agent: 'claude' });
+      nativePorts[0].emitMessage({ type: 'started', session_id: 'owner-C', workspace_id: 'w1', agent: 'claude' });
+      await vi.runAllTimersAsync();
+      await owned('B', 'secret-b');
+      await owned('C', 'secret-c');
+      nativePorts[0].emitMessage({ type: 'exit', session_id: 'owner-B', code: 0 });
+      await vi.runAllTimersAsync();
+      expect(Object.keys(await listSessionValues())).toEqual(['C']);
+      nativePorts[0].emitMessage({ type: 'exit', session_id: 'owner-C', code: 0 });
+      await vi.runAllTimersAsync();
+      expect(await listSessionValues()).toEqual({});
+    });
   });
 
   it('updates badge, notifies when closed on browser_waiting, and clears session values on exit', async () => {

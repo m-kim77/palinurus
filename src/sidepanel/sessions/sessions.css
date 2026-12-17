@@ -54,3 +54,30 @@ button.ss-item[aria-disabled='true']:hover { background: transparent; }
 .ss-lim.out .ss-meter i { background: var(--bad-bar); }
 .ss-lim-hint { margin: 6px 0 0; color: var(--bad); }
 .ss-limits .ss-note { margin: 6px 0 0; }
+
+/* CLI session line and menu (D5). */
+.ss-anchor { position: relative; flex: none; }
+.ss-pop { position: absolute; z-index: 20; right: 8px; top: 100%; width: min(320px, calc(100% - 16px)); }
+.ss-session-menu { display: flex; flex-direction: column; gap: 2px; }
+.ss-session-menu h4 { margin-top: 8px; }
+.ss-session-menu section { display: block; }
+.ss-history { list-style: none; margin: 2px 8px 6px; padding: 0; display: grid; gap: 3px; max-height: 180px; overflow: auto; font-size: 11px; }
+.ss-history li { display: flex; gap: 6px; align-items: baseline; }
+.ss-history li[data-status='error'], .ss-history li[data-status='declined'] { color: var(--bad); }
+.ss-rights ul { list-style: none; margin: 0 8px; padding: 0; font-size: 11px; display: grid; gap: 2px; }
+.ss-rights li { display: flex; gap: 8px; }
+.ss-keys { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 8px 6px; }
+button.ss-key { padding: 3px 9px; font: 11px var(--mono); }
+.ss-field { display: flex; align-items: center; gap: 8px; padding: 4px 8px; }
+.ss-error { color: var(--bad); }
+button.ss-danger { color: var(--bad); }
+button.ss-item:disabled { opacity: 0.55; cursor: default; }
+.ss-line { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-bottom: 1px solid var(--border); background: var(--bg2); font-size: 11.5px; }
+.ss-line .ss-mode { font-weight: 650; }
+.ss-photos { flex: none; display: flex; gap: 6px; padding: 6px 10px; background: var(--bg2); border-bottom: 1px solid var(--border); }
+.ss-photo { position: relative; width: 64px; height: 64px; }
+button.ss-photo-open { padding: 0; width: 64px; height: 64px; border-radius: 6px; overflow: hidden; background: var(--bg3); }
+.ss-photo img { width: 64px; height: 64px; object-fit: cover; display: block; }
+button.ss-photo-x { position: absolute; top: -4px; right: -4px; width: 18px; height: 18px; padding: 0; border-radius: 50%; font-size: 10px; line-height: 1; }
+.ss-lightbox { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: #000a; padding: 16px; }
+.ss-lightbox img { max-width: 100%; max-height: 100%; }

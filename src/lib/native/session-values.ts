@@ -108,11 +108,32 @@ export async function deleteSessionValue(key: string): Promise<void> {
   }
 }
 
-/** Wipes all session-only values (called when a terminal session ends). */
-export async function clearSessionValues(): Promise<void> {
+/**
+ * Wipes session-only values. With an owner, only that terminal session's values and mask references go,
+ * so ending or starting one session leaves the others' alone. Without one, everything goes
+ * (the helper is gone, or no session is left): that includes values no session owns.
+ */
+export async function clearSessionValues(owner?: string): Promise<void> {
   if (!chrome.storage?.session) return;
-  // The mask record lives and dies with the values it points to.
-  await chrome.storage.session.remove([SESSION_VALUES_KEY, PERSONAL_MASK_REFS_KEY]);
+  if (owner === undefined) {
+    // The mask record lives and dies with the values it points to.
+    await chrome.storage.session.remove([SESSION_VALUES_KEY, PERSONAL_MASK_REFS_KEY]);
+    return;
+  }
+  const data = await chrome.storage.session.get([SESSION_VALUES_KEY, PERSONAL_MASK_REFS_KEY]);
+  const values = asRecord(data[SESSION_VALUES_KEY]);
+  const refs = asRecord(data[PERSONAL_MASK_REFS_KEY]);
+  await store(SESSION_VALUES_KEY, values, Object.fromEntries(Object.entries(values).filter(([, e]) => (e as SessionValueEntry)?.owner !== owner)));
+  await store(PERSONAL_MASK_REFS_KEY, refs, Object.fromEntries(Object.entries(refs).filter(([k]) => k !== owner)));
+}
+
+function asRecord(raw: unknown): Record<string, unknown> {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+}
+
+async function store(key: string, before: Record<string, unknown>, after: Record<string, unknown>): Promise<void> {
+  if (Object.keys(after).length === Object.keys(before).length) return;
+  await (Object.keys(after).length ? chrome.storage.session.set({ [key]: after }) : chrome.storage.session.remove(key));
 }
 
 /** One write for the whole drawer, scoped to the terminal that asked. */

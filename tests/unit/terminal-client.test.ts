@@ -162,7 +162,7 @@ describe('TerminalClient', () => {
 
     // Replay arrives before output subscriber attaches -> buffered and flushed on subscribe
     port.emit({ kind: 'helper', message: { type: 'replay', session_id: 's1', data: 'aGVsbG8=', seq: 0, done: true } });
-    const received: Array<{ text: string; source: 'event' | 'replay' }> = [];
+    const received: Array<{ text: string; source: 'event' | 'replay' | 'reset' }> = [];
     const decoder = new TextDecoder();
     client.subscribeOutput((bytes, source) => {
       received.push({ text: decoder.decode(bytes), source });

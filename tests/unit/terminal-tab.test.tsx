@@ -40,6 +40,9 @@ function makeFakeAdapter(initialCols = 80, initialRows = 24): FakeTerminalAdapte
     write: vi.fn((data: string | Uint8Array) => {
       written.push(typeof data === 'string' ? data : decoder.decode(data));
     }),
+    reset: vi.fn(() => {
+      written.length = 0;
+    }),
     fit: vi.fn(() => {
       adapter.fitCalls += 1;
     }),
@@ -111,10 +114,19 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}) {
       { workspace_id: 'w-dev', mode: 'developer', name: 'palinurus', last_used: '2026-12-14T01:00:00Z' },
     ],
     workspacesLoaded: true,
-    session: null,
+    session: overrides.session ?? null,
+    sessions: overrides.session ? [overrides.session] : [],
+    endedSessions: [],
+    selectedSessionId: overrides.session?.session_id ?? null,
+    waitingSessionIds: [],
+    limits: {},
     activity: null,
     task: null,
     exited: null,
+    selectSession: vi.fn(),
+    dismissEnded: vi.fn(),
+    attachImage: vi.fn(async () => '/tmp/photo.png'),
+    removeImage: vi.fn(async () => {}),
     connect: vi.fn(),
     disconnect: vi.fn(),
     listWorkspaces: vi.fn(),
@@ -137,7 +149,7 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}) {
     clearError: vi.fn(),
     ...overrides,
   };
-  const emitOutput = (text: string, source: 'event' | 'replay' = 'event') => {
+  const emitOutput = (text: string, source: 'event' | 'replay' | 'reset' = 'event') => {
     const bytes = new TextEncoder().encode(text);
     for (const fn of outputListeners) fn(bytes, source);
   };

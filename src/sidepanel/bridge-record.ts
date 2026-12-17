@@ -21,12 +21,14 @@ export type RecordOwner = Pick<BridgeRecord, 'lane' | 'sessionId'>;
 
 /**
  * The owner of a call whose lane was resolved (through laneFor). The claimed session id counts only
- * when it is the panel's own terminal session; otherwise the record has the lane and no session id.
+ * when it is one of the panel's own terminal sessions (one id, or every running one); otherwise the
+ * record has the lane and no session id.
  * No lane, no owner: such a call is attached to no session.
  */
-export function ownerOf(lane: LaneId | undefined, claimedSessionId?: string, terminalSessionId?: string): RecordOwner | undefined {
+export function ownerOf(lane: LaneId | undefined, claimedSessionId?: string, terminalSessionIds?: string | readonly (string | undefined)[]): RecordOwner | undefined {
   if (!lane) return undefined;
-  return claimedSessionId && claimedSessionId === terminalSessionId ? { lane, sessionId: claimedSessionId } : { lane };
+  const own = typeof terminalSessionIds === 'string' ? [terminalSessionIds] : (terminalSessionIds ?? []);
+  return claimedSessionId && own.includes(claimedSessionId) ? { lane, sessionId: claimedSessionId } : { lane };
 }
 
 /** The records of one lane's session, in order. Records without a lane belong to no session. */

@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import { copiesOnCtrlC } from '../terminal-keys';
 import type { OutputListener } from '../terminal';
 
 export interface TerminalAdapter {
@@ -9,6 +10,8 @@ export interface TerminalAdapter {
   readonly rows: number;
   open: (container: HTMLElement) => void;
   write: (data: string | Uint8Array) => void;
+  /** Clears the screen and the scrollback, in order with what was written before. */
+  reset: () => void;
   fit: () => void;
   focus: () => void;
   onData: (listener: (data: string) => void) => { dispose: () => void };
@@ -31,6 +34,17 @@ export function createXtermAdapter(): TerminalAdapter {
   });
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
+  // Ctrl+C copies a selection; without one it reaches the CLI, once, through onData.
+  term.attachCustomKeyEventHandler((e) => {
+    if (!copiesOnCtrlC(e, term.hasSelection())) return true;
+    try {
+      void Promise.resolve(navigator.clipboard?.writeText(term.getSelection())).catch(() => {});
+    } catch {
+      // No clipboard here: the selection is still cleared and nothing is sent.
+    }
+    term.clearSelection();
+    return false;
+  });
 
   return {
     get cols() {
@@ -44,6 +58,10 @@ export function createXtermAdapter(): TerminalAdapter {
     },
     write(data: string | Uint8Array) {
       term.write(data);
+    },
+    reset() {
+      // Through the write queue: a direct reset() would run before output still waiting in it.
+      term.write('\x1bc');
     },
     fit() {
       try {
@@ -130,8 +148,9 @@ export function TerminalCanvas({
     const inputDisp = adapter.onData((data) => {
       callbacksRef.current.onInput(data);
     });
-    const unsubOutput = subscribeOutput((bytes) => {
-      adapter.write(bytes);
+    const unsubOutput = subscribeOutput((bytes, source) => {
+      if (source === 'reset') adapter.reset();
+      if (bytes.length > 0) adapter.write(bytes);
     });
 
     let observer: ResizeObserver | null = null;

@@ -14,7 +14,8 @@ vi.stubGlobal('chrome', {
     onReplaced: { addListener: () => {}, removeListener: () => {} },
   },
 });
-const { bridgeToolDefs, personalSession } = await import('../../src/lib/bridge/tools');
+const { bridgeToolDefs } = await import('../../src/lib/bridge/tools');
+const { personalSessionIds } = await import('../../src/lib/bridge/terminal-mode');
 
 const FOLDER = { name: 'Docs' } as FolderSource;
 const FULL_TOOL_CONTEXT = {
@@ -78,11 +79,11 @@ describe('bridge tools', () => {
     const session = { session_id: 's', workspace_id: 'w', agent: 'agent' };
     const workspace = { workspace_id: 'w', name: 'work', mode: 'developer' as const, last_used: '' };
     const terminal = { session, workspaces: [workspace] };
-    expect(personalSession(terminal, { enabled: true })).toBeUndefined();
-    expect(personalSession(terminal, { enabled: true, personalWorkspaces: ['other'] })).toBeUndefined();
-    expect(personalSession(terminal, { enabled: true, personalWorkspaces: ['w'] })).toBe('s');
-    expect(personalSession({ session, workspaces: [{ ...workspace, mode: 'assistant' }] }, { enabled: true })).toBe('s');
-    expect(personalSession({ session, workspaces: [] }, { enabled: true })).toBeUndefined();
+    expect(personalSessionIds(terminal, { enabled: true })).toEqual([]);
+    expect(personalSessionIds(terminal, { enabled: true, personalWorkspaces: ['other'] })).toEqual([]);
+    expect(personalSessionIds(terminal, { enabled: true, personalWorkspaces: ['w'] })).toEqual(['s']);
+    expect(personalSessionIds({ session, workspaces: [{ ...workspace, mode: 'assistant' }] }, { enabled: true })).toEqual(['s']);
+    expect(personalSessionIds({ session, workspaces: [] }, { enabled: true })).toEqual([]);
   });
 
   it('gates the three personal tools as one group', () => {

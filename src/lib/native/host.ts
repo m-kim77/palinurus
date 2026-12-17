@@ -399,7 +399,8 @@ export class NativeHostManager {
 
   private handleHelperMessage(msg: HelperToExtMessage): void {
     switch (msg.type) {
-      case 'hello':
+      case 'hello': {
+        const before = [...this.sessions.keys()];
         this.hello = msg;
         this.session = msg.session ? { ...msg.session } : null;
         // A helper that runs one session at a time sends no list; its one session is the list.
@@ -409,7 +410,8 @@ export class NativeHostManager {
         for (const id of [...this.limitsBySession.keys()]) if (!this.sessions.has(id)) this.limitsBySession.delete(id);
         if (this.sessions.size === 0) this.waits.clear();
         if (this.sessions.size > 0) {
-          if (!this.session) void clearSessionValues().catch(() => {});
+          // A session that is gone loses its own values; the ones still running keep theirs.
+          for (const id of before) if (!this.sessions.has(id)) void clearSessionValues(id).catch(() => {});
           this.badge.setTerminalActivity(this.combinedActivity());
         } else {
           void clearSessionValues().catch(() => {});
@@ -418,9 +420,12 @@ export class NativeHostManager {
         this.broadcastStatus();
         this.broadcastHelper(msg);
         return;
+      }
 
       case 'started':
-        if (this.session?.session_id !== msg.session_id) void clearSessionValues().catch(() => {});
+        // With sessions running, only anything left under this id goes; the others keep their values.
+        // With none known (the worker restarted), whatever is stored is an orphan.
+        void clearSessionValues(this.sessions.size > 0 ? msg.session_id : undefined).catch(() => {});
         this.session = {
           session_id: msg.session_id,
           workspace_id: msg.workspace_id,
@@ -482,8 +487,9 @@ export class NativeHostManager {
         if (current) {
           this.rememberEnded(this.session, msg.user_stopped ? 'user_stopped' : undefined);
           this.session = null;
-          void clearSessionValues().catch(() => {});
         }
+        // Whichever session it was, only its own values go; the last one out takes the unowned ones too.
+        void clearSessionValues(this.sessions.size > 0 ? msg.session_id : undefined).catch(() => {});
         // Only this session's waits end; the others keep theirs.
         this.endWaits(msg.session_id);
         if (this.sessions.size > 0) {

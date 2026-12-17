@@ -12,8 +12,9 @@ import { describeCall, executeTool, type ToolContext } from '../lib/agent/tools'
 import { ownerOf, recordFailure, recordOutcome, recordsFor, runRecorded, type CallRecords } from './bridge-record';
 import { MASK } from '../lib/agent/steps';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
-import { bridgeToolDefs, bridgeVault, personalSession, IMAGE_TOOLS } from '../lib/bridge/tools';
-import { confirmRiskyInForce, endedTerminalSession } from '../lib/bridge/terminal-mode';
+import { bridgeToolDefs, bridgeVault, IMAGE_TOOLS } from '../lib/bridge/tools';
+import { TerminalIdBindings, verifyTerminalClaim, type VerifiedSession } from '../lib/bridge/terminal-binding';
+import { confirmRiskyInForce, endedTerminalSessions, personalSessionIds } from '../lib/bridge/terminal-mode';
 import { riskyAuditEvent } from '../lib/bridge/risky-audit';
 import type { SnapshotMemo } from '../lib/browser/delta';
 import { endClient, forgetClient } from '../lib/read/store';
@@ -66,6 +67,12 @@ export interface BridgeRecord {
 
 export type { BridgePending } from './bridge-ask';
 
+/** The helper session ids of the CLI sessions this panel runs: calls claiming one of them are confirmed as that session's. */
+function ownTerminalSessions(terminal: TerminalController | undefined): string[] {
+  const ids = terminal?.sessions?.map((s) => s.session_id) ?? [];
+  return terminal?.session && !ids.includes(terminal.session.session_id) ? [...ids, terminal.session.session_id] : ids;
+}
+
 /** What the panel keeps for one MCP session's lane (see useBridge's sessions). */
 interface BridgeSession {
   memo: SnapshotMemo;
@@ -108,7 +115,7 @@ export function useBridge(
 ) {
   const [status, setStatus] = useState<LinkStatus>({ state: 'off' });
   const [records, setRecords] = useState<BridgeRecord[]>([]);
-  const personalId = personalSession(terminal, settings?.terminal);
+  const personalIds = personalSessionIds(terminal, settings?.terminal);
   /** Every waiting card of every session and delegated run, in the order they came; one is shown at a time. */
   const { queue: cardQueue, cards } = useCardQueue();
   const [hasVault, setHasVault] = useState(false);
@@ -117,21 +124,29 @@ export function useBridge(
   const [delegateKept, setDelegateKept] = useState(false);
   /** The kept runs as the panel's delegate section shows them. */
   const [delegateRuns, setDelegateRuns] = useState<readonly DelegateRecord[]>([]);
-  const latest = useRef({ settings, target, folders, agentTabs, personalId, terminal, lanes, lifecycle });
-  latest.current = { settings, target, folders, agentTabs, personalId, terminal, lanes, lifecycle };
+  const latest = useRef({ settings, target, folders, agentTabs, personalIds, terminal, lanes, lifecycle });
+  latest.current = { settings, target, folders, agentTabs, personalIds, terminal, lanes, lifecycle };
   const link = useRef<BridgeLink | null>(null);
-  const terminalId = terminal?.session?.session_id;
-  useEffect(() => () => {
-    if (terminalId) link.current?.cancelTerminal(terminalId);
-  }, [terminalId]);
-  const maskedTerminal = useRef<string | undefined>(undefined);
+  // Each terminal session is followed by its own id: one ending releases only its own calls and masks.
+  const terminalIds = ownTerminalSessions(terminal);
+  const terminalKey = terminalIds.join('\n');
+  const runningIds = useRef<string[]>([]);
+  /** Which lane may speak for which terminal session (the id a call names is not proof). */
+  const bindings = useRef(new TerminalIdBindings());
   useEffect(() => {
+    const ended = endedTerminalSessions(runningIds.current, terminalIds);
+    runningIds.current = terminalIds;
     // Masks follow the terminal session itself, not personal access: switching that off or a workspace list
     // change must not unmask what was already filled. A closing panel keeps the stored references too.
-    const ended = endedTerminalSession(maskedTerminal.current, terminalId);
-    maskedTerminal.current = terminalId;
-    if (ended) void endPersonalSessionMasks(ended);
-  }, [terminalId]);
+    for (const id of ended) {
+      bindings.current.releaseSession(id);
+      link.current?.cancelTerminal(id);
+      void endPersonalSessionMasks(id);
+    }
+  }, [terminalKey]);
+  useEffect(() => () => {
+    for (const id of runningIds.current) link.current?.cancelTerminal(id);
+  }, []);
   useEffect(() => {
     const refresh = () => {
       // Offered while the vault is locked too: the call gets the user to open it in the panel.
@@ -187,7 +202,7 @@ export function useBridge(
   const token = cfg?.token ?? '';
   const sites = settings ? sitePolicy(settings) : undefined;
   const tools = settings
-    ? bridgeToolDefs({ personal: !!personalId, folders, sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings), delegate: { models: delegateLabels(settings), kept: delegateKept } })
+    ? bridgeToolDefs({ personal: !!personalIds.length, folders, sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings), delegate: { models: delegateLabels(settings), kept: delegateKept } })
     : [];
   const toolsKey = JSON.stringify(tools);
 
@@ -290,6 +305,15 @@ export function useBridge(
    * a session that proved itself on a new connection keeps its runs. Starting takes the run lock
    * like any action (it lends a tab); a result or a stop never does and comes beside the queue.
    */
+  /** The call's terminal session id as its lane may use it; a refused claim is recorded for the user. */
+  const claimSession = (call: BridgeCall, lane: LaneId | undefined): VerifiedSession => {
+    const v = verifyTerminalClaim(bindings.current, lane, call.sessionId, ownTerminalSessions(latest.current.terminal));
+    if (v.refused) {
+      push({ client: clientLabel(call.client), name: call.name, label: `Terminal session id refused: ${v.refused}`, status: 'declined', ...(lane ? { lane } : {}) });
+    }
+    return v;
+  };
+
   const runDelegate = async (call: BridgeCall, signal: AbortSignal, settings: Settings): Promise<CallResult> => {
     const offer = { models: delegateLabels(settings), kept: !!delegates.current?.manager.records().length };
     if (!delegateToolDefs(offer).some((d) => d.name === call.name)) {
@@ -312,7 +336,8 @@ export function useBridge(
     const release = direct ? () => undefined : runLock.tryTake();
     if (!release) return { text: BUSY, error: true };
     const client = clientLabel(call.client);
-    const id = push({ client, name: call.name, label: describeDelegateCall(call), status: 'running', ...ownerOf(laneId, call.sessionId, latest.current.terminal?.session?.session_id) });
+    const claim = claimSession(call, laneId);
+    const id = push({ client, name: call.name, label: describeDelegateCall(call), status: 'running', ...ownerOf(laneId, claim.sessionId, ownTerminalSessions(latest.current.terminal)) });
     const began = Date.now();
     const { manager, naming } = delegatesNow();
     const named = call.name === 'delegate_task' && typeof call.args.model === 'string' ? naming(call.args.model) : undefined;
@@ -327,8 +352,8 @@ export function useBridge(
         secrets: () => (laneId ? sessions.current.get(laneId)?.secrets : undefined) ?? [],
         signal,
         // As for the session's own calls, read live before each action of the run (workspaces §8: "every MCP space and its delegations").
-        forceConfirm: () => confirmRiskyInForce(false, latest.current.terminal, call.sessionId),
-        autoAllowHook: delegateAutoAllow(client, (event) => latest.current.terminal?.audit(event)),
+        forceConfirm: () => confirmRiskyInForce(false, latest.current.terminal, claim.confirmId),
+        autoAllowHook: delegateAutoAllow(client, (event) => latest.current.terminal?.audit(event, claim.sessionId ?? null)),
       });
       patch(id, { status: r.error ? 'error' : 'ok', ms: Date.now() - began, detail: r.text });
       return r;
@@ -351,23 +376,32 @@ export function useBridge(
     const identityNow = await loadIdentityHints();
     // Enforced here, not only by the list: a client may call a tool it was not offered.
     const reader = readerChoice(settings);
-    const sessionId = call.sessionId;
-    const personal = !!sessionId && sessionId === latest.current.personalId;
-    if (!bridgeToolDefs({ personal, folders, sites, toolGroups: settings.toolGroups, vault, vaultLocked, identity: identityNow, reader }).some((d) => d.name === call.name)) {
-      return { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected: the user connects one with the Folders button under the chat box in the Palinurus side panel)' : ''}.`, error: true };
-    }
+    const personalFor = (id: string | undefined) => !!id && latest.current.personalIds.includes(id);
+    const unavailable = (personal: boolean): CallResult | undefined =>
+      bridgeToolDefs({ personal, folders, sites, toolGroups: settings.toolGroups, vault, vaultLocked, identity: identityNow, reader }).some((d) => d.name === call.name)
+        ? undefined
+        : { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected: the user connects one with the Folders button under the chat box in the Palinurus side panel)' : ''}.`, error: true };
+    // The claimed id decides what is offered here; it is checked again below, once the lane that claims it is known.
+    const early = unavailable(personalFor(call.sessionId));
+    if (early) return early;
     // The session's lane: made on its first call, or the one it proved it had before (§3.4).
     // Its proof was waited for before the call joined the queue (see admit).
     const found = await mcp.current?.laneFor(call.session, call.client, signal);
     if (!found || signal.aborted) return { text: SESSION_GONE, error: true };
     if (!found.ok) return { text: found.reason === 'full' ? TOO_MANY_SESSIONS : found.reason === 'cancelled' ? 'Cancelled.' : SESSION_GONE, error: true };
     const lane = found.lane;
+    const claim = claimSession(call, lane.id);
+    const personal = personalFor(claim.sessionId);
+    if (personalFor(call.sessionId) && !personal) {
+      const refused = unavailable(personal);
+      if (refused) return refused;
+    }
     // Taken with the check, before anything is awaited (a new tab, the page): a chat or automation run cannot start in between.
     const release = runLock.tryTake();
     if (!release) return { text: BUSY, error: true };
     const call$ = linkedAbort(signal);
     try {
-      return await runInLane(call, call$, lane, { settings, folders, tabsCtrl, sites, vault, vaultLocked, identityNow, reader, sessionId, personal });
+      return await runInLane(call, call$, lane, { settings, folders, tabsCtrl, sites, vault, vaultLocked, identityNow, reader, sessionId: claim.sessionId, confirmSessionId: claim.confirmId, personal });
     } finally {
       call$.dispose();
       release();
@@ -375,11 +409,11 @@ export function useBridge(
   };
 
   /** A file-only call of a lane that has no tab yet: it gets none (tabs are assigned at the first browser call). */
-  const runTabless = async (call: BridgeCall, signal: AbortSignal, lane: Lane, base: Pick<ToolContext, 'folders' | 'sites' | 'toolGroups'>): Promise<CallResult> => {
+  const runTabless = async (call: BridgeCall, signal: AbortSignal, lane: Lane, sessionId: string | undefined, base: Pick<ToolContext, 'folders' | 'sites' | 'toolGroups'>): Promise<CallResult> => {
     let own = sessions.current.get(lane.id);
     if (!own) sessions.current.set(lane.id, (own = newBridgeSession()));
     const ctx: ToolContext = { ...base, browser: new BrowserController(chrome.tabs.TAB_ID_NONE, signal), vision: IMAGE_TOOLS.has(call.name), signal, clientId: readClient(lane.id), activeSecrets: own.secrets, turnSecrets: new Set<string>() };
-    const owner = ownerOf(lane.id, call.sessionId, latest.current.terminal?.session?.session_id);
+    const owner = ownerOf(lane.id, sessionId, ownTerminalSessions(latest.current.terminal));
     return runRecorded(callRecords, clientLabel(call.client), call.name, describeCall(call.name, call.args), () => executeTool(call.name, call.args, ctx), owner);
   };
 
@@ -393,15 +427,17 @@ export function useBridge(
     identityNow: IdentityHint[];
     reader: ReturnType<typeof readerChoice>;
     sessionId?: string;
+    /** What confirmRiskyInForce is asked about: the session id, or an unknown one when the claim was refused. */
+    confirmSessionId?: string;
     personal: boolean;
   };
 
   const runInLane = async (call: BridgeCall, call$: ReturnType<typeof linkedAbort>, lane: Lane, base: RunBase): Promise<CallResult> => {
-    const { settings, folders, tabsCtrl, sites, vault, vaultLocked, identityNow, reader, sessionId, personal } = base;
+    const { settings, folders, tabsCtrl, sites, vault, vaultLocked, identityNow, reader, sessionId, confirmSessionId, personal } = base;
     const signal = call$.signal;
     const laneStore = latest.current.lanes.store;
     markTerminalLane(lane.id, sessionId);
-    if (TABLESS_TOOLS.has(call.name) && laneStore.tabsOf(lane.id).length === 0) return runTabless(call, signal, lane, { folders, sites, toolGroups: settings.toolGroups });
+    if (TABLESS_TOOLS.has(call.name) && laneStore.tabsOf(lane.id).length === 0) return runTabless(call, signal, lane, sessionId, { folders, sites, toolGroups: settings.toolGroups });
     // The lane's own tabs; its first browser call claims the picked tab, else the viewed one, else a new tab.
     // The panel's target is read when the tabs are decided, not as it was when the call came in.
     const start = await laneRunTabs(latest.current.lanes, lane.id, () => latest.current.target, tabsCtrl?.current).catch((e: Error) => ({ error: `Error: ${e.message}` }));
@@ -410,7 +446,7 @@ export function useBridge(
     const client = clientLabel(call.client);
     // A typed value may go into a password field: shown once known not to be one.
     const label = describeCall(call.name, call.name === 'type' ? { ...call.args, text: MASK } : call.args);
-    const id = push({ client, name: call.name, label, status: 'running', ...ownerOf(lane.id, sessionId, latest.current.terminal?.session?.session_id) });
+    const id = push({ client, name: call.name, label, status: 'running', ...ownerOf(lane.id, sessionId, ownTerminalSessions(latest.current.terminal)) });
     let session = sessions.current.get(lane.id);
     if (!session) sessions.current.set(lane.id, (session = newBridgeSession()));
     const own = session;
@@ -473,7 +509,7 @@ export function useBridge(
       const autoHook = {
         by: client,
         check: (action: PressedAction) => autoAllow.check(action),
-        record: (outcome: RiskyOutcome) => latest.current.terminal?.audit(riskyAuditEvent(outcome, client)),
+        record: (outcome: RiskyOutcome) => latest.current.terminal?.audit(riskyAuditEvent(outcome, client), sessionId ?? null),
       };
       const ctx: ToolContext = {
         browser: scope.browser(),
@@ -505,9 +541,9 @@ export function useBridge(
         personal: personal && sessionId ? {
           sessionId,
           audit: event => {
-            if (latest.current.personalId === sessionId) latest.current.terminal?.auditPersonal(event);
+            if (latest.current.personalIds.includes(sessionId)) latest.current.terminal?.auditPersonal(event, sessionId);
           },
-          current: () => latest.current.personalId === sessionId,
+          current: () => latest.current.personalIds.includes(sessionId),
           confirmFill: rows => waitForCard<boolean[] | null>(signal, null, answer => {
             const show = card('approval', 'fill', 'personal');
             show({ rows, client, id: call.id, answer });
@@ -524,7 +560,7 @@ export function useBridge(
         activeSecrets: own.secrets,
         turnSecrets,
         confirmEval: expression => askInScope(expression, 'eval').then(c => c !== 'deny'),
-        confirm: !confirmRiskyInForce(settings.confirmRisky, latest.current.terminal, sessionId) ? undefined : allowingConfirm(askInScope, own.allowance, undefined, autoHook),
+        confirm: !confirmRiskyInForce(settings.confirmRisky, latest.current.terminal, confirmSessionId) ? undefined : allowingConfirm(askInScope, own.allowance, undefined, autoHook),
         // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
         confirmResend: allowingConfirm(askInScope, own.allowance, undefined, autoHook),
         // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
@@ -550,7 +586,7 @@ export function useBridge(
   };
   /** The terminal CLI's own MCP session (its calls carry the terminal's session id): its lane's group keeps the terminal labels. */
   const markTerminalLane = (lane: LaneId, sessionId?: string) => {
-    if (sessionId && sessionId === latest.current.terminal?.session?.session_id) latest.current.lanes.markTerminal(lane);
+    if (sessionId && ownTerminalSessions(latest.current.terminal).includes(sessionId)) latest.current.lanes.markTerminal(lane);
   };
   const runRef = useRef(run);
   runRef.current = run;
@@ -586,6 +622,7 @@ export function useBridge(
       // It stays in the store, ended, while its ✓ tab group is shown (useScopeGroup lets go of it then).
       onEnded: (lane) => {
         endClient(readClient(lane));
+        bindings.current.releaseLane(lane);
         void endPersonalSessionMasks(lane);
         sessions.current.delete(lane);
         endActivity(lane);

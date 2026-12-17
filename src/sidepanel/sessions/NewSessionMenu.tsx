@@ -10,6 +10,8 @@ export interface NewSessionMenuProps {
   onPickCli: (cli: AccountCli, accountId: string) => void;
   /** Adds a "모델 연결하기" row under the models. */
   onOpenModelSettings?: () => void;
+  /** Leaves out the models: this menu opens where only terminals can be added. */
+  hideModels?: boolean;
   /** Escape, or Tab (which leaves the menu). */
   onClose?: () => void;
 }
@@ -22,13 +24,13 @@ const accountKey = (id: string) => `account:${id}`;
  * The ＋ menu: connected models first, then terminals grouped by CLI with their accounts.
  * Every section is a labelled group; one item at a time takes Tab focus and the arrow keys move between items.
  */
-export function NewSessionMenu({ candidates, onPickModel, onPickCli, onOpenModelSettings, onClose }: NewSessionMenuProps) {
+export function NewSessionMenu({ candidates, onPickModel, onPickCli, onOpenModelSettings, hideModels, onClose }: NewSessionMenuProps) {
   const root = useRef<HTMLDivElement>(null);
   const uid = useId();
   const { models, clis } = candidates;
   const keys = [
-    ...models.map((m) => modelKey(m.providerId)),
-    ...(onOpenModelSettings ? [CONNECT_KEY] : []),
+    ...(hideModels ? [] : models.map((m) => modelKey(m.providerId))),
+    ...(onOpenModelSettings && !hideModels ? [CONNECT_KEY] : []),
     ...clis.flatMap((g) => g.accounts.map((a) => accountKey(a.accountId))),
   ];
   const [focused, setFocused] = useState<string | undefined>();
@@ -67,7 +69,7 @@ export function NewSessionMenu({ candidates, onPickModel, onPickCli, onOpenModel
 
   return (
     <div className="ss-menu" role="menu" aria-label={t('새 세션', 'New session')} ref={root} onKeyDown={onKeyDown} data-testid="new-session-menu">
-      <div role="group" aria-labelledby={modelsId}>
+      {!hideModels && <div role="group" aria-labelledby={modelsId}>
         <h4 id={modelsId}>{t('연결한 모델', 'Connected models')}</h4>
         {models.map((m) => (
           <button
@@ -90,10 +92,10 @@ export function NewSessionMenu({ candidates, onPickModel, onPickCli, onOpenModel
           </button>
         )}
         {models.length === 0 && !onOpenModelSettings && <p className="ss-note">{t('연결한 모델이 없습니다.', 'No model is connected.')}</p>}
-      </div>
+      </div>}
       {clis.length > 0 && (
         <>
-          <div className="ss-sep" role="separator" />
+          {!hideModels && <div className="ss-sep" role="separator" />}
           <div role="group" aria-labelledby={terminalsId}>
             <h4 id={terminalsId}>{t('새 터미널', 'New terminal')}</h4>
             {clis.map((group) => {
