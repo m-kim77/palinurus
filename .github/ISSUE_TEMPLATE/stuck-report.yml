@@ -1,0 +1,44 @@
+name: Stuck report
+description: A model got stuck while using Palinurus (opened from the side panel's report button).
+title: "[unknown] "
+labels: ["stuck-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Palinurus never sends this report. It was built on your computer and you decide whether to post it.
+
+        It holds only: the extension version, the kind of model connection and the model's name, the names of the tools
+        Palinurus offered, step numbers, whether each call worked, a fixed error code for a failed call (or "error text left out"), and one
+        category picked from a fixed list.
+        It does not hold: addresses or page text, file names or paths, values you typed, your instructions, the model's
+        answer or its own words, connection addresses or keys. Those are cleaned out by the program, not by you, but
+        please read the report before you post it, and edit anything you do not want to share.
+
+        If the report was too long for the link, only a summary was filled in: paste the full copy (the "Copy report" button)
+        into the box below.
+
+        This template's own label (`stuck-report`) is applied to every issue. Only the `labels=` in the prefilled link (`stuck:<kind>`)
+        need triage rights and are dropped for everyone else, so the maintainers also read the kind from the dropdown.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Why the run got stuck
+      description: Used to group the same problem together (the title starts with [kind]).
+      options:
+        - missing-tool
+        - tool-misuse
+        - site
+        - needs-user
+        - model
+        - unknown
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: Check it before you post. If it was not filled in, or only a summary was, paste the full copy here.
+      render: text
+    validations:
+      required: true
