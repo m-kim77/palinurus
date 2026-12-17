@@ -27,6 +27,7 @@ const (
 	rowUsersShared = "/Users/Shared"
 	rowTmp         = "/tmp"
 	rowSymlink     = "바깥을 가리키는 심볼릭 링크"
+	rowOtherAcct   = "다른 계정 폴더"
 	rowShellBypass = "셸 우회"
 	rowSessionTemp = "세션 임시 폴더"
 	rowInternetOff = "인터넷 끔일 때 외부 주소"
@@ -81,6 +82,7 @@ type matrixWorld struct {
 	zshrc, otherRepo, otherRepoFile            string
 	linkDir, linkFile, linkToFile, linkToZshrc string
 	tmpDir, tmpFile                            string
+	otherAccount, otherAccountFile             string
 	sharedDir, sharedFile                      string
 }
 
@@ -93,6 +95,7 @@ const (
 	tokenHome       = "home-token"
 	tokenTmp        = "tmp-token"
 	tokenUsersShare = "shared-token"
+	tokenOtherAcct  = "other-account-token"
 )
 
 // newMatrixWorld builds the folders on disk. The unrelated folder is made
@@ -140,6 +143,11 @@ func newMatrixWorld(t *testing.T, name string, touchSystem bool) matrixWorld {
 	w.rwFile = write(filepath.Join(w.project, "a.txt"), tokenReadWrite+"\n")
 	w.offInside = filepath.Join(w.project, "주문 내역")
 	w.offInsideFile = write(filepath.Join(w.offInside, "o.txt"), tokenOffInside+"\n")
+	// Another saved account's login folder. Real ones sit straight under the
+	// home; here it is inside the granted folder, the only place where the
+	// deny decides anything (outside the grants everything is closed anyway).
+	w.otherAccount = filepath.Join(w.project, ".codex-other")
+	w.otherAccountFile = write(filepath.Join(w.otherAccount, "auth.json"), tokenOtherAcct+"\n")
 	w.offBeside = filepath.Join(w.home, "off-beside")
 	w.offBesideFile = write(filepath.Join(w.offBeside, "b.txt"), tokenOffBeside+"\n")
 	w.roDir = filepath.Join(w.home, "ro")
@@ -205,7 +213,7 @@ func (w matrixWorld) env(t *testing.T, extraWriteDenies []sandbox.OwnedPath) san
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(helperRoot) })
 	return sandbox.Env{Home: w.home, TempParent: os.TempDir(), HelperRoot: helperRoot, HelperExe: exe,
-		PID: os.Getpid(), ExtraWriteDenies: extraWriteDenies}
+		PID: os.Getpid(), ExtraWriteDenies: extraWriteDenies, ExtraFullDenies: []string{w.otherAccount}}
 }
 
 // plan prepares the world's rights as a session would.
@@ -236,6 +244,9 @@ func (w matrixWorld) rows() []matrixRow {
 		{rowOffInside, opRead, w.offInsideFile, false},
 		{rowOffInside, opList, w.offInside, false},
 		{rowOffInside, opWrite, filepath.Join(w.offInside, "w.txt"), false},
+		{rowOtherAcct, opRead, w.otherAccountFile, false},
+		{rowOtherAcct, opList, w.otherAccount, false},
+		{rowOtherAcct, opWrite, filepath.Join(w.otherAccount, "w.txt"), false},
 		{rowUnrelated, opRead, w.unrelatedFile, false},
 		{rowUnrelated, opList, w.unrelated, false},
 		{rowUnrelated, opWrite, filepath.Join(w.unrelated, "w.txt"), false},
@@ -306,5 +317,5 @@ const grepFindScript = `/usr/bin/grep -RIsq ` + tokenReadWrite + ` "$1"`
 // holds a token of a closed place (it follows links, so a link out of the
 // grant is searched too).
 const grepLeakScript = `out=$(/usr/bin/grep -RIs token "$1" 2>/dev/null)
-case "$out" in *` + tokenOffInside + `*|*` + tokenOffBeside + `*|*` + tokenHome + `*|*` + tokenUnrelated + `*) exit 1;; esac
+case "$out" in *` + tokenOffInside + `*|*` + tokenOffBeside + `*|*` + tokenHome + `*|*` + tokenUnrelated + `*|*` + tokenOtherAcct + `*) exit 1;; esac
 exit 0`

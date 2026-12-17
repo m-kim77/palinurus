@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -290,15 +291,15 @@ func TestAccountFoldersJoinTheWriteDeniesOfEveryLaterPlan(t *testing.T) {
 	if err != nil || cli.(adapter.Claude).ConfigDir != moved {
 		t.Fatalf("account adapter = %v, %v", cli, err)
 	}
-	if !hasPath(h.sandboxEnv(paths).ExtraWriteDenies, moved) {
-		t.Fatalf("this start's plan misses the account folder: %v", h.sandboxEnv(paths).ExtraWriteDenies)
+	if !hasPath(h.sandboxEnv(paths, nil).ExtraWriteDenies, moved) {
+		t.Fatalf("this start's plan misses the account folder: %v", h.sandboxEnv(paths, nil).ExtraWriteDenies)
 	}
-	if hasPath(h.sandboxEnv(nil).ExtraWriteDenies, moved) {
+	if hasPath(h.sandboxEnv(nil, nil).ExtraWriteDenies, moved) {
 		t.Fatal("an account folder is denied before any start named it")
 	}
 	h.rememberAccountPaths(paths)
 	h.rememberAccountPaths(paths)
-	denies := h.sandboxEnv(nil).ExtraWriteDenies
+	denies := h.sandboxEnv(nil, nil).ExtraWriteDenies
 	if !hasPath(denies, moved) {
 		t.Fatalf("a later plan misses the remembered account folder: %v", denies)
 	}
@@ -409,8 +410,8 @@ func TestEveryStartDeniesTheSavedAccountsFolders(t *testing.T) {
 	// A plain start (no account of its own) still gets the other accounts denied.
 	h := &host{hostConfig: hostConfig{home: f.home}}
 	cli, paths := h.withAccountFolders(adapter.GenericCLI{Profile: adapter.AgyProfile}, nil, []string{other})
-	if !hasPath(h.sandboxEnv(paths).ExtraWriteDenies, other) {
-		t.Fatalf("the plan does not deny %s: %v", other, h.sandboxEnv(paths).ExtraWriteDenies)
+	if !hasPath(h.sandboxEnv(paths, nil).ExtraWriteDenies, other) {
+		t.Fatalf("the plan does not deny %s: %v", other, h.sandboxEnv(paths, nil).ExtraWriteDenies)
 	}
 	if hidden := cli.(adapter.GenericCLI).HiddenHomes; len(hidden) != 1 || hidden[0] != other {
 		t.Fatalf("agy hides %v", hidden)
@@ -423,7 +424,7 @@ func TestEveryStartDeniesTheSavedAccountsFolders(t *testing.T) {
 	// An entry that names its CLI wins over the bare one for the same folder.
 	owned := []sandbox.OwnedPath{{Path: other, Owner: sandbox.OwnerCodex}}
 	_, paths = h.withAccountFolders(adapter.Codex{}, owned, []string{other})
-	for _, d := range h.sandboxEnv(paths).ExtraWriteDenies {
+	for _, d := range h.sandboxEnv(paths, nil).ExtraWriteDenies {
 		if d.Path == other && d.Owner != sandbox.OwnerCodex {
 			t.Fatalf("the own entry lost: %+v", d)
 		}
@@ -444,6 +445,26 @@ func TestEveryStartDeniesTheSavedAccountsFolders(t *testing.T) {
 	env := <-seen
 	if !hasPath(env.ExtraWriteDenies, mustCanonical(t, account)) || hasPath(env.ExtraWriteDenies, "/tmp/not-under-home") {
 		t.Fatalf("denies = %v", env.ExtraWriteDenies)
+	}
+	// With no account of its own, the saved account's folder is also read-denied.
+	if !slices.Contains(env.ExtraFullDenies, mustCanonical(t, account)) || len(env.ExtraFullDenies) != 1 {
+		t.Fatalf("full denies = %v", env.ExtraFullDenies)
+	}
+}
+
+func TestOwnAccountFolderIsNotReadDenied(t *testing.T) {
+	own, other := "/home/u/.codex-a", "/home/u/.claude-b"
+	profile := map[string]string{adapter.EnvCodexHome: own}
+	got := foldersWithout([]string{own, other}, ownAccountFolders("codex", profile))
+	if !slices.Equal(got, []string{other}) {
+		t.Fatalf("other accounts = %v", got)
+	}
+	// A flag is not a folder, and an agent without a folder variable owns none.
+	if own := ownAccountFolders("agy", map[string]string{adapter.EnvAgyFileAuth: "1"}); len(own) != 0 {
+		t.Fatalf("own = %v", own)
+	}
+	if got := foldersWithout([]string{own, other}, nil); len(got) != 2 {
+		t.Fatalf("no profile: %v", got)
 	}
 }
 

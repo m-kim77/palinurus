@@ -1,9 +1,10 @@
 /**
  * Native Messaging message types (Section 4.1 & 3.1) and strict validators.
  * Helper inputs are treated as untrusted: every field is validated and reconstructed
- * into a clean object so unexpected fields never pass through. The one filesystem path the
- * helper may send is the picked folder in `folder_picked`, which is validated by `isPickedPath`
- * and relayed only to the panel that asked; paths in any other message are dropped.
+ * into a clean object so unexpected fields never pass through. The filesystem paths the helper
+ * may send are the picked folder in `folder_picked`, the checked folders in `folders_checked` and the
+ * stale folders of a refused start (`folders`), each validated by `isPickedPath`; the first two are
+ * relayed only to the panel that asked. Paths in any other message are dropped.
  */
 
 import { ACCOUNT_ENV_NAMES, checkEnvOverride, type AccountEnv, type AccountEnvName } from '../accounts';
@@ -104,6 +105,23 @@ export interface SessionRights {
   internet: boolean;
 }
 
+/** Must match the helper's check_folders limit (host_checkfolders.go). */
+export const MAX_CHECK_FOLDERS = 32;
+/**
+ * Where a stored folder stands, as check_folders answers: `moved` opens but its canonical path is another one;
+ * `unavailable` was not answered (outside the home and /Volumes, or not openable for another reason).
+ */
+export type FolderCheckState = 'ok' | 'missing' | 'not_dir' | 'moved' | 'unavailable';
+const FOLDER_CHECK_STATES = new Set<string>(['ok', 'missing', 'not_dir', 'moved', 'unavailable']);
+export interface FolderCheck {
+  path: string;
+  state: FolderCheckState;
+  /** Set with `ok` and `moved`: the folder's canonical path. */
+  canonical?: string;
+}
+/** The reason_code of a start refused because a stored folder moved or was deleted: `folders` then lists them. */
+export const REASON_FOLDERS_STALE = 'folders_stale';
+
 /** Must match the helper's pick_folder limits (host_folders.go). */
 export const MAX_REQUEST_ID_BYTES = 128;
 export const MAX_PICKED_PATH_BYTES = 1024;
@@ -167,6 +185,8 @@ export type ExtToHelperMessage =
   | { type: 'open_folder'; workspace_id: string }
   /** Asks the helper to open the system folder dialog. Answered by folder_picked, folder_pick_cancelled or error. */
   | { type: 'pick_folder'; request_id?: string; kind?: PickFolderKind }
+  /** Asks whether each stored folder path is still there. No dialog. Answered by folders_checked or error, both with this request_id. */
+  | { type: 'check_folders'; request_id: string; paths: string[] }
   | { type: 'init_workspace'; workspace_id: string; tools: ToolSpec[] }
   /**
    * Saves a photo into the session's own temp folder (the helper picks the folder, never the panel).
@@ -244,6 +264,8 @@ export type HelperToExtMessage =
   /** The folder the user picked: its canonical absolute path and last path element. */
   | { type: 'folder_picked'; request_id?: string; path: string; name: string }
   | { type: 'folder_pick_cancelled'; request_id?: string }
+  /** The answer to check_folders, one entry per path asked, in order. Relayed only to the panel that asked. */
+  | { type: 'folders_checked'; request_id: string; results: FolderCheck[] }
   /** The path of an attached photo in the session's temp folder. Relayed only to the panel that asked. */
   | { type: 'image_attached'; request_id: string; path: string }
   /** The photo of a remove_image is gone. */
@@ -272,6 +294,10 @@ export type HelperToExtMessage =
       request_id?: string;
       /** Set with folder_not_allowed, folder_unavailable and the attach_image refusals: why, in Korean. */
       reason?: string;
+      /** Set on a refused start the panel can act on: REASON_FOLDERS_STALE, with `folders`. */
+      reason_code?: string;
+      /** With REASON_FOLDERS_STALE: the stored paths (as the panel sent them) to pick again. */
+      folders?: string[];
     };
 
 // ---------- Panel <-> Service Worker Port Protocol ----------
@@ -526,6 +552,21 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
       return raw.request_id === undefined ? { type: 'folder_pick_cancelled' } : { type: 'folder_pick_cancelled', request_id: raw.request_id };
     }
 
+    case 'folders_checked': {
+      if (!isRequestId(raw.request_id) || !Array.isArray(raw.results) || raw.results.length > MAX_CHECK_FOLDERS) return null;
+      const results: FolderCheck[] = [];
+      for (const item of raw.results) {
+        if (!isRecord(item) || !isPickedPath(item.path) || typeof item.state !== 'string' || !FOLDER_CHECK_STATES.has(item.state)) return null;
+        if (item.canonical !== undefined && !isPickedPath(item.canonical)) return null;
+        results.push({
+          path: item.path,
+          state: item.state as FolderCheckState,
+          ...(item.canonical !== undefined ? { canonical: item.canonical } : {}),
+        });
+      }
+      return { type: 'folders_checked', request_id: raw.request_id, results };
+    }
+
     case 'image_attached': {
       // The path is the session's temp path: relayed only to the panel that asked, like folder_picked.
       if (!isRequestId(raw.request_id) || !isPickedPath(raw.path)) return null;
@@ -704,6 +745,11 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
       if (typeof raw.reason === 'string' && raw.reason.length > 0 && raw.reason.length <= MAX_REASON_LENGTH && !CONTROL_CHARS_RE.test(raw.reason)) {
         out.reason = raw.reason;
       }
+      // The list is trusted only whole, and only with its code; a bad one drops itself and the refusal still stands.
+      if (raw.reason_code === REASON_FOLDERS_STALE && Array.isArray(raw.folders) && raw.folders.length <= MAX_RIGHTS_FOLDERS && raw.folders.every(isPickedPath)) {
+        out.reason_code = raw.reason_code;
+        out.folders = [...raw.folders];
+      }
       const protection = raw.protection === undefined ? undefined : parseProtection(raw.protection);
       if (protection) out.protection = protection;
       return out;
@@ -752,6 +798,12 @@ export function parseExtMessage(raw: unknown): ExtToHelperMessage | null {
       if (raw.request_id !== undefined) out.request_id = raw.request_id;
       if (raw.kind !== undefined) out.kind = raw.kind as PickFolderKind;
       return out;
+    }
+
+    case 'check_folders': {
+      if (!isRequestId(raw.request_id) || !Array.isArray(raw.paths) || raw.paths.length > MAX_CHECK_FOLDERS) return null;
+      if (!raw.paths.every(isPickedPath)) return null;
+      return { type: 'check_folders', request_id: raw.request_id, paths: [...raw.paths] };
     }
 
     case 'init_workspace': {

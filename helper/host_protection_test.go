@@ -21,6 +21,7 @@ type protectionFixture struct {
 	client testClient
 	id     string
 	dir    string
+	home   string
 }
 
 func newProtectionFixture(t *testing.T, tweak func(*hostConfig)) protectionFixture {
@@ -45,7 +46,7 @@ func newProtectionFixture(t *testing.T, tweak func(*hostConfig)) protectionFixtu
 	if err != nil {
 		t.Fatal(err)
 	}
-	return protectionFixture{client: newTestClient(t, config), id: record.ID, dir: realDir}
+	return protectionFixture{client: newTestClient(t, config), id: record.ID, dir: realDir, home: config.home}
 }
 
 func outsideTempDir(t *testing.T) string {

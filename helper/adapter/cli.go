@@ -447,5 +447,10 @@ func (g GenericCLI) ProtectedPaths() []sandbox.OwnedPath {
 			paths = append(paths, targets...)
 		}
 	}
+	if g.Profile.ID == AgyProfile.ID {
+		if home, err := g.userHome(); err == nil && filepath.IsAbs(home) {
+			paths = append(paths, agySettingsTargets(filepath.Join(home, ".gemini"), home)...)
+		}
+	}
 	return paths
 }

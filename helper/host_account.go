@@ -294,6 +294,24 @@ func (h *host) withAccountFolders(cli session.Adapter, paths []sandbox.OwnedPath
 	return cli, paths
 }
 
+// ownAccountFolders are the folders the session's own account names (the
+// folder variables of its checked profile_env, already canonical).
+func ownAccountFolders(agentID string, profileEnv map[string]string) []string {
+	keys := adapter.ProfileEnvKeys(agentID)
+	var own []string
+	for name, value := range profileEnv {
+		if keys[name] {
+			own = append(own, value)
+		}
+	}
+	return own
+}
+
+// foldersWithout returns folders that are not among skip, in order.
+func foldersWithout(folders, skip []string) []string {
+	return slices.DeleteFunc(slices.Clone(folders), func(folder string) bool { return slices.Contains(skip, folder) })
+}
+
 // recordPlan keeps what a protected plan write-denies for the helper's whole
 // life, even after its session ends: a session that could write an account's
 // folder can leave a planted file there and exit. It runs right after the plan

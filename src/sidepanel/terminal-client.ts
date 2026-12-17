@@ -8,10 +8,13 @@ import type { AccountEnv } from '../lib/accounts';
 import { chromeEndedSessionStore, type EndedSessionRecord, type EndedSessionStore } from '../lib/native/ended-session';
 import { hasNativeMessagingPermission } from '../lib/native/permissions';
 import {
+  MAX_CHECK_FOLDERS,
   TERMINAL_PORT_NAME,
+  isPickedPath,
   type ActivityState,
   type EffortLevel,
   type ExtToHelperMessage,
+  type FolderCheck,
   type HelperHelloMessage,
   type HelperToExtMessage,
   type AttachMime,
@@ -31,7 +34,7 @@ import { terminalSecrets } from '../lib/bridge/terminal-secrets';
 import { SessionBuffers } from './terminal-buffers';
 import { MAX_ERROR_TEXT_LENGTH, describeHelperError } from './terminal-errors';
 import { decodeBase64Bytes } from './terminal-helpers';
-import { promptFromError, withConfirmation, withoutConfirmation, type ConfirmFlags, type ProtectionPrompt } from './terminal-protection';
+import { promptFromError, staleFoldersPrompt, withConfirmation, withoutConfirmation, type ConfirmFlags, type ProtectionPrompt } from './terminal-protection';
 
 export {
   HELPER_INSTALL_CMD,
@@ -61,6 +64,12 @@ export const RESTORED_ENDED_ID = '';
 export const IMAGE_REQUEST_TIMEOUT_MS = 30_000;
 /** How long a folder dialog may stay open: the helper closes it after 10 minutes and answers pick_timeout. */
 export const PICK_REQUEST_TIMEOUT_MS = 11 * 60_000;
+
+/** How long a folder check may wait: the helper gives up on a stale network mount after 5 seconds. */
+export const CHECK_REQUEST_TIMEOUT_MS = 6_000;
+
+/** The check_folders states of a folder that is no longer where it was stored. */
+const STALE_STATES: readonly FolderCheck['state'][] = ['missing', 'not_dir', 'moved'];
 
 /** A folder the helper's dialog returned. */
 export interface PickedFolder {
@@ -367,12 +376,65 @@ export class TerminalClient {
     this.sendHelper({ type: 'remove_workspace', workspace_id: workspaceId, ...(deleteData ? { delete_data: true as const } : {}) });
   }
 
+  /**
+   * Starts a session. A start that carries folders first asks the helper whether they are still where they were stored:
+   * stale ones stop the start (nothing is sent) and go to the re-pick prompt. A check that cannot be made (a version
+   * mismatch, no answer) lets the start go on, and the helper's own refusal names them then. A start the user has
+   * just confirmed is not checked again: that answer stands.
+   */
   startSession(opts: StartSessionOptions): void {
     if (this.snapshot.starting) return;
-    if (this.running.size >= MAX_HELPER_SESSIONS) {
-      this.update({ lastError: describeHelperError(undefined, 'session_limit') });
+    if (this.sessionLimitReached()) return;
+    const paths = opts.rights?.folders.map((f) => f.path) ?? [];
+    if (paths.length === 0 || this.snapshot.versionMismatch || opts.confirm_unprotected || opts.confirm_partial) {
+      this.sendStart(opts);
       return;
     }
+    this.update({ starting: true, lastError: undefined, protectionPrompt: undefined });
+    void this.checkThenStart(opts, paths);
+  }
+
+  private async checkThenStart(opts: StartSessionOptions, paths: readonly string[]): Promise<void> {
+    let stale: string[] = [];
+    try {
+      stale = await this.staleFolderPaths(paths);
+    } catch {
+      // No answer: the start decides.
+    }
+    if (stale.length === 0) {
+      this.sendStart(opts);
+      return;
+    }
+    this.lastStart = withoutConfirmation(opts);
+    this.update({ protectionPrompt: staleFoldersPrompt(stale), starting: false });
+  }
+
+  private sessionLimitReached(): boolean {
+    if (this.running.size < MAX_HELPER_SESSIONS) return false;
+    this.update({ lastError: describeHelperError(undefined, 'session_limit') });
+    return true;
+  }
+
+  /** The stored paths, from the ones asked, that are gone, no longer folders or moved. */
+  private async staleFolderPaths(paths: readonly string[]): Promise<string[]> {
+    const asked = [...new Set(paths.filter(isPickedPath))];
+    const checks = await this.checkFolders(asked);
+    return checks.filter((c) => STALE_STATES.includes(c.state)).map((c) => c.path);
+  }
+
+  /** Asks the helper where each stored folder stands. No dialog; at most MAX_CHECK_FOLDERS paths go in one message. */
+  async checkFolders(paths: readonly string[]): Promise<FolderCheck[]> {
+    const results: FolderCheck[] = [];
+    for (let at = 0; at < paths.length; at += MAX_CHECK_FOLDERS) {
+      const chunk = paths.slice(at, at + MAX_CHECK_FOLDERS);
+      results.push(
+        ...(await this.request<FolderCheck[]>((requestId) => ({ type: 'check_folders', request_id: requestId, paths: chunk }), 'chk', CHECK_REQUEST_TIMEOUT_MS)),
+      );
+    }
+    return results;
+  }
+
+  private sendStart(opts: StartSessionOptions): void {
     this.lastStart = withoutConfirmation(opts);
     this.update({ starting: true, lastError: undefined, protectionPrompt: undefined });
     const message: Extract<ExtToHelperMessage, { type: 'start' }> = {
@@ -741,6 +803,9 @@ export class TerminalClient {
         return;
       case 'folder_pick_cancelled':
         if (msg.request_id) this.settle(msg.request_id, (p) => p.resolve(null));
+        return;
+      case 'folders_checked':
+        this.settle(msg.request_id, (p) => p.resolve(msg.results));
         return;
     }
   }

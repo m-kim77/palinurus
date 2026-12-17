@@ -44,6 +44,16 @@ func agyHiddenDirs(realHome string) []string {
 	return hidden
 }
 
+// agySettingsTargets returns write denies for agy's settings.json when it is
+// a symlink out of root (the real state folder: ~/.gemini, or an account's
+// whole home). The folder is hidden from a wrapped agy, but a link's target
+// in a granted folder is not: a session that wrote it would change the
+// settings an unprotected agy loads later. home is where .gemini lives.
+func agySettingsTargets(root, home string) []sandbox.OwnedPath {
+	targets, _ := sandbox.ConfigFileTargets(root, []string{filepath.Join(home, agyStateRel, "settings.json")})
+	return targets
+}
+
 // hiddenGemini is agyHiddenDirs for the user's home and, for an account with
 // its own HOME, for that folder too: the user's own .gemini and the other
 // accounts stay hidden from the account's session, and the account's real

@@ -29,16 +29,25 @@ async function open(openPanel: (url: string, settings?: object) => Promise<{ pag
     const origConnect = chrome.runtime.connect.bind(chrome.runtime);
     const posted: unknown[] = [];
     const listeners = new Set<(m: unknown) => void>();
+    // check_folders is answered here: every folder is "ok" unless a test sets __fake.checkStates[path].
+    const checkStates: Record<string, string> = {};
     const fakePort = {
       name: 'terminal',
-      postMessage: (m: unknown) => void posted.push(m),
+      postMessage: (m: unknown) => {
+        posted.push(m);
+        const msg = (m as { kind?: string; message?: { type?: string; request_id?: string; paths?: string[] } }).message;
+        if ((m as { kind?: string }).kind === 'helper' && msg?.type === 'check_folders') {
+          const results = (msg.paths ?? []).map((path) => ({ path, state: checkStates[path] ?? 'ok' }));
+          setTimeout(() => listeners.forEach((f) => f({ kind: 'helper', message: { type: 'folders_checked', request_id: msg.request_id, results } })), 0);
+        }
+      },
       disconnect: () => {},
       onMessage: { addListener: (f: (m: unknown) => void) => listeners.add(f), removeListener: (f: (m: unknown) => void) => listeners.delete(f), hasListener: () => false },
       onDisconnect: { addListener: () => {}, removeListener: () => {}, hasListener: () => false },
     };
     chrome.runtime.connect = ((info?: chrome.runtime.ConnectInfo) =>
       info?.name === 'terminal' ? (fakePort as unknown as chrome.runtime.Port) : origConnect(info as chrome.runtime.ConnectInfo)) as typeof chrome.runtime.connect;
-    (window as unknown as Record<string, unknown>).__fake = { posted, emit: (m: unknown) => listeners.forEach((f) => f(m)) };
+    (window as unknown as Record<string, unknown>).__fake = { posted, checkStates, emit: (m: unknown) => listeners.forEach((f) => f(m)) };
   });
   await page.reload();
   await page.setViewportSize({ width: 420, height: 800 });
@@ -48,6 +57,8 @@ async function open(openPanel: (url: string, settings?: object) => Promise<{ pag
       m.kind === 'helper' && m.message.type === type ? [m.message as Extract<ExtToHelperMessage, { type: T }>] : [],
     );
   const helper = (message: HelperToExtMessage) => emit({ kind: 'helper', message });
+  const setCheckState = (path: string, state: string) =>
+    page.evaluate(([p, st]) => void ((window as unknown as { __fake: { checkStates: Record<string, string> } }).__fake.checkStates[p!] = st!), [path, state]);
   const connect = async () => {
     await emit({
       kind: 'status', state: 'connected', session: null, sessions: [],
@@ -55,7 +66,7 @@ async function open(openPanel: (url: string, settings?: object) => Promise<{ pag
     });
     await helper({ type: 'workspaces', workspaces: [...WORKSPACES], done: true });
   };
-  return { page, helper, sentOf, connect };
+  return { page, helper, sentOf, connect, setCheckState };
 }
 
 test('a red status does not launch the CLI until the user confirms, and the confirmation is never remembered', async ({ openPanel }) => {
@@ -231,4 +242,47 @@ test('a folder the helper cannot find is picked again, and the start goes out wi
   expect(second).toMatchObject({ rights: { folders: [{ path: '/Users/me/work/shop', access: 'rw' }] } });
   expect(second).not.toHaveProperty('confirm_unprotected');
   await expect(page.getByTestId('protection-prompt')).toHaveCount(0);
+});
+
+test('the helper lists the stale folders by code, and the start waits for the re-pick', async ({ openPanel }) => {
+  const { page, helper, sentOf, connect } = await open(openPanel);
+  await connect();
+  await page.getByTestId('new-cli-default:codex').click();
+  await page.getByTestId('terminal-workspace-select').selectOption('w-dev');
+  await applyShop(page, helper, sentOf, '/Users/me/shop');
+  await page.getByTestId('terminal-start').click();
+  await expect.poll(async () => (await sentOf('start')).length).toBe(1);
+
+  // The code and the list decide; the reason text names no folder, so nothing could be read from it.
+  await helper({ type: 'error', code: 'protection_failed', message: 'x', reason_code: 'folders_stale', folders: ['/Users/me/shop'], protection: RED });
+  await expect(page.getByTestId('protection-repick')).toContainText('shop');
+  await expect(page.getByTestId('protection-prompt')).toContainText('설정을 만들지 못했습니다');
+});
+
+test('stored folders are checked before a start: a stale one goes to the re-pick prompt and nothing is started', async ({ openPanel }) => {
+  const { page, helper, sentOf, connect, setCheckState } = await open(openPanel);
+  await connect();
+  await page.getByTestId('new-cli-default:codex').click();
+  await page.getByTestId('terminal-workspace-select').selectOption('w-dev');
+  await applyShop(page, helper, sentOf, '/Users/me/shop');
+  await setCheckState('/Users/me/shop', 'missing');
+  await page.getByTestId('terminal-start').click();
+
+  await expect.poll(async () => (await sentOf('check_folders')).length).toBe(1);
+  expect((await sentOf('check_folders'))[0]).toMatchObject({ paths: ['/Users/me/shop'] });
+  const repick = page.getByTestId('protection-repick');
+  await expect(repick).toContainText('shop');
+  await expect(page.getByTestId('protection-confirm')).toHaveText('보호 없이 이번만 시작');
+  expect(await sentOf('start')).toHaveLength(0);
+
+  await repick.locator('button[data-testid^="protection-repick-"]').click();
+  await expect.poll(async () => (await sentOf('pick_folder')).length).toBe(2);
+  await helper({ type: 'folder_picked', request_id: (await sentOf('pick_folder'))[1]!.request_id, path: '/Users/me/work/shop', name: 'shop' });
+  await page.getByTestId('protection-start-again').click();
+
+  // The new path is checked too (ok), then the start goes out with it.
+  await expect.poll(async () => (await sentOf('start')).length).toBe(1);
+  expect((await sentOf('check_folders'))[1]).toMatchObject({ paths: ['/Users/me/work/shop'] });
+  expect((await sentOf('start'))[0]).toMatchObject({ rights: { folders: [{ path: '/Users/me/work/shop', access: 'rw' }] } });
+  expect((await sentOf('start'))[0]).not.toHaveProperty('confirm_unprotected');
 });

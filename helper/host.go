@@ -164,14 +164,16 @@ type request struct {
 	TaskID      string              `json:"task_id"`
 	RequestID   string              `json:"request_id"`
 	Kind        string              `json:"kind"`
-	Resume      bool                `json:"resume"`
-	DeleteData  bool                `json:"delete_data"`
-	Cols        uint16              `json:"cols"`
-	Rows        uint16              `json:"rows"`
-	Data        string              `json:"data"`
-	Action      string              `json:"action"`
-	At          string              `json:"at"`
-	Details     map[string]any      `json:"details"`
+	// Paths belongs to check_folders.
+	Paths      []string       `json:"paths"`
+	Resume     bool           `json:"resume"`
+	DeleteData bool           `json:"delete_data"`
+	Cols       uint16         `json:"cols"`
+	Rows       uint16         `json:"rows"`
+	Data       string         `json:"data"`
+	Action     string         `json:"action"`
+	At         string         `json:"at"`
+	Details    map[string]any `json:"details"`
 	// Mime, DataBase64 and Path belong to attach_image and remove_image.
 	Mime       string `json:"mime"`
 	DataBase64 string `json:"data_base64"`
@@ -248,6 +250,11 @@ type errorMessage struct {
 	// Korean reason a folder was refused.
 	RequestID string `json:"request_id,omitempty"`
 	Reason    string `json:"reason,omitempty"`
+	// ReasonCode and Folders say why a start was refused in words the panel
+	// can act on, not read: "folders_stale" with the stored paths (as the
+	// panel sent them) of the folders that are gone or no longer folders.
+	ReasonCode string   `json:"reason_code,omitempty"`
+	Folders    []string `json:"folders,omitempty"`
 
 	Protection *sandbox.Status `json:"protection,omitempty"`
 }
@@ -311,6 +318,8 @@ func (h *host) handle(frame json.RawMessage) {
 		h.initWorkspace(req)
 	case "pick_folder":
 		h.pickFolder(req)
+	case "check_folders":
+		h.checkFolders(req)
 	case "start":
 		h.offLoop(func() { h.start(req) })
 	case "attach_image":
@@ -401,7 +410,9 @@ func (h *host) start(req request) {
 		h.startFailed(err)
 		return
 	}
-	cliAdapter, accountPaths = h.withAccountFolders(cliAdapter, accountPaths, h.validAccountFolders(req.AccountFolders))
+	accountFolders := h.validAccountFolders(req.AccountFolders)
+	cliAdapter, accountPaths = h.withAccountFolders(cliAdapter, accountPaths, accountFolders)
+	otherAccounts := foldersWithout(accountFolders, ownAccountFolders(req.Agent, profileEnv))
 	if record.Mode == "assistant" {
 		if err := template.Verify(record.Path, ""); err != nil {
 			h.workspaceProtectionError(err)
@@ -418,7 +429,7 @@ func (h *host) start(req request) {
 		return
 	}
 
-	plan, protection, ok := h.protection(req, cliAdapter, record.Path, accountPaths)
+	plan, protection, ok := h.protection(req, cliAdapter, record.Path, accountPaths, otherAccounts)
 	if !ok {
 		return
 	}

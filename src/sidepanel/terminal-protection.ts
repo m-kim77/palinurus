@@ -2,6 +2,7 @@
 // sends, the status a refused start reports, and the one-time confirmations that answer it. Pure.
 import {
   MAX_RIGHTS_FOLDERS,
+  REASON_FOLDERS_STALE,
   type FolderAccess,
   type ProtectionLevel,
   type ProtectionStatus,
@@ -19,6 +20,11 @@ export type ConfirmKind = 'unprotected' | 'partial';
 export interface ProtectionPrompt {
   kind: ConfirmKind;
   status: ProtectionStatus;
+  /**
+   * The stored paths of the folders to pick again, when the refusal says so: the helper's own list (reason_code
+   * folders_stale) or the panel's check before the start. Absent from a helper that only words its reasons.
+   */
+  stalePaths?: string[];
 }
 
 /** The two flags a start carries for one confirmation. They are never stored: a start has them only when the user just pressed the button. */
@@ -36,10 +42,24 @@ const REFUSAL_KIND: Readonly<Record<string, ConfirmKind | undefined>> = {
  * The prompt for a helper error, or null when the error is not a protection refusal (or carries no status to show:
  * then the plain error text is shown and the CLI stays unstarted).
  */
-export function promptFromError(error: { code?: string; protection?: ProtectionStatus }): ProtectionPrompt | null {
+export function promptFromError(error: { code?: string; protection?: ProtectionStatus; reason_code?: string; folders?: string[] }): ProtectionPrompt | null {
   const kind = error.code ? REFUSAL_KIND[error.code] : undefined;
   if (!kind || !error.protection) return null;
-  return { kind, status: error.protection };
+  const stale = error.reason_code === REASON_FOLDERS_STALE && error.folders ? { stalePaths: [...error.folders] } : {};
+  return { kind, status: error.protection, ...stale };
+}
+
+/** The refusal the panel makes itself when a check finds stored folders gone: red, like the helper's, so "start without protection" stays the user's choice. */
+export function staleFoldersPrompt(stalePaths: readonly string[]): ProtectionPrompt {
+  return {
+    kind: 'unprotected',
+    status: {
+      status: 'red',
+      reasons: [t('저장된 폴더가 옮겨졌거나 지워졌습니다. 다시 골라 주세요.', 'A saved folder was moved or deleted. Pick it again.')],
+      needs_confirm: true,
+    },
+    stalePaths: [...stalePaths],
+  };
 }
 
 /** `opts` with exactly the one confirmation `kind` asks for; any earlier confirmation is dropped. */

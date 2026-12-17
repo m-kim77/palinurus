@@ -769,3 +769,52 @@ describe('image_removed', () => {
     for (const request_id of [undefined, '', 'a b', 7]) expect(parseHelperMessage({ type: 'image_removed', request_id })).toBeNull();
   });
 });
+
+describe('check_folders', () => {
+  it('sends request id and paths and nothing else, and refuses a bad request', () => {
+    expect(parseExtMessage({ type: 'check_folders', request_id: 'chk-1', paths: ['/Users/me/a'], x: 1 })).toEqual({
+      type: 'check_folders', request_id: 'chk-1', paths: ['/Users/me/a'],
+    });
+    expect(parseExtMessage({ type: 'check_folders', request_id: 'chk-1', paths: [] })).not.toBeNull();
+    const many = Array.from({ length: 33 }, (_, i) => `/Users/me/f${i}`);
+    const bad: unknown[] = [
+      { type: 'check_folders', paths: ['/a'] },
+      { type: 'check_folders', request_id: 'has space', paths: ['/a'] },
+      { type: 'check_folders', request_id: 'r' },
+      { type: 'check_folders', request_id: 'r', paths: many },
+      { type: 'check_folders', request_id: 'r', paths: ['relative/path'] },
+      { type: 'check_folders', request_id: 'r', paths: ['/a/../b'] },
+      { type: 'check_folders', request_id: 'r', paths: ['/a\u202eb'] },
+      { type: 'check_folders', request_id: 'r', paths: [7] },
+    ];
+    for (const item of bad) expect(parseExtMessage(item), JSON.stringify(item)).toBeNull();
+  });
+
+  it('reads folders_checked strictly', () => {
+    const ok = {
+      type: 'folders_checked',
+      request_id: 'chk-1',
+      results: [{ path: '/Users/me/a', state: 'ok', canonical: '/Users/me/a' }, { path: '/Users/me/b', state: 'missing' }, { path: '/Users/me/c', state: 'moved', canonical: '/Users/me/d' }],
+    };
+    expect(parseHelperMessage({ ...ok, extra: 1 })).toEqual(ok);
+    const bad: unknown[] = [
+      { ...ok, request_id: undefined },
+      { ...ok, results: [{ path: '/Users/me/a', state: 'gone' }] },
+      { ...ok, results: [{ path: 'relative', state: 'ok' }] },
+      { ...ok, results: [{ path: '/Users/me/a', state: 'ok', canonical: 'relative' }] },
+      { ...ok, results: Array.from({ length: 33 }, (_, i) => ({ path: `/Users/me/f${i}`, state: 'ok' })) },
+      { ...ok, results: 'x' },
+    ];
+    for (const item of bad) expect(parseHelperMessage(item), JSON.stringify(item)).toBeNull();
+  });
+
+  it('keeps the stale folders of a refused start only with their code and whole', () => {
+    const refusal = { type: 'error', message: 'x', code: 'protection_failed' };
+    expect(parseHelperMessage({ ...refusal, reason_code: 'folders_stale', folders: ['/Users/me/a'] })).toEqual({
+      ...refusal, reason_code: 'folders_stale', folders: ['/Users/me/a'],
+    });
+    expect(parseHelperMessage({ ...refusal, reason_code: 'other', folders: ['/Users/me/a'] })).toEqual(refusal);
+    expect(parseHelperMessage({ ...refusal, reason_code: 'folders_stale', folders: ['/Users/me/a', 'relative'] })).toEqual(refusal);
+    expect(parseHelperMessage({ ...refusal, reason_code: 'folders_stale' })).toEqual(refusal);
+  });
+});

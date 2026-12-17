@@ -28,6 +28,11 @@ type Env struct {
 	// and the folders the helper searches for CLI binaries, so a fake CLI
 	// cannot be planted there.
 	ExtraWriteDenies []OwnedPath
+	// ExtraFullDenies are folders the CLI may neither read nor write, only
+	// the caller knows: the login folders of the user's other saved
+	// accounts. They join Denies.Full, so every CLI's rules carry them like
+	// the other mandatory denies. A relative path is skipped.
+	ExtraFullDenies []string
 }
 
 // OwnedPath is a write-denied path. Owner names the CLI whose own state it
@@ -155,6 +160,11 @@ func mandatoryDenies(env Env, dirs SessionDirs) (Denies, error) {
 	// TempParent covers other helpers' roots and other sessions' folders;
 	// the helper root and ConfigDir are listed too in case they move.
 	paths = append(paths, env.TempParent, env.HelperRoot, dirs.Config)
+	for _, extra := range env.ExtraFullDenies {
+		if filepath.IsAbs(extra) {
+			paths = append(paths, extra)
+		}
+	}
 	var denies Denies
 	for _, path := range paths {
 		canonical, err := canonicalMaybeMissing(path)

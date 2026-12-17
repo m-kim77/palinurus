@@ -815,3 +815,37 @@ func TestAgySessionEnvPassesTheUsersGlobalGitConfig(t *testing.T) {
 		t.Fatalf("relative = %q; want %q", got, defaultFile)
 	}
 }
+
+func TestAgySettingsLinkedOutOfTheStateFolderIsWriteDenied(t *testing.T) {
+	home, dotfiles := canonicalDir(t.TempDir()), canonicalDir(t.TempDir())
+	writeTree(t, dotfiles, map[string]string{"agy-settings.json": "{}"})
+	state := filepath.Join(home, agyStateRel)
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dotfiles, "agy-settings.json")
+	if err := os.Symlink(target, filepath.Join(state, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	hasTarget := func(paths []sandbox.OwnedPath) bool {
+		return slices.ContainsFunc(paths, func(p sandbox.OwnedPath) bool { return p.Path == target })
+	}
+	// The user's own agy: every protected session denies the target.
+	if g := (GenericCLI{Profile: AgyProfile, Home: home}); !hasTarget(g.ProtectedPaths()) {
+		t.Fatalf("linked settings target is not write-denied: %+v", g.ProtectedPaths())
+	}
+	// An account's HOME: the same for the account's own settings.
+	account := GenericCLI{Profile: AgyProfile, Home: t.TempDir(), AccountHome: home}
+	if !hasTarget(account.ProfileEnvPaths()) {
+		t.Fatalf("account settings target is not write-denied: %+v", account.ProfileEnvPaths())
+	}
+	// A settings file inside the folder adds nothing; only the folder's own entry stays.
+	plain := canonicalDir(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(plain, agyStateRel), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeTree(t, filepath.Join(plain, agyStateRel), map[string]string{"settings.json": "{}"})
+	if got := agySettingsTargets(filepath.Join(plain, ".gemini"), plain); len(got) != 0 {
+		t.Fatalf("targets of a plain file: %+v", got)
+	}
+}

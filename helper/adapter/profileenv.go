@@ -95,7 +95,8 @@ func (g GenericCLI) ProfileEnvPaths() []sandbox.OwnedPath {
 	}
 	// The whole folder, owned by no CLI: no session re-opens it for writing
 	// (a wrapped agy has its own fresh HOME and only copies the login).
-	return []sandbox.OwnedPath{{Path: filepath.Clean(g.AccountHome)}}
+	home := filepath.Clean(g.AccountHome)
+	return append([]sandbox.OwnedPath{{Path: home}}, agySettingsTargets(home, home)...)
 }
 
 // WithAccountFolders returns the agy adapter set to hide the saved accounts'

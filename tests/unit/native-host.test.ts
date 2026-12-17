@@ -320,6 +320,22 @@ describe('NativeHostManager', () => {
       expect((native.posted.at(-1) as { request_id: string }).request_id).not.toBe('sw-2');
     });
 
+    it('sends check_folders on and its answer only to the panel that asked', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'check_folders', request_id: 'chk-1', paths: ['/Users/me/a'], extra: 1 } });
+      expect(native.posted.at(-1)).toEqual({ type: 'check_folders', request_id: 'chk-1', paths: ['/Users/me/a'] });
+      const answer = { type: 'folders_checked', request_id: 'chk-1', results: [{ path: '/Users/me/a', state: 'ok', canonical: '/Users/me/a' }] };
+      native.emitMessage(answer);
+      expect(a.posted).toEqual([{ kind: 'helper', message: answer }]);
+      expect(b.posted).toEqual([]);
+      // A refusal with the request id goes the same way, and a late answer is dropped.
+      b.emitMessage({ kind: 'helper', message: { type: 'check_folders', request_id: 'chk-2', paths: [] } });
+      native.emitMessage({ type: 'error', code: 'too_many_folders', message: 'x', request_id: 'chk-2' });
+      native.emitMessage(answer);
+      expect(b.posted).toEqual([{ kind: 'helper', message: expect.objectContaining({ type: 'error', code: 'too_many_folders', request_id: 'chk-2' }) }]);
+      expect(a.posted).toHaveLength(1);
+    });
+
     it('drops an answer once it was delivered, and an answer nobody asked for', async () => {
       const { native, a, b } = await twoPanels();
       a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1' } });

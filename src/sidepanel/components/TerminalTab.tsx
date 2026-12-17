@@ -318,12 +318,12 @@ export function TerminalTab({
     settings.confirmRisky === false && workspaces.find(w => w.workspace_id === id)?.mode !== 'developer';
   const resumeWsId = terminal.exited?.workspace_id || effectiveWsId;
 
-  // A refused start whose reasons name a folder that was moved or deleted since it was picked (the stored path is stale):
+  // A refused start (the helper's, or the panel's own check before it) that lists a folder moved or deleted since it was picked (the stored path is stale):
   // the user picks it again in the helper's dialog, and only the helper's canonical answer is stored.
   const promptPrompt = tabsMode ? terminal.protectionPrompt : undefined;
   const promptApplied = lastStartRef.current?.started?.applied;
   const promptProject = promptApplied && projects.projects.find((p) => p.id === promptApplied.projectId);
-  const staleNow = promptPrompt && promptProject ? staleFolders(promptProject.folders, promptPrompt.status.reasons) : [];
+  const staleNow = promptPrompt && promptProject ? staleFolders(promptProject.folders, promptPrompt.status.reasons, promptPrompt.stalePaths, repicked) : [];
   const staleLeft = staleNow.filter((f) => !repicked.has(f.id));
   const repickFolder = async (folderId: string) => {
     if (!promptProject) return;

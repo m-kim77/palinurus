@@ -38,6 +38,7 @@ import {
   buildSessionRights,
   defaultInternet,
   promptFromError,
+  staleFoldersPrompt,
   protectionMark,
   usedFolderCount,
   withConfirmation,
@@ -56,6 +57,12 @@ describe('protection status mapping', () => {
     expect(promptFromError({ code: 'protection_needs_confirm', protection: ORANGE })).toEqual({ kind: 'partial', status: ORANGE });
     expect(promptFromError({ code: 'protection_failed' })).toBeNull();
     expect(promptFromError({ code: 'start_failed', protection: RED })).toBeNull();
+  });
+  it('carries the folders a refusal says to pick again, only with the folders_stale code', () => {
+    const stale = { code: 'protection_failed', protection: RED, reason_code: 'folders_stale', folders: ['/Users/me/a'] };
+    expect(promptFromError(stale)).toEqual({ kind: 'unprotected', status: RED, stalePaths: ['/Users/me/a'] });
+    expect(promptFromError({ ...stale, reason_code: undefined })).toEqual({ kind: 'unprotected', status: RED });
+    expect(promptFromError({ code: 'protection_failed', protection: RED, reason_code: 'folders_stale' })).toEqual({ kind: 'unprotected', status: RED });
   });
   it('marks the levels, and nothing for none', () => {
     expect(['green', 'orange', 'red', 'none'].map((l) => protectionMark(l as ProtectionStatus['status']))).toEqual(['🟢', '🟠', '🔴', '']);
@@ -141,6 +148,65 @@ describe('a refused start (confirm gating)', () => {
     expect(rig.client.getSnapshot().protectionPrompt).toBeUndefined();
     rig.client.confirmProtection();
     expect(rig.sent('start')).toHaveLength(1);
+  });
+});
+
+describe('the check of stored folders before a start', () => {
+  const FOLDERS = { folders: [{ path: '/Users/me/a', access: 'rw' as const }, { path: '/Users/me/b', access: 'ro' as const }], internet: false };
+  const START = { ...BASE, rights: FOLDERS };
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const ask = (rig: ReturnType<typeof makeRig>) => rig.sent('check_folders')[0] as Extract<ExtToHelperMessage, { type: 'check_folders' }>;
+
+  it('asks first, and starts once every folder is where it was stored', async () => {
+    const rig = makeRig();
+    rig.client.startSession(START);
+    expect(rig.sent('start')).toHaveLength(0);
+    expect(ask(rig)).toMatchObject({ paths: ['/Users/me/a', '/Users/me/b'] });
+    expect(rig.client.getSnapshot().starting).toBe(true);
+    rig.helper({ type: 'folders_checked', request_id: ask(rig).request_id, results: [
+      { path: '/Users/me/a', state: 'ok', canonical: '/Users/me/a' }, { path: '/Users/me/b', state: 'unavailable' },
+    ] });
+    await flush();
+    expect(rig.sent('start')).toHaveLength(1);
+    expect(rig.client.getSnapshot().protectionPrompt).toBeUndefined();
+  });
+
+  it('holds a start whose folders are gone, no longer folders or moved, and names them in the prompt', async () => {
+    const rig = makeRig();
+    rig.client.startSession(START);
+    rig.helper({ type: 'folders_checked', request_id: ask(rig).request_id, results: [
+      { path: '/Users/me/a', state: 'missing' }, { path: '/Users/me/b', state: 'moved', canonical: '/Users/me/c' },
+    ] });
+    await flush();
+    const snap = rig.client.getSnapshot();
+    expect(rig.sent('start')).toHaveLength(0);
+    expect(snap.starting).toBe(false);
+    expect(snap.protectionPrompt).toMatchObject({ kind: 'unprotected', stalePaths: ['/Users/me/a', '/Users/me/b'] });
+    expect(snap.protectionPrompt?.status.status).toBe('red');
+    // "Start without protection" sends the held start once, and is not checked again.
+    rig.client.confirmProtection();
+    expect(rig.sent('check_folders')).toHaveLength(1);
+    expect(rig.sent('start')).toHaveLength(1);
+    expect(rig.sent('start')[0]).toMatchObject({ confirm_unprotected: true, rights: FOLDERS });
+  });
+
+  it('does not ask for a start without folders, and lets a start go on when the check fails', async () => {
+    const rig = makeRig();
+    rig.client.startSession(BASE);
+    expect(rig.sent('check_folders')).toHaveLength(0);
+    expect(rig.sent('start')).toHaveLength(1);
+
+    const failing = makeRig();
+    failing.client.startSession(START);
+    failing.helper({ type: 'error', code: 'invalid_folders', message: 'x', request_id: ask(failing).request_id });
+    await flush();
+    expect(failing.sent('start')).toHaveLength(1);
+    expect(failing.client.getSnapshot().protectionPrompt).toBeUndefined();
+    expect(failing.client.getSnapshot().lastError).toBeUndefined();
+  });
+
+  it('builds the panel\'s own refusal red, with the list', () => {
+    expect(staleFoldersPrompt(['/x'])).toMatchObject({ kind: 'unprotected', stalePaths: ['/x'], status: { status: 'red', needs_confirm: true } });
   });
 });
 

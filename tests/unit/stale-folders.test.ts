@@ -30,6 +30,24 @@ describe('staleFolders', () => {
   });
 });
 
+describe('staleFolders with the helper\'s own list', () => {
+  it('matches the exact stored path, not the last segment', () => {
+    const twins = [{ id: 'a', name: 'src', path: '/x/src' }, { id: 'b', name: 'src', path: '/y/src' }, { id: 'c', name: 'chat only' }];
+    expect(staleFolders(twins, [], ['/y/src'])).toEqual([{ id: 'b', name: 'src' }]);
+    expect(staleFolders(twins, [], ['/nowhere'])).toEqual([]);
+  });
+
+  it('keeps a folder listed once it was picked again, though its stored path is new', () => {
+    const now = [{ id: 'a', name: 'src', path: '/new/src' }, { id: 'b', name: 'lib', path: '/y/lib' }];
+    expect(staleFolders(now, [], ['/old/src', '/y/lib'], new Set(['a']))).toEqual([{ id: 'a', name: 'src' }, { id: 'b', name: 'lib' }]);
+    expect(staleFolders(now, [], ['/old/src'], new Set())).toEqual([]);
+  });
+
+  it('does not read the reasons once a list is given (an empty list means none are stale)', () => {
+    expect(staleFolders(folders, ['‘docs’ 폴더가 옮겨졌거나 지워졌습니다. 다시 골라 주세요.'], [])).toEqual([]);
+  });
+});
+
 describe('repathFolder', () => {
   const base = () => {
     let s = addProject(EMPTY_PROJECTS, 'p1', 'P');

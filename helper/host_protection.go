@@ -56,11 +56,11 @@ type prepared struct {
 // read from this request only and never stored, so the next start asks
 // again. Each answers only its own status: a partial confirmation whose start
 // turns out red is refused and asks for confirm_unprotected.
-func (h *host) protection(req request, cli session.Adapter, workDir string, accountPaths []sandbox.OwnedPath) (plan *sandbox.Plan, status sandbox.Status, ok bool) {
+func (h *host) protection(req request, cli session.Adapter, workDir string, accountPaths []sandbox.OwnedPath, otherAccounts []string) (plan *sandbox.Plan, status sandbox.Status, ok bool) {
 	if req.Rights == nil {
 		return nil, sandbox.None(), true
 	}
-	plan, status = h.decideProtection(*req.Rights, cli, workDir, accountPaths)
+	plan, status, stale := h.decideProtection(*req.Rights, cli, workDir, accountPaths, otherAccounts)
 	switch {
 	case !status.Blocks():
 		return plan, status, true
@@ -70,27 +70,27 @@ func (h *host) protection(req request, cli session.Adapter, workDir string, acco
 			// The user chose to run without protection, so it starts as today.
 			return nil, status.StartedUnprotected(), true
 		}
-		h.refuseStart("protection_failed", msgProtectionFailed, status)
+		h.refuseStart("protection_failed", msgProtectionFailed, status, stale)
 	default:
 		if req.ConfirmPartial {
 			// Partial protection the user accepted: the plan still applies.
 			return plan, status.Confirmed(), true
 		}
 		discardPlan(plan)
-		h.refuseStart("protection_needs_confirm", msgProtectionConfirm, status)
+		h.refuseStart("protection_needs_confirm", msgProtectionConfirm, status, nil)
 	}
 	return nil, status, false
 }
 
-func (h *host) decideProtection(rights sandbox.Rights, cli session.Adapter, workDir string, accountPaths []sandbox.OwnedPath) (*sandbox.Plan, sandbox.Status) {
-	plan, err := h.prepareInTime(rights, accountPaths)
+func (h *host) decideProtection(rights sandbox.Rights, cli session.Adapter, workDir string, accountPaths []sandbox.OwnedPath, otherAccounts []string) (*sandbox.Plan, sandbox.Status, []string) {
+	plan, err := h.prepareInTime(rights, accountPaths, otherAccounts)
 	switch {
 	case errors.Is(err, errPrepareTimeout):
 		log.Printf("folder protection failed: %v", err)
-		return nil, sandbox.Red(sandbox.MsgPrepareTimeout)
+		return nil, sandbox.Red(sandbox.MsgPrepareTimeout), nil
 	case err != nil:
 		log.Printf("folder protection failed: %v", err)
-		return nil, sandbox.Red(sandbox.UserMessage(err))
+		return nil, sandbox.Red(sandbox.UserMessage(err)), h.staleFoldersOf(rights, err)
 	}
 	support := sandbox.Support{}
 	if h.support != nil {
@@ -98,18 +98,42 @@ func (h *host) decideProtection(rights sandbox.Rights, cli session.Adapter, work
 	} else if protector, ok := cli.(planProtector); ok {
 		support = protector.Protect(plan, workDir)
 	}
-	return plan, sandbox.Decide(support)
+	return plan, sandbox.Decide(support), nil
 }
 
-func (h *host) refuseStart(code, message string, status sandbox.Status) {
-	wire := status.Wire()
-	h.send(errorMessage{Type: "error", Code: code, Message: message, Protection: &wire})
+// staleFoldersOf lists, when err is a folder that is gone or no longer a
+// folder, every such folder of the rights, so the panel can ask for all of
+// them at once. Any other failure lists none.
+func (h *host) staleFoldersOf(rights sandbox.Rights, err error) []string {
+	var failed *sandbox.RightsError
+	if !errors.As(err, &failed) || (failed.Kind != sandbox.ErrNotFound && failed.Kind != sandbox.ErrNotDirectory) {
+		return nil
+	}
+	return h.staleRightsFolders(rights, failed)
 }
+
+// refuseStart tells the panel a start was not made. staleFolders, when any,
+// are the folders to pick again (reason_code "folders_stale"); the status and
+// its reasons stay as they were, for a panel that does not read the list.
+func (h *host) refuseStart(code, message string, status sandbox.Status, staleFolders []string) {
+	wire := status.Wire()
+	refusal := errorMessage{Type: "error", Code: code, Message: message, Protection: &wire}
+	// Only paths the panel's parser accepts: one it would drop must not
+	// cost the whole refusal.
+	if listed := slices.DeleteFunc(slices.Clone(staleFolders), func(path string) bool { return !wirePath(path) }); len(listed) > 0 {
+		refusal.ReasonCode, refusal.Folders = reasonFoldersStale, listed[:min(len(listed), sandbox.MaxFolders)]
+	}
+	h.send(refusal)
+}
+
+// reasonFoldersStale is the reason_code of a start refused because a stored
+// folder moved or was deleted.
+const reasonFoldersStale = "folders_stale"
 
 // prepareInTime runs Prepare with a deadline. A late result is discarded so
 // its session folder does not stay on disk. While an earlier Prepare is
 // still stuck, no new one is started.
-func (h *host) prepareInTime(rights sandbox.Rights, accountPaths []sandbox.OwnedPath) (*sandbox.Plan, error) {
+func (h *host) prepareInTime(rights sandbox.Rights, accountPaths []sandbox.OwnedPath, otherAccounts []string) (*sandbox.Plan, error) {
 	if !h.preparing.CompareAndSwap(false, true) {
 		return nil, errPrepareTimeout
 	}
@@ -124,7 +148,7 @@ func (h *host) prepareInTime(rights sandbox.Rights, accountPaths []sandbox.Owned
 	go func() {
 		// Collecting the CLIs' paths reads the login shell and stats and
 		// opens files, so it runs under the same deadline.
-		plan, err := prepare(rights, h.sandboxEnv(accountPaths))
+		plan, err := prepare(rights, h.sandboxEnv(accountPaths, otherAccounts))
 		h.preparing.Store(false)
 		done <- prepared{plan, err}
 	}()
@@ -141,8 +165,9 @@ func (h *host) prepareInTime(rights sandbox.Rights, accountPaths []sandbox.Owned
 
 // sandboxEnv is where Palinurus keeps its files plus the write denies of the
 // CLIs' state folders: the presets' own, this start's account folders, and
-// the account folders of every start so far.
-func (h *host) sandboxEnv(accountPaths []sandbox.OwnedPath) sandbox.Env {
+// the account folders of every start so far. otherAccounts are the folders of
+// the saved accounts this session is not on: read and write denied.
+func (h *host) sandboxEnv(accountPaths []sandbox.OwnedPath, otherAccounts []string) sandbox.Env {
 	exe := h.helperExe
 	if exe == "" {
 		exe, _ = os.Executable()
@@ -161,7 +186,7 @@ func (h *host) sandboxEnv(accountPaths []sandbox.OwnedPath) sandbox.Env {
 	}
 	return sandbox.Env{
 		Home: h.home, TempParent: h.tempParent, HelperRoot: h.tempRoot, HelperExe: exe, PID: os.Getpid(),
-		ExtraWriteDenies: extra,
+		ExtraWriteDenies: extra, ExtraFullDenies: slices.Clone(otherAccounts),
 	}
 }
 
