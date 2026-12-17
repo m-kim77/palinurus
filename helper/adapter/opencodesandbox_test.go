@@ -3,6 +3,7 @@ package adapter
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -213,11 +214,11 @@ func TestOpenCodeProfileKeepsCodeAndSecretsClosed(t *testing.T) {
 	}
 	denyWrite := strings.LastIndex(text, "(deny file-write*\n")
 	denyAll := strings.LastIndex(text, "(deny file-read-data file-write*\n")
-	if at := strings.LastIndex(text, `(.+/)?(\\.git|\\.opencode)(/|$)")`); at < denyWrite {
-		t.Errorf("nested .git and .opencode are not write-denied at the end")
+	if at := strings.LastIndex(text, `(.+/)?(`+sbplAlternatives(sandbox.ProjectConfigDirs)+`)(/|$)")`); at < denyWrite {
+		t.Errorf("nested .git, .opencode and the other CLIs' project folders are not write-denied at the end")
 	}
-	if !strings.Contains(text, `(.+/)?(opencode\\.json|opencode\\.jsonc)$")`) {
-		t.Errorf("nested opencode.json(c) are not write-denied")
+	if !strings.Contains(text, `(.+/)?(`+sbplAlternatives(sandbox.ProjectConfigFiles)+`)$")`) {
+		t.Errorf("nested opencode.json(c) and the other project files are not write-denied")
 	}
 	for _, port := range append(slices.Clone(remoteControlPorts), 49374) {
 		if !strings.Contains(text, `(deny network-outbound (remote ip "*:`+strconv.Itoa(port)+`"))`) {
@@ -414,7 +415,7 @@ func TestOpenCodeProtectRefusesOddFolderNames(t *testing.T) {
 
 func TestOtherGenericCLIsAreNotWrapped(t *testing.T) {
 	useFakeSandboxExec(t, t.TempDir(), fakeSandboxPass)
-	for _, profile := range []GenericProfile{AgyProfile, OmpProfile} {
+	for _, profile := range []GenericProfile{OmpProfile} {
 		g := GenericCLI{Profile: profile, BinaryPath: writeFakeGenericBinary(t, profile.Binary, "1.0.0"), Home: t.TempDir()}
 		plan := protectedPlanWithInternet(t, true)
 		if got := g.Protect(plan, ""); got.Applied || got.Failure != "" {
@@ -504,7 +505,7 @@ func TestOpenCodeProtectedSessionsDoNotResume(t *testing.T) {
 	}
 	// Old sessions still resume.
 	spec, err := g.BuildLaunchSpec(LaunchParams{Continue: true, MCPEnv: openCodeMCPEnv("")})
-	if err != nil || !slices.Equal(spec.Args, []string{"--continue"}) {
+	if err != nil || !slices.Equal(spec.Args, []string{"--standalone", "--continue"}) {
 		t.Fatalf("old resume: %v, %v", spec.Args, err)
 	}
 	removeAll(spec.TempFiles)
@@ -586,7 +587,7 @@ func TestOpenCodeOldSessionLaunchIsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer removeAll(spec.TempFiles)
-	if spec.Path != g.BinaryPath || len(spec.Args) != 0 || len(spec.TempFiles) != 1 ||
+	if spec.Path != g.BinaryPath || !slices.Equal(spec.Args, []string{"--standalone"}) || len(spec.TempFiles) != 1 ||
 		filepath.Dir(spec.TempFiles[0]) != g.TempDir {
 		t.Fatalf("old launch changed: %+v", spec)
 	}
@@ -656,4 +657,13 @@ func TestOpenCodeServerNames(t *testing.T) {
 	if _, err := openCodeServerNames([]byte(`{"mcp": [}`)); err == nil {
 		t.Error("broken config accepted")
 	}
+}
+
+// sbplAlternatives is a name list as the profile's regex quotes it.
+func sbplAlternatives(names []string) string {
+	quoted := make([]string, 0, len(names))
+	for _, name := range names {
+		quoted = append(quoted, regexp.QuoteMeta(name))
+	}
+	return strings.ReplaceAll(strings.Join(quoted, "|"), `\`, `\\`)
 }

@@ -98,6 +98,12 @@ type SeatbeltSpec struct {
 	// write-denies its target.
 	RootDenyDirs  []string
 	RootDenyFiles []string
+	// GlobalGitConfig is the git config file the session reads (the user's
+	// global one), looked at for core.hooksPath.
+	GlobalGitConfig string
+	// ProjectDenies are extra paths the CLI may not write when they are
+	// inside a read-write folder (files a CLI's project settings point to).
+	ProjectDenies []string
 }
 
 // SeatbeltPathError is a path the profile cannot name safely: not absolute,
@@ -265,7 +271,8 @@ func SeatbeltProfile(plan *Plan, spec SeatbeltSpec) (string, error) {
 			b.line("  (regex " + regex + ")")
 		}
 		b.line(")")
-		b.rule("deny", "file-write*", rootGitTargets(plan))
+		b.rule("deny", "file-write*", slices.Concat(rootGitTargets(plan),
+			HooksPathTargets(plan, spec.GlobalGitConfig), insideReadWrite(plan, spec.ProjectDenies)))
 	}
 
 	b.line("; session folders and the helper binary")

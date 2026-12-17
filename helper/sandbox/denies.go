@@ -70,7 +70,7 @@ var persistencePaths = []struct{ Path, Owner string }{
 	{"Library/LaunchAgents", ""},
 	{".codex", OwnerCodex},
 	{".claude", OwnerClaude}, {".claude.json", OwnerClaude},
-	{".gemini", OwnerAgy},
+	{".gemini", OwnerAgy}, {".agents", OwnerAgy},
 	{".config/opencode", OwnerOpenCode}, {".local/share/opencode", OwnerOpenCode},
 	{".omp", OwnerOmp},
 }
@@ -92,6 +92,28 @@ const (
 	palinurusStateDir    = "Library/Application Support/Palinurus"
 	systemChromeHostsDir = "/Library/Google/Chrome/NativeMessagingHosts"
 )
+
+// MandatoryDenyPaths are the folders of §4.1 that are never given to a CLI,
+// whatever the user grants, apart from the temp folders (which depend on
+// the helper's own place): Palinurus's state, the browsers'
+// NativeMessagingHosts folders under home, and the system-wide one. They are
+// not canonical. Without a home folder only the system-wide one is listed.
+// The folder picker refuses these and Prepare denies them, from this one
+// list.
+// keychainsDir holds the user's keychain files; no CLI needs them.
+const keychainsDir = "Library/Keychains"
+
+func MandatoryDenyPaths(home string) []string {
+	paths := []string{systemChromeHostsDir}
+	if home == "" {
+		return paths
+	}
+	paths = append(paths, filepath.Join(home, palinurusStateDir), filepath.Join(home, keychainsDir))
+	for _, rel := range chromeHostDirs {
+		paths = append(paths, filepath.Join(home, rel))
+	}
+	return paths
+}
 
 // Denies are the always-denied paths of §4.1, all canonical.
 type Denies struct {
@@ -116,13 +138,10 @@ func mandatoryDenies(env Env, dirs SessionDirs) (Denies, error) {
 	if !filepath.IsAbs(env.Home) || !filepath.IsAbs(env.HelperRoot) || !filepath.IsAbs(env.TempParent) {
 		return Denies{}, &RightsError{Kind: ErrSetup, Err: errors.New("home or helper temp folders are not set")}
 	}
-	paths := []string{filepath.Join(env.Home, palinurusStateDir)}
-	for _, rel := range chromeHostDirs {
-		paths = append(paths, filepath.Join(env.Home, rel))
-	}
+	paths := MandatoryDenyPaths(env.Home)
 	// TempParent covers other helpers' roots and other sessions' folders;
 	// the helper root and ConfigDir are listed too in case they move.
-	paths = append(paths, systemChromeHostsDir, env.TempParent, env.HelperRoot, dirs.Config)
+	paths = append(paths, env.TempParent, env.HelperRoot, dirs.Config)
 	var denies Denies
 	for _, path := range paths {
 		canonical, err := canonicalMaybeMissing(path)

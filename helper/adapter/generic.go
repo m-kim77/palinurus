@@ -81,10 +81,11 @@ func GenericProfiles() []GenericProfile {
 
 // GenericCLI implements session.Adapter for any CLI harness described by a
 // GenericProfile. Secrets are never written into global config files, argv, or
-// the CLI's environment: they live solely in a 0600 session-env.json file
-// inside TempDir (palinurus-helper-<pid>-*), which `palinurus-helper mcp`
-// discovers by walking its ancestor PIDs. A protected session writes it to
-// its own read-only MCP folder instead (pal-s-<pid>-*/m, TMPDIR's sibling).
+// the CLI's environment: they live solely in a 0600 session-env.json file in
+// the session's own folder (pal-s-<pid>-*/m), which `palinurus-helper mcp`
+// finds through PALINURUS_SESSION_DIR. The shared helper root
+// (palinurus-helper-<pid>-*, TempDir) is only the fallback, used when no
+// private folder can be made.
 type GenericCLI struct {
 	session.PTYAdapter
 
@@ -161,7 +162,9 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 		return session.LaunchSpec{}, err
 	}
 	forward := g.Profile.ForwardEnv
-	if params.Plan != nil && g.Profile.ID == OpenCodeProfile.ID {
+	wrapOpenCode := params.Plan != nil && g.Profile.ID == OpenCodeProfile.ID
+	wrapAgy := params.Plan != nil && g.Profile.ID == AgyProfile.ID
+	if wrapOpenCode {
 		forward = slices.Concat(forward, openCodeEnvKeys)
 	}
 	cliEnv, _, err := cliEnvironmentWithKeys(cliPath, g.knownDirs(), g.Profile.Name, shellEnvironment(), forward)
@@ -172,8 +175,7 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
-	wrap := params.Plan != nil && g.Profile.ID == OpenCodeProfile.ID
-	if exe := params.Plan.HelperExe(); wrap && exe != "" {
+	if exe := params.Plan.HelperExe(); (wrapOpenCode || wrapAgy) && exe != "" {
 		// The profile re-opens the binary by its canonical path.
 		helperPath = exe
 	}
@@ -190,6 +192,11 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 		format := g.Profile.ConfigFormat
 		if format == "" {
 			format = MCPFormatStandardJSON
+		}
+		if wrapAgy {
+			// A protected agy runs in its own home, so the global config
+			// file it reads is that home's; the user's is left alone.
+			home = agySessionHome(params.Plan)
 		}
 		configPath := filepath.Join(home, g.Profile.ConfigRelPath)
 		if err := ensureGenericMCPConfig(configPath, format, helperPath, g.Profile.Name); err != nil {
@@ -213,7 +220,22 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 	case params.Continue && len(g.Profile.ContinueArgs) > 0:
 		args = slices.Clone(g.Profile.ContinueArgs)
 	}
-	if wrap {
+	if wrapAgy {
+		// agy's own sandbox cannot start inside a profile, so the whole
+		// process runs under the session's Seatbelt profile (§5.3).
+		wrapped, profile, err := g.agyLaunch(params.Plan, cliPath, args, env, params.WorkDir)
+		if err != nil {
+			_ = os.Remove(sessionEnvPath)
+			return session.LaunchSpec{}, err
+		}
+		return session.LaunchSpec{
+			Path:      sandboxExecPath,
+			Args:      wrapped,
+			Env:       append(cliEnv, agySessionEnv(params.Plan, g.userHomeOrEmpty())...),
+			TempFiles: []string{sessionEnvPath, profile},
+		}, nil
+	}
+	if wrapOpenCode {
 		// OpenCode has no sandbox of its own: the whole process runs under
 		// the session's Seatbelt profile (§5.4).
 		config, _ := openCodeSessionConfig(envValue(g.openCodeEnv(), "OPENCODE_CONFIG_CONTENT"))
@@ -228,6 +250,13 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 			Env:       append(cliEnv, openCodeSessionEnv(params.Plan, config)...),
 			TempFiles: []string{sessionEnvPath, profile},
 		}, nil
+	}
+	if g.Profile.ID == OpenCodeProfile.ID {
+		// Without --standalone, opencode attaches to the user's background
+		// service, whose MCP servers start with the service's old environment
+		// (no PALINURUS_SESSION_DIR, no session TMPDIR). Protected sessions
+		// get the flag in openCodeLaunch, so it is never doubled.
+		args = slices.Concat([]string{openCodeStandaloneFlag}, args)
 	}
 	return session.LaunchSpec{
 		Path:      cliPath,

@@ -238,20 +238,6 @@ var systemFolders = []string{
 	"/System", "/Library", "/usr", "/bin", "/sbin", "/dev", "/private/etc", "/private/var/db", "/opt/homebrew",
 }
 
-// chromeHostDirs mirror sandbox/denies.go; a test compares both lists.
-var chromeHostDirs = []string{
-	"Library/Application Support/Google/Chrome/NativeMessagingHosts",
-	"Library/Application Support/Google/Chrome Beta/NativeMessagingHosts",
-	"Library/Application Support/Google/Chrome Dev/NativeMessagingHosts",
-	"Library/Application Support/Google/Chrome Canary/NativeMessagingHosts",
-	"Library/Application Support/Chromium/NativeMessagingHosts",
-}
-
-const (
-	palinurusStateDir    = "Library/Application Support/Palinurus"
-	systemChromeHostsDir = "/Library/Google/Chrome/NativeMessagingHosts"
-)
-
 // under reports whether path is root or inside it. Both are canonical.
 func under(path, root string) bool {
 	if root == "/" {
@@ -271,13 +257,7 @@ func canonical(path string) string {
 // §4.1): Palinurus's state, the helper's temp root and the session folders
 // (inside the temp parent), and the browsers' NativeMessagingHosts.
 func (h *host) mandatoryFolders() []string {
-	paths := []string{systemChromeHostsDir}
-	if h.home != "" {
-		paths = append(paths, filepath.Join(h.home, palinurusStateDir))
-		for _, rel := range chromeHostDirs {
-			paths = append(paths, filepath.Join(h.home, rel))
-		}
-	}
+	paths := sandbox.MandatoryDenyPaths(h.home)
 	for _, path := range []string{h.tempParent, h.tempRoot} {
 		if path != "" {
 			paths = append(paths, path)

@@ -98,18 +98,33 @@ func helpOffers(abs, flag string, env []string, searchPath string) bool {
 	}
 	cached, _ := helpCache.LoadOrStore(probeKey{abs, searchPath, info.ModTime(), info.Size()}, &probeResult{})
 	result := cached.(*probeResult)
-	result.once.Do(func() { result.output = runProbe(abs, "--help", env) })
+	result.once.Do(func() { result.output = runProbeBoth(abs, "--help", env) })
 	return strings.Contains(result.output, flag)
 }
 
 func runProbe(abs, arg string, env []string) string {
+	return probeOutput(abs, arg, env, false)
+}
+
+// runProbeBoth is runProbe with stderr in the answer, for CLIs that print
+// their help there (agy does).
+func runProbeBoth(abs, arg string, env []string) string {
+	return probeOutput(abs, arg, env, true)
+}
+
+func probeOutput(abs, arg string, env []string, withStderr bool) string {
 	ctx, cancel := context.WithTimeout(context.Background(), detectTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, abs, arg)
 	cmd.Env = append(cmd.Environ(), env...)
 	// Do not wait on pipes still held by grandchildren after the kill.
 	cmd.WaitDelay = time.Second
-	out, _ := cmd.Output()
+	var out []byte
+	if withStderr {
+		out, _ = cmd.CombinedOutput()
+	} else {
+		out, _ = cmd.Output()
+	}
 	return string(out)
 }
 
@@ -380,7 +395,29 @@ func searchDirPaths(known []string) []sandbox.OwnedPath {
 // binary and node.
 func (c Claude) ProtectedPaths() []sandbox.OwnedPath {
 	known := c.knownDirs()
-	return append(searchDirPaths(known), cliInstallPaths("claude", c.BinaryPath, known)...)
+	paths := append(searchDirPaths(known), cliInstallPaths("claude", c.BinaryPath, known)...)
+	for _, dir := range c.movedConfigDirs() {
+		paths = append(paths, sandbox.OwnedPath{Path: dir, Owner: sandbox.OwnerClaude})
+	}
+	return paths
+}
+
+// movedConfigDirs are the folders CLAUDE_CONFIG_DIR moves Claude Code's
+// settings to, as the helper's own environment or the user's login shell
+// sets it. A later Claude Code started from a terminal runs what is there,
+// so a protected session of any other CLI may not write it. ~/.claude is
+// already in the plan's list and left out.
+func (c Claude) movedConfigDirs() []string {
+	home := c.userHome()
+	var dirs []string
+	for _, dir := range []string{os.Getenv("CLAUDE_CONFIG_DIR"), shellEnvironment()["CLAUDE_CONFIG_DIR"]} {
+		dir = filepath.Clean(dir)
+		if dir == "." || !filepath.IsAbs(dir) || dir == filepath.Join(home, ".claude") || slices.Contains(dirs, dir) {
+			continue
+		}
+		dirs = append(dirs, dir)
+	}
+	return dirs
 }
 
 // ProtectedPaths adds the real CODEX_HOME, wherever the environment moved

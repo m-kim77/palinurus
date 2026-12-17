@@ -107,8 +107,8 @@ func TestGenericCLIOpenCodeFormat(t *testing.T) {
 	}
 	defer removeAll(spec.TempFiles)
 
-	if !slices.Equal(spec.Args, []string{"--session", "sess-99"}) {
-		t.Fatalf("args = %v, want [--session sess-99]", spec.Args)
+	if !slices.Equal(spec.Args, []string{"--standalone", "--session", "sess-99"}) {
+		t.Fatalf("args = %v, want [--standalone --session sess-99]", spec.Args)
 	}
 
 	rawCfg, err := os.ReadFile(filepath.Join(home, OpenCodeProfile.ConfigRelPath))

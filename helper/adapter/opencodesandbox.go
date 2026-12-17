@@ -248,15 +248,6 @@ func openCodeSessionEnv(plan *sandbox.Plan, config string) []string {
 	}
 }
 
-// openCodeRootDenyDirs and openCodeRootDenyFiles stay read-only at any
-// depth in every read-write folder, like Codex keeps .git and .codex: git
-// repositories (hooks and config run later outside the sandbox) and
-// OpenCode's project settings and plugins.
-var (
-	openCodeRootDenyDirs  = []string{".git", ".opencode"}
-	openCodeRootDenyFiles = []string{"opencode.json", "opencode.jsonc"}
-)
-
 // Ports of local services refused while loopback stays open for OpenCode's
 // own server. remoteControlPorts are refused on every address: Chrome
 // DevTools, Docker (plain and TLS) and Ollama, which also listen beyond
@@ -326,6 +317,9 @@ func openCodeConfigTargets(configDir string) ([]sandbox.OwnedPath, []string) {
 // folder and runs a shell under it without a model (§7 steps 3 and 4).
 // Only OpenCode is wrapped; other generic CLIs report nothing applied.
 func (g GenericCLI) Protect(plan *sandbox.Plan, workDir string) sandbox.Support {
+	if g.Profile.ID == AgyProfile.ID {
+		return g.protectAgy(plan, workDir)
+	}
 	if g.Profile.ID != OpenCodeProfile.ID {
 		return sandbox.Support{}
 	}
@@ -456,8 +450,12 @@ func (g GenericCLI) openCodeSpec(plan *sandbox.Plan, cliPath string) (sandbox.Se
 		Loopback:          openCodeLoopback,
 		LoopbackDenyPorts: localServicePorts,
 		AnyHostDenyPorts:  anyHost,
-		RootDenyDirs:      openCodeRootDenyDirs,
-		RootDenyFiles:     openCodeRootDenyFiles,
+		// The same project-settings list as every wrapper: git repositories
+		// (hooks and config run later outside the sandbox), every CLI's
+		// project settings and plugins, and core.hooksPath folders.
+		RootDenyDirs:    sandbox.ProjectConfigDirs,
+		RootDenyFiles:   sandbox.ProjectConfigFiles,
+		GlobalGitConfig: globalGitConfig(g.userHomeOrEmpty()),
 	}, linked, nil
 }
 

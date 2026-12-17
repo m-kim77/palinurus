@@ -352,7 +352,7 @@ func TestPersistencePathsAreWriteDenied(t *testing.T) {
 	}
 	for _, rel := range []string{".zshrc", ".zprofile", ".zshenv", ".zlogin", ".bashrc", ".bash_profile", ".profile",
 		".config/fish/config.fish", "Library/LaunchAgents/evil.plist", ".codex/rules/default.rules", ".claude/settings.json",
-		".claude.json", ".gemini/config/mcp_config.json", ".config/opencode/opencode.json", ".local/share/opencode/x",
+		".claude.json", ".gemini/config/mcp_config.json", ".agents/skills/x/SKILL.md", ".config/opencode/opencode.json", ".local/share/opencode/x",
 		".omp/agent/mcp.json", ".agy-account-work/x", "moved-codex/config.toml"} {
 		expectAccess(t, plan, filepath.Join(env.home, rel), true, false)
 	}
@@ -367,7 +367,7 @@ func TestPersistencePathsAreWriteDenied(t *testing.T) {
 	if got := plan.OwnWriteDenies(OwnerCodex); !slices.Equal(got, []string{filepath.Join(env.home, ".codex"), filepath.Join(env.home, "moved-codex")}) {
 		t.Fatalf("codex's own = %q", got)
 	}
-	if got := plan.OwnWriteDenies(OwnerAgy); !slices.Equal(got, []string{filepath.Join(env.home, ".gemini"), account}) {
+	if got := plan.OwnWriteDenies(OwnerAgy); !slices.Equal(got, []string{filepath.Join(env.home, ".gemini"), filepath.Join(env.home, ".agents"), account}) {
 		t.Fatalf("agy's own = %q", got)
 	}
 	if got := plan.OwnWriteDenies(""); got != nil {

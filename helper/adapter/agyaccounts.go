@@ -1,0 +1,109 @@
+package adapter
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/m-kim77/palinurus/helper/sandbox"
+)
+
+const (
+	agyAccountPrefix = ".agy-account"
+	// agyPointerMaxSize bounds the plugin and skill lists read from a project.
+	agyPointerMaxSize = 256 << 10
+)
+
+// agyPointerFiles are the project lists that point agy at plugin and skill
+// folders it loads and runs later.
+var agyPointerFiles = []string{"plugins.json", "skills.json"}
+
+// agyHiddenDirs are the .gemini folders a wrapped agy must not see: the
+// user's own and those of other agy accounts in the home folder (the
+// ~/.agy-account* folders, and any folder holding .gemini/antigravity-cli).
+// Each holds a login and the settings, hooks and plugins an unprotected agy
+// loads.
+func agyHiddenDirs(realHome string) []string {
+	hidden := []string{filepath.Join(realHome, ".gemini")}
+	entries, err := os.ReadDir(realHome)
+	if err != nil {
+		return hidden
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Name() == ".gemini" {
+			continue
+		}
+		dir := filepath.Join(realHome, entry.Name())
+		gemini := filepath.Join(dir, ".gemini")
+		if _, err := os.Stat(filepath.Join(gemini, "antigravity-cli")); err == nil || strings.HasPrefix(entry.Name(), agyAccountPrefix) {
+			hidden = append(hidden, gemini)
+		}
+	}
+	return hidden
+}
+
+// agyProjectPointers are the paths, inside the read-write folders, that
+// each folder's .agents/plugins.json and .agents/skills.json name: a
+// protected session must not change what an unprotected agy loads through
+// them. Every string value that is a path is taken, relative ones against
+// the folder.
+func agyProjectPointers(plan *sandbox.Plan) []string {
+	var paths []string
+	for _, root := range plan.ReadWrite() {
+		for _, name := range agyPointerFiles {
+			raw, err := readSmallFileMax(filepath.Join(root, ".agents", name), agyPointerMaxSize)
+			if err != nil {
+				continue
+			}
+			var doc any
+			if json.Unmarshal(raw, &doc) != nil {
+				continue
+			}
+			for _, value := range jsonStrings(doc, nil) {
+				path := value
+				if !filepath.IsAbs(path) {
+					path = filepath.Join(root, path)
+				}
+				if path = filepath.Clean(path); path != root && !slices.Contains(paths, path) {
+					paths = append(paths, path)
+				}
+			}
+		}
+	}
+	return paths
+}
+
+// jsonStrings collects every string in a decoded JSON document that could
+// be a path (no space-only or control text, no URL).
+func jsonStrings(node any, found []string) []string {
+	switch value := node.(type) {
+	case string:
+		if value != "" && !strings.Contains(value, "://") && safeSettingText(value) {
+			found = append(found, value)
+		}
+	case []any:
+		for _, item := range value {
+			found = jsonStrings(item, found)
+		}
+	case map[string]any:
+		for _, item := range value {
+			found = jsonStrings(item, found)
+		}
+	}
+	return found
+}
+
+// agyHooksInProject reports whether a read-write folder has agy hooks: an
+// unprotected agy runs the scripts they name, which a session may change.
+func agyHooksInProject(plan *sandbox.Plan) bool {
+	for _, root := range plan.ReadWrite() {
+		for _, dir := range []string{".agents", ".agent"} {
+			if info, err := os.Stat(filepath.Join(root, dir, "hooks.json")); err == nil && info.Mode().IsRegular() {
+				return true
+			}
+		}
+	}
+	return false
+}
