@@ -2,6 +2,7 @@
  * What the read tools keep per tab and client until the next navigation: the text load_all collected and
  * list_images' id → URL table. Kept on the extension side; the page cannot read or change it.
  */
+import { forgetCaptures } from '../files/captures';
 import type { ImageItem } from './images';
 
 /**
@@ -85,6 +86,7 @@ export function forgetTab(tabId: number): void {
 /** Forgets what this client kept on every tab (it disconnected). */
 export function forgetClient(client: string): void {
   dropWhere((e) => e.client === client);
+  forgetCaptures(client);
 }
 
 /** Forgets what this client kept and stops keeping anything for it: it disconnected for good. */

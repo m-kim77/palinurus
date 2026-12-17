@@ -14,6 +14,7 @@ import { describeCall } from '../../lib/agent/tools';
 import type { SnapshotMemo } from '../../lib/browser/delta';
 import { aliasFor, TabScope } from '../../lib/browser/tabscope';
 import type { ToolContext, UserActionReason, UserActionResult } from '../../lib/agent/tools';
+import { forgetCaptures } from '../../lib/files/captures';
 import type { FolderSource } from '../../lib/files/store';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import { thinkingOf } from '../../lib/providers/thinking';
@@ -163,6 +164,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     aliases.current = new Map();
     closableTabs.current = new Set();
     secrets.current = new Set();
+    forgetCaptures(undefined);
     attachmentsByItemId.current = new Map();
     allowance.current = newSessionAllowance();
     // A tab the chat took by itself is let go; tabs the user picked stay picked.
@@ -189,6 +191,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     aliases.current = new Map();
     closableTabs.current = new Set();
     secrets.current = new Set();
+    forgetCaptures(undefined);
     attachmentsByItemId.current = new Map();
     allowance.current = newSessionAllowance();
     if (target.scopeBy === 'chat') target.setScope([], 'chat');

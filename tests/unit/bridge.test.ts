@@ -62,7 +62,9 @@ describe('bridge tools', () => {
     expect(plain).not.toContain('check_links');
     expect(plain).not.toContain('get_console');
     expect(plain).not.toContain('evaluate_js');
-    expect(plain).not.toContain('list_files');
+    // File & upload tools stay available for session screenshot captures (captures/) even without connected local folders.
+    expect(plain).toContain('list_files');
+    expect(plain).toContain('upload_file');
     expect(names(bridgeToolDefs({ folders: [], sites: makeSitePolicy('example.com', ''), toolGroups: { qa: true } }))).toContain('navigate');
   });
 
