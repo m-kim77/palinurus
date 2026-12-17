@@ -66,6 +66,10 @@ const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
     'Codex config.toml이 mcp_servers를 한 줄 인라인 표로 적고 있어 Palinurus 서버를 더할 수 없습니다. [mcp_servers.<이름>] 표 형태로 고친 뒤 다시 시작하세요.',
     'Your Codex config.toml writes mcp_servers as one inline table, which Palinurus cannot add its server to. Rewrite it as [mcp_servers.<name>] tables, then start again.',
   ),
+  cli_config_invalid: () => t(
+    '선택한 에이전트의 MCP 설정 파일이 올바른 JSON 객체가 아닙니다. 파일을 고치거나 지운 뒤 다시 시작하세요.',
+    'The selected agent\'s MCP config file is not a valid JSON object. Fix or remove it, then start again.',
+  ),
   folder_dialog_busy: () => t(
     '폴더 선택 창이 이미 열려 있습니다. 먼저 그 창을 마치거나 닫으세요.',
     'A folder dialog is already open. Finish or close it first.',

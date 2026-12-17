@@ -1,0 +1,399 @@
+package adapter
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/m-kim77/palinurus/helper/session"
+)
+
+const (
+	genericServerName  = "palinurus"
+	sessionEnvFileName = "session-env.json"
+)
+
+// MCPConfigFormat selects how a CLI's global MCP config file registers a local
+// stdio server.
+type MCPConfigFormat string
+
+const (
+	// MCPFormatStandardJSON uses { "mcpServers": { "palinurus": { "command": ..., "args": ["mcp"], "disabled": false } } }.
+	MCPFormatStandardJSON MCPConfigFormat = "mcpServers"
+
+	// MCPFormatOpenCodeJSON uses { "mcp": { "palinurus": { "type": "local", "command": [helperPath, "mcp"], "enabled": true } } }.
+	MCPFormatOpenCodeJSON MCPConfigFormat = "opencode"
+)
+
+// GenericProfile declaratively describes a CLI harness that connects to
+// Palinurus via a secret-free global MCP entry (`palinurus-helper mcp`) plus
+// the helper's private 0600 session-env.json ancestor-PID lookup.
+type GenericProfile struct {
+	ID               string
+	Name             string
+	Binary           string
+	ConfigRelPath    string          // Path relative to $HOME; empty skips auto-registration.
+	ConfigFormat     MCPConfigFormat // Defaults to MCPFormatStandardJSON when ConfigRelPath != "".
+	ContinueArgs     []string        // Args used when resuming the latest session.
+	ResumeArgsPrefix []string        // Args prepended before a specific session ID.
+	ForwardEnv       []string        // Optional login-shell env vars to forward to the CLI.
+}
+
+// Built-in declarative profiles for CLIs that share the session-env.json path.
+var (
+	AgyProfile = GenericProfile{
+		ID:               "agy",
+		Name:             "Antigravity",
+		Binary:           "agy",
+		ConfigRelPath:    filepath.Join(".gemini", "config", "mcp_config.json"),
+		ConfigFormat:     MCPFormatStandardJSON,
+		ContinueArgs:     []string{"--continue"},
+		ResumeArgsPrefix: []string{"--conversation"},
+		ForwardEnv:       []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
+	}
+	OpenCodeProfile = GenericProfile{
+		ID:               "opencode",
+		Name:             "OpenCode",
+		Binary:           "opencode",
+		ConfigRelPath:    filepath.Join(".config", "opencode", "opencode.json"),
+		ConfigFormat:     MCPFormatOpenCodeJSON,
+		ContinueArgs:     []string{"--continue"},
+		ResumeArgsPrefix: []string{"--session"},
+	}
+	OmpProfile = GenericProfile{
+		ID:            "omp",
+		Name:          "omp",
+		Binary:        "omp",
+		ConfigRelPath: filepath.Join(".omp", "agent", "mcp.json"),
+		ConfigFormat:  MCPFormatStandardJSON,
+		ContinueArgs:  []string{"--continue"},
+	}
+)
+
+// GenericProfiles returns all built-in declarative CLI profiles in display order.
+func GenericProfiles() []GenericProfile {
+	return []GenericProfile{AgyProfile, OpenCodeProfile, OmpProfile}
+}
+
+// GenericCLI implements session.Adapter for any CLI harness described by a
+// GenericProfile. Secrets are never written into global config files, argv, or
+// the CLI's environment: they live solely in a 0600 session-env.json file
+// inside TempDir (palinurus-helper-<pid>-*), which `palinurus-helper mcp`
+// discovers by walking its ancestor PIDs.
+type GenericCLI struct {
+	session.PTYAdapter
+
+	Profile GenericProfile
+
+	// Optional overrides used in tests; zero values resolve from the host OS.
+	BinaryPath string
+	HelperPath string
+	Home       string
+	SearchDirs []string
+	TempDir    string
+}
+
+func (g GenericCLI) Capabilities() session.Capabilities {
+	features := []string{"mcp"}
+	if len(g.Profile.ContinueArgs) > 0 || len(g.Profile.ResumeArgsPrefix) > 0 {
+		features = append(features, "resume")
+	}
+	return session.Capabilities{
+		Tier:     "experimental",
+		Modes:    []string{"developer"},
+		Features: features,
+	}
+}
+
+func (g GenericCLI) Detect() (session.Detection, error) {
+	dirs := g.knownDirs()
+	return detectCLI(lookupBinary(g.Profile.Binary, g.BinaryPath, dirs), dirs, g.Profile.Name, parseGenericVersion)
+}
+
+func (g GenericCLI) ConfigureMcp(s *session.Session) (session.LaunchSpec, error) {
+	return g.BuildLaunchSpec(g.paramsFromSession(s))
+}
+
+func (g GenericCLI) Start(s *session.Session) (session.LaunchSpec, error) { return g.ConfigureMcp(s) }
+
+func (g GenericCLI) Resume(s *session.Session, sessionID string) (session.LaunchSpec, error) {
+	params := g.paramsFromSession(s)
+	trimmed := strings.TrimSpace(sessionID)
+	if trimmed == "" {
+		params.Continue = true
+	} else {
+		if err := validateResumeSessionID(trimmed); err != nil {
+			return session.LaunchSpec{}, err
+		}
+		params.ResumeSessionID = trimmed
+	}
+	return g.BuildLaunchSpec(params)
+}
+
+func (g GenericCLI) paramsFromSession(s *session.Session) LaunchParams {
+	var spec session.LaunchSpec
+	if s != nil {
+		s.PrepareMCP(&spec)
+	}
+	return LaunchParams{HelperPath: g.HelperPath, MCPEnv: spec.MCPEnv}
+}
+
+func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error) {
+	if params.ResumeSessionID != "" {
+		if err := validateResumeSessionID(params.ResumeSessionID); err != nil {
+			return session.LaunchSpec{}, err
+		}
+	}
+	cliPath, err := absoluteBinary(g.Profile.Name, g.BinaryPath, func() (string, error) {
+		det, err := g.Detect()
+		return det.Path, err
+	})
+	if err != nil {
+		return session.LaunchSpec{}, err
+	}
+	cliEnv, _, err := cliEnvironmentWithKeys(cliPath, g.knownDirs(), g.Profile.Name, shellEnvironment(), g.Profile.ForwardEnv)
+	if err != nil {
+		return session.LaunchSpec{}, err
+	}
+	helperPath, err := helperExecutable(g.HelperPath, params.HelperPath)
+	if err != nil {
+		return session.LaunchSpec{}, err
+	}
+	env, err := cleanMCPEnv(params.MCPEnv)
+	if err != nil {
+		return session.LaunchSpec{}, err
+	}
+
+	if g.Profile.ConfigRelPath != "" {
+		home, err := g.userHome()
+		if err != nil {
+			return session.LaunchSpec{}, err
+		}
+		format := g.Profile.ConfigFormat
+		if format == "" {
+			format = MCPFormatStandardJSON
+		}
+		configPath := filepath.Join(home, g.Profile.ConfigRelPath)
+		if err := ensureGenericMCPConfig(configPath, format, helperPath, g.Profile.Name); err != nil {
+			return session.LaunchSpec{}, err
+		}
+	}
+
+	sessionEnvPath, err := writeSessionEnvFile(g.TempDir, env)
+	if err != nil {
+		return session.LaunchSpec{}, err
+	}
+
+	var args []string
+	switch {
+	case params.ResumeSessionID != "" && len(g.Profile.ResumeArgsPrefix) > 0:
+		args = append(slices.Clone(g.Profile.ResumeArgsPrefix), params.ResumeSessionID)
+	case params.Continue && len(g.Profile.ContinueArgs) > 0:
+		args = slices.Clone(g.Profile.ContinueArgs)
+	}
+	return session.LaunchSpec{
+		Path:      cliPath,
+		Args:      args,
+		Env:       cliEnv,
+		TempFiles: []string{sessionEnvPath},
+	}, nil
+}
+
+func (g GenericCLI) userHome() (string, error) {
+	if g.Home != "" {
+		return g.Home, nil
+	}
+	return os.UserHomeDir()
+}
+
+func (g GenericCLI) knownDirs() []string {
+	if len(g.SearchDirs) > 0 {
+		return g.SearchDirs
+	}
+	home, _ := g.userHome()
+	return homeKnownDirs(home)
+}
+
+func errCLIConfigInvalid(name string) error {
+	return session.NewUserError("cli_config_invalid",
+		name+"'s MCP config file is not a valid JSON object. Fix or remove it, then start again.")
+}
+
+// ensureGenericMCPConfig guarantees a secret-free "palinurus" stdio entry in
+// the CLI's global JSON config while preserving every other MCP server and any
+// user-configured env block on palinurus for external CLI runs.
+func ensureGenericMCPConfig(configPath string, format MCPConfigFormat, helperPath, cliName string) error {
+	raw, err := os.ReadFile(configPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	root := make(map[string]any)
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &root); err != nil || root == nil {
+			return errCLIConfigInvalid(cliName)
+		}
+	}
+
+	containerKey := "mcpServers"
+	if format == MCPFormatOpenCodeJSON {
+		containerKey = "mcp"
+	}
+
+	var servers map[string]any
+	if existing, ok := root[containerKey]; ok && existing != nil {
+		m, ok := existing.(map[string]any)
+		if !ok {
+			return errCLIConfigInvalid(cliName)
+		}
+		servers = m
+	} else {
+		servers = make(map[string]any)
+		root[containerKey] = servers
+	}
+
+	entry := make(map[string]any)
+	if existing, ok := servers[genericServerName]; ok && existing != nil {
+		if m, ok := existing.(map[string]any); ok {
+			if genericEntryMatches(m, format, helperPath) {
+				return nil
+			}
+			for k, v := range m {
+				entry[k] = v
+			}
+		}
+	}
+
+	switch format {
+	case MCPFormatOpenCodeJSON:
+		entry["type"] = "local"
+		entry["command"] = []string{helperPath, "mcp"}
+		entry["enabled"] = true
+	default:
+		entry["command"] = helperPath
+		entry["args"] = []string{"mcp"}
+		entry["disabled"] = false
+	}
+	servers[genericServerName] = entry
+
+	out, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, '\n')
+
+	dir := filepath.Dir(configPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".palinurus-mcp-cfg-*.json")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func(cause error) error {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return cause
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		return cleanup(err)
+	}
+	if _, err := tmp.Write(out); err != nil {
+		return cleanup(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, configPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func genericEntryMatches(entry map[string]any, format MCPConfigFormat, helperPath string) bool {
+	if format == MCPFormatOpenCodeJSON {
+		if typ, _ := entry["type"].(string); typ != "local" {
+			return false
+		}
+		if enabled, ok := entry["enabled"].(bool); ok && !enabled {
+			return false
+		}
+		rawCmd, ok := entry["command"].([]any)
+		if !ok || len(rawCmd) != 2 {
+			return false
+		}
+		c0, _ := rawCmd[0].(string)
+		c1, _ := rawCmd[1].(string)
+		return c0 == helperPath && c1 == "mcp"
+	}
+	cmd, _ := entry["command"].(string)
+	if cmd != helperPath {
+		return false
+	}
+	if disabled, ok := entry["disabled"].(bool); ok && disabled {
+		return false
+	}
+	rawArgs, ok := entry["args"].([]any)
+	if !ok || len(rawArgs) != 1 {
+		return false
+	}
+	arg0, _ := rawArgs[0].(string)
+	return arg0 == "mcp"
+}
+
+func writeSessionEnvFile(tempDir string, env map[string]string) (string, error) {
+	if tempDir == "" {
+		tempDir = os.TempDir()
+	}
+	if err := os.MkdirAll(tempDir, 0o700); err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(tempDir, sessionEnvFileName)
+	tmp, err := os.CreateTemp(tempDir, ".session-env-*.json")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func(cause error) (string, error) {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", cause
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		return cleanup(err)
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		return cleanup(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	return target, nil
+}
+
+// parseGenericVersion extracts the first semver-like token (e.g. "1.5.32", "v0.3.1").
+func parseGenericVersion(output string) string {
+	for _, field := range strings.Fields(output) {
+		trimmed := strings.TrimPrefix(field, "v")
+		if len(trimmed) > 0 && trimmed[0] >= '0' && trimmed[0] <= '9' && strings.Contains(trimmed, ".") {
+			return trimmed
+		}
+	}
+	return ""
+}
