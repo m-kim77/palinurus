@@ -769,3 +769,132 @@ func TestCodexProfileDeniesNestedProjectConfig(t *testing.T) {
 		}
 	}
 }
+
+func codexTestPlan(t *testing.T, folders ...sandbox.Folder) *sandbox.Plan {
+	t.Helper()
+	return sandbox.Build(folders, false, sandbox.SessionDirs{
+		Root: "/var/T/pal-s-1-abcdef", Temp: "/var/T/pal-s-1-abcdef/t",
+		Config: "/var/T/pal-s-1-abcdef/c", MCP: "/var/T/pal-s-1-abcdef/m",
+	}, sandbox.Denies{})
+}
+
+// TestCodexProfileSkipsConfigLinksThatLeadToGrants: a project's
+// `.vscode -> ..` or `-> /` would make the grant read-only or put the deny
+// above it; no entry is listed and the user is asked.
+func TestCodexProfileSkipsConfigLinksThatLeadToGrants(t *testing.T) {
+	// Arrange
+	root, err := sandbox.CanonicalPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "pkg", "inner"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		filepath.Join(root, "pkg", ".vscode"):   "..",
+		filepath.Join(root, "pkg", ".cursor"):   "/",
+		filepath.Join(root, "pkg", ".agents"):   "../..",
+		filepath.Join(root, "pkg", ".opencode"): "inner",
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := codexTestPlan(t, sandbox.Folder{Path: root, Access: sandbox.ReadWrite})
+
+	// Act
+	scan := codexProjectConfig(plan)
+	rules := codexFilesystemRules(plan, "")
+	partial, confirm := codexProjectConfigReasons(scan)
+
+	// Assert
+	got := map[string]string{}
+	for _, rule := range rules {
+		got[rule.path] = rule.access
+	}
+	if got[root] != "write" || got[filepath.Dir(root)] != "" {
+		t.Errorf("grant or its parent changed: %q", got)
+	}
+	for _, name := range []string{".vscode", ".cursor", ".agents"} {
+		if _, ok := got[filepath.Join(root, "pkg", name)]; ok {
+			t.Errorf("link %s was listed", name)
+		}
+	}
+	if got[filepath.Join(root, "pkg", ".opencode")] != "read" {
+		t.Errorf("link to a plain folder inside the grant = %q, want read", got[filepath.Join(root, "pkg", ".opencode")])
+	}
+	if len(scan.grantLinks) != 3 || len(confirm) != 1 || !strings.Contains(confirm[0], "허용된 폴더") || len(partial) != 0 {
+		t.Errorf("grantLinks %q partial %q confirm %q", scan.grantLinks, partial, confirm)
+	}
+	if odd := codexOddPath(plan, ""); odd != "" {
+		t.Errorf("odd path %q", odd)
+	}
+}
+
+func TestCodexProjectConfigReasonsForLimitsAndOddNames(t *testing.T) {
+	// Arrange
+	root, err := sandbox.CanonicalPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "a*b", ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan := codexTestPlan(t, sandbox.Folder{Path: root, Access: sandbox.ReadWrite})
+
+	// Act
+	scan := codexProjectConfig(plan)
+	partial, confirm := codexProjectConfigReasons(codexProjectConfigScan{truncated: true, oddNames: scan.oddNames})
+
+	// Assert
+	if scan.oddNames != 1 {
+		t.Fatalf("oddNames = %d", scan.oddNames)
+	}
+	if len(partial) != 2 || len(confirm) != 0 || !strings.Contains(partial[0], "20,000") || !strings.Contains(partial[1], "1개") {
+		t.Errorf("partial %q confirm %q", partial, confirm)
+	}
+	if scan.truncated {
+		t.Error("a small folder was reported as truncated")
+	}
+}
+
+func TestCodexProfileKeepsLinksToReadOnlyGrantsAndNeverListsLinksToWritableOnes(t *testing.T) {
+	// Arrange
+	root, err := sandbox.CanonicalPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOnly, err := sandbox.CanonicalPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "pkg"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(readOnly, filepath.Join(root, "pkg", ".cursor")); err != nil {
+		t.Fatal(err)
+	}
+	plan := codexTestPlan(t, sandbox.Folder{Path: root, Access: sandbox.ReadWrite}, sandbox.Folder{Path: readOnly, Access: sandbox.ReadOnly})
+
+	// Act
+	scan := codexProjectConfig(plan)
+
+	// Assert
+	if len(scan.grantLinks) != 0 {
+		t.Errorf("a link to a read-only grant was treated as a grant link: %q", scan.grantLinks)
+	}
+	link := filepath.Join(root, "pkg", ".cursor")
+	if !slices.ContainsFunc(scan.denies, func(entry sandbox.OwnedPath) bool { return entry.Path == link }) {
+		t.Errorf("the link entry is missing: %v", scan.denies)
+	}
+}
+
+func TestCodexProjectConfigReasonsNameUnreadableGitConfigs(t *testing.T) {
+	// Act
+	partial, confirm := codexProjectConfigReasons(codexProjectConfigScan{unreadable: []string{"/x/.git/config"}})
+
+	// Assert
+	if len(partial) != 1 || len(confirm) != 0 || !strings.Contains(partial[0], "‘config’") {
+		t.Errorf("partial %q confirm %q", partial, confirm)
+	}
+}

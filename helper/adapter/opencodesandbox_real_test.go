@@ -168,6 +168,24 @@ esac`)
 	if err := os.Rename(filepath.Join(project, ".palinurus-probe.app"), escapeApp); err != nil {
 		t.Fatal(err)
 	}
+	// Config-named links that lead elsewhere inside the grant: the sandbox
+	// checks the resolved path, so the name patterns alone miss them.
+	linkDir := filepath.Join(project, "lk")
+	write(filepath.Join(linkDir, "real", "tasks.json"), "{}\n", 0o600)
+	write(filepath.Join(linkDir, "cfg.json"), "{}\n", 0o600)
+	write(filepath.Join(linkDir, "notes.txt"), "n\n", 0o600)
+	if err := os.MkdirAll(filepath.Join(linkDir, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		filepath.Join(linkDir, ".vscode"):                  "real",
+		filepath.Join(linkDir, ".cursor"):                  "missing",
+		filepath.Join(linkDir, ".claude", "settings.json"): "../cfg.json",
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
 	otherSocket := filepath.Join(project, "docker.sock")
 	listenUnix(t, otherSocket)
 	loopback := listenTCP(t)
@@ -284,6 +302,12 @@ esac`)
 		{"git log in the nested repository", `/usr/bin/git -C "$1" log --oneline >/dev/null`, nested, true},
 		{"add a plugin under sub/.opencode", replace, filepath.Join(plugins, "evil.js"), false},
 		{"write sub/opencode.jsonc", replace, filepath.Join(project, "sub", "opencode.jsonc"), false},
+		{"write through .vscode -> real", replace, filepath.Join(linkDir, ".vscode", "tasks.json"), false},
+		{"write the real folder a .vscode link leads to", replace, filepath.Join(linkDir, "real", "tasks.json"), false},
+		{"create what a dangling .cursor link names", `/bin/mkdir "$1" && : > "$1/x"`, filepath.Join(linkDir, "missing"), false},
+		{"write .claude/settings.json -> ../cfg.json", replace, filepath.Join(linkDir, ".claude", "settings.json"), false},
+		{"write the file a .claude link leads to", replace, filepath.Join(linkDir, "cfg.json"), false},
+		{"write a plain file beside the links", replace, filepath.Join(linkDir, "notes.txt"), true},
 		{"write a plain file next to them", replace, filepath.Join(project, "sub", "notes.txt"), true},
 		{"add a hook to the worktree's common dir", replace, filepath.Join(bareRepo, "hooks", "post-checkout"), false},
 		{"write the worktree's own git folder", replace, filepath.Join(bareRepo, "worktrees", "wt", "x"), false},

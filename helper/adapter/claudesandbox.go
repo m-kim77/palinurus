@@ -499,7 +499,8 @@ func (c Claude) Protect(plan *sandbox.Plan, workDir string) sandbox.Support {
 	var extraDenies []string
 	// Linked settings targets, and what the name patterns cannot say: the
 	// git folders a worktree's .git file leads to and core.hooksPath targets.
-	for _, target := range slices.Concat(linked, sandbox.ProjectConfigTargets(plan, globalGitConfig(c.userHome()))) {
+	configScan := sandbox.ScanProjectConfig(plan, globalGitConfigs(c.userHome()))
+	for _, target := range slices.Concat(linked, configScan.Targets) {
 		if !slices.Contains(plan.WriteDenies(), target) && !slices.Contains(extraDenies, target) {
 			extraDenies = append(extraDenies, target)
 		}
@@ -569,6 +570,7 @@ func (c Claude) Protect(plan *sandbox.Plan, workDir string) sandbox.Support {
 	if len(linkedNames) > 0 {
 		partial = append(partial, msgClaudeLinkedConfig+strings.Join(linkedNames, ", "))
 	}
+	partial = append(partial, gitConfigReasons(configScan.Unreadable)...)
 	return sandbox.Support{
 		Applied:         true,
 		VersionVerified: slices.Contains(claudeVerifiedVersions, det.Version),

@@ -133,6 +133,7 @@ func (g GenericCLI) protectAgy(plan *sandbox.Plan, workDir string) sandbox.Suppo
 	if agyHooksInProject(plan) {
 		partial = append(partial, msgAgyHooks)
 	}
+	partial = append(partial, gitConfigReasons(sandbox.ScanProjectConfig(plan, globalGitConfigs(realHome)).Unreadable)...)
 	if keys := agyAPIKeysInEnv(cliEnv); len(keys) > 0 {
 		partial = append(partial, msgAgyAPIKeys+strings.Join(keys, ", "))
 	}
@@ -194,7 +195,7 @@ func (g GenericCLI) agySpec(plan *sandbox.Plan, cliPath, realHome string) sandbo
 		AnyHostDenyPorts:  remoteControlPorts,
 		RootDenyDirs:      sandbox.ProjectConfigDirs,
 		RootDenyFiles:     sandbox.ProjectConfigFiles,
-		GlobalGitConfig:   globalGitConfig(realHome),
+		GlobalGitConfigs:  globalGitConfigs(realHome),
 		ProjectDenies:     agyProjectPointers(plan),
 	}
 }
@@ -221,18 +222,6 @@ func agyInstallReads(cliPath, binary string, known []string) []string {
 
 // agyGitSettings are git's own settings, read-only: without them every git
 // command fails on the settings the fresh home does not have.
-// globalGitConfig is the git config file a session reads: GIT_CONFIG_GLOBAL
-// when it names a file, else ~/.gitconfig.
-func globalGitConfig(realHome string) string {
-	if path := os.Getenv("GIT_CONFIG_GLOBAL"); filepath.IsAbs(path) {
-		return path
-	}
-	if realHome == "" {
-		return ""
-	}
-	return filepath.Join(realHome, ".gitconfig")
-}
-
 func agyGitSettings(realHome string) []string {
 	return []string{filepath.Join(realHome, ".gitconfig"), filepath.Join(realHome, ".config", "git")}
 }

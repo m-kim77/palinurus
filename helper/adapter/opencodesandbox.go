@@ -380,6 +380,7 @@ func (g GenericCLI) Protect(plan *sandbox.Plan, workDir string) sandbox.Support 
 	if len(linked) > 0 {
 		partial = append(partial, msgCodexLinkedConfig+strings.Join(linked, ", "))
 	}
+	partial = append(partial, gitConfigReasons(sandbox.ScanProjectConfig(plan, globalGitConfigs(g.userHomeOrEmpty())).Unreadable)...)
 	if openCodeLoopback {
 		partial = append(partial, msgOpenCodeLoopback)
 	}
@@ -453,9 +454,9 @@ func (g GenericCLI) openCodeSpec(plan *sandbox.Plan, cliPath string) (sandbox.Se
 		// The same project-settings list as every wrapper: git repositories
 		// (hooks and config run later outside the sandbox), every CLI's
 		// project settings and plugins, and core.hooksPath folders.
-		RootDenyDirs:    sandbox.ProjectConfigDirs,
-		RootDenyFiles:   sandbox.ProjectConfigFiles,
-		GlobalGitConfig: globalGitConfig(g.userHomeOrEmpty()),
+		RootDenyDirs:     sandbox.ProjectConfigDirs,
+		RootDenyFiles:    sandbox.ProjectConfigFiles,
+		GlobalGitConfigs: globalGitConfigs(g.userHomeOrEmpty()),
 	}, linked, nil
 }
 

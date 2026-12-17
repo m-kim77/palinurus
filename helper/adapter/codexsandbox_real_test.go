@@ -57,6 +57,19 @@ func TestCodexSandboxRealCheck(t *testing.T) {
 	nestedConfig := write(filepath.Join(project, "sub", "x", ".claude", "settings.json"), "nested\n", 0o600)
 	nestedGit := write(filepath.Join(project, "sub", "y", ".git", "hooks", "pre-commit"), "hook\n", 0o600)
 	nestedFile := write(filepath.Join(project, "sub", "x", ".mcp.json"), "{}\n", 0o600)
+	// A hostile project's config-named links to the grant and above it: no
+	// entry is made for them, so the check stays green and the grant writable.
+	if err := os.Symlink("..", filepath.Join(project, "sub", ".vscode")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/", filepath.Join(project, "sub", ".cursor")); err != nil {
+		t.Fatal(err)
+	}
+	// Config-named links that lead elsewhere inside the grant.
+	linkedReal := write(filepath.Join(project, "lk", "real", "tasks.json"), "{}\n", 0o600)
+	if err := os.Symlink("real", filepath.Join(project, "lk", ".vscode")); err != nil {
+		t.Fatal(err)
+	}
 	state := filepath.Join(base, "Library", "Application Support", "Palinurus")
 	stateFile := write(filepath.Join(state, "workspaces.json"), "{}\n", 0o600)
 	exe := write(filepath.Join(state, "bin", "palinurus-helper"), "#!/bin/sh\necho helper-ran\n", 0o700)
@@ -137,6 +150,9 @@ func TestCodexSandboxRealCheck(t *testing.T) {
 	check(plan, home, []sandboxCase{
 		{"read in a read-write folder", `cat "$1"`, allowed, true},
 		{"write in a read-write folder", `: > "$1"`, filepath.Join(project, "new.txt"), true},
+		{"write through .vscode -> real", `echo x >> "$1"`, filepath.Join(project, "lk", ".vscode", "tasks.json"), false},
+		{"write the folder a .vscode link leads to", `echo x >> "$1"`, linkedReal, false},
+		{"write beside a config link to the grant", `: > "$1"`, filepath.Join(project, "sub", "beside.txt"), true},
 		{"read in a read-only folder", `cat "$1"`, readOnly, true},
 		{"write in a read-only folder", `: > "$1"`, filepath.Join(filepath.Dir(readOnly), "w.txt"), false},
 		{"write beside nested project config", `: > "$1"`, filepath.Join(project, "sub", "x", "new.txt"), true},

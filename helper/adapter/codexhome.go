@@ -63,17 +63,23 @@ func codexLinked(name string) bool {
 // plan's settings folder, which no CLI sandbox opens: the checked config,
 // the copied settings, the linked data entries and an empty rules folder.
 func prepareCodexSessionHome(plan *sandbox.Plan, realHome, workDir string) (string, error) {
+	return prepareCodexSessionHomeScanned(plan, realHome, workDir, codexProjectConfig(plan))
+}
+
+// prepareCodexSessionHomeScanned is prepareCodexSessionHome with the
+// project-config scan already made.
+func prepareCodexSessionHomeScanned(plan *sandbox.Plan, realHome, workDir string, scan codexProjectConfigScan) (string, error) {
 	if plan.ConfigDir() == "" {
 		return "", errors.New("protected session has no settings folder")
 	}
-	if codexOddPath(plan, canonicalCodexHome(realHome)) != "" {
+	if codexOddPathScanned(plan, canonicalCodexHome(realHome), scan) != "" {
 		return "", errors.New("a protected folder name has characters Codex cannot take")
 	}
 	userConfig, err := readCodexUserConfig(realHome)
 	if err != nil {
 		return "", err
 	}
-	config, err := protectedCodexConfig(string(userConfig), plan, realHome, workDir)
+	config, err := protectedCodexConfigScanned(string(userConfig), plan, realHome, scan, workDir)
 	if err != nil {
 		return "", err
 	}

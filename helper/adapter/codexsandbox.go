@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -48,6 +49,10 @@ const (
 	msgCodexHooks        = "Codex 훅(hooks)은 폴더 보호 밖에서 실행됩니다"
 	msgCodexAuthCommand  = "모델 제공자 인증 명령은 폴더 보호 밖에서 실행됩니다: "
 	msgCodexLinkedConfig = "설정 파일이 다른 폴더를 가리킵니다: "
+	msgCodexGrantLink    = "프로젝트에 설정 이름의 링크가 허용된 폴더를 가리키고 있습니다. 그 링크는 쓰기 보호에서 뺐습니다: "
+	msgCodexWalkLimit    = "프로젝트가 커서 다른 CLI 설정 폴더를 일부 찾지 못했습니다(20,000개 항목까지만 검사). 찾지 못한 설정은 쓸 수 있습니다"
+	msgCodexSkippedNames = "이름에 Codex 폴더 보호가 처리하지 못하는 글자가 있어 쓰기 보호에서 뺀 설정 항목이 있습니다: "
+	msgGitConfigUnread   = "읽지 못한 git 설정 파일이 있어 hook 경로와 include를 알 수 없습니다: "
 	msgCodexOddName      = "폴더 이름에 Codex 폴더 보호가 처리하지 못하는 글자(\" * ? [ ] 또는 제어 문자)가 있습니다: "
 )
 
@@ -88,7 +93,8 @@ func (c Codex) Protect(plan *sandbox.Plan, workDir string) sandbox.Support {
 		log.Printf("codex protection: %v", err)
 		return sandbox.Support{Failure: msgCodexConfigFailed}
 	}
-	if odd := codexOddPath(plan, canonicalCodexHome(realHome)); odd != "" {
+	scan := codexProjectConfig(plan)
+	if odd := codexOddPathScanned(plan, canonicalCodexHome(realHome), scan); odd != "" {
 		return sandbox.Support{Failure: msgCodexOddName + codexFolderName(odd)}
 	}
 	targets, linked := codexSettingsTargets(realHome)
@@ -100,7 +106,7 @@ func (c Codex) Protect(plan *sandbox.Plan, workDir string) sandbox.Support {
 			return sandbox.Support{Failure: msgCodexConfigFailed}
 		}
 	}
-	home, err := prepareCodexSessionHome(plan, realHome, workDir)
+	home, err := prepareCodexSessionHomeScanned(plan, realHome, workDir, scan)
 	if err != nil {
 		log.Printf("codex protection: %v", err)
 		return sandbox.Support{Failure: msgCodexConfigFailed}
@@ -123,10 +129,12 @@ func (c Codex) Protect(plan *sandbox.Plan, workDir string) sandbox.Support {
 	if len(linked) > 0 {
 		partial = append(partial, msgCodexLinkedConfig+strings.Join(linked, ", "))
 	}
+	configPartial, configConfirm := codexProjectConfigReasons(scan)
 	return sandbox.Support{
 		Applied:         true,
 		VersionVerified: slices.Contains(codexVerifiedVersions, det.Version),
-		Partial:         partial,
+		Partial:         append(partial, configPartial...),
+		Confirm:         configConfirm,
 	}
 }
 
@@ -232,6 +240,10 @@ func planReads(plan *sandbox.Plan, path string) bool {
 // profile tables. realHome is the user's CODEX_HOME, fully denied to
 // commands; cwd lists extra folders the CLI may start in.
 func protectedCodexConfig(userConfig string, plan *sandbox.Plan, realHome string, cwd ...string) (string, error) {
+	return protectedCodexConfigScanned(userConfig, plan, realHome, codexProjectConfig(plan), cwd...)
+}
+
+func protectedCodexConfigScanned(userConfig string, plan *sandbox.Plan, realHome string, scan codexProjectConfigScan, cwd ...string) (string, error) {
 	user, hasFeatures, err := withoutCodexSandboxSettings(strings.TrimPrefix(userConfig, "\uFEFF"))
 	if err != nil {
 		return "", err
@@ -240,7 +252,7 @@ func protectedCodexConfig(userConfig string, plan *sandbox.Plan, realHome string
 	if !hasFeatures {
 		head = strings.TrimSuffix(head, "\n") + codexNoPlugins + "\n"
 	}
-	tables := codexProfileTables(plan, canonicalCodexHome(realHome), codexUntrustedDirs(plan, cwd...))
+	tables := codexProfileTables(plan, canonicalCodexHome(realHome), codexUntrustedDirs(plan, cwd...), scan)
 	return head + user + tables, nil
 }
 
@@ -324,7 +336,11 @@ func codexSandboxKey(path []string) bool {
 // codexOddPath returns the first profile path Codex cannot take as an exact
 // path, or "".
 func codexOddPath(plan *sandbox.Plan, codexHome string) string {
-	for _, rule := range codexFilesystemRules(plan, codexHome) {
+	return codexOddPathScanned(plan, codexHome, codexProjectConfig(plan))
+}
+
+func codexOddPathScanned(plan *sandbox.Plan, codexHome string, scan codexProjectConfigScan) string {
+	for _, rule := range codexRulesScanned(plan, codexHome, scan) {
 		if !filepath.IsAbs(rule.path) {
 			continue
 		}
@@ -358,6 +374,12 @@ var codexAccessRank = map[string]int{"read": 0, "write": 1, "deny": 2}
 // commands have no reason to read it, and the Codex process itself is not
 // under the profile.
 func codexFilesystemRules(plan *sandbox.Plan, codexHome string) []codexRule {
+	return codexRulesScanned(plan, codexHome, codexProjectConfig(plan))
+}
+
+// codexRulesScanned is codexFilesystemRules with the project-config scan
+// already made, so one Protect scans once.
+func codexRulesScanned(plan *sandbox.Plan, codexHome string, scan codexProjectConfigScan) []codexRule {
 	var rules []codexRule
 	index := map[string]int{}
 	add := func(path, access string) {
@@ -401,8 +423,7 @@ func codexFilesystemRules(plan *sandbox.Plan, codexHome string) []codexRule {
 	// wins, tested on 0.178.0). Elsewhere an entry would open reads the plan
 	// does not give. A symlink entry is denied at its own place too, so the
 	// link cannot be pointed elsewhere.
-	home, _ := os.UserHomeDir()
-	for _, deny := range slices.Concat(plan.WriteDenyEntries(), codexProjectConfigDenies(plan, globalGitConfig(home))) {
+	for _, deny := range slices.Concat(plan.WriteDenyEntries(), scan.denies) {
 		if codexAccessAt(rules, deny.Path) != "write" {
 			continue
 		}
@@ -423,21 +444,121 @@ func codexFilesystemRules(plan *sandbox.Plan, codexHome string) []codexRule {
 	return rules
 }
 
-// codexProjectConfigDenies are the shared project-config names (§10) as
+// codexProjectConfigScan is what codexProjectConfig found.
+type codexProjectConfigScan struct {
+	// denies are the entries the profile lists.
+	denies []sandbox.OwnedPath
+	// truncated: the bounded search stopped at its entry limit.
+	truncated bool
+	// grantLinks are config-named links (or git targets) that lead to a
+	// read-write grant or a folder above one: an entry there would make the
+	// grant read-only, so none is listed.
+	grantLinks []string
+	// oddNames counts entries left out for a character the profile cannot
+	// name exactly.
+	oddNames int
+	// unreadable are git config files whose settings are unknown.
+	unreadable []string
+}
+
+// codexProjectConfig lists the shared project-config names (§10) as
 // concrete paths: Codex's profile takes exact paths only, so besides the
 // top-level entries of each read-write folder (Codex itself protects .git
 // and .codex there) only what a bounded search finds a few levels down is
-// listed. A path with a character the profile cannot name exactly is left
-// out; a repository or config folder made deeper or later is not covered.
-func codexProjectConfigDenies(plan *sandbox.Plan, globalConfig string) []sandbox.OwnedPath {
-	var kept []sandbox.OwnedPath
-	for _, entry := range sandbox.ProjectConfigPaths(plan, globalConfig) {
+// listed, plus where config-named links lead. A path with a character the
+// profile cannot name exactly is left out, and so is an entry leading to a
+// read-write grant or above (a hostile project's `.vscode -> ..`); both are
+// counted for an orange reason. A repository or config folder made deeper
+// or later is not covered. It scans the disk: a Protect calls it once.
+func codexProjectConfig(plan *sandbox.Plan) codexProjectConfigScan {
+	home, _ := os.UserHomeDir()
+	found := sandbox.ScanProjectConfig(plan, globalGitConfigs(home))
+	scan := codexProjectConfigScan{truncated: found.Truncated, unreadable: found.Unreadable}
+	grants := codexGrantPaths(plan)
+	for _, entry := range found.Paths {
 		both := entry.Path + entry.LinkTarget
-		if !strings.ContainsAny(both, codexUnsafeChars) && strings.IndexFunc(both, unicode.IsControl) < 0 {
-			kept = append(kept, entry)
+		switch {
+		case codexHoldsGrant(entry.Path, grants) || entry.LinkTarget != "" && codexHoldsGrant(entry.LinkTarget, grants):
+			scan.grantLinks = append(scan.grantLinks, entry.Path)
+		case strings.ContainsAny(both, codexUnsafeChars) || strings.IndexFunc(both, unicode.IsControl) >= 0:
+			scan.oddNames++
+		default:
+			scan.denies = append(scan.denies, entry)
 		}
 	}
-	return kept
+	return scan
+}
+
+// codexGrantPaths are the read-write folders a "read" entry must never
+// cover whole: the grants and the read-write session folder. A link to a
+// read-only grant, the MCP folder or the helper binary keeps its entry,
+// because that entry only keeps reads as they are.
+func codexGrantPaths(plan *sandbox.Plan) []string {
+	grants := plan.ReadWrite()
+	for _, exception := range plan.DenyExceptions() {
+		if exception.Access == sandbox.ReadWrite {
+			grants = append(grants, exception.Path)
+		}
+	}
+	return grants
+}
+
+// gitConfigReasons is the orange reason for git config files that could
+// not be read, "" entries left out; none gives nil.
+func gitConfigReasons(unreadable []string) []string {
+	if len(unreadable) == 0 {
+		return nil
+	}
+	var names []string
+	for _, path := range unreadable {
+		names = append(names, codexFolderName(path))
+	}
+	return []string{msgGitConfigUnread + strings.Join(names, ", ")}
+}
+
+// globalGitConfigs are the global git config files of the real home, for
+// the process environment and the user's shell environment alike.
+func globalGitConfigs(realHome string) []string {
+	return sandbox.GlobalGitConfigs(realHome, shellEnvironment())
+}
+
+// codexHoldsGrant reports whether path is a grant or a folder above one.
+func codexHoldsGrant(path string, grants []string) bool {
+	prefix := strings.TrimSuffix(path, "/") + "/"
+	for _, grant := range grants {
+		if grant != "" && (grant == path || strings.HasPrefix(grant, prefix)) {
+			return true
+		}
+	}
+	return false
+}
+
+// codexProjectConfigReasons are the orange reasons the scan gives:
+// links to granted folders ask first, the others start without asking.
+func codexProjectConfigReasons(scan codexProjectConfigScan) (partial, confirm []string) {
+	if scan.truncated {
+		partial = append(partial, msgCodexWalkLimit)
+	}
+	if len(scan.unreadable) > 0 {
+		partial = append(partial, gitConfigReasons(scan.unreadable)...)
+	}
+	if scan.oddNames > 0 {
+		partial = append(partial, msgCodexSkippedNames+strconv.Itoa(scan.oddNames)+"개")
+	}
+	if len(scan.grantLinks) > 0 {
+		var names []string
+		for _, link := range scan.grantLinks {
+			if len(names) < 3 {
+				names = append(names, codexFolderName(link))
+			}
+		}
+		more := ""
+		if len(scan.grantLinks) > len(names) {
+			more = " 외 " + strconv.Itoa(len(scan.grantLinks)-len(names)) + "개"
+		}
+		confirm = append(confirm, msgCodexGrantLink+strings.Join(names, ", ")+more)
+	}
+	return partial, confirm
 }
 
 // codexAccessAt is the access the deepest path entry gives path, or "".
@@ -454,10 +575,10 @@ func codexAccessAt(rules []codexRule, path string) string {
 	return best
 }
 
-func codexProfileTables(plan *sandbox.Plan, codexHome string, untrusted []string) string {
+func codexProfileTables(plan *sandbox.Plan, codexHome string, untrusted []string, scan codexProjectConfigScan) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n[permissions.%s.filesystem]\n", codexProfileName)
-	for _, rule := range codexFilesystemRules(plan, codexHome) {
+	for _, rule := range codexRulesScanned(plan, codexHome, scan) {
 		fmt.Fprintf(&b, "%s = %s\n", tomlString(rule.path), tomlString(rule.access))
 	}
 	fmt.Fprintf(&b, "\n[permissions.%s.network]\nenabled = %t\n", codexProfileName, plan.Internet())

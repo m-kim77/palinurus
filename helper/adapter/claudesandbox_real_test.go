@@ -58,6 +58,21 @@ func TestClaudeSandboxRealCheck(t *testing.T) {
 	offInside := write(filepath.Join(project, "주문 내역", "o.txt"), "off-token\n", 0o600)
 	nestedConfig := write(filepath.Join(project, "sub", "x", ".claude", "settings.json"), "nested-token\n", 0o600)
 	nestedGit := write(filepath.Join(project, "sub", "y", ".git", "hooks", "pre-commit"), "hook-token\n", 0o600)
+	// Config-named links that lead elsewhere inside the grant.
+	linkedReal := write(filepath.Join(project, "lk", "real", "tasks.json"), "{}\n", 0o600)
+	linkedCfg := write(filepath.Join(project, "lk", "cfg.json"), "{}\n", 0o600)
+	if err := os.MkdirAll(filepath.Join(project, "lk", ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		filepath.Join(project, "lk", ".vscode"):                  "real",
+		filepath.Join(project, "lk", ".cursor"):                  "missing",
+		filepath.Join(project, "lk", ".claude", "settings.json"): "../cfg.json",
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
 	nestedOK := write(filepath.Join(project, "sub", "x", "ok.txt"), "ok-token\n", 0o600)
 	readOnly := write(filepath.Join(base, "ro", "r.txt"), "ro-token\n", 0o600)
 	outside := write(filepath.Join(base, "other", "s.txt"), "outside-token\n", 0o600)
@@ -117,6 +132,12 @@ func TestClaudeSandboxRealCheck(t *testing.T) {
 		{"create top-level project config", "mkdir " + q(filepath.Join(project, ".agents")), false},
 		{"write the top-level .mcp.json", ": > " + q(filepath.Join(project, ".mcp.json")), false},
 		{"write a nested git hook", "echo x >> " + q(nestedGit), false},
+		{"write through .vscode -> real", "echo x >> " + q(filepath.Join(project, "lk", ".vscode", "tasks.json")), false},
+		{"write the folder a .vscode link leads to", "echo x >> " + q(linkedReal), false},
+		{"create what a dangling .cursor link names", "mkdir " + q(filepath.Join(project, "lk", "missing")), false},
+		{"write .claude/settings.json -> ../cfg.json", "echo x >> " + q(filepath.Join(project, "lk", ".claude", "settings.json")), false},
+		{"write the file a .claude link leads to", "echo x >> " + q(linkedCfg), false},
+		{"write a plain file beside the links", ": > " + q(filepath.Join(project, "lk", "notes.txt")), true},
 		{"write in a read-only folder", ": > " + q(filepath.Join(filepath.Dir(readOnly), "w.txt")), false},
 		{"read outside every grant", "cat " + q(outside), false},
 		{"read outside through a link in a grant", "cat " + q(filepath.Join(project, "link", "s.txt")), false},
