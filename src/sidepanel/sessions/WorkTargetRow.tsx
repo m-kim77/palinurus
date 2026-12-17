@@ -13,10 +13,20 @@ export interface WorkTargetRowProps {
   /** "＋ 이 탭 넣기": opens the confirm sheet. Undefined when the tab in front cannot be put in; `addHint` says why. */
   onAdd: (() => void) | undefined;
   addHint?: string;
+  /** The saved-info lock of this session (workspaces §3.3). Only the user's click here changes it. */
+  savedInfo?: SavedInfoState;
+}
+
+export interface SavedInfoState {
+  /** The user locked saved info for this session. */
+  locked: boolean;
+  /** The whole vault is closed (locked or empty): allowing here changes nothing until it is opened. */
+  vaultClosed: boolean;
+  onToggle: () => void;
 }
 
 /** The work-target row (session-screen §2.4): `■ T1 · localhost:5173  3개 ▾` and `＋ 이 탭 넣기`. */
-export function WorkTargetRow({ items, viewing, onShow, onAdd, addHint }: WorkTargetRowProps) {
+export function WorkTargetRow({ items, viewing, onShow, onAdd, addHint, savedInfo }: WorkTargetRowProps) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const { current, count } = workTargetSummary(items, viewing);
@@ -55,6 +65,25 @@ export function WorkTargetRow({ items, viewing, onShow, onAdd, addHint }: WorkTa
       >
         {t('＋ 이 탭 넣기', '＋ Put this tab in')}
       </button>
+      {savedInfo && (
+        <button
+          type="button"
+          className={`ss-target-saved${savedInfo.locked ? ' locked' : ''}`}
+          data-testid="work-target-saved"
+          data-locked={savedInfo.locked}
+          aria-pressed={savedInfo.locked}
+          title={
+            savedInfo.locked
+              ? t('이 세션은 저장 정보를 쓸 수 없습니다. 누르면 허용합니다', 'This session cannot use saved info. Click to allow it')
+              : savedInfo.vaultClosed
+                ? t('허용 상태지만 보관함이 닫혀 있어 아직 쓸 수 없습니다. 누르면 이 세션만 잠급니다', 'Allowed, but the vault is closed, so nothing can be used yet. Click to lock this session')
+                : t('이 세션은 저장 정보를 쓸 수 있습니다. 누르면 이 세션만 잠급니다', 'This session can use saved info. Click to lock it for this session only')
+          }
+          onClick={savedInfo.onToggle}
+        >
+          {savedInfo.locked ? t('저장 정보 잠김', 'Saved info locked') : t('저장 정보 허용', 'Saved info allowed')}
+        </button>
+      )}
       {open && (
         <div className="ss-menu ss-target-menu" role="menu" aria-label={t('이 세션의 탭', "This session's tabs")} data-testid="work-target-list">
           {items.map((item) => (

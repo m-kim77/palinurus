@@ -99,6 +99,8 @@ export interface RunContextInput {
   conversation: object;
   /** Risky-click questions are forced now (the requester's terminal rules), whatever the setting says. */
   forceConfirm?: () => boolean;
+  /** The requester's workspace is locked for saved info (workspaces §3.3). */
+  savedInfoLocked?: () => boolean;
   /** Who presses, and where each risky press is recorded (the helper audit). */
   autoAllowHook?: AutoAllowHook;
 }
@@ -145,6 +147,7 @@ export function buildRunContext(input: RunContextInput): RunContext {
       allowance: newSessionAllowance(),
       activity: lease.activity,
       ...(input.forceConfirm ? { forceConfirm: input.forceConfirm } : {}),
+      ...(input.savedInfoLocked ? { savedInfoLocked: input.savedInfoLocked } : {}),
       ...(input.autoAllowHook ? { autoAllowHook: input.autoAllowHook } : {}),
     },
     { settings: input.settings, ...input.vault },

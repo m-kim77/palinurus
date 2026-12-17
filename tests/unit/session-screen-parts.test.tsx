@@ -41,6 +41,26 @@ describe('session screen parts', () => {
       expect(host.querySelectorAll('[role=menuitem]')).toHaveLength(2);
     });
 
+    it('shows the saved-info state of the session, red when locked, and its click asks for the other state', () => {
+      const onToggle = vi.fn();
+      act(() => root.render(<WorkTargetRow items={items} viewing={5} onShow={vi.fn()} onAdd={vi.fn()} savedInfo={{ locked: false, vaultClosed: false, onToggle }} />));
+      expect(q('work-target-saved')!.textContent).toBe('저장 정보 허용');
+      expect(q('work-target-saved')!.className).not.toContain('locked');
+
+      click('work-target-saved');
+      expect(onToggle).toHaveBeenCalledTimes(1);
+
+      act(() => root.render(<WorkTargetRow items={items} viewing={5} onShow={vi.fn()} onAdd={vi.fn()} savedInfo={{ locked: true, vaultClosed: false, onToggle }} />));
+      expect(q('work-target-saved')!.textContent).toBe('저장 정보 잠김');
+      expect(q('work-target-saved')!.className).toContain('locked');
+    });
+
+    it('has no saved-info button when the screen has no such state', () => {
+      act(() => root.render(<WorkTargetRow items={items} viewing={5} onShow={vi.fn()} onAdd={vi.fn()} />));
+
+      expect(q('work-target-saved')).toBeNull();
+    });
+
     it('choosing a tab only brings it to the front', () => {
       const onShow = vi.fn();
       const onAdd = vi.fn();

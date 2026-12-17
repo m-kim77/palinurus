@@ -1,3 +1,4 @@
+import { SAVED_INFO_LOCKED_TEXT, SAVED_INFO_TOOLS, savedInfoLocked, withoutSavedInfo } from './saved-info-lock';
 import { masksMissingFor, MASKS_UNAVAILABLE } from '../vault/personal';
 import { PERSONAL_TOOLS, runPersonal, type PersonalAccess } from './personal-tools';
 import { formatConsole } from '../browser/net-copy';
@@ -136,6 +137,11 @@ export interface ToolContext {
   confirmIdentity?: IdentityConfirm;
   /** Asks the user for the vault password when fill_identity or fill_saved finds the vault locked; absent in unattended runs. */
   unlockVault?: VaultUnlock;
+  /**
+   * The user locked saved info for this run's workspace (workspaces §3.3), read at every call. True refuses the
+   * vault fill tools and personal access, hides vault entries and hints; it never allows more than the vault does.
+   */
+  savedInfoLocked?: () => boolean;
   /** A vault exists but is locked: fill_saved is offered all the same, and opens it through `unlockVault`. */
   vaultLocked?: boolean;
   /** Secret values injected in this session; masked out of all subsequent tool outputs and screenshots. */
@@ -313,7 +319,9 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
   }
   const t0 = Date.now();
   // The whole call runs under the user's rules as they are now (site limit, questions, tool groups, vault).
-  const run = await withLatestPolicy(ctx);
+  const policy = await withLatestPolicy(ctx);
+  // A workspace the user locked for saved info runs without the vault, identity and personal access.
+  const run = savedInfoLocked(ctx) ? withoutSavedInfo(policy) : policy;
   // Indicators are a courtesy: a page that cannot show them does not stop the call.
   await run.activity?.step(name, run.browser.tabId).catch(() => undefined);
   const inner = await executeToolInner(name, args, run);
@@ -339,6 +347,7 @@ function finishItem(args: Record<string, unknown>, ctx: ToolContext): ToolOutput
 }
 
 async function executeToolInner(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  if (SAVED_INFO_TOOLS.has(name) && savedInfoLocked(ctx)) return { text: SAVED_INFO_LOCKED_TEXT, error: true };
   // Enforced here, not only by leaving the tools out: a model may call a tool it was not given.
   if (ctx.readOnly && !READ_ONLY.has(name)) return { text: `"${name}" is not available here: this run may only look at the page, not change it.`, error: true };
   if (QA_TOOL_NAMES.has(name) && !qaToolsEnabled(ctx)) return { text: `${name} is turned off (Settings → Tool groups → QA).`, error: true };

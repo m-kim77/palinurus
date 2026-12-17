@@ -22,8 +22,8 @@ export interface PanelLanes {
   forget: (lane: LaneId) => void;
   /** The lanes of the panel terminal's own CLI: their groups keep the terminal's labels (🤖 Pilot ●/!/✓). */
   readonly terminal: ReadonlySet<LaneId>;
-  /** The lane belongs to the panel terminal's CLI. */
-  markTerminal: (lane: LaneId) => void;
+  /** The lane belongs to the panel terminal's CLI; `session` is the helper session a call proved it came from (kept in the store). */
+  markTerminal: (lane: LaneId, session?: string) => void;
   /**
    * Applies a change of the list of every live lane's tabs (the chat's lane too) to the lanes: a tab
    * missing from `after` is released, a tab swapped for a new id keeps its owner and alias.
@@ -101,7 +101,14 @@ export function usePanelLanes(): PanelLanes {
     },
     [lanes, changed],
   );
-  const markTerminal = useCallback((lane: LaneId) => setTerminal((prev) => (prev.has(lane) ? prev : new Set([...prev, lane]))), []);
+  const markTerminal = useCallback(
+    (lane: LaneId, session?: string) => {
+      // The session first: the render the new terminal lane causes already knows which session it is.
+      if (session) lanes.setTerminalSession(lane, session);
+      setTerminal((prev) => (prev.has(lane) ? prev : new Set([...prev, lane])));
+    },
+    [lanes],
+  );
 
   const edit = useCallback(
     (before: readonly TabId[], after: readonly TabId[]) => {

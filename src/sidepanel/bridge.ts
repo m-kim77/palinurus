@@ -38,7 +38,7 @@ import { LaneScopeSync } from '../lib/bridge/lane-tabs';
 import { BrowserController } from '../lib/browser/actions';
 import { linkedAbort, tabTakenAway, TABLESS_TOOLS, watchLaneTabs } from './bridge-call-tabs';
 import type { Lane, LaneId, PendingKind } from '../lib/lane';
-import { laneRunTabs } from './bridge-lane';
+import { laneReadClient, laneRunTabs } from './bridge-lane';
 import { laneCard } from './bridge-pending';
 import { freshCards, useCardQueue, type CardKind, type CardKinds } from './card-queue';
 import type { PanelLanes } from './lanes';
@@ -91,7 +91,7 @@ const MAX_RECORDS = 300;
 let uid = 1;
 
 /** The read tools' client id of an MCP lane (see ToolContext.clientId): it lasts as long as the lane does. */
-const readClient = (lane: LaneId) => `mcp:${lane}`;
+const readClient = laneReadClient;
 
 const SESSION_GONE = 'This MCP session’s connection to Palinurus changed during the call. Call the tool again.';
 
@@ -372,6 +372,8 @@ export function useBridge(
         signal,
         // As for the session's own calls, read live before each action of the run (workspaces §8: "every MCP space and its delegations").
         forceConfirm: () => confirmRiskyInForce(false, latest.current.terminal, claim.confirmId),
+        // The requester's lock on saved info holds for its runs too (workspaces §3.3).
+        ...(laneId ? { savedInfoLocked: () => latest.current.lanes.store.savedInfoLocked(laneId) } : {}),
         autoAllowHook: delegateAutoAllow(client, (event) => latest.current.terminal?.audit(event, claim.sessionId ?? null)),
       });
       patch(id, { status: r.error ? 'error' : 'ok', ms: Date.now() - began, detail: r.text });
@@ -569,6 +571,7 @@ export function useBridge(
         vault,
         vaultLocked,
         identity: identityNow,
+        savedInfoLocked: () => laneStore.savedInfoLocked(lane.id),
         reader,
         // The user is likely in the terminal: a notification points to the notice; the call waits as long as approvals do.
         captchaNotice: captchaAsker(card('help', 'captcha', 'captcha'), client, (n) =>
@@ -627,7 +630,7 @@ export function useBridge(
   /** The terminal CLI's own MCP session (its calls carry the terminal's session id): its lane's group keeps the terminal labels. */
   const markTerminalLane = (lane: LaneId, sessionId?: string) => {
     if (!sessionId || !ownTerminalSessions(latest.current.terminal).includes(sessionId)) return;
-    latest.current.lanes.markTerminal(lane);
+    latest.current.lanes.markTerminal(lane, sessionId);
     // The session's start rights become its lane's grant once the lane is proven to be its own (sessionId is the proven id).
     grantProvenTerminalLane(lane, sessionId);
   };

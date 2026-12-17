@@ -84,6 +84,15 @@ export interface PlanLine {
   note?: string;
 }
 
+/** A file a finished run handed to its requester (delegate-task §5). */
+export interface DelegateArtifact {
+  id: string;
+  /** The run that made it. */
+  run: string;
+  /** Where the requester reads it: `@captures/<name>`. */
+  path: string;
+}
+
 /** Everything kept about one run. Masked as it is built; nothing here holds a vault, secret or turn-secret value. */
 export interface DelegateRecord {
   run: string;
@@ -119,6 +128,8 @@ export interface DelegateRecord {
   /** The latest progress line ("Click [12] → ok"). */
   last?: string;
   usage: DelegateUsage;
+  /** New captures of this run the user chose to share with the requester: copied into its @captures/ when the run ended. */
+  artifacts?: DelegateArtifact[];
   /** How long the run waited for a person (approvals, help) in all, so the usage record's time leaves it out. Never shown to an MCP client. */
   waitedMs?: number;
   startedAt: number;

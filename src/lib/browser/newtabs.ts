@@ -119,8 +119,9 @@ function backToFront(windowId: number, id: number) {
   quiet.delete(id);
   const before = (fronted.get(windowId) ?? []).find((x) => x !== id);
   if (before != null) {
-    noteOwnSwitch(before);
-    chrome.tabs.update(before, { active: true }).catch(() => {});
+    void noteOwnSwitch(before)
+      .then(() => chrome.tabs.update(before, { active: true }))
+      .catch(() => {});
   }
 }
 

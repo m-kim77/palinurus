@@ -120,7 +120,8 @@ describe('TabScope', () => {
     expect(scope.all()).toEqual([1, 2, 60]);
     expect(scope.current).toBe(2);
     expect(changes.at(-1)).toEqual([1, 2, 60]);
-    // The tab the user was looking at comes back to the front; nothing is loaded into the opener.
+    // The tab the user was looking at comes back to the front (after its own switch was noted); nothing is loaded into the opener.
+    await new Promise((r) => setTimeout(r, 0));
     expect(updates).toContainEqual([1, { active: true }]);
     expect(updates.some(([, p]) => 'url' in p)).toBe(false);
     expect(await scope.takeOpened({ rawSites: [] })).toEqual(['T3 — https://example.com/popup']);

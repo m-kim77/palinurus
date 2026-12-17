@@ -107,3 +107,6 @@ export async function laneRunTabs(lanes: PanelLanes, lane: LaneId, target: () =>
   lanes.changed();
   return run;
 }
+
+/** The read tools' and captures' client id of an MCP lane (see ToolContext.clientId): it lasts as long as the lane does. */
+export const laneReadClient = (lane: LaneId): string => `mcp:${lane}`;

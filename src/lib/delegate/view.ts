@@ -1,7 +1,7 @@
 /** A run record as a reader gets it (§3.2, §5): by detail, with results cut and the whole answer kept under a limit. */
 import { clip } from './mask';
 import { KEPT_RESULT_CHARS, SUMMARY_RESULT_CHARS, VIEW_MAX_CHARS } from './limits';
-import type { DelegateDetail, DelegateOutcome, DelegateReason, DelegateRecord, DelegateState, DelegateUsage, PlanLine, TimeoutScope, ToolsChange } from './types';
+import type { DelegateArtifact, DelegateDetail, DelegateOutcome, DelegateReason, DelegateRecord, DelegateState, DelegateUsage, PlanLine, TimeoutScope, ToolsChange } from './types';
 import { blockedByAnswerView, type BlockedBy } from './diagnose';
 import type { TableData } from '../agent/table';
 
@@ -51,6 +51,7 @@ export interface DelegateView {
   assistant_notes?: string[];
   tables?: TableData[];
   usage?: DelegateUsage;
+  artifacts?: DelegateArtifact[];
   masked?: string;
   truncated?: boolean;
   omitted_steps?: number;
@@ -116,6 +117,7 @@ function fullView(r: DelegateRecord, resultChars: number): DelegateView {
     assistant_notes: r.notes,
     ...(r.tables.length ? { tables: r.tables } : {}),
     usage: r.usage,
+    ...(r.artifacts?.length ? { artifacts: r.artifacts } : {}),
     masked: MASKED_NOTICE,
     ...(r.omittedSteps ? { truncated: true, omitted_steps: r.omittedSteps } : {}),
   };

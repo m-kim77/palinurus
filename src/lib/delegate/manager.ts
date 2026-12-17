@@ -21,7 +21,7 @@ import { recordBytes, RETENTION, toEvict, unviewedFull, type KeptRun, type Reten
 import { DelegateRun } from './run';
 import { recordDelegateUsage } from './usage';
 import { beyondParent, grantedFolders, toolFolders, type DelegateScope } from './scope';
-import type { DelegateRecord, Requester, WaitEvent } from './types';
+import type { DelegateArtifact, DelegateRecord, Requester, WaitEvent } from './types';
 import type { DelegateUser } from './waits';
 
 export interface ManagerLimits {
@@ -56,6 +56,11 @@ export interface DelegateDeps {
   /** Writes the run's usage record (§6.1); default: the usage store. Called after each model step, then at the end, and again with the diagnosis. */
   usage?: (r: DelegateRecord, diagnosis?: Diagnosis) => Promise<void>;
   onWait?: (e: WaitEvent) => void;
+  /**
+   * The run ended and its tabs are back; its captures are still there. Returns the captures the user chose to
+   * share with the requester, already copied into its @captures/ (delegate-task §5). Not called when the requester is gone.
+   */
+  handOver?: (run: { run: string; requester: Requester; client: string }) => DelegateArtifact[];
 }
 
 export interface StartRequest {
@@ -74,6 +79,8 @@ export interface StartRequest {
   parentSecrets?: () => Iterable<string>;
   /** Risky-click questions are forced now whatever the setting says (workspaces §8); read before every action. */
   forceConfirm?: () => boolean;
+  /** The requester's workspace is locked for saved info (workspaces §3.3); read before every call of the run. */
+  savedInfoLocked?: () => boolean;
   /** Who presses and where each risky press of the run is recorded (the helper audit). */
   autoAllowHook?: AutoAllowHook;
 }
@@ -246,6 +253,7 @@ export class DelegateManager {
         clientId: clientOf(id),
         conversation: this.conversationOf(session),
         ...(req.forceConfirm ? { forceConfirm: req.forceConfirm } : {}),
+        ...(req.savedInfoLocked ? { savedInfoLocked: req.savedInfoLocked } : {}),
         ...(req.autoAllowHook ? { autoAllowHook: req.autoAllowHook } : {}),
       });
       const record = run.begin(context.offeredTools);
@@ -462,9 +470,20 @@ export class DelegateManager {
     }
   }
 
-  private store(id: string, e: Entry, record: DelegateRecord): void {
+  private handOver(id: string, record: DelegateRecord): DelegateArtifact[] {
+    try {
+      return this.deps.handOver?.({ run: id, requester: record.requester, client: clientOf(id) }) ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  private store(id: string, e: Entry, ended: DelegateRecord): void {
+    // What the user chose to share goes to the requester first: the run's own captures are gone with it.
+    const artifacts = e.orphan ? [] : this.handOver(id, ended);
     // Its captures and what it read are its own: gone with it.
     endClient(clientOf(id));
+    const record = artifacts.length ? { ...ended, artifacts } : ended;
     e.record = record;
     e.bytes = recordBytes(record);
     e.finished = true;

@@ -114,7 +114,7 @@ export function App() {
   // The session screen (behind its setting): the session tab row's state, the waiting strip, the cards of each screen, and following the tab the user switches to.
   // A CLI session's lane (known from its first confirmed call) gives its tab the lane's colour and number.
   const cliLaneOf = (sessionId: string) => {
-    const lane = lanes.store.get(laneOfTerminalSession(bridge.records, sessionId) ?? '');
+    const lane = lanes.store.get(laneOfTerminalSession(bridge.records, sessionId, (s) => lanes.store.laneOfTerminalSession(s)) ?? '');
     return lane && { color: lane.color, number: lane.number };
   };
   const screen = useSessionScreen({ enabled: !!settings?.sessionScreen, lanes, views, bridge, terminal, top: chosenTab, showTop: setTab, notify: settings?.notifyWaits !== false });
@@ -282,7 +282,7 @@ export function App() {
                 agentTabs={agentTabs}
                 collapseDeferred={collapseDeferred}
                 openSettings={openSettingsAt}
-                cardFilter={screen?.cardsFor(laneOfTerminalSession(bridge.records, terminal.selectedSessionId))}
+                cardFilter={screen?.cardsFor(laneOfTerminalSession(bridge.records, terminal.selectedSessionId, (s) => lanes.store.laneOfTerminalSession(s)))}
                 sessionAccounts={sessionAccounts}
                 startRequest={startRequest}
                 onStartRequestHandled={startHandled}

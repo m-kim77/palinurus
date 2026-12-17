@@ -16,6 +16,7 @@ type PanelFields = Pick<
   | 'vault'
   | 'vaultLocked'
   | 'identity'
+  | 'savedInfoLocked'
   | 'activeSecrets'
   | 'turnSecrets'
   | 'activity'

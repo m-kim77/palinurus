@@ -81,6 +81,7 @@ interface Setup {
   user?: Partial<DelegateUser>;
   identity?: () => Promise<never[]>;
   settings?: ReturnType<typeof baseSettings>;
+  handOver?: ConstructorParameters<typeof DelegateManager>[0]['handOver'];
 }
 
 function setup(opts: Setup = {}) {
@@ -93,6 +94,7 @@ function setup(opts: Setup = {}) {
     user,
     client: (p) => opts.clients?.[p.id] ?? scripted([answer('done')]),
     identity,
+    handOver: opts.handOver,
   });
   const request = (over: Partial<StartRequest> = {}): StartRequest => ({
     requester: { session: 's1', client: 'Claude Code' },
@@ -325,6 +327,31 @@ describe('captures and the read store per run', () => {
     await finished(manager, rec.run);
 
     expect(hasCaptures(`delegate:${rec.run}`)).toBe(false);
+  });
+
+  it('hands over the run’s captures to the requester before they are forgotten, and records them as artifacts', async () => {
+    const handOver = vi.fn(({ client }: { client: string }) => (hasCaptures(client) ? [{ id: 'a1', run: 'dx', path: '@captures/mine.png' }] : []));
+    const { manager, request } = setup({ clients: { p1: scripted(['hang']) }, handOver });
+    const rec = await started(manager, request());
+    await saveCapture(`delegate:${rec.run}`, 'mine.png', PNG);
+
+    manager.stop('s1', rec.run);
+    const done = await finished(manager, rec.run);
+
+    expect(handOver).toHaveBeenCalledWith({ run: rec.run, requester: { session: 's1', client: 'Claude Code' }, client: `delegate:${rec.run}` });
+    expect(done?.artifacts).toEqual([{ id: 'a1', run: 'dx', path: '@captures/mine.png' }]);
+    expect(hasCaptures(`delegate:${rec.run}`)).toBe(false);
+  });
+
+  it('survives a hand-over that fails: the run still ends, without artifacts', async () => {
+    const { manager, request } = setup({ clients: { p1: scripted(['hang']) }, handOver: () => { throw new Error('boom'); } });
+    const rec = await started(manager, request());
+
+    manager.stop('s1', rec.run);
+    const done = await finished(manager, rec.run);
+
+    expect(done?.state).toBe('done');
+    expect(done?.artifacts).toBeUndefined();
   });
 
   it('forgets the captures of a session’s runs when the session ends', async () => {

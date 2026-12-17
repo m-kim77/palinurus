@@ -185,6 +185,51 @@ export function getCaptureFile(client: string | undefined, path: string): File {
   return file;
 }
 
+export interface CopiedCapture {
+  /** The path in the source client's captures. */
+  from: string;
+  /** The path it has in the target's captures (renamed when the name was taken). */
+  path: string;
+}
+
+/** `name.png` taken: `name-2.png`, `name-3.png`… (never an overwrite). */
+function freeName(name: string, taken: Map<string, File>): string {
+  if (!taken.has(normKey(name))) return name;
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '';
+  for (let n = 2; ; n++) {
+    const candidate = `${stem}-${n}${ext}`;
+    if (!taken.has(normKey(candidate))) return candidate;
+  }
+}
+
+/**
+ * Copies every capture of `from` into `to`'s captures under a name no capture of `to` has (a file of
+ * `to` is never overwritten). Stops at the per-client limit; `skipped` counts what did not fit.
+ */
+export function copyCaptures(from: string, to: string): { copied: CopiedCapture[]; skipped: number } {
+  const source = bucketFor(from);
+  const copied: CopiedCapture[] = [];
+  if (!source || source.size === 0 || from === to) return { copied, skipped: 0 };
+  let target = store.get(clientKeyOf(to));
+  let skipped = 0;
+  for (const file of [...source.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+    if ((target?.size ?? 0) >= MAX_CAPTURES_PER_CLIENT) {
+      skipped += 1;
+      continue;
+    }
+    if (!target) {
+      target = new Map();
+      store.set(clientKeyOf(to), target);
+    }
+    const name = freeName(file.name, target);
+    target.set(normKey(name), new File([file], name, { type: file.type, lastModified: file.lastModified }));
+    copied.push({ from: `${CAPTURES_DIR}/${file.name}`, path: `${CAPTURES_DIR}/${name}` });
+  }
+  return { copied, skipped };
+}
+
 export function forgetCaptures(client?: string): void {
   store.delete(clientKeyOf(client));
 }

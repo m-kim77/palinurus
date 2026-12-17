@@ -4,6 +4,7 @@
  * handling, the step recorded for replay, and network/console attribution all happen here, so a
  * batch cannot take a shorter path than a single call. The page snapshot is the caller's.
  */
+import { SAVED_INFO_LOCKED_TEXT, SAVED_INFO_TOOLS, savedInfoLocked } from './saved-info-lock';
 import { labelMask, maskContextOf } from '../mask/context';
 import { isLoginId } from '../vault/logins';
 import { policyFor, shown } from '../mask';
@@ -110,6 +111,7 @@ async function preflight(name: string, args: Record<string, unknown>, ctx: ToolC
   const b = ctx.browser;
   const turnedOff = live && toolGroupRefusal(ctx, name, live.toolGroups);
   if (turnedOff) return turnedOff;
+  if (SAVED_INFO_TOOLS.has(name) && savedInfoLocked(ctx)) return SAVED_INFO_LOCKED_TEXT;
   if (ctx.unattended && (name === 'fill_saved' || name === 'fill_identity')) return 'Saved logins and identity profiles are not used in an unattended run.';
   // Dialogs and the network log need the debugger from the first action on, not only once a click
   // or keystroke happens to attach it. Best effort: navigate must still work from a page that can't be attached.

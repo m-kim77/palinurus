@@ -519,6 +519,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         memo: memo.current,
         conversation: conversation.current,
         identity,
+        savedInfoLocked: () => lane.store.savedInfoLocked(lane.id),
         confirmIdentity: identityAsker(ctrl.signal, setIdentityPending),
         // Waits until the user solves it or presses Skip (or Stop): the user is here, in the panel.
         captchaNotice: captchaAsker(setCaptchaPending),

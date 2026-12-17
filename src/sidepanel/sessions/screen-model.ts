@@ -236,13 +236,25 @@ export function addTabSheetText(plan: Extract<AddTabPlan, { kind: 'free' | 'take
 
 // ---- Terminal sessions ----------------------------------------------------------------------
 
-/** The lane of a terminal session: the lane its first confirmed call came from. A session that has made no call has none yet. */
-export function laneOfTerminalSession(records: readonly { lane?: LaneId; sessionId?: string }[], sessionId: string | null | undefined): LaneId | undefined {
+/**
+ * The lane of a terminal session: the lane its first confirmed call came from. A session that has made no call has none yet.
+ * `proven` is what the lane store learned when a call proved the session (it outlives the call records, which can be
+ * cleared and are cut to the latest ones).
+ */
+export function laneOfTerminalSession(
+  records: readonly { lane?: LaneId; sessionId?: string }[],
+  sessionId: string | null | undefined,
+  proven?: (session: string) => LaneId | undefined,
+): LaneId | undefined {
   if (!sessionId) return undefined;
-  return records.find((r) => r.sessionId === sessionId && r.lane)?.lane;
+  return records.find((r) => r.sessionId === sessionId && r.lane)?.lane ?? proven?.(sessionId);
 }
 
 /** The helper session id a terminal lane belongs to, if any call proved it. */
-export function terminalSessionOfLane(records: readonly { lane?: LaneId; sessionId?: string }[], lane: LaneId): string | undefined {
-  return records.find((r) => r.lane === lane && r.sessionId)?.sessionId;
+export function terminalSessionOfLane(
+  records: readonly { lane?: LaneId; sessionId?: string }[],
+  lane: LaneId,
+  proven?: (lane: LaneId) => string | undefined,
+): string | undefined {
+  return records.find((r) => r.lane === lane && r.sessionId)?.sessionId ?? proven?.(lane);
 }

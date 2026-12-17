@@ -5,7 +5,7 @@
  * is off while the sessionScreen setting is off.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { keepOwnSwitches, ownSwitches } from '../../lib/browser/own-switches';
+import { collectOwnSwitches, keepOwnSwitches, pruneStoredOwnSwitches } from '../../lib/browser/own-switches';
 import type { Lane, LaneColor, LaneId } from '../../lib/lane';
 import type { BridgeState } from '../bridge';
 import type { BridgeCard } from '../card-queue';
@@ -93,7 +93,7 @@ export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top,
   // An external session that ended has no screen to show.
   const openLane = open && externalRows.some((r) => r.lane === open) ? open : undefined;
   const shownChatLane = views.active()?.lane.id;
-  const terminalLane = laneOfTerminalSession(bridge.records, terminal.selectedSessionId);
+  const terminalLane = laneOfTerminalSession(bridge.records, terminal.selectedSessionId, (s) => store.laneOfTerminalSession(s));
   const current = top === 'chat' ? (openLane ?? shownChatLane) : top === 'terminal' ? terminalLane : undefined;
 
   const screenOf = useCallback((lane: LaneId) => screenLaneId((id) => store.get(id), lane), [store]);
@@ -114,7 +114,7 @@ export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top,
         setOpen(lane);
         showTop('chat');
       } else {
-        const session = terminalSessionOfLane(b.records, lane);
+        const session = terminalSessionOfLane(b.records, lane, (l) => store.terminalSessionOf(l));
         if (session) term.selectSession(session);
         showTop('terminal');
       }
@@ -133,8 +133,15 @@ export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top,
     void chrome.windows.getCurrent().then((w) => {
       if (live) panelWindow = w.id;
     }, () => undefined);
+    // Activations are handled one after the other: each one consumes its own-switch record.
+    let queue: Promise<void> = Promise.resolve();
     const onActivated = (info: { tabId: number; windowId: number }) => {
+      queue = queue.then(() => handle(info)).catch(() => undefined);
+    };
+    const handle = async (info: { tabId: number; windowId: number }) => {
       if (panelWindow === undefined) return;
+      const own = await collectOwnSwitches();
+      if (!live) return;
       const { chatRows: chats, externalRows: externals, terminalLanes, current } = latest.current;
       const result = followedSession({
         activated: info.tabId,
@@ -146,10 +153,11 @@ export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top,
         },
         current,
         sessions: [...chats, ...externals].map((r) => r.lane).concat(terminalLanes),
-        own: ownSwitches(),
+        own,
         now: Date.now(),
       });
       keepOwnSwitches(result.own);
+      void pruneStoredOwnSwitches(result.own);
       if (!result.lane) return;
       goTo(result.lane);
     };

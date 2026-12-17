@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { getVaultStatus } from '../../lib/vault/store';
 import { noteOwnSwitch } from '../../lib/browser/own-switches';
 import { t } from '../../lib/i18n';
 import type { LaneId } from '../../lib/lane';
@@ -9,7 +10,7 @@ import { MoveTabSheet, WorkTargetRow } from './WorkTargetRow';
 
 /** Brings the tab to the front (the tab's window too). The session's tabs do not change. */
 async function showTab(tab: number): Promise<void> {
-  noteOwnSwitch(tab);
+  await noteOwnSwitch(tab);
   const found = await chrome.tabs.update(tab, { active: true }).catch(() => undefined);
   if (found?.windowId != null) await chrome.windows.update(found.windowId, { focused: true }).catch(() => undefined);
 }
@@ -28,6 +29,16 @@ export function WorkTargetBar({ lanes, lane }: { lanes: PanelLanes; lane: LaneId
     const offs = [store.onTabTaken(again), store.onTabLeft(again), store.onTabReplaced(again)];
     return () => offs.forEach((off) => off());
   }, [store]);
+
+  // The vault's own state, only for the hint: the lock here narrows it and never opens it.
+  const [vaultClosed, setVaultClosed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void getVaultStatus().then((s) => live && setVaultClosed(s !== 'unlocked'), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const ids = store.tabsOf(lane);
   const info = useTabInfo(ids);
@@ -62,6 +73,16 @@ export function WorkTargetBar({ lanes, lane }: { lanes: PanelLanes; lane: LaneId
         onShow={(tab) => void showTab(tab)}
         onAdd={canAdd && viewed?.id != null ? () => setSheetFor(viewed.id) : undefined}
         addHint={addHint}
+        savedInfo={{
+          locked: store.savedInfoLocked(lane),
+          vaultClosed,
+          onToggle: () => {
+            if (store.setSavedInfoLocked(lane, !store.savedInfoLocked(lane))) {
+              bump((n) => n + 1);
+              changed();
+            }
+          },
+        }}
       />
       {sheetPlan && (sheetPlan.kind === 'free' || sheetPlan.kind === 'taken') && (
         <MoveTabSheet

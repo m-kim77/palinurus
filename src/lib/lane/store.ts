@@ -67,6 +67,10 @@ export class LaneStore {
   private readonly leftListeners = new Set<(e: TabLeftEvent) => void>();
   private readonly takenListeners = new Set<(e: TabTakenEvent) => void>();
   private readonly endListeners = new Set<(lane: LaneId) => void>();
+  /** Lanes the user locked for saved info (workspaces §3.3). Only the panel's own UI sets it: no tool does. */
+  private readonly savedInfoLocks = new Set<LaneId>();
+  /** The helper terminal session each terminal lane was proven to belong to (per-call proof), from its first proven call on. */
+  private readonly terminalSessions = new Map<LaneId, string>();
 
   /** Called with the lane's id whenever a live lane ends (what belongs to the lane elsewhere is let go). Returns the unsubscribe. */
   onEnd(fn: (lane: LaneId) => void): () => void {
@@ -122,6 +126,8 @@ export class LaneStore {
     this.registry = ended.state;
     this.table = dropped.state;
     this.endedTabs.set(id, dropped.result);
+    this.savedInfoLocks.delete(id);
+    this.terminalSessions.delete(id);
     for (const tab of dropped.result) this.left({ lane: id, tab, reason: 'ended' });
     for (const fn of this.endListeners) fn(id);
     return { lane: ended.result.lane, releasedTabs: dropped.result, dropped: ended.result.dropped };
@@ -138,6 +144,44 @@ export class LaneStore {
   /** The tabs a lane's tab group shows: a live lane's own, an ended lane's as they were when it ended. */
   groupTabs(id: LaneId): TabId[] {
     return this.get(id)?.done ? [...(this.endedTabs.get(id) ?? [])] : this.tabsOf(id);
+  }
+
+  /**
+   * A call proved that this lane belongs to the panel terminal's session `session`. The first proof stays: a
+   * lane never changes its session, and a session never takes a lane that is another's.
+   */
+  setTerminalSession(lane: LaneId, session: string): boolean {
+    if (!this.live(lane) || this.terminalSessions.has(lane)) return false;
+    for (const s of this.terminalSessions.values()) if (s === session) return false;
+    this.terminalSessions.set(lane, session);
+    return true;
+  }
+
+  terminalSessionOf(lane: LaneId): string | undefined {
+    return this.terminalSessions.get(lane);
+  }
+
+  laneOfTerminalSession(session: string): LaneId | undefined {
+    for (const [lane, s] of this.terminalSessions) if (s === session) return lane;
+    return undefined;
+  }
+
+  /**
+   * Whether saved info (the vault fill tools and personal access) is locked for the lane. It can only
+   * narrow what the vault and the settings allow. A delegated run's lane is locked while its parent is.
+   */
+  savedInfoLocked(id: LaneId): boolean {
+    if (this.savedInfoLocks.has(id)) return true;
+    const owner = this.get(id)?.owner;
+    return owner?.kind === 'delegate' && owner.parent !== id && this.savedInfoLocked(owner.parent);
+  }
+
+  /** The user's choice in the panel. A lane that is not live keeps no choice. */
+  setSavedInfoLocked(id: LaneId, locked: boolean): boolean {
+    if (!this.live(id) || this.savedInfoLocks.has(id) === locked) return false;
+    if (locked) this.savedInfoLocks.add(id);
+    else this.savedInfoLocks.delete(id);
+    return true;
   }
 
   setActivity(id: LaneId, activity: LaneActivity): void {

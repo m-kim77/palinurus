@@ -32,8 +32,7 @@ export function openSession(lane: LaneId, store: Pick<LaneStore, 'tabsOf'>, goTo
   goTo(lane);
   const [tab] = store.tabsOf(lane);
   if (tab === undefined) return;
-  noteOwnSwitch(tab);
-  void goToTab(tab);
+  void noteOwnSwitch(tab).then(() => goToTab(tab));
 }
 
 /** Returns the waits being told: the sessions' own and the held ends of delegated runs. */

@@ -5,6 +5,7 @@
  */
 import type { LivePolicy, ToolContext } from './tools';
 import type { FolderRights } from '../files/rights';
+import { savedInfoLocked, withoutSavedInfo } from './saved-info-lock';
 
 /** The user's rules as they are now; undefined when the run has none to read or they cannot be read (the run's own stand). */
 export async function readLivePolicy(ctx: ToolContext): Promise<LivePolicy | undefined> {
@@ -17,6 +18,12 @@ export async function readLivePolicy(ctx: ToolContext): Promise<LivePolicy | und
  * locked since then, or one that could not be read, gives no entries (no hints, no saved values).
  */
 export function underLivePolicy(ctx: ToolContext, live: LivePolicy | undefined): ToolContext {
+  const under = underRules(ctx, live);
+  // A workspace locked for saved info never gets the live vault back, whatever the vault says.
+  return savedInfoLocked(ctx) ? withoutSavedInfo(under) : under;
+}
+
+function underRules(ctx: ToolContext, live: LivePolicy | undefined): ToolContext {
   if (!live) return ctx;
   const vault = live.vaultLocked ? undefined : live.vault;
   return {

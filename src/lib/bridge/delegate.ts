@@ -111,6 +111,8 @@ export interface DelegateCallDeps {
   signal?: AbortSignal;
   /** Risky-click questions are forced now for this caller (confirmRiskyInForce), read before every action of its runs. */
   forceConfirm?: () => boolean;
+  /** The requester's workspace is locked for saved info: its runs start and stay locked. */
+  savedInfoLocked?: () => boolean;
   /** Who presses and where each risky press of its runs is recorded (the helper audit). */
   autoAllowHook?: AutoAllowHook;
 }
@@ -194,6 +196,7 @@ async function start(args: Record<string, unknown>, deps: DelegateCallDeps): Pro
     vault: deps.vault,
     ...(deps.secrets ? { parentSecrets: deps.secrets } : {}),
     ...(deps.forceConfirm ? { forceConfirm: deps.forceConfirm } : {}),
+    ...(deps.savedInfoLocked ? { savedInfoLocked: deps.savedInfoLocked } : {}),
     ...(deps.autoAllowHook ? { autoAllowHook: deps.autoAllowHook } : {}),
   });
   if (!started.ok) return refuse(started.error, started.message);

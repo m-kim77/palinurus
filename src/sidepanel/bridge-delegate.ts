@@ -19,7 +19,8 @@ import { syncServedModel } from '../lib/providers/served';
 import { loadSettings } from '../lib/settings-store';
 import { attention, bridgeAsk } from './bridge-ask';
 import { watchLaneTabs } from './bridge-call-tabs';
-import { reserveAgentTab } from './bridge-lane';
+import { laneReadClient, reserveAgentTab } from './bridge-lane';
+import { captureShare, handOverCaptures } from './sessions/capture-share';
 import { laneCard } from './bridge-pending';
 import { captchaAsker } from './captcha-ask';
 import { freshCards, type CardKind, type CardKinds, type CardOwner, type CardQueue } from './card-queue';
@@ -176,7 +177,9 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
   const ownerOf = (run: string): CardOwner => {
     const r = recordOf(run);
     const lane = laneOf(run);
-    return { label: t(`위임: ${r?.model.label ?? run}`, `Delegated: ${r?.model.label ?? run}`), ...(lane ? { lane } : {}) };
+    // A run whose lane is gone still belongs to the session that asked for it (a lane-less card would show on every screen).
+    const screen = lane ?? r?.requester.session;
+    return { label: t(`위임: ${r?.model.label ?? run}`, `Delegated: ${r?.model.label ?? run}`), ...(screen ? { lane: screen } : {}) };
   };
   /** The run's card, queued with every other, shown on the run's lane (its tab group turns red while it waits). */
   const card = <K extends CardKind>(run: string, kind: 'approval' | 'help', cardKind: K): ((p: CardKinds[K] | null) => void) => {
@@ -232,6 +235,8 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
     served: async (p) => (await syncServedModel(p)).provider,
     identity: loadIdentityHints,
     onChange: () => deps.onChange(),
+    // The user's "새 캡처 공유" choice for the run, read when it ends (delegate-task §5).
+    handOver: ({ run, requester, client }) => handOverCaptures(captureShare, run, client, laneReadClient(requester.session)),
   });
 
   return {
