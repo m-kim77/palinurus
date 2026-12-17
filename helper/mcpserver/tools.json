@@ -997,6 +997,10 @@
             "type": "integer"
           },
           "description": "Up to 3 parts to return at readable scale, 1-based"
+        },
+        "save_as": {
+          "type": "string",
+          "description": "Optional filename (.jpg, .jpeg, or .png, no \"/\" or \"..\") to keep this capture in session memory as \"@captures/<name>\" for upload_file. Existing names are not overwritten (max 20 captures per session)."
         }
       }
     }
@@ -1022,26 +1026,26 @@
   },
   {
     "name": "list_files",
-    "description": "List files in the user's connected local folders. Paths look like \"FolderName/sub/file.txt\". Empty path lists the folders.",
+    "description": "List files in connected local folders and any session screenshot captures (\"@captures/\"). Paths look like \"FolderName/sub/file.txt\" or \"@captures\". Empty path lists all available folders and captures.",
     "parameters": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "Folder path (default: all folders)"
+          "description": "Folder path (default: all folders and captures)"
         }
       }
     }
   },
   {
     "name": "read_file",
-    "description": "Read a text file (or view an image) from the user's connected local folders.",
+    "description": "Read a text file (or view an image) from connected local folders or session screenshot captures (\"@captures/<name>\").",
     "parameters": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "e.g. \"FolderName/notes/todo.md\""
+          "description": "e.g. \"FolderName/notes/todo.md\" or \"@captures/proof.jpg\""
         },
         "offset": {
           "type": "integer",
@@ -1055,7 +1059,7 @@
   },
   {
     "name": "upload_file",
-    "description": "Choose a file from the user's connected local folders in a file input on the page (role file-input, or the upload button next to it), as if picked in the file dialog. Use list_files to find the path. Submit the form afterwards if needed.",
+    "description": "Choose a file from connected local folders or session screenshot captures (\"@captures/<name>\" saved with screenshot save_as) in a file input on the page (role file-input, or the upload button next to it), as if picked in the file dialog. Use list_files to find the path. Submit the form afterwards if needed.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1065,7 +1069,7 @@
         },
         "path": {
           "type": "string",
-          "description": "e.g. \"FolderName/images/photo.png\""
+          "description": "e.g. \"FolderName/images/photo.png\" or \"@captures/proof.jpg\""
         }
       },
       "required": [

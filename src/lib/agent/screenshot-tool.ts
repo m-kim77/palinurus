@@ -4,6 +4,8 @@
  */
 import { ShotRefused, type BrowserController } from '../browser/actions';
 import { screenshotRequest } from '../browser/shot-plan';
+import { saveCapture, validateCaptureName } from '../files/captures';
+import { formatSize } from '../files/store';
 import { CaptchaWithheld } from '../read/captcha';
 import type { ToolOutput } from './tools';
 
@@ -22,13 +24,46 @@ export async function pageShot(b: BrowserController, secrets?: Iterable<string>)
   }
 }
 
-export async function screenshotTool(b: BrowserController, args: Record<string, unknown>, secrets?: Iterable<string>): Promise<ToolOutput> {
+export async function screenshotTool(
+  b: BrowserController,
+  args: Record<string, unknown>,
+  secrets?: Iterable<string>,
+  clientId?: string,
+): Promise<ToolOutput> {
   const req = screenshotRequest(args);
   if (req.kind === 'error') return { text: req.message, error: true };
+  const hasSaveAs = args.save_as !== undefined && args.save_as !== null;
+  if (hasSaveAs) {
+    const check = validateCaptureName(args.save_as);
+    if (!check.ok) return { text: check.error, error: true };
+    if (req.kind === 'parts' && req.parts.length > 1) {
+      return { text: 'save_as saves one image at a time; capture the viewport, overview, or a single part.', error: true };
+    }
+  }
   try {
-    if (req.kind === 'viewport') return { text: 'Screenshot attached.', images: [await b.screenshot(secrets)] };
-    const shots = await b.pageScreenshots(req, secrets);
-    return { text: shots.text, images: shots.images.length ? shots.images : undefined, error: shots.error };
+    let out: ToolOutput;
+    if (req.kind === 'viewport') {
+      out = { text: 'Screenshot attached.', images: [await b.screenshot(secrets)] };
+    } else {
+      const shots = await b.pageScreenshots(req, secrets);
+      out = { text: shots.text, images: shots.images.length ? shots.images : undefined, error: shots.error };
+    }
+    if (hasSaveAs && !out.error) {
+      if (out.images?.length !== 1) {
+        return {
+          ...out,
+          text: `${out.text} Could not save "${String(args.save_as)}": expected 1 screenshot image, got ${out.images?.length ?? 0}.`,
+          error: true,
+        };
+      }
+      const saved = await saveCapture(clientId, args.save_as, out.images[0]);
+      if (!saved.ok) return { text: saved.error, error: true };
+      out = {
+        ...out,
+        text: `${out.text} Saved to ${saved.path} (${formatSize(saved.size)}). Use upload_file with path "${saved.path}" to attach it.`,
+      };
+    }
+    return out;
   } catch (e) {
     // Fail closed: no picture when secret and password fields could not be hidden first, or while a CAPTCHA is shown.
     if (isWithheld(e)) return { text: e.message, error: true };

@@ -14,6 +14,7 @@ import { parsePageDetail, resolveDetail, snapshotOptions, type PageDetail } from
 import { MAX_IMAGE_BYTES } from '../read/image-source';
 import { consoleLog } from '../browser/console';
 import { networkLog, type NetEntry } from '../browser/network';
+import { CAPTURES_DIR, getCaptureFile, hasCaptures, isCapturesPath, listCaptureEntries } from '../files/captures';
 import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFile, fileToDataUrl, type FolderSource } from '../files/store';
 import { parseBool } from './history';
 import { normalizeTable, type TableData } from './table';
@@ -349,7 +350,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'endpoint_map') return await reconSource(args, ctx, (entries) => endpointMapTool(args, entries));
     if (name === 'check_security_headers') return await reconSource({}, ctx, async (entries) => securityHeadersTool(args, entries, (await b.tab().catch(() => undefined))?.url ?? '', maskContextOf(ctx)));
     if (RECON_DEEP_TOOLS.has(name)) return await reconDeepTool(name, args, ctx);
-    if (name === 'screenshot') return await screenshotTool(b, args, collectMaskSecrets(ctx, 'screenshot'));
+    if (name === 'screenshot') return await screenshotTool(b, args, collectMaskSecrets(ctx, 'screenshot'), ctx.clientId);
     if (name === 'present_table') {
       const table = normalizeTable(args);
       if (!table.rows.length) return { text: 'present_table needs at least one row (rows: array of arrays of cell texts, columns: array of headers).', error: true };
@@ -380,13 +381,22 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       return { text: inspectRequestText(networkLog.entries, b.tabId, String(args.query ?? ''), maskContextOf(ctx)) };
     }
     if (name === 'list_files') {
-      const entries = await listFiles(ctx.folders, String(args.path ?? ''));
+      const path = String(args.path ?? '');
+      if (isCapturesPath(path)) {
+        const entries = listCaptureEntries(ctx.clientId);
+        if (!entries.length) return { text: 'No files.' };
+        return { text: entries.map((e) => `${e.path} (${formatSize(e.size)})`).join('\n') };
+      }
+      const entries = await listFiles(ctx.folders, path);
+      if (!path.trim() && hasCaptures(ctx.clientId)) {
+        entries.push({ path: CAPTURES_DIR, kind: 'dir' }, ...listCaptureEntries(ctx.clientId));
+      }
       if (!entries.length) return { text: 'No files.' };
       return { text: entries.map((e) => (e.kind === 'dir' ? `${e.path}/` : `${e.path} (${formatSize(e.size)})`)).join('\n') };
     }
     if (name === 'read_file') {
       const path = String(args.path ?? '');
-      const file = await getFile(ctx.folders, path);
+      const file = isCapturesPath(path) ? getCaptureFile(ctx.clientId, path) : await getFile(ctx.folders, path);
       if (isImageFile(file.name)) {
         if (!ctx.vision) return { text: `${path} is an image; this model has no vision enabled.`, error: true };
         // By its size, before it is read: the whole file would be held as text.

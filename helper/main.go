@@ -79,9 +79,17 @@ func run(args []string) error {
 // come from e2ePresets, which is empty unless the binary is built with -tags e2e.
 // Session files that hold the MCP token go under tempRoot.
 func defaultPresets(tempRoot string) []agentPreset {
-	return append([]agentPreset{
+	presets := []agentPreset{
 		{id: preset.FakeEchoID, name: "Fake Echo", adapter: preset.FakeEcho{}},
 		{id: "claude", name: adapter.ClaudeName, adapter: adapter.Claude{TempDir: tempRoot}},
 		{id: adapter.CodexID, name: adapter.CodexName, adapter: adapter.Codex{TempDir: tempRoot}},
-	}, e2ePresets()...)
+	}
+	for _, profile := range adapter.GenericProfiles() {
+		presets = append(presets, agentPreset{
+			id:      profile.ID,
+			name:    profile.Name,
+			adapter: adapter.GenericCLI{Profile: profile, TempDir: tempRoot},
+		})
+	}
+	return append(presets, e2ePresets()...)
 }

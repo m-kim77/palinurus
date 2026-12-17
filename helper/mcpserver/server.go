@@ -51,13 +51,26 @@ type config struct {
 func log(msg string) { fmt.Fprintln(os.Stderr, "[palinurus-mcp]", msg) }
 
 func environment() config {
+	var sessionEnv map[string]string
+	if strings.TrimSpace(os.Getenv("PALINURUS_TOKEN")) == "" || os.Getenv("PALINURUS_CTL") == "" {
+		sessionEnv = loadAncestorSessionEnv(os.TempDir(), os.Getppid(), lookupParentPID)
+	}
+	return configFromLookup(func(key string) string {
+		if v := sessionEnv[key]; v != "" {
+			return v
+		}
+		return os.Getenv(key)
+	})
+}
+
+func configFromLookup(lookup func(string) string) config {
 	c := config{
-		port: 18741, token: strings.TrimSpace(os.Getenv("PALINURUS_TOKEN")),
-		session: os.Getenv("PALINURUS_SESSION_ID"), workspace: os.Getenv("PALINURUS_WORKSPACE_ID"),
-		task: os.Getenv("PALINURUS_TASK"), path: os.Getenv("PALINURUS_CTL"), secret: os.Getenv("PALINURUS_CTL_SECRET"),
+		port: 18741, token: strings.TrimSpace(lookup("PALINURUS_TOKEN")),
+		session: lookup("PALINURUS_SESSION_ID"), workspace: lookup("PALINURUS_WORKSPACE_ID"),
+		task: lookup("PALINURUS_TASK"), path: lookup("PALINURUS_CTL"), secret: lookup("PALINURUS_CTL_SECRET"),
 		grace: 8 * time.Second, progress: 15 * time.Second, timeout: 10 * time.Minute, answerGrace: answerGrace,
 	}
-	if raw := strings.TrimSpace(os.Getenv("PALINURUS_PORT")); raw != "" {
+	if raw := strings.TrimSpace(lookup("PALINURUS_PORT")); raw != "" {
 		if n, err := strconv.ParseFloat(raw, 64); err == nil && n >= 1024 && n <= 65535 && n == float64(int(n)) {
 			c.port = int(n)
 		} else {
@@ -228,6 +241,12 @@ func clientLabel(name string) string {
 		return "Claude Code"
 	case strings.Contains(lower, "codex"):
 		return "Codex"
+	case strings.Contains(lower, "antigravity") || lower == "agy":
+		return "Antigravity"
+	case strings.Contains(lower, "opencode"):
+		return "OpenCode"
+	case lower == "omp":
+		return "omp"
 	default:
 		return name
 	}

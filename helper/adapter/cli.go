@@ -186,6 +186,10 @@ func readShellEnvironment(ctx context.Context, shell, home string) (map[string]s
 }
 
 func cliEnvironment(path string, knownDirs []string, provider string, shell map[string]string) ([]string, string, error) {
+	return cliEnvironmentWithKeys(path, knownDirs, provider, shell, nil)
+}
+
+func cliEnvironmentWithKeys(path string, knownDirs []string, provider string, shell map[string]string, extraKeys []string) ([]string, string, error) {
 	var dirs []string
 	groups := [][]string{
 		{filepath.Dir(path)},
@@ -226,6 +230,7 @@ func cliEnvironment(path string, knownDirs []string, provider string, shell map[
 			}
 		}
 	}
+	keys = append(keys, extraKeys...)
 	for _, key := range keys {
 		if _, inherited := os.LookupEnv(key); !inherited && shell[key] != "" {
 			env = append(env, key+"="+shell[key])

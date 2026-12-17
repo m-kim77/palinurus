@@ -21,11 +21,12 @@ test('Claude Code and Codex share one bridge port and drive the panel under its 
   const codex = await mcpClient('codex-mcp-client', port, token);
   try {
     await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
-    await expect.poll(async () => (await codex.listTools()).tools.map((t) => t.name), { timeout: 10_000 }).not.toContain('list_files');
+    await expect.poll(async () => (await codex.listTools()).tools.map((t) => t.name), { timeout: 10_000 }).toContain('screenshot');
     const names = (await claude.listTools()).tools.map((t) => t.name);
     expect(names).toEqual(expect.arrayContaining(['get_page', 'click', 'type', 'navigate', 'list_tabs', 'screenshot']));
-    // No folder connected, and the clients do tables and web search themselves.
-    expect(names).not.toContain('list_files');
+    // With no folder connected the file tools are still offered, for the client's own screenshot captures.
+    expect(names).toEqual(expect.arrayContaining(['list_files', 'read_file', 'upload_file']));
+    // The clients do tables and web search themselves.
     expect(names).not.toContain('present_table');
     expect(names).not.toContain('web_search');
 
@@ -169,7 +170,7 @@ test('an MCP client is offered fill_identity once an identity profile is stored,
   const names = async () => (await claude.listTools()).tools.map((t) => t.name);
   try {
     await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
-    await expect.poll(names, { timeout: 10_000 }).not.toContain('list_files');
+    await expect.poll(names, { timeout: 10_000 }).toContain('screenshot');
     expect(await names()).not.toContain('fill_identity');
 
     await openSettings(page, 'vault');
@@ -289,6 +290,54 @@ test('a screenshot is refused while a frame of a site the extension may not reac
     expect((await shoot()).isError).toBeUndefined();
   } finally {
     await claude.close();
+  }
+});
+
+test('a screenshot saved with save_as is listed, read and uploaded as @captures/<name>, and only for the client that took it', async ({ openPanel }) => {
+  const port = await freePort();
+  const token = randomBytes(32).toString('hex');
+  const { page, target } = await openPanel(site.url + '/', { bridge: { enabled: true, port, token } });
+  const claude = await mcpClient('claude-code', port, token);
+  const codex = await mcpClient('codex-mcp-client', port, token);
+  try {
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    const shoot = (saveAs: string) => claude.callTool({ name: 'screenshot', arguments: { save_as: saveAs } });
+
+    const saved = await shoot('proof.jpg');
+    expect(saved.isError).toBeUndefined();
+    expect(textOf(saved)).toContain('Saved to @captures/proof.jpg');
+    expect((saved.content as Content).some((c) => c.type === 'image')).toBe(true);
+
+    // A name already taken is not overwritten, and a path is not a name.
+    const again = await shoot('Proof.JPG');
+    expect(again.isError).toBe(true);
+    const path = await shoot('../proof.jpg');
+    expect(path.isError).toBe(true);
+    expect(textOf(path)).toContain('plain filename');
+
+    expect(textOf(await claude.callTool({ name: 'list_files', arguments: {} }))).toMatch(/^@captures\/proof\.jpg \(/m);
+    const read = await claude.callTool({ name: 'read_file', arguments: { path: '@captures/proof.jpg' } });
+    expect(read.isError).toBeUndefined();
+    expect((read.content as Content).find((c) => c.type === 'image')).toMatchObject({ mimeType: 'image/jpeg' });
+
+    // Captures belong to the client that took them.
+    expect(textOf(await codex.callTool({ name: 'list_files', arguments: {} }))).not.toContain('proof.jpg');
+    const other = await codex.callTool({ name: 'read_file', arguments: { path: '@captures/proof.jpg' } });
+    expect(other.isError).toBe(true);
+
+    // The upload is asked about like one from a folder, then the capture is in the page's file input.
+    const snap = textOf(await claude.callTool({ name: 'get_page', arguments: {} }));
+    const input = Number(/\[(\d+)\] file-input/.exec(snap)?.[1]);
+    expect(input).toBeGreaterThan(0);
+    const upload = claude.callTool({ name: 'upload_file', arguments: { ref: input, path: '@captures/proof.jpg' } });
+    const host = new URL(site.url).host;
+    await expect(page.getByTestId('bridge-confirm-bar')).toContainText(`Claude Code가 내 파일을 이 사이트에 올리려고 합니다: @captures/proof.jpg → ${host}`);
+    await page.getByTestId('bridge-confirm-allow').click();
+    expect((await upload).isError).toBeUndefined();
+    await expect(target.locator('#upname')).toHaveText(/^proof\.jpg:\d+$/);
+  } finally {
+    await claude.close();
+    await codex.close();
   }
 });
 

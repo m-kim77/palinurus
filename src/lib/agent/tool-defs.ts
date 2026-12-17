@@ -355,6 +355,7 @@ const SCREENSHOT_TOOL: ToolDef = {
       overview_page: { type: 'integer', description: 'Which overview image, 1-based, when the result says the overview takes more than one (implies overview)' },
       part: { type: 'integer', description: 'One screen-height part to return at readable scale, 1-based (see overview for the count)' },
       parts: { type: 'array', items: { type: 'integer' }, description: 'Up to 3 parts to return at readable scale, 1-based' },
+      save_as: { type: 'string', description: 'Optional filename (.jpg, .jpeg, or .png, no "/" or "..") to keep this capture in session memory as "@captures/<name>" for upload_file. Existing names are not overwritten (max 20 captures per session).' },
     },
   },
 };
@@ -373,16 +374,16 @@ const VIEW_IMAGES_TOOL: ToolDef = {
 const FILE_TOOLS: ToolDef[] = [
   {
     name: 'list_files',
-    description: "List files in the user's connected local folders. Paths look like \"FolderName/sub/file.txt\". Empty path lists the folders.",
-    parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path (default: all folders)' } } },
+    description: 'List files in connected local folders and any session screenshot captures ("@captures/"). Paths look like "FolderName/sub/file.txt" or "@captures". Empty path lists all available folders and captures.',
+    parameters: { type: 'object', properties: { path: { type: 'string', description: 'Folder path (default: all folders and captures)' } } },
   },
   {
     name: 'read_file',
-    description: "Read a text file (or view an image) from the user's connected local folders.",
+    description: 'Read a text file (or view an image) from connected local folders or session screenshot captures ("@captures/<name>").',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'e.g. "FolderName/notes/todo.md"' },
+        path: { type: 'string', description: 'e.g. "FolderName/notes/todo.md" or "@captures/proof.jpg"' },
         offset: { type: 'integer', description: 'Character offset for long files' },
       },
       required: ['path'],
@@ -393,10 +394,10 @@ const FILE_TOOLS: ToolDef[] = [
 const UPLOAD_TOOL: ToolDef = {
   name: 'upload_file',
   description:
-    "Choose a file from the user's connected local folders in a file input on the page (role file-input, or the upload button next to it), as if picked in the file dialog. Use list_files to find the path. Submit the form afterwards if needed.",
+    'Choose a file from connected local folders or session screenshot captures ("@captures/<name>" saved with screenshot save_as) in a file input on the page (role file-input, or the upload button next to it), as if picked in the file dialog. Use list_files to find the path. Submit the form afterwards if needed.',
   parameters: {
     type: 'object',
-    properties: { ref: REF, path: { type: 'string', description: 'e.g. "FolderName/images/photo.png"' } },
+    properties: { ref: REF, path: { type: 'string', description: 'e.g. "FolderName/images/photo.png" or "@captures/proof.jpg"' } },
     required: ['ref', 'path'],
   },
 };
@@ -589,7 +590,7 @@ function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs
     ...(ctx.tabs ? TAB_TOOLS : []),
     ...(ctx.web && !ctx.sites ? [WEB_TOOL] : []),
     ...(ctx.vision ? [SCREENSHOT_TOOL, VIEW_IMAGES_TOOL] : []),
-    ...(ctx.folders.length ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
+    ...(ctx.folders.length || ctx.vision ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
     ...(hasVault ? [FILL_SAVED_TOOL] : []),
     ...(ctx.identity?.length ? [FILL_IDENTITY_TOOL] : []),
     ...(ctx.requestUserAction ? [USER_ACTION_TOOL] : []),

@@ -13,6 +13,7 @@ import { debuggerManager } from '../browser/debugger';
 import { dialogs } from '../browser/dialogs';
 import { bringTabToFront } from '../browser/focus';
 import { networkLog } from '../browser/network';
+import { getCaptureFile, isCapturesPath } from '../files/captures';
 import { formatSize, getFile } from '../files/store';
 import { defaultIdentityDeps, runIdentityFill } from '../identity/fill';
 import { isIdentitySubmit } from '../identity/hints';
@@ -235,7 +236,8 @@ async function runAction(name: string, args: Record<string, unknown>, ctx: ToolC
     case 'drag':
       return drag(b, args);
     case 'upload_file': {
-      const file = await getFile(ctx.folders, String(args.path ?? ''));
+      const path = String(args.path ?? '');
+      const file = isCapturesPath(path) ? getCaptureFile(ctx.clientId, path) : await getFile(ctx.folders, path);
       if (file.size > UPLOAD_LIMIT_BYTES) throw new Error(`${file.name} is too large to upload through the extension (${formatSize(file.size)}; limit 20 MB).`);
       const msg = await b.setFile(parseRef(args.ref), file);
       return { msg, step: { action: 'upload', target: b.lastTarget, value: file.name } };
