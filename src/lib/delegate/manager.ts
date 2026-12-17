@@ -1,0 +1,382 @@
+/**
+ * The run manager (§4.5 – §4.7): starts delegated runs within the concurrency limits, keeps their
+ * records, answers waits and stops, ends runs whose session is gone, and lets only the requester's
+ * session read or stop a run: to anyone else a run answers like one that does not exist (§4.4).
+ */
+import type { VaultState } from '../agent/chat-tool-context';
+import type { IdentityHint } from '../identity/profile';
+import type { LLMClient, ProviderConfig } from '../providers/types';
+import type { Settings } from '../settings-store';
+import { capacityBusy, CAPACITY, type CapacityLimits, type Slot } from './capacity';
+import { realTimers, type TimerHandle, type Timers } from './clock';
+import { buildRunContext, RunSecrets, type DelegateTabs } from './context';
+import { BRIDGE_GRACE_MS, MAX_RESULT_WAIT_MS, MAX_STEPS_CAP, RUN_LIMIT_MS, STOP_GRACE_MS, WAIT_LIMIT_MS } from './limits';
+import { delegateModels } from './models';
+import { recordBytes, RETENTION, toEvict, unviewedFull, type KeptRun, type RetentionLimits } from './retention';
+import { DelegateRun } from './run';
+import { beyondParent, grantedFolders, toolFolders, type DelegateScope } from './scope';
+import type { DelegateRecord, Requester, WaitEvent } from './types';
+import type { DelegateUser } from './waits';
+
+export interface ManagerLimits {
+  capacity: CapacityLimits;
+  retention: RetentionLimits;
+  runMs: number;
+  waitMs: number;
+  graceMs: number;
+  /** How long a run told to stop has to end before it is cut off. */
+  stopGraceMs: number;
+}
+
+export const MANAGER_LIMITS: ManagerLimits = { capacity: CAPACITY, retention: RETENTION, runMs: RUN_LIMIT_MS, waitMs: WAIT_LIMIT_MS, graceMs: BRIDGE_GRACE_MS, stopGraceMs: STOP_GRACE_MS };
+
+export interface DelegateDeps {
+  /** The saved settings as they are now. */
+  settings: () => Promise<Settings>;
+  tabs: DelegateTabs;
+  user: DelegateUser;
+  /** A client for a connection (createClient). */
+  client: (p: ProviderConfig) => LLMClient;
+  /** The connection with the model its server has loaded now (syncServedModel); default: as saved. */
+  served?: (p: ProviderConfig) => Promise<ProviderConfig>;
+  /** Labels and sites of the identity profiles, as the chat reads them (loadIdentityHints). */
+  identity?: () => Promise<IdentityHint[]>;
+  timers?: Timers;
+  limits?: Partial<ManagerLimits>;
+  /** A record changed (the panel follows runs through it). */
+  onChange?: (r: DelegateRecord) => void;
+  onWait?: (e: WaitEvent) => void;
+}
+
+export interface StartRequest {
+  requester: Requester;
+  /** The connection's id in Settings; it must be one chosen for delegated work. */
+  connection: string;
+  task: string;
+  maxSteps?: number;
+  /** One of the requester's tabs ("T1"); none: a new tab. */
+  tab?: string;
+  /** The folders the user gave the delegation; none: no local folders. */
+  scope?: DelegateScope;
+  /** The parent's vault state, read at the start and before each model call (§4.3). */
+  vault: () => Promise<VaultState>;
+}
+
+export type StartError = 'unknown_model' | 'capacity_busy' | 'unread_full' | 'scope_denied' | 'session_ended' | 'start_failed';
+
+export type StartResult = { ok: true; record: DelegateRecord } | { ok: false; error: StartError; message: string };
+
+export interface WaitOptions {
+  /** How long to wait at most; clamped to 0–300 s. Default 60 s. */
+  timeoutMs?: number;
+  /** Ends this wait only; the run goes on. */
+  signal?: AbortSignal;
+}
+
+interface Entry {
+  run: DelegateRun;
+  session: string;
+  connection: string;
+  record: DelegateRecord;
+  /** The run ended and its tabs are back; only then is its finished record stored and shown. */
+  finished: boolean;
+  /** The run's end is being handled: its tabs are released exactly once. */
+  finalized: boolean;
+  viewedAt?: number;
+  bytes: number;
+  /** Its session is gone: dropped once it ends. */
+  orphan?: boolean;
+  waiters: Set<() => void>;
+}
+
+const NO_SCOPE: DelegateScope = { folders: [], parent: async () => [] };
+const DEFAULT_WAIT_MS = 60_000;
+
+const fail = (error: StartError, message: string): StartResult => ({ ok: false, error, message });
+
+/** What a start was doing when it failed, for the message: never the exception's own text, which may name a host or a key. */
+type Stage = 'tabs' | 'model' | 'vault' | 'setup';
+
+const CAUSES: Record<Stage, string> = {
+  tabs: 'no tab could be lent to it',
+  model: 'the model connection could not be reached',
+  vault: 'the saved-login state could not be read',
+  setup: 'it could not be set up',
+};
+
+const startFailed = (stage: Stage): StartResult => fail('start_failed', `The run could not be started: ${CAUSES[stage]}.`);
+
+/** The start found its session gone after waiting. */
+class SessionEnded extends Error {}
+
+/** A wait in ms: the default for a missing or non-finite value, then within 0 to the 300 s cap. */
+export function waitMs(asked: number | undefined): number {
+  const ms = typeof asked === 'number' && Number.isFinite(asked) ? asked : DEFAULT_WAIT_MS;
+  return Math.min(MAX_RESULT_WAIT_MS, Math.max(0, ms));
+}
+
+/** A record a wait answers with at once: finished, or waiting for a person. */
+const settled = (e: Entry) => e.finished || e.record.state === 'waiting_approval' || e.record.state === 'waiting_user';
+
+export class DelegateManager {
+  private readonly entries = new Map<string, Entry>();
+  private readonly reserved = new Map<string, string>();
+  private readonly grace = new Map<string, TimerHandle>();
+  /** Bumped when a session ends: a start that began before it must not leave a run behind. */
+  private readonly generations = new Map<string, number>();
+  private readonly limits: ManagerLimits;
+  private readonly timers: Timers;
+  private seq = 0;
+
+  constructor(private readonly deps: DelegateDeps) {
+    this.limits = { ...MANAGER_LIMITS, ...deps.limits };
+    this.timers = deps.timers ?? realTimers;
+  }
+
+  /**
+   * Starts a run. Refused without side effects when the connection is not one chosen for delegated
+   * work, the session has too many unread results, the scope asks for more than the parent has, or
+   * the runs are at their limit. A start that fails later gives back its place and its tabs.
+   */
+  async start(req: StartRequest): Promise<StartResult> {
+    const session = req.requester.session;
+    const generation = this.generationOf(session);
+    const settings = await this.deps.settings().catch(() => undefined);
+    if (!settings) return fail('start_failed', 'The settings could not be read.');
+    const model = delegateModels(settings).find((m) => m.provider.id === req.connection);
+    if (!model) return fail('unknown_model', 'That model connection is not available for delegated work. Choose one from the list.');
+    if (unviewedFull(this.kept(), session, this.limits.retention)) return fail('unread_full', 'Too many finished delegated runs are unread. Read their results first.');
+    const scope = req.scope ?? NO_SCOPE;
+    const parent = await scope.parent().catch(() => []);
+    if (beyondParent(scope.folders, parent).length) return fail('scope_denied', 'The folders asked for go beyond what the requesting session may use.');
+    // From the check to the reservation nothing waits: two starts cannot both take the last place.
+    const busy = capacityBusy(this.slots(), model.provider.id, this.limits.capacity);
+    if (busy) return fail('capacity_busy', busy === 'total' ? 'As many delegated runs as allowed are running. Try again later.' : 'That model connection is busy with another delegated run. Try again later.');
+    const id = `d${++this.seq}`;
+    this.reserved.set(id, model.provider.id);
+    let run: DelegateRun | undefined;
+    let stage: Stage = 'tabs';
+    try {
+      const lease = await this.deps.tabs.lease(id, { session, ...(req.tab ? { tab: req.tab } : {}) });
+      stage = 'model';
+      const provider = this.deps.served ? await this.deps.served(model.provider) : model.provider;
+      stage = 'vault';
+      const vault = await req.vault();
+      const identity = await this.deps.identity?.().catch(() => undefined);
+      stage = 'setup';
+      // The last wait is over: from here to the stored run nothing waits.
+      if (this.generationOf(session) !== generation) throw new SessionEnded();
+      const secrets = new RunSecrets();
+      const maxSteps = req.maxSteps != null ? clampSteps(req.maxSteps) : undefined;
+      run = new DelegateRun({
+        init: {
+          run: id,
+          requester: req.requester,
+          model: { connection: provider.id, label: model.label, kind: provider.kind, model: provider.model },
+          task: req.task,
+          ...(maxSteps != null ? { maxSteps } : {}),
+        },
+        provider,
+        settings,
+        client: this.deps.client(provider),
+        maxSteps: maxSteps ?? settings.stepLimit,
+        user: this.deps.user,
+        timers: this.timers,
+        limits: { runMs: this.limits.runMs, waitMs: this.limits.waitMs, stopGraceMs: this.limits.stopGraceMs },
+        secrets,
+        hooks: { changed: (r) => this.changed(id, r), wait: (e) => this.tell(() => this.deps.onWait?.(e)) },
+      });
+      const readFolders = async () => toolFolders(grantedFolders(scope.folders, await scope.parent()));
+      const context = buildRunContext({
+        provider,
+        settings,
+        readSettings: this.deps.settings,
+        vault,
+        readVault: req.vault,
+        folders: toolFolders(grantedFolders(scope.folders, parent)),
+        readFolders,
+        lease,
+        identity,
+        waits: run.waits,
+        secrets,
+        signal: run.signal,
+      });
+      const record = run.begin(context.offeredTools);
+      this.entries.set(id, { run, session, connection: provider.id, record, finished: false, finalized: false, bytes: 0, waiters: new Set() });
+      this.reserved.delete(id);
+      const started = run;
+      void run.run(context).then(
+        (r) => this.finalize(id, r),
+        () => this.finalize(id, started.settle({ reason: 'error', error: 'The run failed unexpectedly.' })),
+      );
+      return { ok: true, record };
+    } catch (e) {
+      run?.discard();
+      this.reserved.delete(id);
+      await this.release(id);
+      return e instanceof SessionEnded ? fail('session_ended', 'The requesting session ended before the run could start.') : startFailed(stage);
+    }
+  }
+
+  /** The run's record for its own session; undefined for an unknown run or another session's. */
+  get(session: string, run: string): DelegateRecord | undefined {
+    const e = this.owned(session, run);
+    return e ? this.read(e) : undefined;
+  }
+
+  /**
+   * The record once the run ends or waits for a person, or as it is when the time is up or the
+   * wait is cancelled. Cancelling ends only this wait, never the run.
+   */
+  wait(session: string, run: string, opts: WaitOptions = {}): Promise<DelegateRecord | undefined> {
+    const e = this.owned(session, run);
+    if (!e) return Promise.resolve(undefined);
+    const ms = waitMs(opts.timeoutMs);
+    if (settled(e) || ms === 0 || opts.signal?.aborted) return Promise.resolve(this.read(e));
+    return new Promise((resolve) => {
+      const finish = () => {
+        this.timers.clear(timer);
+        opts.signal?.removeEventListener('abort', finish);
+        e.waiters.delete(check);
+        resolve(this.read(e));
+      };
+      const check = () => {
+        if (settled(e)) finish();
+      };
+      const timer = this.timers.set(finish, ms);
+      opts.signal?.addEventListener('abort', finish);
+      e.waiters.add(check);
+    });
+  }
+
+  /** Stops the run: "stopping" until it has ended, then its final record. Stopping again gives the current one. */
+  stop(session: string, run: string): DelegateRecord | undefined {
+    const e = this.owned(session, run);
+    if (!e) return undefined;
+    e.run.end({ reason: 'aborted' });
+    return this.read(e);
+  }
+
+  /** The panel's own stop: the user may stop any run. */
+  stopByUser(run: string): DelegateRecord | undefined {
+    const e = this.entries.get(run);
+    if (!e) return undefined;
+    e.run.end({ reason: 'aborted' });
+    return e.record;
+  }
+
+  /** Every kept record, for the panel. */
+  records(): DelegateRecord[] {
+    return [...this.entries.values()].map((e) => e.record);
+  }
+
+  /** The session has runs kept (running or finished). */
+  hasRuns(session: string): boolean {
+    return [...this.entries.values()].some((e) => e.session === session);
+  }
+
+  /** The bridge dropped the session: its runs go on, and stop if it is not back within the grace time (§4.6). */
+  bridgeDropped(session: string): void {
+    if (this.grace.has(session)) return;
+    this.grace.set(
+      session,
+      this.timers.set(() => this.endSession(session), this.limits.graceMs),
+    );
+  }
+
+  /** The same session came back (verified by the bridge) in time: its runs and records stay. */
+  bridgeReturned(session: string): void {
+    const t = this.grace.get(session);
+    if (t !== undefined) this.timers.clear(t);
+    this.grace.delete(session);
+  }
+
+  /** The session ended: its runs stop and its records go. */
+  endSession(session: string): void {
+    this.bridgeReturned(session);
+    this.generations.set(session, this.generationOf(session) + 1);
+    for (const [id, e] of this.entries) {
+      if (e.session !== session) continue;
+      if (e.finished) {
+        this.entries.delete(id);
+        continue;
+      }
+      e.orphan = true;
+      e.run.end({ reason: 'aborted' });
+    }
+  }
+
+  private owned(session: string, run: string): Entry | undefined {
+    const e = this.entries.get(run);
+    return e && e.session === session ? e : undefined;
+  }
+
+  /** The record as handed to its session; a finished one counts as read from now on. */
+  private read(e: Entry): DelegateRecord {
+    if (e.finished && e.viewedAt == null) {
+      e.viewedAt = this.timers.now();
+      for (const id of toEvict(this.kept(), e.session, this.limits.retention)) this.entries.delete(id);
+    }
+    return e.record;
+  }
+
+  /** A run's record changed. A finished record waits for finalize: it is shown only once the tabs are back. */
+  private changed(id: string, r: DelegateRecord): void {
+    if (r.state === 'done') return;
+    const e = this.entries.get(id);
+    if (e) {
+      if (e.finalized) return;
+      e.record = r;
+      for (const w of [...e.waiters]) w();
+    }
+    this.tell(() => this.deps.onChange?.(r));
+  }
+
+  /** The run ended (or was cut off): its tabs go back first, then its finished record is stored and told. Once per run. */
+  private async finalize(id: string, record: DelegateRecord): Promise<void> {
+    const e = this.entries.get(id);
+    if (!e || e.finalized) return;
+    e.finalized = true;
+    await this.release(id);
+    e.record = record;
+    e.bytes = recordBytes(record);
+    e.finished = true;
+    if (e.orphan) this.entries.delete(id);
+    this.tell(() => this.deps.onChange?.(record));
+    for (const w of [...e.waiters]) w();
+  }
+
+  private async release(id: string): Promise<void> {
+    try {
+      await this.deps.tabs.release(id);
+    } catch {
+      // Nothing more can be done for tabs that will not come back; the run ends all the same.
+    }
+  }
+
+  /** A listener of the panel must never break a run, a wait or a finalization. */
+  private tell(notify: () => void): void {
+    try {
+      notify();
+    } catch {
+      // ignored
+    }
+  }
+
+  private generationOf(session: string): number {
+    return this.generations.get(session) ?? 0;
+  }
+
+  private slots(): Slot[] {
+    const live = [...this.entries.entries()].filter(([, e]) => !e.finished).map(([run, e]) => ({ run, connection: e.connection }));
+    return [...live, ...[...this.reserved].map(([run, connection]) => ({ run, connection }))];
+  }
+
+  private kept(): KeptRun[] {
+    return [...this.entries.entries()].map(([run, e]) => ({ run, session: e.session, done: e.finished, ...(e.viewedAt != null ? { viewedAt: e.viewedAt } : {}), bytes: e.bytes }));
+  }
+}
+
+function clampSteps(n: number): number {
+  return Math.min(MAX_STEPS_CAP, Math.max(1, Math.round(n)));
+}

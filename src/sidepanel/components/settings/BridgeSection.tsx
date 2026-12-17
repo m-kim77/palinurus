@@ -3,6 +3,7 @@ import { t } from '../../../lib/i18n';
 import { bridgePort, newBridgeToken, type BridgeSettings, type Settings } from '../../../lib/settings';
 import type { BridgeState } from '../../bridge';
 import { BridgeView, claudeAddCommand, codexToml, CopyBlock, hideToken, mcpJson, statusText } from '../Bridge';
+import { DelegateModelsField } from './DelegateModelsField';
 import { Check, NumberField } from './fields';
 import { Info } from './Info';
 
@@ -40,6 +41,7 @@ export function BridgeSection({ settings, save, bridge }: { settings: Settings; 
           <div className={st.ok ? 'status ok' : 'status'} data-testid="bridge-status">
             {st.text}
           </div>
+          <DelegateModelsField settings={settings} save={save} />
           <label className="field">
             <span>{t('포트 (PALINURUS_PORT)', 'Port (PALINURUS_PORT)')}</span>
             <NumberField min={1024} max={65535} value={port} onCommit={(n) => set({ port: n })} data-testid="bridge-port" />

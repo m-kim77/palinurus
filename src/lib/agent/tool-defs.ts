@@ -2,6 +2,7 @@ import { RECON_TOOLS, RECON_READ_ONLY } from './recon-defs';
 import type { ToolDef } from '../providers/types';
 import { WEB_TOOL } from '../web/tool';
 import type { ToolContext } from './tools';
+import { DELEGATE_TOOL_NAMES } from './delegated';
 
 export interface ToolGroupFlags {
   /** QA tools: check_links, check_accessibility, get_console. Default off in chat, on in automation. */
@@ -550,9 +551,11 @@ export function finishItemTool(columns: readonly { name: string; required: boole
   };
 }
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'finishItem' | 'reader'>): ToolDef[] {
+export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'finishItem' | 'reader' | 'delegated'>): ToolDef[] {
   const all = ctx.finishItem ? [...allToolDefs(ctx), finishItemTool(ctx.finishItem.columns)] : allToolDefs(ctx);
-  return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
+  const offered = ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
+  // A delegated run is never offered the delegation tools, whatever else adds them to the list.
+  return ctx.delegated ? offered.filter((d) => !DELEGATE_TOOL_NAMES.has(d.name)) : offered;
 }
 
 type OfferContext = Parameters<typeof getToolDefs>[0];

@@ -49,6 +49,7 @@ import { listImagesTool, pageTextTool, searchTextTool, viewImagesTool } from './
 import { pageShot, screenshotTool } from './screenshot-tool';
 import { readFinishArgs, type FinishCall } from '../autopilot/judge';
 import type { ResultColumn } from '../autopilot/types';
+import { DELEGATE_TOOL_NAMES, REDELEGATION_REFUSED } from './delegated';
 
 export { getToolDefs } from './tool-defs';
 export { describeCall } from './tool-labels';
@@ -188,6 +189,8 @@ export interface ToolContext {
    * of a batch, so a change made while the run goes on applies at once. Absent: the rules above stand.
    */
   livePolicy?: () => Promise<LivePolicy>;
+  /** An MCP client handed this run its task (delegate_task): delegating again is refused. */
+  delegated?: boolean;
 }
 
 /** The part of the rules the user can change while a run goes on, read again before every action. */
@@ -337,6 +340,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   if (RECON_TOOL_NAMES.has(name) && !reconToolsEnabled(ctx)) return { text: `${name} is turned off (Settings → Developer features → Recon tools).`, error: true };
   if (name === 'web_search' && ctx.sites) return { text: 'Web search is off while the site limit is on: it would read pages of other sites.', error: true };
   if (name === 'finish_item') return finishItem(args, ctx);
+  if (ctx.delegated && DELEGATE_TOOL_NAMES.has(name)) return { text: REDELEGATION_REFUSED, error: true };
   if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab' || name === 'close_tab') return tabTool(name, args, ctx);
   const b = ctx.browser;
   try {
