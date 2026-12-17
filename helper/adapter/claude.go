@@ -101,7 +101,7 @@ func (c Claude) paramsFromSession(s *session.Session) LaunchParams {
 			mode = s.Mode
 		}
 		s.PrepareMCP(&spec)
-		return LaunchParams{Mode: mode, HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv, Plan: s.Plan}
+		return LaunchParams{Mode: mode, HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv, Plan: s.Plan, WorkDir: s.Dir}
 	}
 	return LaunchParams{Mode: mode, HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv}
 }
@@ -129,7 +129,7 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
-	cliEnv, _, err := cliEnvironment(claudePath, c.knownDirs(), ClaudeName, shellEnvironment())
+	cliEnv, searchPath, err := cliEnvironment(claudePath, c.knownDirs(), ClaudeName, shellEnvironment())
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
@@ -137,6 +137,33 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 	helperPath, err := c.resolveHelperPath(params.HelperPath)
 	if err != nil {
 		return session.LaunchSpec{}, err
+	}
+	var protectedArgs []string
+	if params.Plan != nil {
+		// The settings Protect checked; the settings folder is never opened
+		// to the CLI, so it cannot change its own rules.
+		resume := params.ResumeSessionID
+		if resume == "" && params.Continue {
+			// The newest conversation started in this very folder, or a
+			// new one: --continue could pick another folder's (shared slug).
+			if cwd, err := claudeStartDir(params.Plan, params.WorkDir); err == nil {
+				resume = claudeLatestConversation(c.claudeConfigDir(), cwd)
+			}
+		}
+		launch, err := claudeProtectedLaunch(params.Plan, params.Mode, resume)
+		if err != nil {
+			return session.LaunchSpec{}, err
+		}
+		protectedArgs = append([]string{"--settings", launch.settings, "--strict-mcp-config"}, launch.args...)
+		if params.Mode != "assistant" && helpOffers(claudePath, "--setting-sources", cliEnv, searchPath) {
+			// Project and local settings in a granted folder could add
+			// hooks or folders; an assistant folder's are the guard the
+			// workspace template checked before start.
+			protectedArgs = append(protectedArgs, "--setting-sources", "user")
+		}
+		for _, dir := range claudeAddDirs(params.Plan) {
+			protectedArgs = append(protectedArgs, "--add-dir", dir)
+		}
 	}
 
 	serverEnv, err := cleanMCPEnv(params.MCPEnv)
@@ -180,14 +207,18 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 		"--mcp-config", mcpPath,
 		"--append-system-prompt-file", promptPath,
 	}
+	args = append(args, protectedArgs...)
 	// Claude Code 2.1 can start in auto mode, where a classifier approves tools
 	// that no rule names. The assistant start check requires the default mode.
 	if params.Mode == "assistant" {
 		args = append(args, "--permission-mode", "default")
 	}
-	if params.ResumeSessionID != "" {
+	switch {
+	case params.Plan != nil:
+		// claudeProtectedLaunch already chose the session arguments.
+	case params.ResumeSessionID != "":
 		args = append(args, "--resume", params.ResumeSessionID)
-	} else if params.Continue {
+	case params.Continue:
 		args = append(args, "--continue")
 	}
 

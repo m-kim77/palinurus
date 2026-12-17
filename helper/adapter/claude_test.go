@@ -555,6 +555,8 @@ func TestClaudeLaunchFilesGoToTheSessionSettingsFolder(t *testing.T) {
 	c := Claude{BinaryPath: claudeBin, HelperPath: helperBin, TempDir: tempRoot}
 	mcpEnv := map[string]string{"PALINURUS_PORT": "18741", "PALINURUS_TOKEN": "tok"}
 	plan := sandbox.Build(nil, false, sandbox.SessionDirs{Temp: t.TempDir(), Config: configDir, MCP: t.TempDir()}, sandbox.Denies{})
+	// Protect writes the checked settings the launch passes on.
+	writeClaudeChecked(t, configDir, claudeSettings{})
 
 	for _, tc := range []struct {
 		name string
