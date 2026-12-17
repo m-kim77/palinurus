@@ -13,7 +13,7 @@ import type { ActivityReporter } from '../activity/activity';
 import type { BrowserController } from '../browser/actions';
 import type { SnapshotMemo } from '../browser/delta';
 import type { TabScope } from '../browser/tabscope';
-import type { FolderSource } from '../files/store';
+import type { RightedFolder } from '../files/rights';
 import type { IdentityHint } from '../identity/profile';
 import type { ChatMessage, ProviderConfig } from '../providers/types';
 import { rawRequestSites, type Settings } from '../settings-store';
@@ -86,8 +86,8 @@ export interface RunContextInput {
   readSettings: () => Promise<Settings>;
   vault: VaultState;
   readVault: () => Promise<VaultState>;
-  folders: FolderSource[];
-  readFolders: () => Promise<FolderSource[]>;
+  folders: RightedFolder[];
+  readFolders: () => Promise<RightedFolder[]>;
   lease: DelegateLease;
   identity?: IdentityHint[];
   waits: RunWaits;
@@ -124,14 +124,13 @@ export function buildRunContext(input: RunContextInput): RunContext {
     return current;
   };
   // Not being able to read the parent's folders means none.
-  const readFolders = (): Promise<FolderSource[]> => input.readFolders().catch((): FolderSource[] => []);
+  const readFolders = (): Promise<RightedFolder[]> => input.readFolders().catch((): RightedFolder[] => []);
   secrets.see(input.vault.vault);
   const live = liveChatToolContext(
     {
       provider: input.provider,
       browser: lease.browser,
       tabs: lease.tabs,
-      folders: input.folders,
       signal: input.signal,
       memo,
       conversation: input.conversation,
@@ -161,9 +160,9 @@ export function buildRunContext(input: RunContextInput): RunContext {
       return { sites: live.ctx.sites, toolGroups: live.ctx.toolGroups, confirm: live.ctx.confirm, vaultLocked: true, rawRequestSites: live.ctx.rawRequestSites, vault: undefined, folders };
     }
   };
-  const delegated = (ctx: ToolContext, folders: FolderSource[], vault: VaultState): ToolContext => ({
+  const delegated = (ctx: ToolContext, folders: RightedFolder[], vault: VaultState): ToolContext => ({
     ...ctx,
-    folders,
+    folderRights: () => folders,
     vault: vault.vault,
     vaultLocked: vault.vaultLocked,
     // Saved identity profiles only while the vault is open.

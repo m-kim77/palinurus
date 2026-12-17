@@ -9,7 +9,7 @@ type PanelFields = Pick<
   ToolContext,
   | 'browser'
   | 'tabs'
-  | 'folders'
+  | 'folderRights'
   | 'signal'
   | 'memo'
   | 'conversation'

@@ -19,6 +19,7 @@ import type { UserActionReason, UserActionResult } from '../../lib/agent/tools';
 import { chatClientId } from '../../lib/chat-session';
 import { forgetCaptures } from '../../lib/files/captures';
 import type { FolderSource } from '../../lib/files/store';
+import { laneFolderRights } from '../../lib/files/rights';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import { thinkingOf } from '../../lib/providers/thinking';
 import { appendUsageRecord, rateUsageRecord } from '../../lib/usage/store';
@@ -57,6 +58,9 @@ function otherChatAtWork(lane: ChatLane): boolean {
  */
 export function useChat(settings: Settings | null, target: TargetTab, folders: FolderSource[], lane: ChatLane) {
   const [items, setItemsState] = useState<UIItem[]>([]);
+  // What the file tools read at every call, not as they were when the run started.
+  const latestFiles = useRef({ folders, sessionScreen: !!settings?.sessionScreen });
+  latestFiles.current = { folders, sessionScreen: !!settings?.sessionScreen };
   const itemsRef = useRef<UIItem[]>([]);
   const setItems = (next: UIItem[] | ((prev: UIItem[]) => UIItem[])) => {
     const resolved = typeof next === 'function' ? next(itemsRef.current) : next;
@@ -457,7 +461,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         provider,
         browser: scope.browser(),
         tabs: scope,
-        folders,
+        folderRights: laneFolderRights(lane.id, { enabled: () => latestFiles.current.sessionScreen, connected: () => latestFiles.current.folders }),
         signal: ctrl.signal,
         memo: memo.current,
         conversation: conversation.current,

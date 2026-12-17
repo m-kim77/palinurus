@@ -101,6 +101,8 @@ export function Automation({ tabVisible, settings, target, folders, onViewReques
   const [caseMode, setCaseMode] = useState<'text' | 'list'>('text');
   const [loaded, setLoaded] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
+  const foldersNow = useRef(folders);
+  foldersNow.current = folders;
   const runningRef = useRef(false);
   const abort = useRef<AbortController | null>(null);
   const caseFileRef = useRef<HTMLInputElement>(null);
@@ -288,7 +290,7 @@ export function Automation({ tabVisible, settings, target, folders, onViewReques
         cases: toRun,
         provider: model,
         tabId: tab.id,
-        folders,
+        folders: () => foldersNow.current,
         maxSteps: settings.stepLimit,
         attachPage: settings.autoAttachPage,
         startUrl: url || undefined,
@@ -356,7 +358,7 @@ export function Automation({ tabVisible, settings, target, folders, onViewReques
       await runAgent({
         client: createClient(model),
         // Suggesting cases only looks at the site: nothing is clicked, typed or submitted on the real page.
-        ctx: { browser, folders: [], vision: !!model.vision, signal: ctrl.signal, memo, readOnly: true, sites: sitePolicy(settings), toolGroups: { qa: true, dev: false } },
+        ctx: { browser, vision: !!model.vision, signal: ctrl.signal, memo, readOnly: true, sites: sitePolicy(settings), toolGroups: { qa: true, dev: false } },
         history: hist,
         maxSteps: 10,
         signal: ctrl.signal,

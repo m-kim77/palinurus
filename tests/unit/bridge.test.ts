@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readOnlyAll } from '../../src/lib/files/rights';
 import { clientLabel, makeProof, randomHex, sameProof } from '../../mcp-bridge/src/protocol';
 import { makeSitePolicy } from '../../src/lib/agent/sites';
 import { normalizeSettings } from '../../src/lib/settings-store';
@@ -55,24 +56,24 @@ describe('bridge handshake proofs', () => {
 
 describe('bridge tools', () => {
   it("are the chat's tools under the same settings, without web search and the table tool", () => {
-    const all = names(bridgeToolDefs({ folders: [FOLDER], toolGroups: { qa: true, dev: true } }));
+    const all = names(bridgeToolDefs({ folderRights: readOnlyAll(() => [FOLDER]), toolGroups: { qa: true, dev: true } }));
     expect(all).toEqual(expect.arrayContaining(['get_page', 'click', 'type', 'navigate', 'go_forward', 'reload', 'drag', 'find', 'list_tabs', 'switch_tab', 'open_tab', 'close_tab', 'screenshot', 'check_links', 'get_console', 'evaluate_js', 'list_files', 'upload_file']));
     expect(all).not.toContain('present_table');
     expect(all).not.toContain('web_search');
-    const plain = names(bridgeToolDefs({ folders: [], toolGroups: { qa: false, dev: false } }));
+    const plain = names(bridgeToolDefs({ toolGroups: { qa: false, dev: false } }));
     expect(plain).not.toContain('check_links');
     expect(plain).not.toContain('get_console');
     expect(plain).not.toContain('evaluate_js');
     // File & upload tools stay available for session screenshot captures (captures/) even without connected local folders.
     expect(plain).toContain('list_files');
     expect(plain).toContain('upload_file');
-    expect(names(bridgeToolDefs({ folders: [], sites: makeSitePolicy('example.com', ''), toolGroups: { qa: true } }))).toContain('navigate');
+    expect(names(bridgeToolDefs({ sites: makeSitePolicy('example.com', ''), toolGroups: { qa: true } }))).toContain('navigate');
   });
 
   it('offers ask_page only when a reader model connection exists', () => {
-    expect(names(bridgeToolDefs({ folders: [], toolGroups: {} }))).not.toContain('ask_page');
+    expect(names(bridgeToolDefs({ toolGroups: {} }))).not.toContain('ask_page');
     const reader = { provider: { id: 'p', name: 'Local', kind: 'openai' as const, baseUrl: 'http://localhost:1234/v1', model: 'm' } };
-    expect(names(bridgeToolDefs({ folders: [], toolGroups: {}, reader }))).toContain('ask_page');
+    expect(names(bridgeToolDefs({ toolGroups: {}, reader }))).toContain('ask_page');
   });
 
   it('requires a live assistant workspace or explicit per-workspace developer opt-in', () => {
@@ -88,8 +89,8 @@ describe('bridge tools', () => {
 
   it('gates the three personal tools as one group', () => {
     const personal = ['list_personal', 'fill_personal', 'ask_user_info'];
-    expect(names(bridgeToolDefs({ folders: [], personal: true }))).toEqual(expect.arrayContaining(personal));
-    expect(names(bridgeToolDefs({ folders: [], personal: false })).filter(n => personal.includes(n))).toEqual([]);
+    expect(names(bridgeToolDefs({ personal: true }))).toEqual(expect.arrayContaining(personal));
+    expect(names(bridgeToolDefs({ personal: false })).filter(n => personal.includes(n))).toEqual([]);
   });
 
   it("the bridge's list for before the panel connects is the full list (vitest run -u rewrites it)", async () => {

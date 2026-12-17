@@ -207,11 +207,11 @@ describe('tab tools', () => {
 
   it('are offered and explained only when the chat has a tab scope', () => {
     const scope = new TabScope([1], 1, new Map());
-    const names = (c: object) => getToolDefs({ folders: [], vision: false, ...c }).map((t) => t.name);
+    const names = (c: object) => getToolDefs({ vision: false, ...c }).map((t) => t.name);
     expect(names({})).not.toContain('switch_tab');
     expect(names({ tabs: scope })).toEqual(expect.arrayContaining(['list_tabs', 'switch_tab', 'open_tab']));
-    expect(buildSystemPrompt({ folders: [], vision: false })).not.toContain('switch_tab');
-    expect(buildSystemPrompt({ folders: [], vision: false, tabs: scope })).toContain('You work only in the tabs the user gave you');
+    expect(buildSystemPrompt({ vision: false })).not.toContain('switch_tab');
+    expect(buildSystemPrompt({ vision: false, tabs: scope })).toContain('You work only in the tabs the user gave you');
   });
 
   it('list_tabs shows only the scope; switch_tab refuses any other tab', async () => {

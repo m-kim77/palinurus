@@ -4,6 +4,7 @@
  * before the page is read back after an action.
  */
 import type { LivePolicy, ToolContext } from './tools';
+import type { FolderRights } from '../files/rights';
 
 /** The user's rules as they are now; undefined when the run has none to read or they cannot be read (the run's own stand). */
 export async function readLivePolicy(ctx: ToolContext): Promise<LivePolicy | undefined> {
@@ -27,7 +28,7 @@ export function underLivePolicy(ctx: ToolContext, live: LivePolicy | undefined):
     confirm: ctx.confirm ?? live.confirm,
     // From the live read only: locked, or a read that could not tell, leaves no entries (never the old ones).
     vault,
-    ...(live.folders ? { folders: live.folders } : {}),
+    ...(live.folders ? { folderRights: (() => live.folders ?? []) as FolderRights } : {}),
     // A delegated run's saved identity profiles go with its vault.
     ...(ctx.delegated && !vault ? { identity: undefined } : {}),
   };

@@ -10,6 +10,7 @@ import { collectMaskSecrets } from '../vault/store';
 import { sitePolicyLines } from './sites';
 import { forgetSnapshot, rememberSnapshot } from '../browser/delta';
 import { resolveDetail } from '../read/detail';
+import { folderNames } from '../files/rights';
 
 /** Today's date in the user's time zone, so the model can tell "latest" from stale. */
 export function todayLine(now = new Date()) {
@@ -50,12 +51,13 @@ const RECON_RULES = `
 - More recon reads that send nothing: get_storage (cookies with their flags, local and session storage; values hidden unless the user opened the site up), search_sources and get_source (the page's loaded scripts: endpoints, key-shaped strings, sinks, TODOs, source maps), list_sockets and get_frames (recorded WebSocket and server-sent event frames; sending frames is not possible).
 - Two-account checks: resend_request with as (an identity name the user saved, or "anonymous") removes every credential header of the recorded account and puts in that login (credential-named URL parameters and body fields stay as recorded; the result names them), and compare_access resends up to 20 GET/HEAD ids as that identity and gives a verdict per request. You only ever see identity names, never their values; if none exists, tell the user how to save one instead of trying to log in yourself.`;
 
-export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'finishItem' | 'reader' | 'toolGroups'>, now = new Date()) {
+export function buildSystemPrompt(ctx: Pick<ToolContext, 'folderRights' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'finishItem' | 'reader' | 'toolGroups'>, now = new Date()) {
   const siteRules = ctx.sites
     ? `\n- Site limit (${sitePolicyLines(ctx.sites)}): open, click and navigate only within these sites. Opening another site is refused, and the run stops if a page takes you elsewhere. If the task needs another site, say so instead of trying.`
     : '';
-  const folderLine = ctx.folders.length
-    ? `\nThe user connected these local folders, readable with list_files/read_file: ${ctx.folders.map((f) => f.name).join(', ')}.`
+  const folderNow = folderNames(ctx.folderRights);
+  const folderLine = folderNow.length
+    ? `\nThe user connected these local folders, readable with list_files/read_file: ${folderNow.join(', ')}.`
     : '';
   return `You are Palinurus, an assistant that operates the user's Chrome tab. ${todayLine(now)}
 

@@ -21,6 +21,7 @@ import { endClient, forgetClient } from '../lib/read/store';
 import { MAX_AGENT_TABS } from '../lib/browser/agent-tabs';
 import { TabScope } from '../lib/browser/tabscope';
 import type { FolderSource } from '../lib/files/store';
+import { laneFolderRights, noGrantDefaultFor, readOnlyAll } from '../lib/files/rights';
 import { t } from '../lib/i18n';
 import { rawRequestSites, readerChoice, sitePolicy, type Settings } from '../lib/settings';
 import { VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
@@ -202,7 +203,7 @@ export function useBridge(
   const token = cfg?.token ?? '';
   const sites = settings ? sitePolicy(settings) : undefined;
   const tools = settings
-    ? bridgeToolDefs({ personal: !!personalIds.length, folders, sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings), delegate: { models: delegateLabels(settings), kept: delegateKept } })
+    ? bridgeToolDefs({ personal: !!personalIds.length, folderRights: readOnlyAll(() => folders), sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings), delegate: { models: delegateLabels(settings), kept: delegateKept } })
     : [];
   const toolsKey = JSON.stringify(tools);
 
@@ -366,6 +367,15 @@ export function useBridge(
     }
   };
 
+  /** The folders a lane's file tools may use, resolved at every call from the setting, the lane's rights and the connected folders. */
+  const rightsOf = (laneId: string, verifiedSessionId: string | undefined) =>
+    laneFolderRights(laneId, {
+      enabled: () => !!latest.current.settings?.sessionScreen,
+      connected: () => latest.current.folders,
+      // The verified id only: a refused or spoofed terminal claim has none, so the call counts as external.
+      defaultWhenNoGrant: noGrantDefaultFor(verifiedSessionId, ownTerminalSessions(latest.current.terminal)),
+    });
+
   const run = async (call: BridgeCall, signal: AbortSignal): Promise<CallResult> => {
     const { settings, folders, agentTabs: tabsCtrl } = latest.current;
     if (!settings) return { text: 'Palinurus is still starting.', error: true };
@@ -378,7 +388,7 @@ export function useBridge(
     const reader = readerChoice(settings);
     const personalFor = (id: string | undefined) => !!id && latest.current.personalIds.includes(id);
     const unavailable = (personal: boolean): CallResult | undefined =>
-      bridgeToolDefs({ personal, folders, sites, toolGroups: settings.toolGroups, vault, vaultLocked, identity: identityNow, reader }).some((d) => d.name === call.name)
+      bridgeToolDefs({ personal, folderRights: readOnlyAll(() => folders), sites, toolGroups: settings.toolGroups, vault, vaultLocked, identity: identityNow, reader }).some((d) => d.name === call.name)
         ? undefined
         : { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected: the user connects one with the Folders button under the chat box in the Palinurus side panel)' : ''}.`, error: true };
     // The claimed id decides what is offered here; it is checked again below, once the lane that claims it is known.
@@ -409,7 +419,7 @@ export function useBridge(
   };
 
   /** A file-only call of a lane that has no tab yet: it gets none (tabs are assigned at the first browser call). */
-  const runTabless = async (call: BridgeCall, signal: AbortSignal, lane: Lane, sessionId: string | undefined, base: Pick<ToolContext, 'folders' | 'sites' | 'toolGroups'>): Promise<CallResult> => {
+  const runTabless = async (call: BridgeCall, signal: AbortSignal, lane: Lane, sessionId: string | undefined, base: Pick<ToolContext, 'folderRights' | 'sites' | 'toolGroups'>): Promise<CallResult> => {
     let own = sessions.current.get(lane.id);
     if (!own) sessions.current.set(lane.id, (own = newBridgeSession()));
     const ctx: ToolContext = { ...base, browser: new BrowserController(chrome.tabs.TAB_ID_NONE, signal), vision: IMAGE_TOOLS.has(call.name), signal, clientId: readClient(lane.id), activeSecrets: own.secrets, turnSecrets: new Set<string>() };
@@ -433,11 +443,11 @@ export function useBridge(
   };
 
   const runInLane = async (call: BridgeCall, call$: ReturnType<typeof linkedAbort>, lane: Lane, base: RunBase): Promise<CallResult> => {
-    const { settings, folders, tabsCtrl, sites, vault, vaultLocked, identityNow, reader, sessionId, confirmSessionId, personal } = base;
+    const { settings, tabsCtrl, sites, vault, vaultLocked, identityNow, reader, sessionId, confirmSessionId, personal } = base;
     const signal = call$.signal;
     const laneStore = latest.current.lanes.store;
     markTerminalLane(lane.id, sessionId);
-    if (TABLESS_TOOLS.has(call.name) && laneStore.tabsOf(lane.id).length === 0) return runTabless(call, signal, lane, sessionId, { folders, sites, toolGroups: settings.toolGroups });
+    if (TABLESS_TOOLS.has(call.name) && laneStore.tabsOf(lane.id).length === 0) return runTabless(call, signal, lane, sessionId, { folderRights: rightsOf(lane.id, sessionId), sites, toolGroups: settings.toolGroups });
     // The lane's own tabs; its first browser call claims the picked tab, else the viewed one, else a new tab.
     // The panel's target is read when the tabs are decided, not as it was when the call came in.
     const start = await laneRunTabs(latest.current.lanes, lane.id, () => latest.current.target, tabsCtrl?.current).catch((e: Error) => ({ error: `Error: ${e.message}` }));
@@ -514,7 +524,7 @@ export function useBridge(
       const ctx: ToolContext = {
         browser: scope.browser(),
         tabs: scope,
-        folders,
+        folderRights: rightsOf(lane.id, sessionId),
         vision: IMAGE_TOOLS.has(call.name),
         signal,
         memo: own.memo,

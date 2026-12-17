@@ -138,13 +138,13 @@ describe('tools under a site limit', () => {
 
   it('leaves web_search and (when switched off) check_links out, and tells the model the sites', () => {
     const web = { engine: 'auto', region: 'auto', results: 5, useTabs: true, blocked: [], allowHosts: [] } as never;
-    const names = (x: object) => getToolDefs({ folders: [], vision: false, ...x }).map((d) => d.name);
+    const names = (x: object) => getToolDefs({ vision: false, ...x }).map((d) => d.name);
     expect(names({ web })).toContain('web_search');
     expect(names({ web, sites: POLICY })).not.toContain('web_search');
     expect(names({})).not.toContain('check_links');
     expect(names({ toolGroups: { qa: true } })).toContain('check_links');
     expect(names({ linkCheck: false })).not.toContain('check_links');
-    const prompt = buildSystemPrompt({ folders: [], vision: false, web, sites: POLICY });
+    const prompt = buildSystemPrompt({ vision: false, web, sites: POLICY });
     expect(prompt).toContain('allowed: example.com, *.example.com, example.org; excluded: admin-*.example.com, partner.example.com');
     expect(prompt).not.toContain('web_search looks things up');
   });

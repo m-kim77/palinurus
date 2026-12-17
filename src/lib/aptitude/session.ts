@@ -127,7 +127,6 @@ export async function openPracticeSession(provider: ProviderConfig): Promise<Pra
       contextLimit: provider.numCtx || (provider.kind === 'ollama' ? OLLAMA_DEFAULT_CTX : undefined),
       ctx: {
         browser,
-        folders: [],
         vision,
         signal,
         memo,

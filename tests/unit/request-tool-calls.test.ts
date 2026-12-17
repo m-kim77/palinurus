@@ -68,8 +68,8 @@ describe('list_requests', () => {
   });
 
   it('is not offered, and refused, when the QA tools are off', async () => {
-    expect(tools.getToolDefs({ folders: [], vision: false, toolGroups: { qa: false } }).map((d) => d.name)).not.toContain('list_requests');
-    expect(tools.getToolDefs({ folders: [], vision: false, toolGroups: { qa: true } }).map((d) => d.name)).toEqual(expect.arrayContaining(['list_requests', 'get_request']));
+    expect(tools.getToolDefs({ vision: false, toolGroups: { qa: false } }).map((d) => d.name)).not.toContain('list_requests');
+    expect(tools.getToolDefs({ vision: false, toolGroups: { qa: true } }).map((d) => d.name)).toEqual(expect.arrayContaining(['list_requests', 'get_request']));
     const out = await tools.executeTool('get_request', { id: '7:a' }, ctx({ toolGroups: { qa: false } }));
     expect(out.error).toBe(true);
     expect(out.text).not.toContain('bad password');

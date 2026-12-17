@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readOnlyAll } from '../../src/lib/files/rights';
 import { newSessionAllowance, type AskChoice, type ConfirmChoice } from '../../src/lib/agent/allow';
 import { buildChatToolContext, liveChatToolContext, type ChatRunInput, type ChatToolContextInput } from '../../src/lib/agent/chat-tool-context';
 import type { ActivityReporter } from '../../src/lib/activity/activity';
 import type { BrowserController } from '../../src/lib/browser/actions';
-import type { FolderSource } from '../../src/lib/files/store';
 import type { ProviderConfig } from '../../src/lib/providers/types';
 import { DEFAULT_SETTINGS, type Settings } from '../../src/lib/settings-store';
 import type { VaultEntry } from '../../src/lib/vault/store';
@@ -30,7 +30,7 @@ function makeInput(over: Partial<ChatToolContextInput> = {}): ChatToolContextInp
     settings: settings(),
     provider: provider(),
     browser: { tabId: 1 } as unknown as BrowserController,
-    folders: [],
+    
     ask: asking('once'),
     allowance: newSessionAllowance(),
     ...over,
@@ -196,18 +196,18 @@ describe('buildChatToolContext', () => {
   describe('values passed in', () => {
     it('appear unchanged on the result', () => {
       const signal = new AbortController().signal;
-      const folders: FolderSource[] = [];
+      const folderRights = readOnlyAll(() => []);
       const vault: VaultEntry[] = [];
       const activity = {} as ActivityReporter;
       const turnSecrets = new Set<string>(['x']);
       const activeSecrets = new Set<string>(['y']);
       const conversation = {};
-      const input = makeInput({ signal, folders, vault, vaultLocked: true, activity, turnSecrets, activeSecrets, conversation });
+      const input = makeInput({ signal, folderRights, vault, vaultLocked: true, activity, turnSecrets, activeSecrets, conversation });
 
       const ctx = buildChatToolContext(input);
 
       expect(ctx.signal).toBe(signal);
-      expect(ctx.folders).toBe(folders);
+      expect(ctx.folderRights).toBe(folderRights);
       expect(ctx.vault).toBe(vault);
       expect(ctx.vaultLocked).toBe(true);
       expect(ctx.activity).toBe(activity);

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readOnlyAll } from '../../src/lib/files/rights';
 import { setLang } from '../../src/lib/i18n';
 
 vi.stubGlobal('chrome', {
@@ -87,7 +88,7 @@ describe('read_file on a large image', () => {
   it('refuses it by its size before reading it', async () => {
     const big = new File([new Uint8Array(OVER)], 'huge.png', { type: 'image/png' });
     const folders = [{ id: 'm', name: 'pics', kind: 'memory' as const, files: new Map([['huge.png', big]]), permission: 'granted' as const, addedAt: 1 }];
-    const r = await executeTool('read_file', { path: 'pics/huge.png' }, { browser: {} as never, folders, vision: true });
+    const r = await executeTool('read_file', { path: 'pics/huge.png' }, { browser: {} as never, folderRights: readOnlyAll(() => folders), vision: true });
     expect(r.error).toBe(true);
     expect(r.images).toBeUndefined();
     expect(r.text).toMatch(/too large to attach/);

@@ -14,6 +14,7 @@ import { networkLog } from '../browser/network';
 import { maskedUrl } from '../mask';
 import { newTabs } from '../browser/newtabs';
 import type { FolderSource } from '../files/store';
+import { readOnlyAll } from '../files/rights';
 import { createClient, type ChatMessage, type ProviderConfig } from '../providers';
 import { thinkingOf } from '../providers/thinking';
 import { appendUsageRecord, type RunReason } from '../usage/store';
@@ -212,7 +213,8 @@ export interface BatchOptions {
   /** Required for LLM runs and LLM fallback; optional when every case is replayed without an LLM. */
   provider?: ProviderConfig;
   tabId: number;
-  folders: FolderSource[];
+  /** Read each time a tool runs, so a folder disconnected mid-run disappears. */
+  folders: () => FolderSource[];
   /** None: no limit. */
   maxSteps?: number;
   attachPage: boolean;
@@ -388,7 +390,7 @@ async function runCases(opts: BatchOptions): Promise<CaseResult[]> {
         contextLimit: opts.provider.numCtx || (opts.provider.kind === 'ollama' ? 16384 : undefined),
         ctx: {
           browser,
-          folders: opts.folders,
+          folderRights: readOnlyAll(opts.folders),
           vision,
           signal: opts.signal,
           memo: setupMemo,
@@ -654,7 +656,7 @@ async function runCases(opts: BatchOptions): Promise<CaseResult[]> {
                 const res = await client
                   .chat(
                     [
-                      { role: 'system', content: buildSystemPrompt({ folders: opts.folders, vision: false }) },
+                      { role: 'system', content: buildSystemPrompt({ folderRights: readOnlyAll(opts.folders), vision: false }) },
                       { role: 'user', content: verifyPrompt },
                     ],
                     [],
@@ -731,7 +733,7 @@ async function runCases(opts: BatchOptions): Promise<CaseResult[]> {
             contextLimit: opts.provider.numCtx || (opts.provider.kind === 'ollama' ? 16384 : undefined),
             ctx: {
               browser,
-              folders: opts.folders,
+              folderRights: readOnlyAll(opts.folders),
               vision,
               signal: opts.signal,
               memo,
@@ -796,7 +798,7 @@ async function runCases(opts: BatchOptions): Promise<CaseResult[]> {
             const ask = t('위 테스트의 판정을 "결과: PASS" 또는 "결과: FAIL - 이유" 한 줄로만 적어줘.', 'Give the verdict for the test above as a single line: "Result: PASS" or "Result: FAIL - reason".');
             const f0 = Date.now();
             const res = await client
-              .chat([{ role: 'system', content: buildSystemPrompt({ folders: opts.folders, vision }) }, ...pruneHistory(history), { role: 'user', content: ask }], [], opts.signal)
+              .chat([{ role: 'system', content: buildSystemPrompt({ folderRights: readOnlyAll(opts.folders), vision }) }, ...pruneHistory(history), { role: 'user', content: ask }], [], opts.signal)
               .catch(() => null);
             if (res) {
               caseLlmCalls += 1;

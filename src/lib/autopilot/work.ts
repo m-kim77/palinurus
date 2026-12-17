@@ -106,7 +106,6 @@ async function converse(deps: WorkDeps, input: WorkInput, browser: BrowserContro
       contextLimit: deps.provider.numCtx || (deps.provider.kind === 'ollama' ? OLLAMA_DEFAULT_CTX : undefined),
       ctx: {
         browser,
-        folders: [],
         vision,
         signal,
         memo,

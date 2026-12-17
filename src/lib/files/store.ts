@@ -202,11 +202,17 @@ function sameName(a: string, b: string) {
   return a.normalize('NFC') === b.normalize('NFC');
 }
 
-function findFolder(folders: FolderSource[], name: string) {
-  const f =
+/** The folder a path's first segment names: exact, then Unicode-normalized, then case-insensitive. */
+export function matchFolder(folders: readonly FolderSource[], name: string): FolderSource | undefined {
+  return (
     folders.find((x) => x.name === name) ??
     folders.find((x) => sameName(x.name, name)) ??
-    folders.find((x) => x.name.normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase());
+    folders.find((x) => x.name.normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase())
+  );
+}
+
+function findFolder(folders: FolderSource[], name: string) {
+  const f = matchFolder(folders, name);
   if (!f) throw new Error(`Folder "${name}" is not connected. Connected folders: ${folders.map((x) => x.name).join(', ') || '(none)'}`);
   if (f.permission !== 'granted') throw new Error(folderPermissionText(f.name));
   return f;

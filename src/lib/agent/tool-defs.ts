@@ -2,6 +2,7 @@ import { RECON_TOOLS, RECON_READ_ONLY } from './recon-defs';
 import type { ToolDef } from '../providers/types';
 import { WEB_TOOL } from '../web/tool';
 import type { ToolContext } from './tools';
+import { hasFolders } from '../files/rights';
 import { DELEGATE_TOOL_NAMES } from './delegated';
 
 export interface ToolGroupFlags {
@@ -551,7 +552,7 @@ export function finishItemTool(columns: readonly { name: string; required: boole
   };
 }
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'finishItem' | 'reader' | 'delegated'>): ToolDef[] {
+export function getToolDefs(ctx: Pick<ToolContext, 'folderRights' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'finishItem' | 'reader' | 'delegated'>): ToolDef[] {
   const all = ctx.finishItem ? [...allToolDefs(ctx), finishItemTool(ctx.finishItem.columns)] : allToolDefs(ctx);
   const offered = ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
   // A delegated run is never offered the delegation tools, whatever else adds them to the list.
@@ -599,7 +600,7 @@ function fillFormWithSaved(d: ToolDef): ToolDef {
   };
 }
 
-function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'>): ToolDef[] {
+function allToolDefs(ctx: Pick<ToolContext, 'folderRights' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'>): ToolDef[] {
   const qa = qaToolsEnabled(ctx);
   const dev = devToolsEnabled(ctx);
   const recon = reconToolsEnabled(ctx);
@@ -614,7 +615,7 @@ function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs
     ...(ctx.tabs ? TAB_TOOLS : []),
     ...(ctx.web && !ctx.sites ? [WEB_TOOL] : []),
     ...(ctx.vision ? [SCREENSHOT_TOOL, VIEW_IMAGES_TOOL] : []),
-    ...(ctx.folders.length || ctx.vision ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
+    ...(hasFolders(ctx.folderRights) || ctx.vision ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
     ...(hasVault ? [FILL_SAVED_TOOL] : []),
     ...(ctx.identity?.length ? [FILL_IDENTITY_TOOL] : []),
     ...(ctx.requestUserAction ? [USER_ACTION_TOOL] : []),

@@ -106,7 +106,7 @@ describe('fill_identity tool', () => {
 
     const out = await executeTool('fill_identity', {}, ctxFor(b, { readOnly: true, confirmIdentity: once }));
 
-    expect(getToolDefs({ folders: [], vision: false, readOnly: true, identity: identityHints([PROFILE]) }).some((d) => d.name === 'fill_identity')).toBe(false);
+    expect(getToolDefs({ vision: false, readOnly: true, identity: identityHints([PROFILE]) }).some((d) => d.name === 'fill_identity')).toBe(false);
     expect(out.error).toBe(true);
     expect(b.identityFill).not.toHaveBeenCalled();
   });
@@ -226,7 +226,7 @@ describe('a locked vault', () => {
     const line = identityHintForUrl(hints, URL_);
 
     expect(hints).toEqual([{ label: '', locked: true }]);
-    expect(getToolDefs({ folders: [], vision: false, identity: hints }).some((d) => d.name === 'fill_identity')).toBe(true);
+    expect(getToolDefs({ vision: false, identity: hints }).some((d) => d.name === 'fill_identity')).toBe(true);
     expect(line).toContain('fill_identity');
     expect(line).toMatch(/locked/);
     expect(line).not.toContain('""');

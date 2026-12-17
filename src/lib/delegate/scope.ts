@@ -3,6 +3,7 @@
  * never more than its parent has now. None by default; a parent's right taken back applies at once.
  */
 import type { FolderSource } from '../files/store';
+import { fromAccess, type RightedFolder } from '../files/rights';
 
 export type FolderAccess = 'none' | 'read' | 'write';
 
@@ -43,7 +44,7 @@ export function grantedFolders(choices: readonly FolderChoice[], parent: readonl
   });
 }
 
-/** The folders as the tools take them. The file tools only read for now, so the write right is not told apart yet. */
-export function toolFolders(grants: readonly FolderGrant[]): FolderSource[] {
-  return grants.map((g) => g.folder);
+/** The folders as the tools take them: read becomes ro, write rw. */
+export function toolFolders(grants: readonly FolderGrant[]): RightedFolder[] {
+  return fromAccess(grants);
 }

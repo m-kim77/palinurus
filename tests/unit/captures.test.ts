@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readOnlyAll } from '../../src/lib/files/rights';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
@@ -50,7 +51,7 @@ function fakeBrowser(shotDataUrl = SAMPLE_JPEG, pageShots: string[] = [shotDataU
 function makeCtx(browser: BrowserController, overrides: Partial<ToolContext> = {}): ToolContext {
   return {
     browser,
-    folders: [],
+    
     vision: true,
     ...overrides,
   };
@@ -115,7 +116,7 @@ describe('session screenshot captures (@captures/)', () => {
       files: new Map([['note.txt', localFile]]),
     };
     const b = fakeBrowser(SAMPLE_JPEG);
-    const ctx = makeCtx(b, { folders: [localCapturesFolder], confirmUpload: async () => true });
+    const ctx = makeCtx(b, { folderRights: readOnlyAll(() => [localCapturesFolder]), confirmUpload: async () => true });
 
     await executeTool('screenshot', { save_as: 'session.jpg' }, ctx);
 
@@ -227,13 +228,13 @@ describe('session screenshot captures (@captures/)', () => {
   });
 
   it('exposes screenshot.save_as and file/upload tools when vision is enabled even with no local folders', () => {
-    const defs = getToolDefs({ folders: [], vision: true });
+    const defs = getToolDefs({ vision: true });
     const names = defs.map((d) => d.name);
     expect(names).toEqual(expect.arrayContaining(['screenshot', 'list_files', 'read_file', 'upload_file']));
     const shot = defs.find((d) => d.name === 'screenshot');
     expect(shot?.parameters.properties).toHaveProperty('save_as');
 
-    const noVisionNoFolders = getToolDefs({ folders: [], vision: false }).map((d) => d.name);
+    const noVisionNoFolders = getToolDefs({ vision: false }).map((d) => d.name);
     expect(noVisionNoFolders).not.toContain('list_files');
     expect(noVisionNoFolders).not.toContain('upload_file');
   });

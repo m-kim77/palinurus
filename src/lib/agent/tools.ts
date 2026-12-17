@@ -15,7 +15,8 @@ import { MAX_IMAGE_BYTES } from '../read/image-source';
 import { consoleLog } from '../browser/console';
 import { networkLog, type NetEntry } from '../browser/network';
 import { CAPTURES_DIR, getCaptureFile, hasCaptures, isCapturesPath, listCaptureEntries } from '../files/captures';
-import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFile, fileToDataUrl, type FolderSource } from '../files/store';
+import { formatSize, isImageFile, isProbablyText, readTextFile, fileToDataUrl } from '../files/store';
+import { getFileWithRights, listFilesWithRights, type FolderRights, type RightedFolder } from '../files/rights';
 import { parseBool } from './history';
 import { normalizeTable, type TableData } from './table';
 import { MASK, maskSecrets, type Step } from './steps';
@@ -86,7 +87,8 @@ export interface ToolContext {
   browser: BrowserController;
   /** The tabs a chat may use; absent = only `browser`'s tab (automation runs). */
   tabs?: TabScope;
-  folders: FolderSource[];
+  /** The folders this run may use, read each time a file tool runs. Absent: none. */
+  folderRights?: FolderRights;
   vision: boolean;
   signal?: AbortSignal;
   /** Last full snapshot of this conversation; lets action results send only what changed. */
@@ -196,7 +198,7 @@ export interface ToolContext {
 /** The part of the rules the user can change while a run goes on, read again before every action. */
 export type LivePolicy = Pick<ToolContext, 'sites' | 'toolGroups' | 'confirm' | 'vaultLocked' | 'rawRequestSites' | 'vault'> & {
   /** The folders the run may use now (a delegated run's parent can take them back); absent: the run's own. */
-  folders?: FolderSource[];
+  folders?: readonly RightedFolder[];
 };
 
 export interface ToolOutput {
@@ -418,7 +420,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
         if (!entries.length) return { text: 'No files.' };
         return { text: entries.map((e) => `${e.path} (${formatSize(e.size)})`).join('\n') };
       }
-      const entries = await listFiles(ctx.folders, path);
+      const entries = await listFilesWithRights(ctx.folderRights, path);
       if (!path.trim() && hasCaptures(ctx.clientId)) {
         entries.push({ path: CAPTURES_DIR, kind: 'dir' }, ...listCaptureEntries(ctx.clientId));
       }
@@ -427,7 +429,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     }
     if (name === 'read_file') {
       const path = String(args.path ?? '');
-      const file = isCapturesPath(path) ? getCaptureFile(ctx.clientId, path) : await getFile(ctx.folders, path);
+      const file = isCapturesPath(path) ? getCaptureFile(ctx.clientId, path) : await getFileWithRights(ctx.folderRights, path);
       if (isImageFile(file.name)) {
         if (!ctx.vision) return { text: `${path} is an image; this model has no vision enabled.`, error: true };
         // By its size, before it is read: the whole file would be held as text.

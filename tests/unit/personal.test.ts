@@ -75,7 +75,7 @@ function context(save?: boolean) {
   }));
   const unlock = vi.fn(async () => { await unlockVault(pass); return true; });
   const ctx: ToolContext = {
-    folders: [], vision: false, personal: { confirmFill, sessionId: 'test', audit: vi.fn(), ask, current: () => true }, unlockVault: unlock,
+    vision: false, personal: { confirmFill, sessionId: 'test', audit: vi.fn(), ask, current: () => true }, unlockVault: unlock,
     browser: {
       tabId: 7,
       tab: async () => ({ url: 'https://example.test' }),

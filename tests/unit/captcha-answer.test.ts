@@ -85,7 +85,7 @@ describe('the user’s CAPTCHA answer', () => {
       notice = n;
       return { skipped: Promise.resolve(), close: () => {} };
     });
-    await executeTool('click', { ref: 1 }, { browser: b as never, folders: [], vision: false, captchaPollMs: 1, captchaNotice, activeSecrets: new Set<string>() });
+    await executeTool('click', { ref: 1 }, { browser: b as never, vision: false, captchaPollMs: 1, captchaNotice, activeSecrets: new Set<string>() });
     expect(captchaNotice).toHaveBeenCalled();
     expect(notice.answer).toBeUndefined();
   });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { laneGroupBases, LaneStore, type LaneGroupBase, type LaneId, type TabId } from '../lib/lane';
+import { releaseGrantsOnEnd } from '../lib/files/rights';
 import { liveLaneTabs, scopeEdit } from '../lib/bridge/lane-tabs';
 
 /** The panel's one lane store (workspaces §3), with the tabs of every live lane for the tab group. */
@@ -33,7 +34,11 @@ export interface PanelLanes {
 /** Holds the lane store for the panel's lifetime and keeps it in step with closed and swapped tabs. */
 export function usePanelLanes(): PanelLanes {
   const store = useRef<LaneStore | null>(null);
-  store.current ??= new LaneStore();
+  if (!store.current) {
+    store.current = new LaneStore();
+    // A lane's folder rights end with it, so the registry does not grow.
+    releaseGrantsOnEnd(store.current);
+  }
   const lanes = store.current;
   const [view, setView] = useState<{ tabs: readonly TabId[]; groups: readonly LaneGroupBase[]; key: string }>({ tabs: [], groups: [], key: '[[],[]]' });
   const changed = useCallback(() => {

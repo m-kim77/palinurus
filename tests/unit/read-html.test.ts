@@ -204,7 +204,7 @@ describe('the get_html tool', () => {
       { ref: 9, status: 'missing' },
       { ref: 5, status: 'same', as: 4 },
     ]);
-    const out = await executeTool('get_html', { refs: [4, 9, 5], depth: 3 }, { browser: b, folders: [], vision: false, pageDetail: 'compact' });
+    const out = await executeTool('get_html', { refs: [4, 9, 5], depth: 3 }, { browser: b, vision: false, pageDetail: 'compact' });
     expect(out.error).toBeFalsy();
     expect(calls[0]).toEqual([[4, 9, 5], 0, 3]);
     expect(out.text).toContain('[4] <input>');
@@ -218,14 +218,14 @@ describe('the get_html tool', () => {
 
   it('shows credential values on a site the user opened up', async () => {
     const { b } = htmlBrowser([{ ref: 4, status: 'ok', tag: 'input', outer: 60, up: 0, docUrl: 'https://shop.test/', node: input }]);
-    const out = await executeTool('get_html', { refs: [4] }, { browser: b, folders: [], vision: false, rawRequestSites: ['shop.test'] });
+    const out = await executeTool('get_html', { refs: [4] }, { browser: b, vision: false, rawRequestSites: ['shop.test'] });
     expect(out.text).toContain('value="abc"');
   });
 
   it('says when an element was shortened and how long it was, so it can be asked for again', async () => {
     const rows = Array.from({ length: 50 }, (_, i) => el('li', { class: `r${i}` }, [text('item '.repeat(40))]));
     const { b } = htmlBrowser([{ ref: 2, status: 'ok', tag: 'ul', outer: 12345, up: 1, docUrl: 'https://shop.test/', node: el('ul', {}, rows, { inner: 12300 }) }]);
-    const out = await executeTool('get_html', { refs: [2], up: 1 }, { browser: b, folders: [], vision: false, pageDetail: 'compact' });
+    const out = await executeTool('get_html', { refs: [2], up: 1 }, { browser: b, vision: false, pageDetail: 'compact' });
     expect(out.text).toMatch(/\[2\] up 1 → <ul> — 12345 chars, shortened/);
     expect(out.text.length).toBeLessThan(4600);
   });
@@ -234,7 +234,7 @@ describe('the get_html tool', () => {
     const attrs = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`data-a${i}`, 'v'.repeat(60)]));
     const items: HtmlItem[] = Array.from({ length: 30 }, (_, i) => ({ ref: i + 1, status: 'ok', tag: 'div', outer: 2000, up: 0, docUrl: 'https://shop.test/', node: el('div', attrs, [text('hello')]) }));
     const { b } = htmlBrowser(items);
-    const out = await executeTool('get_html', { refs: items.map((i) => i.ref) }, { browser: b, folders: [], vision: false, pageDetail: 'compact' });
+    const out = await executeTool('get_html', { refs: items.map((i) => i.ref) }, { browser: b, vision: false, pageDetail: 'compact' });
     const notes = out.text.split('\n').filter((l) => /^Not shown/.test(l)).join('\n');
     expect(out.text.length - notes.length).toBeLessThanOrEqual(4000 + 200);
     expect(out.text).toMatch(/\[\d+\] <div> — 2000 chars, not shown: no room left/);
@@ -242,17 +242,17 @@ describe('the get_html tool', () => {
 
   it('fails with an actionable message when no ref was given or none is left', async () => {
     const { b } = htmlBrowser([{ ref: 1, status: 'missing' }]);
-    const none = await executeTool('get_html', {}, { browser: b, folders: [], vision: false });
+    const none = await executeTool('get_html', {}, { browser: b, vision: false });
     expect(none.error).toBe(true);
     expect(none.text).toMatch(/refs/);
-    const gone = await executeTool('get_html', { refs: [1] }, { browser: b, folders: [], vision: false });
+    const gone = await executeTool('get_html', { refs: [1] }, { browser: b, vision: false });
     expect(gone.error).toBe(true);
     expect(gone.text).toMatch(/get_page|find/);
   });
 
   it('is a read-only tool everyone gets, labelled in both languages', () => {
     expect(READ_ONLY.has('get_html')).toBe(true);
-    expect(getToolDefs({ folders: [], vision: false, readOnly: true }).map((d) => d.name)).toContain('get_html');
+    expect(getToolDefs({ vision: false, readOnly: true }).map((d) => d.name)).toContain('get_html');
     expect(describeCall('get_html', { refs: [3, 4] })).toMatch(/HTML.*3, 4/);
   });
 });

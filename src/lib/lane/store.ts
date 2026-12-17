@@ -66,6 +66,13 @@ export class LaneStore {
   private readonly replaceListeners = new Set<(e: ReplaceEvent) => void>();
   private readonly leftListeners = new Set<(e: TabLeftEvent) => void>();
   private readonly takenListeners = new Set<(e: TabTakenEvent) => void>();
+  private readonly endListeners = new Set<(lane: LaneId) => void>();
+
+  /** Called with the lane's id whenever a live lane ends (what belongs to the lane elsewhere is let go). Returns the unsubscribe. */
+  onEnd(fn: (lane: LaneId) => void): () => void {
+    this.endListeners.add(fn);
+    return () => void this.endListeners.delete(fn);
+  }
 
   /** A new live lane. Chat lanes are one per conversation tab; the conversation id stays the history's key. */
   open(spec: LaneSpec): Lane {
@@ -116,6 +123,7 @@ export class LaneStore {
     this.table = dropped.state;
     this.endedTabs.set(id, dropped.result);
     for (const tab of dropped.result) this.left({ lane: id, tab, reason: 'ended' });
+    for (const fn of this.endListeners) fn(id);
     return { lane: ended.result.lane, releasedTabs: dropped.result, dropped: ended.result.dropped };
   }
 

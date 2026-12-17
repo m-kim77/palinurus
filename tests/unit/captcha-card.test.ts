@@ -147,7 +147,7 @@ describe('the notice', () => {
       secretFieldNear: async () => false,
       submitLabel: async () => '',
     } as never;
-    const pending = executeTool('click', { ref: 1 }, { browser: fake, folders: [], vision: false, captchaPollMs: 5, captchaNotice, turnSecrets: new Set<string>() });
+    const pending = executeTool('click', { ref: 1 }, { browser: fake, vision: false, captchaPollMs: 5, captchaNotice, turnSecrets: new Set<string>() });
     await vi.waitFor(() => expect(captchaNotice).toHaveBeenCalled());
     expect(notice.origin).toBe('https://shop.example.com');
     calls.length = 0;

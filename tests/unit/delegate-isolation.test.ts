@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RightedFolder } from '../../src/lib/files/rights';
 import type { ChatResult } from '../../src/lib/providers/types';
 import { setLang } from '../../src/lib/i18n';
 import type { FolderSource } from '../../src/lib/files/store';
@@ -350,10 +351,11 @@ describe('captures and the read store per run', () => {
 
 describe('the folders of a delegated run follow the parent at every tool call', () => {
   const folder: FolderSource = { id: 'f1', name: 'docs', kind: 'memory', files: new Map([['a.txt', new File(['A'], 'a.txt')]]), permission: 'granted', addedAt: 0 };
+  const ro: RightedFolder = { folder, right: 'ro' };
 
   it('applies a revoked folder before the next call of the same reply, not only between model calls', async () => {
-    let parent: FolderSource[] = [folder];
-    const { ctx } = buildRunContext(contextInput({ folders: [folder], readFolders: async () => parent }));
+    let parent: RightedFolder[] = [ro];
+    const { ctx } = buildRunContext(contextInput({ folders: [ro], readFolders: async () => parent }));
 
     const before = await executeTool('list_files', {}, ctx);
     parent = [];
@@ -365,14 +367,14 @@ describe('the folders of a delegated run follow the parent at every tool call', 
 
   it('gives no folders when the parent cannot be read: never the previous ones', async () => {
     let broken = false;
-    const { ctx, refresh } = buildRunContext(contextInput({ folders: [folder], readFolders: async () => (broken ? Promise.reject(new Error('gone')) : [folder]) }));
-    expect((await refresh(ctx)).folders).toEqual([folder]);
+    const { ctx, refresh } = buildRunContext(contextInput({ folders: [ro], readFolders: async () => (broken ? Promise.reject(new Error('gone')) : [ro]) }));
+    expect((await refresh(ctx)).folderRights?.()).toEqual([ro]);
 
     broken = true;
     const next = await refresh(ctx);
     const out = await executeTool('list_files', {}, ctx);
 
-    expect(next.folders).toEqual([]);
+    expect(next.folderRights?.()).toEqual([]);
     expect(out.text).toBe('No files.');
   });
 });

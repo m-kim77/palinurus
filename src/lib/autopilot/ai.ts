@@ -47,7 +47,7 @@ export async function listFromPage(provider: ProviderConfig, tab: TabRef, goal: 
   try {
     await runAgent({
       client: createClient(provider),
-      ctx: { browser, folders: [], vision, signal, memo, readOnly: true, sites, toolGroups: { qa: false, dev: false } },
+      ctx: { browser, vision, signal, memo, readOnly: true, sites, toolGroups: { qa: false, dev: false } },
       history,
       maxSteps: LIST_STEPS,
       stream: false,

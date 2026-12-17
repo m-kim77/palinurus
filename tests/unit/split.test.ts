@@ -81,7 +81,7 @@ async function run(text: string, client: LLMClient, opts: { history?: ChatMessag
     split: opts.split ?? true,
     turn: async (request) => ({ role: 'user', content: `Current page:\n<page_snapshot>\n[1] button "Go"\n</page_snapshot>\n\nUser request: ${request}` }),
     client,
-    ctx: { browser: {} as never, folders: [], vision: false },
+    ctx: { browser: {} as never, vision: false },
     history,
     maxSteps: 5,
     refresh: opts.refresh,

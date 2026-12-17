@@ -85,7 +85,7 @@ describe('runAgent with refresh', () => {
       if (n === 1) groups = { qa: false };
     });
     const { page } = fakePage();
-    const start: ToolContext = { browser: page as never, folders: [], vision: false, toolGroups: groups };
+    const start: ToolContext = { browser: page as never, vision: false, toolGroups: groups };
 
     await runWith(client, start, async (c) => ({ ...c, toolGroups: groups }));
 
@@ -99,7 +99,7 @@ describe('runAgent with refresh', () => {
       if (n === 1) groups = { qa: false, dev: true };
     });
     const { page } = fakePage();
-    const start: ToolContext = { browser: page as never, folders: [], vision: false, toolGroups: groups };
+    const start: ToolContext = { browser: page as never, vision: false, toolGroups: groups };
 
     const { events } = await runWith(client, start, async (c) => ({ ...c, toolGroups: groups }));
 
@@ -113,7 +113,7 @@ describe('runAgent with refresh', () => {
   it('emits no tools-changed event when the offered tools stay the same', async () => {
     const { client } = recordingModel([toolCall('scroll', { direction: 'down' }), answer]);
     const { page } = fakePage();
-    const start: ToolContext = { browser: page as never, folders: [], vision: false };
+    const start: ToolContext = { browser: page as never, vision: false };
 
     const { events } = await runWith(client, start, async (c) => ({ ...c }));
 
@@ -126,7 +126,7 @@ describe('runAgent with refresh', () => {
       if (n === 1) sites = POLICY;
     });
     const { page, calls: pageCalls } = fakePage();
-    const start: ToolContext = { browser: page as never, folders: [], vision: false };
+    const start: ToolContext = { browser: page as never, vision: false };
 
     const { history } = await runWith(client, start, async (c) => ({ ...c, sites }));
 
@@ -141,11 +141,11 @@ describe('runAgent with refresh', () => {
     const { client } = recordingModel([toolCall('scroll', { direction: 'down' }), answer]);
     const { page } = fakePage();
     const toolGroups = { qa: true };
-    const start: ToolContext = { browser: page as never, folders: [], vision: false, toolGroups };
+    const start: ToolContext = { browser: page as never, vision: false, toolGroups };
 
     await runWith(client, start, async (c) => ({ ...c, toolGroups: { qa: false }, sites: POLICY }));
 
-    expect(Object.keys(start)).toEqual(['browser', 'folders', 'vision', 'toolGroups']);
+    expect(Object.keys(start)).toEqual(['browser', 'vision', 'toolGroups']);
     expect(start.browser).toBe(page);
     expect(start.toolGroups).toBe(toolGroups);
     expect(toolGroups).toEqual({ qa: true });
@@ -154,7 +154,7 @@ describe('runAgent with refresh', () => {
   it('without refresh, gives every model call the same tools and system message and emits no tools-changed', async () => {
     const { client, calls } = recordingModel([toolCall('scroll', { direction: 'down' }), answer]);
     const { page } = fakePage();
-    const start: ToolContext = { browser: page as never, folders: [], vision: false, toolGroups: { qa: true } };
+    const start: ToolContext = { browser: page as never, vision: false, toolGroups: { qa: true } };
 
     const { events } = await runWith(client, start);
 
@@ -184,7 +184,7 @@ describe('runAgent with refresh, after a pause', () => {
       },
     });
     const { client } = recordingModel([toolCall('scroll', { direction: 'down' }), answer]);
-    const start: ToolContext = { browser: browser as never, folders: [], vision: false, pageDetail: detail };
+    const start: ToolContext = { browser: browser as never, vision: false, pageDetail: detail };
     const history: ChatMessage[] = [{ role: 'user', content: 'go' }];
 
     await runAgent({ client, ctx: start, history, stream: false, waitIfPaused, refresh: async (c) => ({ ...c, pageDetail: detail }), signal: new AbortController().signal, onEvent: () => {} });
@@ -230,7 +230,7 @@ function fakeBrowser(names: Record<number, string> = {}) {
   return { b, calls };
 }
 
-const ctxFor = (b: unknown, extra: Partial<ToolContext> = {}): ToolContext => ({ browser: b as never, folders: [], vision: false, ...extra });
+const ctxFor = (b: unknown, extra: Partial<ToolContext> = {}): ToolContext => ({ browser: b as never, vision: false, ...extra });
 const liveOf = (policy: LivePolicy) => vi.fn(async () => policy);
 
 describe('an action checks the live policy right before it acts', () => {
@@ -454,7 +454,7 @@ describe('masking after the vault locks mid-run', () => {
     const { b } = pageShowing('Password is pw-123');
     let vaultState: { vault?: (typeof entry)[]; vaultLocked?: boolean } = { vault: [entry] };
     const { ctx, refresh } = liveChatToolContext(
-      { browser: b as never, folders: [], ask: async () => 'deny', allowance: { allowed: new Set() } as never, provider: { id: 'p', name: 'P', kind: 'ollama', baseUrl: 'http://x', model: 'm' } },
+      { browser: b as never, ask: async () => 'deny', allowance: { allowed: new Set() } as never, provider: { id: 'p', name: 'P', kind: 'ollama', baseUrl: 'http://x', model: 'm' } },
       { settings: DEFAULT_SETTINGS, vault: [entry] },
       { settings: async () => DEFAULT_SETTINGS, vault: async () => vaultState },
     );

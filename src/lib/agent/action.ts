@@ -14,7 +14,8 @@ import { dialogs } from '../browser/dialogs';
 import { bringTabToFront } from '../browser/focus';
 import { networkLog } from '../browser/network';
 import { getCaptureFile, isCapturesPath } from '../files/captures';
-import { formatSize, getFile } from '../files/store';
+import { formatSize } from '../files/store';
+import { getFileWithRights } from '../files/rights';
 import { defaultIdentityDeps, runIdentityFill } from '../identity/fill';
 import { isIdentitySubmit } from '../identity/hints';
 import { briefSection, type BriefRaw } from '../read/brief';
@@ -245,7 +246,7 @@ async function runAction(name: string, args: Record<string, unknown>, ctx: ToolC
       return drag(b, args);
     case 'upload_file': {
       const path = String(args.path ?? '');
-      const file = isCapturesPath(path) ? getCaptureFile(ctx.clientId, path) : await getFile(ctx.folders, path);
+      const file = isCapturesPath(path) ? getCaptureFile(ctx.clientId, path) : await getFileWithRights(ctx.folderRights, path);
       if (file.size > UPLOAD_LIMIT_BYTES) throw new Error(`${file.name} is too large to upload through the extension (${formatSize(file.size)}; limit 20 MB).`);
       const msg = await b.setFile(parseRef(args.ref), file);
       return { msg, step: { action: 'upload', target: b.lastTarget, value: file.name } };

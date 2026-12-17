@@ -56,8 +56,8 @@ function ctxFor(b: unknown, reader: object | undefined, extra: object = {}) {
 
 describe('ask_page', () => {
   it('is offered only when a model connection exists for the reader', () => {
-    expect(getToolDefs({ folders: [], vision: false }).map((d) => d.name)).not.toContain('ask_page');
-    expect(getToolDefs({ folders: [], vision: false, reader: { provider: claude } }).map((d) => d.name)).toContain('ask_page');
+    expect(getToolDefs({ vision: false }).map((d) => d.name)).not.toContain('ask_page');
+    expect(getToolDefs({ vision: false, reader: { provider: claude } }).map((d) => d.name)).toContain('ask_page');
   });
 
   it('refuses with an actionable message when no connection is available', async () => {

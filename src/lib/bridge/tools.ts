@@ -22,9 +22,9 @@ export const IMAGE_TOOLS = new Set(['screenshot', 'read_file', 'view_images']);
  * tool-group settings, and the delegation tools while there is a connection to delegate to or a
  * run kept. The list for before a panel connects (tools.json) is made without `delegate`.
  */
-export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'> & { personal?: boolean; delegate?: DelegateOffer }): ToolDef[] {
+export function bridgeToolDefs(ctx: Pick<ToolContext, 'folderRights' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'> & { personal?: boolean; delegate?: DelegateOffer }): ToolDef[] {
   const defs = getToolDefs({
-    folders: ctx.folders,
+    folderRights: ctx.folderRights,
     vision: true,
     tabs: SOME_TABS,
     sites: ctx.sites,
