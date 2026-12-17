@@ -979,3 +979,48 @@ func TestClaudeLatestConversation(t *testing.T) {
 		t.Errorf("continue args = %q", spec.Args)
 	}
 }
+
+// TestClaudeSettingsDenyProjectConfigAtAnyDepth: the shared project-config
+// names are write-denied under every read-write folder as patterns, in the
+// sandbox and as Edit rules for the file tools, but not under a read-only one
+// (already denied whole) or elsewhere.
+func TestClaudeSettingsDenyProjectConfigAtAnyDepth(t *testing.T) {
+	settings := claudeSampleSettings(t, claudeSamplePlan(false), "/Users/me/storefront")
+	fs := settings.Sandbox.Filesystem
+	root := "/Users/me/storefront"
+	for _, name := range slices.Concat(sandbox.ProjectConfigDirs, sandbox.ProjectConfigFiles) {
+		pattern := root + "/**/" + name
+		for _, want := range []string{pattern, pattern + "/**"} {
+			if !slices.Contains(fs.DenyWrite, want) {
+				t.Errorf("denyWrite lacks %s", want)
+			}
+		}
+		for _, want := range []string{"Edit(/" + pattern + ")", "Edit(/" + pattern + "/**)"} {
+			if !slices.Contains(settings.Permissions.Deny, want) {
+				t.Errorf("permissions.deny lacks %s", want)
+			}
+		}
+	}
+	for _, path := range slices.Concat(fs.DenyWrite, settings.Permissions.Deny) {
+		if strings.Contains(path, "/**/") && !strings.Contains(path, root) {
+			t.Errorf("pattern outside the read-write folder: %s", path)
+		}
+	}
+}
+
+// TestClaudeSettingsDenyHooksTargets: paths the patterns cannot say, such as
+// a core.hooksPath target, arrive as extra write denies and get file-tool
+// rules inside a working folder.
+func TestClaudeSettingsDenyHooksTargets(t *testing.T) {
+	hooks := "/Users/me/storefront/tools/githooks"
+	settings, err := buildClaudeSettings(claudeSamplePlan(false), claudeSettingsEnv{
+		cwd: "/Users/me/storefront", claudeTemp: claudeTestTemp, extraWriteDenies: []string{hooks},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(settings.Sandbox.Filesystem.DenyWrite, hooks) ||
+		!slices.Contains(settings.Permissions.Deny, "Edit(/"+hooks+"/**)") {
+		t.Errorf("hooks target is not denied: %q %q", settings.Sandbox.Filesystem.DenyWrite, settings.Permissions.Deny)
+	}
+}

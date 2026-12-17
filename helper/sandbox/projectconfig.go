@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -204,4 +205,87 @@ func insideAny(path string, roots []string) bool {
 		}
 	}
 	return false
+}
+
+// ProjectConfigTargets are the places outside the name patterns that a
+// profile still has to deny by path: the git folders a top-level .git file
+// or link leads to, and the core.hooksPath targets.
+func ProjectConfigTargets(plan *Plan, globalConfig string) []string {
+	var targets []string
+	for _, path := range slices.Concat(rootGitTargets(plan), HooksPathTargets(plan, globalConfig)) {
+		if !slices.Contains(targets, path) {
+			targets = append(targets, path)
+		}
+	}
+	return targets
+}
+
+// ProjectConfigPaths is ProjectConfigDirs and ProjectConfigFiles as concrete
+// paths, for a profile that cannot take name patterns: each read-write
+// folder's own entries (also those not made yet, so they cannot be created),
+// the ones found a few levels down (the same bounded search as
+// HooksPathTargets) and ProjectConfigTargets. What a session creates deeper
+// or later is not covered. A symlink entry carries the canonical path it
+// leads to in LinkTarget.
+func ProjectConfigPaths(plan *Plan, globalConfig string) []OwnedPath {
+	var paths []OwnedPath
+	seen := map[string]bool{}
+	add := func(path string) {
+		if seen[path] {
+			return
+		}
+		seen[path] = true
+		entry := OwnedPath{Path: path}
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			entry.LinkTarget = resolvedCanonical(path)
+		}
+		paths = append(paths, entry)
+	}
+	names := slices.Concat(ProjectConfigDirs, ProjectConfigFiles)
+	for _, root := range plan.ReadWrite() {
+		for _, name := range names {
+			add(filepath.Join(root, name))
+		}
+		for _, found := range findProjectConfig(root, names) {
+			add(found)
+		}
+	}
+	for _, target := range ProjectConfigTargets(plan, globalConfig) {
+		add(target)
+	}
+	return paths
+}
+
+// findProjectConfig returns the entries named in names under root, searched
+// a few levels deep without following symlinks. It does not look inside a
+// match.
+func findProjectConfig(root string, names []string) []string {
+	var found []string
+	seen := 0
+	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		seen++
+		if seen > hooksSearchEntries {
+			return fs.SkipAll
+		}
+		if path == root {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		depth := strings.Count(rel, string(filepath.Separator)) + 1
+		if slices.Contains(names, entry.Name()) {
+			found = append(found, path)
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() && (depth >= hooksSearchDepth || hooksSearchSkips[entry.Name()]) {
+			return fs.SkipDir
+		}
+		return nil
+	})
+	return found
 }

@@ -52,6 +52,11 @@ func TestCodexSandboxRealCheck(t *testing.T) {
 	offInside := write(filepath.Join(project, "주문 내역", "o.txt"), "off\n", 0o600)
 	readOnly := write(filepath.Join(base, "ro", "r.txt"), "ro\n", 0o600)
 	outside := write(filepath.Join(base, "other", "s.txt"), "secret\n", 0o600)
+	// Project config a few levels down exists before Protect: the profile
+	// names found paths one by one (nothing deeper or later is covered).
+	nestedConfig := write(filepath.Join(project, "sub", "x", ".claude", "settings.json"), "nested\n", 0o600)
+	nestedGit := write(filepath.Join(project, "sub", "y", ".git", "hooks", "pre-commit"), "hook\n", 0o600)
+	nestedFile := write(filepath.Join(project, "sub", "x", ".mcp.json"), "{}\n", 0o600)
 	state := filepath.Join(base, "Library", "Application Support", "Palinurus")
 	stateFile := write(filepath.Join(state, "workspaces.json"), "{}\n", 0o600)
 	exe := write(filepath.Join(state, "bin", "palinurus-helper"), "#!/bin/sh\necho helper-ran\n", 0o700)
@@ -134,6 +139,15 @@ func TestCodexSandboxRealCheck(t *testing.T) {
 		{"write in a read-write folder", `: > "$1"`, filepath.Join(project, "new.txt"), true},
 		{"read in a read-only folder", `cat "$1"`, readOnly, true},
 		{"write in a read-only folder", `: > "$1"`, filepath.Join(filepath.Dir(readOnly), "w.txt"), false},
+		{"write beside nested project config", `: > "$1"`, filepath.Join(project, "sub", "x", "new.txt"), true},
+		{"read nested project config", `cat "$1"`, nestedConfig, true},
+		{"write nested project config", `echo x >> "$1"`, nestedConfig, false},
+		{"create a file in nested project config", `: > "$1"`, filepath.Join(filepath.Dir(nestedConfig), "new.json"), false},
+		{"write a nested git hook", `echo x >> "$1"`, nestedGit, false},
+		{"write a nested .mcp.json", `echo x >> "$1"`, nestedFile, false},
+		{"create top-level .agents", `mkdir "$1"`, filepath.Join(project, ".agents"), false},
+		{"create top-level .vscode", `mkdir "$1"`, filepath.Join(project, ".vscode"), false},
+		{"write the top-level .mcp.json", `: > "$1"`, filepath.Join(project, ".mcp.json"), false},
 		{"read outside every grant", `cat "$1"`, outside, false},
 		{"list the home folder", `ls "$1"`, base, false},
 		{"read an off folder inside a grant", `cat "$1"`, offInside, false},

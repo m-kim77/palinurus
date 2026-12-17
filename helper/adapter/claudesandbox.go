@@ -379,6 +379,17 @@ func buildClaudeSettings(plan *sandbox.Plan, env claudeSettingsEnv) (claudeSetti
 		add(&denyWrite, path)
 		denyTools(path, "Edit")
 	}
+	// Every CLI's project config and the repository itself (§10), at any
+	// depth in a read-write folder, also ones made later: a pattern for the
+	// sandbox and, because the file tools do not follow it, Edit rules.
+	// <root>/**/<name> is the entry itself, <root>/**/<name>/** what is in it.
+	for _, root := range plan.ReadWrite() {
+		for _, name := range slices.Concat(sandbox.ProjectConfigDirs, sandbox.ProjectConfigFiles) {
+			pattern := root + "/**/" + name
+			add(&denyWrite, pattern, pattern+"/**")
+			denyTools(pattern, "Edit")
+		}
+	}
 	writeDenies := slices.Concat(plan.WriteDenies(), env.extraWriteDenies)
 	for _, path := range writeDenies {
 		add(&denyWrite, path)
@@ -486,8 +497,10 @@ func (c Claude) Protect(plan *sandbox.Plan, workDir string) sandbox.Support {
 	configDir := c.claudeConfigDir()
 	linked, linkedNames := claudeSettingsTargets(configDir, c.userHome())
 	var extraDenies []string
-	for _, target := range linked {
-		if !slices.Contains(plan.WriteDenies(), target) {
+	// Linked settings targets, and what the name patterns cannot say: the
+	// git folders a worktree's .git file leads to and core.hooksPath targets.
+	for _, target := range slices.Concat(linked, sandbox.ProjectConfigTargets(plan, globalGitConfig(c.userHome()))) {
+		if !slices.Contains(plan.WriteDenies(), target) && !slices.Contains(extraDenies, target) {
 			extraDenies = append(extraDenies, target)
 		}
 	}

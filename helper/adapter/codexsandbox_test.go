@@ -86,6 +86,11 @@ func TestCodexProfileMapsEveryPlanGroup(t *testing.T) {
 		{"/var/T/pal-s-1-abcdef/m", "read"},
 		{"/Users/me/Library/Application Support/Palinurus/bin/palinurus-helper", "read"},
 	}
+	// Every shared project-config name, write-denied at the top of the
+	// read-write folder ("read" keeps its reads).
+	for _, name := range slices.Concat(sandbox.ProjectConfigDirs, sandbox.ProjectConfigFiles) {
+		want = append(want, codexRule{"/Users/me/storefront/" + name, "read"})
+	}
 	if got := fsEntries(t, config); !slices.Equal(got, want) {
 		t.Fatalf("filesystem =\n%q\nwant\n%q", got, want)
 	}
@@ -703,6 +708,64 @@ func TestCodexLinkEntriesNeverOpenTheirTarget(t *testing.T) {
 	} {
 		if !slices.Contains(rules, want) {
 			t.Errorf("rules %q miss %q", rules, want)
+		}
+	}
+}
+
+// TestCodexProfileDeniesNestedProjectConfig covers what the profile can name
+// below the top of a read-write folder: entries a bounded search finds, the
+// core.hooksPath target, and a symlink entry that leads outside the grants.
+func TestCodexProfileDeniesNestedProjectConfig(t *testing.T) {
+	root, err := sandbox.CanonicalPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(filepath.Dir(root), filepath.Base(root)+"-outside")
+	for _, dir := range []string{
+		filepath.Join(root, "pkg", ".claude"),
+		filepath.Join(root, "pkg", "[odd]", ".claude"),
+		filepath.Join(root, "node_modules", "dep", ".claude"),
+		filepath.Join(root, "repo", ".git"),
+		filepath.Join(root, "repo", "hooks"),
+		outside,
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(outside) })
+	if err := os.WriteFile(filepath.Join(root, "pkg", ".mcp.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "repo", ".git", "config"), []byte("[core]\n\thooksPath = hooks\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "pkg", ".cursor")); err != nil {
+		t.Fatal(err)
+	}
+	plan := sandbox.Build([]sandbox.Folder{{Path: root, Access: sandbox.ReadWrite}}, false, sandbox.SessionDirs{
+		Root: "/var/T/pal-s-1-abcdef", Temp: "/var/T/pal-s-1-abcdef/t",
+		Config: "/var/T/pal-s-1-abcdef/c", MCP: "/var/T/pal-s-1-abcdef/m",
+	}, sandbox.Denies{})
+	got := map[string]string{}
+	for _, rule := range codexFilesystemRules(plan, "") {
+		got[rule.path] = rule.access
+	}
+	for _, want := range []string{
+		filepath.Join(root, ".vscode"), filepath.Join(root, "pkg", ".claude"), filepath.Join(root, "pkg", ".mcp.json"),
+		filepath.Join(root, "repo", ".git"), filepath.Join(root, "repo", "hooks"),
+	} {
+		if got[want] != "read" {
+			t.Errorf("%s = %q, want read", want, got[want])
+		}
+	}
+	// The link leads outside every grant: it must not open reads there.
+	if got[filepath.Join(root, "pkg", ".cursor")] != "deny" {
+		t.Errorf("link entry = %q, want deny", got[filepath.Join(root, "pkg", ".cursor")])
+	}
+	for path := range got {
+		if strings.Contains(path, "node_modules") || strings.Contains(path, "[odd]") {
+			t.Errorf("unexpected entry %s", path)
 		}
 	}
 }

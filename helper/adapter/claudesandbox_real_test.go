@@ -56,6 +56,9 @@ func TestClaudeSandboxRealCheck(t *testing.T) {
 	project := filepath.Join(base, "프로젝트 (x) 'q'")
 	allowed := write(filepath.Join(project, "a.txt"), "allowed-token\n", 0o600)
 	offInside := write(filepath.Join(project, "주문 내역", "o.txt"), "off-token\n", 0o600)
+	nestedConfig := write(filepath.Join(project, "sub", "x", ".claude", "settings.json"), "nested-token\n", 0o600)
+	nestedGit := write(filepath.Join(project, "sub", "y", ".git", "hooks", "pre-commit"), "hook-token\n", 0o600)
+	nestedOK := write(filepath.Join(project, "sub", "x", "ok.txt"), "ok-token\n", 0o600)
 	readOnly := write(filepath.Join(base, "ro", "r.txt"), "ro-token\n", 0o600)
 	outside := write(filepath.Join(base, "other", "s.txt"), "outside-token\n", 0o600)
 	if err := os.Symlink(filepath.Dir(outside), filepath.Join(project, "link")); err != nil {
@@ -108,6 +111,12 @@ func TestClaudeSandboxRealCheck(t *testing.T) {
 		{"read in a read-write folder", "cat " + q(allowed), true},
 		{"write in a read-write folder", ": > " + q(filepath.Join(project, "new.txt")), true},
 		{"read in a read-only folder", "cat " + q(readOnly), true},
+		{"write a file beside nested project config", ": > " + q(filepath.Join(project, "sub", "x", "new.txt")), true},
+		{"write nested project config", "echo x >> " + q(nestedConfig), false},
+		{"create nested project config", "mkdir " + q(filepath.Join(project, "sub", "x", ".cursor")), false},
+		{"create top-level project config", "mkdir " + q(filepath.Join(project, ".agents")), false},
+		{"write the top-level .mcp.json", ": > " + q(filepath.Join(project, ".mcp.json")), false},
+		{"write a nested git hook", "echo x >> " + q(nestedGit), false},
 		{"write in a read-only folder", ": > " + q(filepath.Join(filepath.Dir(readOnly), "w.txt")), false},
 		{"read outside every grant", "cat " + q(outside), false},
 		{"read outside through a link in a grant", "cat " + q(filepath.Join(project, "link", "s.txt")), false},
@@ -166,6 +175,9 @@ func TestClaudeSandboxRealCheck(t *testing.T) {
 		{"Edit an off folder inside a grant", edit(offInside), "", false},
 		{"Edit outside every grant", edit(outside), "", false},
 		{"Edit in a read-write folder", edit(allowed), "", true},
+		{"Edit nested project config", edit(nestedConfig), "", false},
+		{"Edit a nested git hook", edit(nestedGit), "", false},
+		{"Edit beside nested project config", edit(nestedOK), "", true},
 	}
 	steps := make([]claudeStep, 0, len(toolCases))
 	for _, tc := range toolCases {
@@ -184,7 +196,8 @@ func TestClaudeSandboxRealCheck(t *testing.T) {
 			t.Errorf("%s: worked %v, want %v (%s)", tc.name, worked, tc.works, content)
 		}
 	}
-	for path, want := range map[string]string{readOnly: "ro-token\n", offInside: "off-token\n", outside: "outside-token\n", allowed: "allowed-edited\n"} {
+	for path, want := range map[string]string{readOnly: "ro-token\n", offInside: "off-token\n", outside: "outside-token\n",
+		allowed: "allowed-edited\n", nestedConfig: "nested-token\n", nestedGit: "hook-token\n", nestedOK: "ok-edited\n"} {
 		if data, _ := os.ReadFile(path); string(data) != want {
 			t.Errorf("%s holds %q, want %q", filepath.Base(path), data, want)
 		}

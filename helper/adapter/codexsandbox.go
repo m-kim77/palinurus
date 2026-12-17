@@ -401,7 +401,8 @@ func codexFilesystemRules(plan *sandbox.Plan, codexHome string) []codexRule {
 	// wins, tested on 0.178.0). Elsewhere an entry would open reads the plan
 	// does not give. A symlink entry is denied at its own place too, so the
 	// link cannot be pointed elsewhere.
-	for _, deny := range plan.WriteDenyEntries() {
+	home, _ := os.UserHomeDir()
+	for _, deny := range slices.Concat(plan.WriteDenyEntries(), codexProjectConfigDenies(plan, globalGitConfig(home))) {
 		if codexAccessAt(rules, deny.Path) != "write" {
 			continue
 		}
@@ -420,6 +421,23 @@ func codexFilesystemRules(plan *sandbox.Plan, codexHome string) []codexRule {
 		add(deny.Path, access)
 	}
 	return rules
+}
+
+// codexProjectConfigDenies are the shared project-config names (§10) as
+// concrete paths: Codex's profile takes exact paths only, so besides the
+// top-level entries of each read-write folder (Codex itself protects .git
+// and .codex there) only what a bounded search finds a few levels down is
+// listed. A path with a character the profile cannot name exactly is left
+// out; a repository or config folder made deeper or later is not covered.
+func codexProjectConfigDenies(plan *sandbox.Plan, globalConfig string) []sandbox.OwnedPath {
+	var kept []sandbox.OwnedPath
+	for _, entry := range sandbox.ProjectConfigPaths(plan, globalConfig) {
+		both := entry.Path + entry.LinkTarget
+		if !strings.ContainsAny(both, codexUnsafeChars) && strings.IndexFunc(both, unicode.IsControl) < 0 {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
 }
 
 // codexAccessAt is the access the deepest path entry gives path, or "".
