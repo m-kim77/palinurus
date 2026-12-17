@@ -104,6 +104,22 @@ export const MAX_PICKED_PATH_BYTES = 1024;
 /** Which prompt the helper's folder dialog shows; the text itself lives in the helper. */
 export type PickFolderKind = 'folder' | 'project';
 
+/** Photo types the helper accepts for attach_image (helper/attach). */
+export type AttachMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+
+/** Must match helper/attach.MaxBase64Len: the longest base64 text of a 10 MiB photo. */
+export const MAX_ATTACH_BASE64_LENGTH = Math.floor((10 * 1024 * 1024 + 2) / 3) * 4;
+
+/** A session's limit windows are few; a message listing more is refused. */
+export const MAX_LIMIT_WINDOWS = 8;
+
+/** One limit window of a CLI account. `resets_at_ms` is epoch milliseconds, absent when not reported. */
+export interface LimitWindow {
+  window: string;
+  used_percent: number;
+  resets_at_ms?: number;
+}
+
 export type ProtectionLevel = 'none' | 'green' | 'orange' | 'red';
 
 /** The helper's folder protection status for a start (cli-sandbox §3). */
@@ -126,6 +142,13 @@ export type ExtToHelperMessage =
   /** Asks the helper to open the system folder dialog. Answered by folder_picked, folder_pick_cancelled or error. */
   | { type: 'pick_folder'; request_id?: string; kind?: PickFolderKind }
   | { type: 'init_workspace'; workspace_id: string; tools: ToolSpec[] }
+  /**
+   * Saves a photo into the session's own temp folder (the helper picks the folder, never the panel).
+   * Answered by image_attached or an error, both with this request_id.
+   */
+  | { type: 'attach_image'; session_id: string; request_id: string; mime: AttachMime; data_base64: string }
+  /** Deletes one photo image_attached returned. Answered by image_removed or an error, both with this request_id. */
+  | { type: 'remove_image'; session_id: string; request_id: string; path: string }
   | {
       type: 'start';
       workspace_id: string;
@@ -176,6 +199,12 @@ export type HelperToExtMessage =
   /** The folder the user picked: its canonical absolute path and last path element. */
   | { type: 'folder_picked'; request_id?: string; path: string; name: string }
   | { type: 'folder_pick_cancelled'; request_id?: string }
+  /** The path of an attached photo in the session's temp folder. Relayed only to the panel that asked. */
+  | { type: 'image_attached'; request_id: string; path: string }
+  /** The photo of a remove_image is gone. */
+  | { type: 'image_removed'; request_id: string }
+  /** The CLI's remaining limits, sent when a value changes. An empty list means none are known to still apply. */
+  | { type: 'limits'; session_id: string; windows: LimitWindow[] }
   | { type: 'workspaces'; workspaces: WorkspaceInfo[]; workspace_id?: string; seq?: number; done?: boolean }
   | { type: 'started'; session_id: string; workspace_id: string; agent: string; protection?: ProtectionStatus }
   | { type: 'event'; session_id: string; event: 'pty_output'; data: string }
@@ -193,9 +222,9 @@ export type HelperToExtMessage =
       session_id?: string;
       setting_key?: string;
       protection?: ProtectionStatus;
-      /** Set on an answer to pick_folder: the request it answers. */
+      /** Set on an answer to pick_folder or attach_image: the request it answers. */
       request_id?: string;
-      /** Set with folder_not_allowed and folder_unavailable: why the folder was refused, in Korean. */
+      /** Set with folder_not_allowed, folder_unavailable and the attach_image refusals: why, in Korean. */
       reason?: string;
     };
 
@@ -247,6 +276,10 @@ const FOLDER_ACCESS = new Set<string>(['rw', 'ro', 'off']);
 const PROTECTION_LEVELS = new Set<string>(['none', 'green', 'orange', 'red']);
 const MAX_PROTECTION_REASONS = 16;
 const MAX_REASON_LENGTH = 500;
+const ATTACH_MIMES = new Set<string>(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const LIMIT_WINDOW_RE = /^[0-9a-z]{1,12}$/;
+/** Year 3000 in epoch milliseconds, as in helper/limits: larger values are not a time. */
+const MAX_EPOCH_MS = 32503680000 * 1000;
 const PICK_FOLDER_KINDS = new Set<string>(['folder', 'project']);
 /** Controls, format characters (zero width, bidi override, BOM) and line or paragraph separators: they can hide or reorder text. */
 // eslint-disable-next-line no-control-regex
@@ -281,6 +314,19 @@ export function isPickedPath(v: unknown): v is string {
   if (typeof v !== 'string' || v.length < 2 || !v.startsWith('/') || utf8Length(v) > MAX_PICKED_PATH_BYTES) return false;
   if (CONTROL_CHARS_RE.test(v)) return false;
   return v.slice(1).split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+}
+
+function parseLimitWindow(raw: unknown): LimitWindow | null {
+  if (!isRecord(raw) || typeof raw.window !== 'string' || !LIMIT_WINDOW_RE.test(raw.window)) return null;
+  const used = raw.used_percent;
+  if (typeof used !== 'number' || !Number.isFinite(used) || used < 0 || used > 100) return null;
+  const out: LimitWindow = { window: raw.window, used_percent: used };
+  if (raw.resets_at_ms !== undefined) {
+    const at = raw.resets_at_ms;
+    if (typeof at !== 'number' || !Number.isInteger(at) || at < 1 || at > MAX_EPOCH_MS) return null;
+    out.resets_at_ms = at;
+  }
+  return out;
 }
 
 function parseWorkspaceMode(v: unknown): WorkspaceMode | null {
@@ -407,6 +453,29 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
     case 'folder_pick_cancelled': {
       if (raw.request_id !== undefined && !isRequestId(raw.request_id)) return null;
       return raw.request_id === undefined ? { type: 'folder_pick_cancelled' } : { type: 'folder_pick_cancelled', request_id: raw.request_id };
+    }
+
+    case 'image_attached': {
+      // The path is the session's temp path: relayed only to the panel that asked, like folder_picked.
+      if (!isRequestId(raw.request_id) || !isPickedPath(raw.path)) return null;
+      return { type: 'image_attached', request_id: raw.request_id, path: raw.path };
+    }
+
+    case 'image_removed':
+      return isRequestId(raw.request_id) ? { type: 'image_removed', request_id: raw.request_id } : null;
+
+    case 'limits': {
+      if (!isNonEmptyString(raw.session_id) || !Array.isArray(raw.windows) || raw.windows.length > MAX_LIMIT_WINDOWS) return null;
+      const windows: LimitWindow[] = [];
+      const seen = new Set<string>();
+      for (const item of raw.windows) {
+        const parsed = parseLimitWindow(item);
+        // One window of each length; a repeat means the helper's data cannot be trusted.
+        if (!parsed || seen.has(parsed.window)) return null;
+        seen.add(parsed.window);
+        windows.push(parsed);
+      }
+      return { type: 'limits', session_id: raw.session_id, windows };
     }
 
     case 'hello': {
@@ -622,6 +691,22 @@ export function parseExtMessage(raw: unknown): ExtToHelperMessage | null {
         tools.push({ name: item.name, category });
       }
       return { type: 'init_workspace', workspace_id: raw.workspace_id, tools };
+    }
+
+    case 'attach_image': {
+      if (!isNonEmptyString(raw.session_id) || !isRequestId(raw.request_id)) return null;
+      if (typeof raw.mime !== 'string' || !ATTACH_MIMES.has(raw.mime)) return null;
+      const data = raw.data_base64;
+      if (typeof data !== 'string' || data.length === 0 || data.length > MAX_ATTACH_BASE64_LENGTH || data.length % 4 !== 0 || !BASE64_RE.test(data)) {
+        return null;
+      }
+      return { type: 'attach_image', session_id: raw.session_id, request_id: raw.request_id, mime: raw.mime as AttachMime, data_base64: data };
+    }
+
+    case 'remove_image': {
+      // Only a path the helper itself returned is worth sending; the helper checks it against the session's folder.
+      if (!isNonEmptyString(raw.session_id) || !isRequestId(raw.request_id) || !isPickedPath(raw.path)) return null;
+      return { type: 'remove_image', session_id: raw.session_id, request_id: raw.request_id, path: raw.path };
     }
 
     case 'start': {

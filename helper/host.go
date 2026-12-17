@@ -50,6 +50,8 @@ type hostConfig struct {
 	helperExe string
 	// dialogTimeout bounds one folder dialog; zero means defaultDialogTimeout.
 	dialogTimeout time.Duration
+	// limitsCfg sets the limits timings; the zero value is the defaults.
+	limitsCfg limitsConfig
 }
 
 type host struct {
@@ -72,6 +74,9 @@ type host struct {
 	// and while hello snapshots the session and queues its reply, so hello
 	// and started/exit are ordered consistently.
 	sessionMu sync.Mutex
+	// photos holds the photos attached to sessions; limits follows their CLI limits.
+	photos *photoBook
+	limits *limitsMonitor
 }
 
 // inlineWait is how long the message loop waits for slow work before moving
@@ -102,9 +107,13 @@ func serve(parent context.Context, input io.ReadCloser, output io.WriteCloser, c
 	defer input.Close()
 	defer output.Close()
 
-	h := host{hostConfig: config, ctx: ctx, out: make(chan transport.Outbound, 64)}
+	h := host{hostConfig: config, ctx: ctx, out: make(chan transport.Outbound, 64), photos: newPhotoBook()}
+	h.limits = newLimitsMonitor(&h)
 	unsubscribe := h.sessions.Subscribe(h.onEvent)
 	defer unsubscribe()
+	// Runs after sessions.Close, so every photo is gone when the helper exits.
+	defer func() { _ = h.photos.store.CleanupAll() }()
+	defer h.limits.close()
 	defer h.sessions.Close()
 
 	in := make(chan json.RawMessage, 16)
@@ -148,6 +157,10 @@ type request struct {
 	Action      string              `json:"action"`
 	At          string              `json:"at"`
 	Details     map[string]any      `json:"details"`
+	// Mime, DataBase64 and Path belong to attach_image and remove_image.
+	Mime       string `json:"mime"`
+	DataBase64 string `json:"data_base64"`
+	Path       string `json:"path"`
 
 	Tools []template.ToolSpec `json:"tools"`
 
@@ -269,6 +282,10 @@ func (h *host) handle(frame json.RawMessage) {
 		h.pickFolder(req)
 	case "start":
 		h.offLoop(func() { h.start(req) })
+	case "attach_image":
+		h.offLoop(func() { h.attachImage(req) })
+	case "remove_image":
+		h.removeImage(req)
 	case "input", "resize", "replay", "stop":
 		h.control(req)
 	case "audit":
@@ -299,6 +316,7 @@ func (h *host) hello(extensionVersion string) {
 	}
 	h.send(hello)
 	h.sessionMu.Unlock()
+	h.limits.resend()
 	if extensionVersion != "" && extensionVersion != version {
 		h.protocolError("version_mismatch", "Update the Palinurus extension and helper to matching versions.", "")
 	}
@@ -490,6 +508,7 @@ func (h *host) onEvent(event session.Event) {
 			Type: "started", SessionID: event.SessionID, WorkspaceID: event.WorkspaceID, Agent: event.Agent,
 			Protection: event.Protection.Wire(),
 		})
+		h.sessionStarted(event.SessionID)
 	case session.PTYOutput:
 		h.enqueue(transport.Outbound{SessionID: event.SessionID, Output: event.Data})
 	case session.Activity:
@@ -497,6 +516,8 @@ func (h *host) onEvent(event session.Event) {
 			"type": "activity", "session_id": event.SessionID, "state": activityState(event.Status),
 		})
 	case session.Exited:
+		// Before the exit message, so no limits message follows it.
+		h.sessionEnded(event.SessionID)
 		h.recordAudit(audit.SourceHost, "session_exited", event.SessionID, event.WorkspaceID, "", map[string]any{"agent": event.Agent, "exit_code": event.Code})
 		h.send(struct {
 			Type        string `json:"type"`

@@ -72,6 +72,14 @@ export class NativeHostManager {
    */
   private readonly pickRequests = new Map<string, { port: chrome.runtime.Port; anonymous: boolean }>();
   private pickSeq = 0;
+  /**
+   * The panel behind each pending attach_image, by request id. The answer carries the photo's temp path,
+   * so it goes to that panel only. Ids are shared with pickRequests: an error carries only the id, so one
+   * id may not be pending in both.
+   */
+  private readonly attachRequests = new Map<string, chrome.runtime.Port>();
+  /** The last `limits` of each running session, so a panel opened later still shows them. */
+  private readonly limitsBySession = new Map<string, Extract<HelperToExtMessage, { type: 'limits' }>>();
 
   private state: NativeConnectionState = 'disconnected';
   private lastErrorMessage: string | undefined;
@@ -182,6 +190,8 @@ export class NativeHostManager {
     this.waits.clear();
     this.replayRequesters.clear();
     this.pickRequests.clear();
+    this.attachRequests.clear();
+    this.limitsBySession.clear();
     this.state = 'disconnected';
     this.lastErrorMessage = undefined;
     this.reconnectAttempt = 0;
@@ -215,6 +225,7 @@ export class NativeHostManager {
     this.panelPorts.add(port);
     void this.notifications.clearAllWaiting();
     this.postToPanel(port, this.buildStatusMessage());
+    for (const limits of this.limitsBySession.values()) this.postToPanel(port, { kind: 'helper', message: limits });
 
     port.onMessage.addListener((raw) => {
       const msg = parsePanelMessage(raw);
@@ -235,6 +246,10 @@ export class NativeHostManager {
         case 'helper': {
           if (msg.message.type === 'pick_folder') {
             this.sendPick(port, msg.message);
+            break;
+          }
+          if (msg.message.type === 'attach_image' || msg.message.type === 'remove_image') {
+            this.sendAttach(port, msg.message);
             break;
           }
           if (msg.message.type === 'replay') this.replayRequesters.set(msg.message.session_id, port);
@@ -259,7 +274,40 @@ export class NativeHostManager {
       this.panelPorts.delete(port);
       this.dropReplayRequests(port);
       this.dropPickRequests(port);
+      this.dropAttachRequests(port);
     });
+  }
+
+  private dropAttachRequests(port: chrome.runtime.Port): void {
+    for (const [id, requester] of this.attachRequests) {
+      if (requester === port) this.attachRequests.delete(id);
+    }
+  }
+
+  /** Remembers which panel asked, then sends. A request id already pending (for a photo or a folder), from any panel, is refused. */
+  private sendAttach(port: chrome.runtime.Port, message: Extract<ExtToHelperMessage, { type: 'attach_image' | 'remove_image' }>): void {
+    const id = message.request_id;
+    const fail = (code: string, text: string): void => {
+      this.postToPanel(port, { kind: 'helper', message: { type: 'error', code, message: text, request_id: id } });
+    };
+    if (this.attachRequests.has(id) || this.pickRequests.has(id)) {
+      fail('attach_request_pending', 'A request with this id is already waiting.');
+      return;
+    }
+    this.attachRequests.set(id, port);
+    if (!this.sendToHelper(message)) {
+      this.attachRequests.delete(id);
+      fail('NOT_CONNECTED', 'Native helper is not connected.');
+    }
+  }
+
+  /** An answer to attach_image or remove_image goes to the panel that asked and is never broadcast; an unknown id is dropped. */
+  private relayAttachAnswer(msg: Extract<HelperToExtMessage, { type: 'image_attached' | 'image_removed' | 'error' }>): void {
+    const id = msg.request_id;
+    const requester = id === undefined ? undefined : this.attachRequests.get(id);
+    if (id === undefined || !requester) return;
+    this.attachRequests.delete(id);
+    if (this.panelPorts.has(requester)) this.postToPanel(requester, { kind: 'helper', message: msg });
   }
 
   private dropPickRequests(port: chrome.runtime.Port): void {
@@ -277,12 +325,12 @@ export class NativeHostManager {
         message: { type: 'error', code, message: text, ...(asked !== undefined ? { request_id: asked } : {}) },
       });
     };
-    if (asked !== undefined && this.pickRequests.has(asked)) {
+    if (asked !== undefined && (this.pickRequests.has(asked) || this.attachRequests.has(asked))) {
       fail('pick_request_pending', 'A folder request with this id is already waiting.');
       return;
     }
     let id = asked;
-    while (id === undefined || (asked === undefined && this.pickRequests.has(id))) id = `sw-${++this.pickSeq}`;
+    while (id === undefined || (asked === undefined && (this.pickRequests.has(id) || this.attachRequests.has(id)))) id = `sw-${++this.pickSeq}`;
     this.pickRequests.set(id, { port, anonymous: asked === undefined });
     if (!this.sendToHelper({ ...message, request_id: id })) {
       this.pickRequests.delete(id);
@@ -358,6 +406,7 @@ export class NativeHostManager {
         this.sessions = new Map((msg.sessions ?? (msg.session ? [msg.session] : [])).map((s) => [s.session_id, { ...s }]));
         if (this.session) this.sessions.set(this.session.session_id, this.session);
         for (const id of [...this.waits.keys()]) if (id && !this.sessions.has(id)) this.endWaits(id);
+        for (const id of [...this.limitsBySession.keys()]) if (!this.sessions.has(id)) this.limitsBySession.delete(id);
         if (this.sessions.size === 0) this.waits.clear();
         if (this.sessions.size > 0) {
           if (!this.session) void clearSessionValues().catch(() => {});
@@ -429,6 +478,7 @@ export class NativeHostManager {
         const current = this.session?.session_id === msg.session_id;
         if (!known && !current) return;
         this.replayRequesters.delete(msg.session_id);
+        this.limitsBySession.delete(msg.session_id);
         if (current) {
           this.rememberEnded(this.session, msg.user_stopped ? 'user_stopped' : undefined);
           this.session = null;
@@ -462,9 +512,21 @@ export class NativeHostManager {
         this.relayPickAnswer(msg);
         return;
 
+      case 'image_attached':
+      case 'image_removed':
+        this.relayAttachAnswer(msg);
+        return;
+
+      case 'limits':
+        // Only a session that is running keeps its limits.
+        if (this.sessions.has(msg.session_id) || this.session?.session_id === msg.session_id) this.limitsBySession.set(msg.session_id, msg);
+        this.broadcastHelper(msg);
+        return;
+
       case 'error':
-        if (msg.request_id !== undefined) this.relayPickAnswer(msg);
-        else this.broadcastHelper(msg);
+        if (msg.request_id === undefined) this.broadcastHelper(msg);
+        else if (this.attachRequests.has(msg.request_id)) this.relayAttachAnswer(msg);
+        else this.relayPickAnswer(msg);
         return;
 
       case 'workspaces':
@@ -532,6 +594,8 @@ export class NativeHostManager {
     this.waits.clear();
     this.replayRequesters.clear();
     this.pickRequests.clear();
+    this.attachRequests.clear();
+    this.limitsBySession.clear();
     this.badge.clearTerminalState();
     void this.notifications.clearAllWaiting();
 

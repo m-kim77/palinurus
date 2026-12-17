@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   fromExtensionPage,
   isPickedPath,
+  MAX_ATTACH_BASE64_LENGTH,
   MAX_NATIVE_PAYLOAD_BYTES,
   parseExtMessage,
   parseHelperMessage,
@@ -536,5 +537,148 @@ describe('pick_folder', () => {
         });
       }
     });
+  });
+});
+
+describe('attach_image and remove_image', () => {
+  const good = { type: 'attach_image', session_id: 's1', request_id: 'r-1', mime: 'image/png', data_base64: 'iVBORw==' };
+
+  it('keeps the known fields and nothing else', () => {
+    expect(parseExtMessage({ ...good, path: '/etc/passwd', dir: '/tmp' })).toEqual(good);
+    for (const mime of ['image/jpeg', 'image/webp', 'image/gif']) {
+      expect(parseExtMessage({ ...good, mime })).toEqual({ ...good, mime });
+    }
+  });
+
+  it('refuses a bad session, request id, type or base64', () => {
+    const bad: unknown[] = [
+      { ...good, session_id: '' },
+      { ...good, session_id: 7 },
+      { ...good, request_id: undefined },
+      { ...good, request_id: '' },
+      { ...good, request_id: 'has space' },
+      { ...good, request_id: 'x'.repeat(129) },
+      { ...good, mime: 'image/svg+xml' },
+      { ...good, mime: 'image/PNG' },
+      { ...good, mime: undefined },
+      { ...good, data_base64: '' },
+      { ...good, data_base64: 'abc' },
+      { ...good, data_base64: 'ab=c' },
+      { ...good, data_base64: 'a b=' },
+      { ...good, data_base64: 'data:image/png;base64,iVBORw==' },
+      { ...good, data_base64: 12 },
+    ];
+    for (const message of bad) expect(parseExtMessage(message), JSON.stringify(message)).toBeNull();
+  });
+
+  it('caps the base64 text at the helper\'s limit', () => {
+    expect(MAX_ATTACH_BASE64_LENGTH).toBe(13981016);
+    expect(parseExtMessage({ ...good, data_base64: 'A'.repeat(MAX_ATTACH_BASE64_LENGTH) })).not.toBeNull();
+    expect(parseExtMessage({ ...good, data_base64: 'A'.repeat(MAX_ATTACH_BASE64_LENGTH + 4) })).toBeNull();
+  });
+
+  it('accepts a panel message carrying a photo', () => {
+    expect(parsePanelMessage({ kind: 'helper', message: good })).toEqual({ kind: 'helper', message: good });
+    expect(parsePanelMessage({ kind: 'helper', message: { ...good, mime: 'text/html' } })).toBeNull();
+  });
+
+  it('parses remove_image with an absolute canonical path only', () => {
+    const ok = { type: 'remove_image', session_id: 's1', request_id: 'rm-1', path: '/private/var/t/photo-1.png' };
+    expect(parseExtMessage({ ...ok, extra: 1 })).toEqual(ok);
+    for (const path of ['', 'photo.png', '/a/../b', '/a//b', '/a/b/', '/a/\nb', '/a/\u202eb', 7, undefined]) {
+      expect(parseExtMessage({ ...ok, path }), String(path)).toBeNull();
+    }
+    expect(parseExtMessage({ ...ok, session_id: '' })).toBeNull();
+    for (const request_id of [undefined, '', 'a b', 7]) expect(parseExtMessage({ ...ok, request_id }), String(request_id)).toBeNull();
+  });
+});
+
+describe('image_attached', () => {
+  const ok = { type: 'image_attached', request_id: 'r-1', path: '/private/var/t/photo-0123.png' };
+
+  it('keeps only the request id and the path', () => {
+    expect(parseHelperMessage({ ...ok, session_id: 's1', extra: 1 })).toEqual(ok);
+  });
+
+  it('needs a request id and a canonical absolute path', () => {
+    const bad: unknown[] = [
+      { ...ok, request_id: undefined },
+      { ...ok, request_id: '' },
+      { ...ok, request_id: 'a b' },
+      { ...ok, path: undefined },
+      { ...ok, path: 'photo.png' },
+      { ...ok, path: '/a/../photo.png' },
+      { ...ok, path: '/a/b\nc.png' },
+      { ...ok, path: '/' + 'a'.repeat(1100) },
+    ];
+    for (const message of bad) expect(parseHelperMessage(message), JSON.stringify(message)).toBeNull();
+  });
+});
+
+describe('limits', () => {
+  const ok = {
+    type: 'limits',
+    session_id: 's1',
+    windows: [
+      { window: '5h', used_percent: 12.5, resets_at_ms: 1797522692000 },
+      { window: 'weekly', used_percent: 0 },
+    ],
+  };
+
+  it('keeps windows and drops unknown fields', () => {
+    const noisy = { ...ok, plan: 'pro', windows: ok.windows.map((w) => ({ ...w, account: 'me@example.com' })) };
+    expect(parseHelperMessage(noisy)).toEqual(ok);
+  });
+
+  it('accepts an empty list, which clears the limits', () => {
+    expect(parseHelperMessage({ type: 'limits', session_id: 's1', windows: [] })).toEqual({ type: 'limits', session_id: 's1', windows: [] });
+  });
+
+  it('refuses a bad session id, list or window', () => {
+    const w = ok.windows[0];
+    const bad: unknown[] = [
+      { ...ok, session_id: '' },
+      { ...ok, session_id: undefined },
+      { ...ok, windows: undefined },
+      { ...ok, windows: 'x' },
+      { ...ok, windows: Array.from({ length: 9 }, (_, i) => ({ window: `${i + 1}h`, used_percent: 1 })) },
+      { ...ok, windows: [w, w] },
+      { ...ok, windows: [null] },
+      { ...ok, windows: [{ ...w, window: '' }] },
+      { ...ok, windows: [{ ...w, window: '5 h' }] },
+      { ...ok, windows: [{ ...w, window: '<b>' }] },
+      { ...ok, windows: [{ ...w, window: 'x'.repeat(13) }] },
+      { ...ok, windows: [{ ...w, used_percent: -1 }] },
+      { ...ok, windows: [{ ...w, used_percent: 101 }] },
+      { ...ok, windows: [{ ...w, used_percent: Number.NaN }] },
+      { ...ok, windows: [{ ...w, used_percent: '12' }] },
+      { ...ok, windows: [{ ...w, used_percent: undefined }] },
+      { ...ok, windows: [{ ...w, resets_at_ms: 0 }] },
+      { ...ok, windows: [{ ...w, resets_at_ms: 1.5 }] },
+      { ...ok, windows: [{ ...w, resets_at_ms: -5 }] },
+      { ...ok, windows: [{ ...w, resets_at_ms: 32503680000001 }] },
+      { ...ok, windows: [{ ...w, resets_at_ms: '1797522692000' }] },
+      { ...ok, windows: [{ ...w, resets_at_ms: null }] },
+    ];
+    for (const message of bad) expect(parseHelperMessage(message), JSON.stringify(message)).toBeNull();
+  });
+
+  it('takes the boundary values', () => {
+    const edge = { type: 'limits', session_id: 's1', windows: [{ window: '5h', used_percent: 100, resets_at_ms: 32503680000000 }, { window: 'weekly', used_percent: 0 }] };
+    expect(parseHelperMessage(edge)).toEqual(edge);
+  });
+});
+
+describe('error answers to attach_image', () => {
+  it('keeps the request id and the Korean reason', () => {
+    const msg = { type: 'error', code: 'too_large', message: 'x', session_id: 's1', request_id: 'r-1', reason: '사진 한 장은 10 MB까지 붙일 수 있습니다.' };
+    expect(parseHelperMessage(msg)).toEqual(msg);
+  });
+});
+
+describe('image_removed', () => {
+  it('keeps only the request id', () => {
+    expect(parseHelperMessage({ type: 'image_removed', request_id: 'rm-1', path: '/x' })).toEqual({ type: 'image_removed', request_id: 'rm-1' });
+    for (const request_id of [undefined, '', 'a b', 7]) expect(parseHelperMessage({ type: 'image_removed', request_id })).toBeNull();
   });
 });

@@ -307,3 +307,16 @@ func withoutPalinurusServer(config []byte) ([]byte, error) {
 	cleaned, err := dropPalinurusServer(string(config))
 	return []byte(cleaned), err
 }
+
+// RealCodexHome is the user's real CODEX_HOME as a session's launch resolves
+// it (the Codex.CodexHome field, the inherited variable, the login shell's,
+// then ~/.codex). The helper reads Codex's rate limits from there.
+func (c Codex) RealCodexHome() (string, error) { return c.realCodexHome() }
+
+// LaunchEnv is the environment this CLI is launched with on top of the
+// helper's own (login-shell PATH, proxy and the profile's ForwardEnv keys),
+// for the helper's own runs of the CLI such as `agy usage`.
+func (g GenericCLI) LaunchEnv(cliPath string) ([]string, error) {
+	env, _, err := cliEnvironmentWithKeys(cliPath, g.knownDirs(), g.Profile.Name, shellEnvironment(), g.Profile.ForwardEnv)
+	return env, err
+}
