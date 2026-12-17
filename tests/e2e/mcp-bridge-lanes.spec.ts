@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type { Page } from '@playwright/test';
 import { expect, mockSettings, test } from './fixtures';
 import { freePort, mcpClient, textOf } from './mcp-client';
@@ -202,5 +204,111 @@ test('ungrouping the tab a session waits for approval in stops the call, and the
     expect(await groupOf(page, tabId)).toBe(-1);
   } finally {
     await claude.close();
+  }
+});
+
+/**
+ * A model connection for delegated work (delegate-task §8 e2e): OpenAI-compatible, scripted by the
+ * task. "read" reads the page and answers with what it saw; "hang" never answers, and records when
+ * the panel gives up on the request (the run was stopped).
+ */
+async function startDelegateModel() {
+  const aborted: string[] = [];
+  const hanging: string[] = [];
+  const server = createServer(async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', '*');
+    if (req.method === 'OPTIONS') return res.end();
+    const json = (body: unknown) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    if (req.url?.endsWith('/models')) return json({ data: [{ id: 'gemma' }] });
+    if (!req.url?.endsWith('/chat/completions')) {
+      res.writeHead(404);
+      return res.end();
+    }
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw) as { messages: { role: string; content: unknown }[] };
+    const text = body.messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
+    const task = /dlg-(read|hang)/.exec(text)?.[1] ?? '';
+    if (task === 'hang') {
+      hanging.push(task);
+      res.on('close', () => {
+        if (!res.writableEnded) aborted.push(task);
+      });
+      return;
+    }
+    const toolTurns = body.messages.filter((m) => m.role === 'tool').length;
+    if (toolTurns === 0) return json({ choices: [{ message: { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'get_page', arguments: '{}' } }] } }] });
+    return json({ choices: [{ message: { role: 'assistant', content: text.includes('Pay now') ? 'Saw the Pay now button.' : 'No button.' } }] });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  return { url, aborted, hanging, close: () => new Promise((r) => server.close(r)) };
+}
+
+test('a session delegates a task to a chosen model, reads the result, and its runs stop when it ends', async ({ openPanel }) => {
+  const model = await startDelegateModel();
+  const settings = {
+    providers: [{ id: 'fake', name: 'Fake', kind: 'openai', baseUrl: model.url, model: 'gemma' }],
+    activeProviderId: 'fake',
+    delegateModels: ['fake'],
+    stepLimit: 10,
+  };
+  const { page, port, token, claude } = await bridge(openPanel, settings);
+  const codex = await mcpClient('codex-mcp-client', port, token);
+  try {
+    // The tool list has the three tools, the model by its display name only.
+    const tools = (await claude.listTools()).tools;
+    const start = tools.find((t) => t.name === 'delegate_task');
+    expect(start?.inputSchema.properties?.model).toMatchObject({ enum: ['Fake · gemma'] });
+    expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(['get_delegate_result', 'stop_delegate']));
+    expect(JSON.stringify(start)).not.toContain(model.url);
+
+    // The run borrows the session's T1, reads it with the chat's tools, and answers.
+    expect(textOf(await claude.callTool({ name: 'get_page', arguments: {} }))).toContain('Pay now');
+    const started = JSON.parse(textOf(await claude.callTool({ name: 'delegate_task', arguments: { model: 'Fake · gemma', task: 'dlg-read Read the page', tab: 'T1' } })));
+    expect(started).toMatchObject({ run: expect.any(String), state: 'running', model: 'Fake · gemma' });
+    expect(started.offered_tools).toContain('get_page');
+    expect(started.offered_tools).not.toContain('delegate_task');
+    const done = JSON.parse(textOf(await claude.callTool({ name: 'get_delegate_result', arguments: { run: started.run, wait_seconds: 60, detail: 'full' } })));
+    expect(done).toMatchObject({ run: started.run, state: 'done', reason: 'answer', answer: 'Saw the Pay now button.' });
+    expect(done.steps[0]).toMatchObject({ tool: 'get_page', ok: true });
+    // Another session cannot read it: the same answer as for a run that does not exist.
+    const theirs = await codex.callTool({ name: 'get_delegate_result', arguments: { run: started.run, wait_seconds: 0 } });
+    expect(theirs.isError).toBe(true);
+    expect(textOf(theirs)).toContain('unknown_run');
+    // The lent tab is the session's again.
+    await expect.poll(async () => textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }))).toContain('Test Shop Login');
+
+    // A run that does not finish: a long result wait does not hold up the session's own actions, and stop ends it.
+    const hanging = JSON.parse(textOf(await claude.callTool({ name: 'delegate_task', arguments: { model: 'Fake · gemma', task: 'dlg-hang Wait' } })));
+    const waiting = claude.callTool({ name: 'get_delegate_result', arguments: { run: hanging.run, wait_seconds: 300 } });
+    expect(textOf(await claude.callTool({ name: 'get_page', arguments: {} }))).toContain('Pay now');
+    const stopped = JSON.parse(textOf(await claude.callTool({ name: 'stop_delegate', arguments: { run: hanging.run } })));
+    expect(['stopping', 'done']).toContain(stopped.state);
+    expect(JSON.parse(textOf(await waiting))).toMatchObject({ run: hanging.run, state: 'done', reason: 'aborted' });
+    await expect.poll(() => model.aborted.length).toBe(1);
+
+    // Codex's run stops when Codex exits.
+    const theirsRun = JSON.parse(textOf(await codex.callTool({ name: 'delegate_task', arguments: { model: 'Fake · gemma', task: 'dlg-hang Wait' } })));
+    expect(theirsRun.state).toBe('running');
+    // Its model request is under way (a run stopped before it asked has nothing to abort).
+    await expect.poll(() => model.hanging.length).toBe(2);
+    await codex.close();
+    await expect.poll(() => model.aborted.length, { timeout: 15_000 }).toBe(2);
+
+    // The last connection is unchosen: delegate_task leaves the list, the kept runs' result and stop stay.
+    await page.evaluate(async () => {
+      const { settings } = await chrome.storage.local.get('settings');
+      await chrome.storage.local.set({ settings: { ...settings, delegateModels: [] } });
+    });
+    await expect.poll(async () => (await claude.listTools()).tools.map((t) => t.name).filter((n) => n.includes('delegate'))).toEqual(['get_delegate_result', 'stop_delegate']);
+  } finally {
+    await codex.close().catch(() => {});
+    await claude.close();
+    await model.close();
   }
 });

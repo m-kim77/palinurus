@@ -140,6 +140,19 @@ export class McpLanes {
     return { ok: true, lane: this.open(session, conn, client) };
   }
 
+  /**
+   * The lane the session already has, once its proof (if under way) has settled, as for laneFor;
+   * never a new one. For calls that only read or stop what a lane already owns (a delegated run's
+   * result or stop): a session that has no lane has nothing of its own to read.
+   */
+  async existingLane(session: string, signal?: AbortSignal): Promise<Lane | undefined> {
+    if (this.retired.includes(session) || !this.conns.has(session)) return undefined;
+    if ((await this.awaitProof(session, signal)) === 'cancelled') return undefined;
+    const lane = this.conns.get(session)?.lane;
+    const found = lane ? this.deps.store.get(lane) : undefined;
+    return found && !found.done ? found : undefined;
+  }
+
   /** The session's connection dropped: its lane waits for a proven return until the grace time ends. */
   drop(session: string): void {
     const lane = this.forgetConn(session);

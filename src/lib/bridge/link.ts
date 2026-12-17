@@ -34,6 +34,12 @@ export interface LinkOptions {
    * call held up there holds up only its own session's calls, not every session's.
    */
   admit?: (call: BridgeCall, signal: AbortSignal) => Promise<void>;
+  /**
+   * Calls that never act on a tab (a delegated run's result and stop): once admitted they run at
+   * once, beside the queue, so a long wait never holds up the browser actions and a stop never
+   * waits behind one.
+   */
+  direct?: (call: BridgeCall) => boolean;
   /** The client of this session ended (it said so, or an older hub saw it leave). */
   onSessionEnd?: (session: string) => void;
   /** The connection of this session dropped; its process may come back on a new session (§3.4). */
@@ -177,7 +183,7 @@ export class BridgeLink {
     else if (msg.type === 'answer' && typeof msg.nonce === 'string' && typeof msg.signature === 'string') this.opts.onAnswer?.(session, msg.nonce, msg.signature);
   }
 
-  /** Browser actions on the same tabs cannot overlap: calls run one after another, once admitted. */
+  /** Browser actions on the same tabs cannot overlap: calls run one after another, once admitted (direct ones beside them). */
   private enqueue(ws: WebSocket, call: BridgeCall) {
     const ctrl = new AbortController();
     this.running.set(call.id, ctrl);
@@ -191,21 +197,24 @@ export class BridgeLink {
   }
 
   private take(ws: WebSocket, call: BridgeCall, ctrl: AbortController) {
-    this.queue = this.queue.then(async () => {
-      let r: CallResult;
-      if (ctrl.signal.aborted) r = { text: 'Cancelled.', error: true };
-      else {
-        try {
-          r = await this.opts.run(call, ctrl.signal);
-        } catch (e) {
-          r = { text: `Error: ${(e as Error).message}`, error: true };
-        }
+    if (this.opts.direct?.(call)) return void this.answer(ws, call, ctrl);
+    this.queue = this.queue.then(() => this.answer(ws, call, ctrl));
+  }
+
+  private async answer(ws: WebSocket, call: BridgeCall, ctrl: AbortController) {
+    let r: CallResult;
+    if (ctrl.signal.aborted) r = { text: 'Cancelled.', error: true };
+    else {
+      try {
+        r = await this.opts.run(call, ctrl.signal);
+      } catch (e) {
+        r = { text: `Error: ${(e as Error).message}`, error: true };
       }
-      this.terminalCalls.delete(call.id);
-      this.callSessions.delete(call.id);
-      if (!this.running.delete(call.id)) return;
-      if (this.ready(ws)) ws.send(JSON.stringify({ type: 'result', id: call.id, ...r }));
-    });
+    }
+    this.terminalCalls.delete(call.id);
+    this.callSessions.delete(call.id);
+    if (!this.running.delete(call.id)) return;
+    if (this.ready(ws)) ws.send(JSON.stringify({ type: 'result', id: call.id, ...r }));
   }
 
   private abortAll() {

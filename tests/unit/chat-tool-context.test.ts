@@ -308,3 +308,33 @@ describe('liveChatToolContext', () => {
     expect(live.ctx.confirm).toBeUndefined();
   });
 });
+
+describe('a forced risky-click question (an assistant terminal, a panel CLI session: workspaces §8)', () => {
+  it('asks with confirmRisky off while the force is on, and records the press through the given hook', async () => {
+    const ask = asking('once');
+    const record = vi.fn();
+    const ctx = buildChatToolContext(makeInput({ ask, settings: settings({ confirmRisky: false }), forceConfirm: () => true, autoAllowHook: { by: 'Codex (delegate_task)', check: async () => ({ allow: false, reason: 'off' }) as never, record } }));
+
+    expect(await ctx.confirm?.('Delete', 'click', 'example.com')).toBeTruthy();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ decision: 'approved', kind: 'click' }));
+  });
+
+  it('follows the setting when the force is off, and counts a check that throws as forced', () => {
+    expect(buildChatToolContext(makeInput({ settings: settings({ confirmRisky: false }), forceConfirm: () => false })).confirm).toBeUndefined();
+    expect(buildChatToolContext(makeInput({ settings: settings({ confirmRisky: false }), forceConfirm: () => { throw new Error('no terminal'); } })).confirm).toBeTypeOf('function');
+  });
+
+  it('is read again before each action: a force that comes on mid-run asks the next action', async () => {
+    let force = false;
+    const off = settings({ confirmRisky: false });
+    const { settings: _s, ...rest } = makeInput();
+    const live = liveChatToolContext({ ...rest, forceConfirm: () => force }, { settings: off }, { settings: async () => off, vault: async () => ({}) });
+    expect(live.ctx.confirm).toBeUndefined();
+    expect((await live.ctx.livePolicy!()).confirm).toBeUndefined();
+
+    force = true;
+
+    expect((await live.ctx.livePolicy!()).confirm).toBeTypeOf('function');
+  });
+});

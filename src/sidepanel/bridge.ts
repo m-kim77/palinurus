@@ -1,5 +1,4 @@
 import type { TerminalController } from './terminal';
-import type { PersonalPending } from './components/PersonalCard';
 import type { PersonalAnswer } from '../lib/agent/personal-tools';
 import { endPersonalSessionMasks } from '../lib/agent/personal-masks';
 import { useEffect, useRef, useState } from 'react';
@@ -26,10 +25,10 @@ import { rawRequestSites, readerChoice, sitePolicy, type Settings } from '../lib
 import { VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
 import type { IdentityHint } from '../lib/identity/profile';
 import { loadIdentityHints } from '../lib/identity/store';
-import { identityAsker, vaultUnlocker, type IdentityPending, type UnlockPending } from './identity-ask';
+import { identityAsker, vaultUnlocker } from './identity-ask';
 import type { AgentTabsController, TargetTab } from './hooks';
 import { ANSWER_WAIT_MS, PANEL_CLOSED, waitingCards, waitForCard, attention, bridgeAsk, type BridgePending } from './bridge-ask';
-import { captchaAsker, type CaptchaPending } from './captcha-ask';
+import { captchaAsker } from './captcha-ask';
 import { McpLanes, TOO_MANY_SESSIONS, type SessionLifecycle } from '../lib/bridge/mcp-lanes';
 import { LaneScopeSync } from '../lib/bridge/lane-tabs';
 import { BrowserController } from '../lib/browser/actions';
@@ -37,7 +36,10 @@ import { linkedAbort, tabTakenAway, TABLESS_TOOLS, watchLaneTabs } from './bridg
 import type { Lane, LaneId, PendingKind } from '../lib/lane';
 import { laneRunTabs } from './bridge-lane';
 import { laneCard } from './bridge-pending';
+import { freshCards, useCardQueue, type CardKind, type CardKinds } from './card-queue';
 import type { PanelLanes } from './lanes';
+import { DELEGATE_TOOL_NAMES, DIRECT_DELEGATE_TOOLS, delegateAutoAllow, delegateLabels, delegateToolDefs, describeDelegateCall, runDelegateCall } from '../lib/bridge/delegate';
+import { createPanelDelegates, type PanelDelegates } from './bridge-delegate';
 
 /** How long an MCP client's indicators stay after its last call. */
 const MCP_IDLE_MS = 8000;
@@ -105,14 +107,13 @@ export function useBridge(
 ) {
   const [status, setStatus] = useState<LinkStatus>({ state: 'off' });
   const [records, setRecords] = useState<BridgeRecord[]>([]);
-  const [personalPending, setPersonalPending] = useState<PersonalPending | null>(null);
   const personalId = personalSession(terminal, settings?.terminal);
-  const [pending, setPending] = useState<BridgePending | null>(null);
-  const [identityPending, setIdentityPending] = useState<IdentityPending | null>(null);
-  const [captchaPending, setCaptchaPending] = useState<CaptchaPending | null>(null);
-  const [unlockPending, setUnlockPending] = useState<UnlockPending | null>(null);
+  /** Every waiting card of every session and delegated run, in the order they came; one is shown at a time. */
+  const { queue: cardQueue, cards } = useCardQueue();
   const [hasVault, setHasVault] = useState(false);
   const [identity, setIdentity] = useState<IdentityHint[]>([]);
+  /** Some delegated run is kept: its result and stop stay offered with no connection chosen (delegate-task §3). */
+  const [delegateKept, setDelegateKept] = useState(false);
   const latest = useRef({ settings, target, folders, agentTabs, personalId, terminal, lanes, lifecycle });
   latest.current = { settings, target, folders, agentTabs, personalId, terminal, lanes, lifecycle };
   const link = useRef<BridgeLink | null>(null);
@@ -182,7 +183,9 @@ export function useBridge(
   const port = cfg?.port ?? DEFAULT_PORT;
   const token = cfg?.token ?? '';
   const sites = settings ? sitePolicy(settings) : undefined;
-  const tools = settings ? bridgeToolDefs({ personal: !!personalId, folders, sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings) }) : [];
+  const tools = settings
+    ? bridgeToolDefs({ personal: !!personalId, folders, sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings), delegate: { models: delegateLabels(settings), kept: delegateKept } })
+    : [];
   const toolsKey = JSON.stringify(tools);
 
   const push = (r: Omit<BridgeRecord, 'id' | 'at'>) => {
@@ -255,9 +258,86 @@ export function useBridge(
     activities.current = new Map();
   };
 
+  /** The panel's delegated runs: made at the first delegation, kept for the panel's life. */
+  const delegates = useRef<PanelDelegates | null>(null);
+  const refreshKept = () => setDelegateKept(!!delegates.current?.manager.records().length);
+  const delegatesNow = (): PanelDelegates =>
+    (delegates.current ??= createPanelDelegates({
+      lanes: () => latest.current.lanes,
+      target: () => latest.current.target,
+      agentTabs: () => latest.current.agentTabs,
+      cards: cardQueue,
+      // The parent's tab now works for the run: its snapshot, its place as the current tab and its close right go.
+      onLent: ({ parent, tab }) => {
+        const own = sessions.current.get(parent);
+        if (!own) return;
+        own.memo = {};
+        own.closable.delete(tab);
+        if (own.current === tab) own.current = null;
+      },
+      onChange: () => refreshKept(),
+    }));
+
+  /**
+   * delegate_task, get_delegate_result and stop_delegate. The run's owner is the session's lane, so
+   * a session that proved itself on a new connection keeps its runs. Starting takes the run lock
+   * like any action (it lends a tab); a result or a stop never does and comes beside the queue.
+   */
+  const runDelegate = async (call: BridgeCall, signal: AbortSignal, settings: Settings): Promise<CallResult> => {
+    const offer = { models: delegateLabels(settings), kept: !!delegates.current?.manager.records().length };
+    if (!delegateToolDefs(offer).some((d) => d.name === call.name)) {
+      return { text: `"${call.name}" is not available in Palinurus now (no model connection is chosen for delegated work: the user chooses one in Settings → MCP connection).`, error: true };
+    }
+    const direct = DIRECT_DELEGATE_TOOLS.has(call.name);
+    let laneId: LaneId | undefined;
+    if (direct) {
+      // A result or a stop reads what the session's lane owns: a session without one gets none made for it.
+      laneId = (await mcp.current?.existingLane(call.session, signal))?.id;
+      if (signal.aborted) return { text: 'Cancelled.', error: true };
+    } else {
+      const found = await mcp.current?.laneFor(call.session, call.client, signal);
+      if (!found || signal.aborted) return { text: SESSION_GONE, error: true };
+      if (!found.ok) return { text: found.reason === 'full' ? TOO_MANY_SESSIONS : found.reason === 'cancelled' ? 'Cancelled.' : SESSION_GONE, error: true };
+      laneId = found.lane.id;
+    }
+    // No lane: an owner no run has, so the run asked for answers as unknown.
+    const owner = laneId ?? `no-lane:${call.session}`;
+    const release = direct ? () => undefined : runLock.tryTake();
+    if (!release) return { text: BUSY, error: true };
+    const client = clientLabel(call.client);
+    const id = push({ client, name: call.name, label: describeDelegateCall(call), status: 'running', ...ownerOf(laneId, call.sessionId, latest.current.terminal?.session?.session_id) });
+    const began = Date.now();
+    const { manager, naming } = delegatesNow();
+    const named = call.name === 'delegate_task' && typeof call.args.model === 'string' ? naming(call.args.model) : undefined;
+    try {
+      const r = await runDelegateCall(call, {
+        manager,
+        settings,
+        owner,
+        client,
+        vault: bridgeVault,
+        // What this session's calls hide from it stays hidden in its runs' results too.
+        secrets: () => (laneId ? sessions.current.get(laneId)?.secrets : undefined) ?? [],
+        signal,
+        // As for the session's own calls, read live before each action of the run (workspaces §8: "every MCP space and its delegations").
+        forceConfirm: () => confirmRiskyInForce(false, latest.current.terminal, call.sessionId),
+        autoAllowHook: delegateAutoAllow(client, (event) => latest.current.terminal?.audit(event)),
+      });
+      patch(id, { status: r.error ? 'error' : 'ok', ms: Date.now() - began, detail: r.text });
+      return r;
+    } catch (e) {
+      return recordFailure(callRecords, id, `Error: ${(e as Error).message}`);
+    } finally {
+      named?.();
+      release();
+      refreshKept();
+    }
+  };
+
   const run = async (call: BridgeCall, signal: AbortSignal): Promise<CallResult> => {
     const { settings, folders, agentTabs: tabsCtrl } = latest.current;
     if (!settings) return { text: 'Palinurus is still starting.', error: true };
+    if (DELEGATE_TOOL_NAMES.has(call.name)) return runDelegate(call, signal, settings);
     const sites = sitePolicy(settings);
     // The same reading as the offered list's: a locked vault is offered, and so it is run.
     const { vault, vaultLocked } = await bridgeVault();
@@ -336,7 +416,9 @@ export function useBridge(
     const turnSecrets = new Set<string>();
     const work = activityOf(lane, client);
     // The cards this call shows: while one waits, the lane's tab group is red.
-    const card = <T>(kind: PendingKind, name: string, show: (p: T | null) => void) => laneCard(latest.current.lanes, lane.id, kind, `${call.id}:${name}`, show);
+    const owner = { label: lane.name, lane: lane.id };
+    const card = <K extends CardKind>(kind: PendingKind, name: string, cardKind: K) =>
+      freshCards<CardKinds[K]>(`${call.id}:${name}`, (id) => laneCard(latest.current.lanes, lane.id, kind, id, cardQueue.slot(id, cardKind, owner)));
     // T1, T2… are the lane's: numbered by the lane store, resolved only among the lane's tabs.
     const sync = new LaneScopeSync(laneStore, lane.id, ids);
     let taken: string | undefined;
@@ -378,7 +460,7 @@ export function useBridge(
         const browser = scope.browser();
         const tab = scope.alias(browser.tabId);
         const site = hostOfUrl(host) ?? host ?? hostOfUrl((await browser.tab().catch(() => undefined))?.url);
-        return ask(what, kind, client, signal, tab, card<BridgePending>('approval', 'ask', setPending), site, offer);
+        return ask(what, kind, client, signal, tab, card('approval', 'ask', 'confirm'), site, offer);
       };
       // Each risky press by this client ends in one audit event, queued until the helper is there.
       const autoHook = {
@@ -406,13 +488,13 @@ export function useBridge(
         identity: identityNow,
         reader,
         // The user is likely in the terminal: a notification points to the notice; the call waits as long as approvals do.
-        captchaNotice: captchaAsker(card<CaptchaPending>('help', 'captcha', setCaptchaPending), client, (n) =>
+        captchaNotice: captchaAsker(card('help', 'captcha', 'captcha'), client, (n) =>
           // The origin, not the tab's title: the page writes its title, and a notification looks like Palinurus speaking.
           attention(`bridge-captcha-${uid++}`, t(`${client}의 작업이 ${n.origin || '페이지'}의 보안 확인(CAPTCHA)에 막혔습니다. Palinurus 패널에서 확인해 주세요.`, `${client} is blocked by a CAPTCHA on ${n.origin || 'a page'}. See the Palinurus panel.`)),
         ),
         captchaWaitMs: ANSWER_WAIT_MS,
-        confirmIdentity: identityAsker(signal, card<IdentityPending>('approval', 'identity', setIdentityPending), client, () => notifyIdentity(client)),
-        unlockVault: vaultUnlocker(signal, card<UnlockPending>('help', 'unlock', setUnlockPending), client, () => notifyIdentity(client)),
+        confirmIdentity: identityAsker(signal, card('approval', 'identity', 'identity'), client, () => notifyIdentity(client)),
+        unlockVault: vaultUnlocker(signal, card('help', 'unlock', 'unlock'), client, () => notifyIdentity(client)),
         personal: personal && sessionId ? {
           sessionId,
           audit: event => {
@@ -420,13 +502,13 @@ export function useBridge(
           },
           current: () => latest.current.personalId === sessionId,
           confirmFill: rows => waitForCard<boolean[] | null>(signal, null, answer => {
-            const show = card<PersonalPending>('approval', 'fill', setPersonalPending);
+            const show = card('approval', 'fill', 'personal');
             show({ rows, client, id: call.id, answer });
             const hide = attention(`bridge-fill-${uid++}`, t('개인 정보를 입력할 사이트를 확인하세요.', 'Review the site requesting personal information.'));
             return () => { show(null); hide(); };
           }),
           ask: request => waitForCard<PersonalAnswer | null>(signal, null, answer => {
-            const show = card<PersonalPending>('help', 'personal', setPersonalPending);
+            const show = card('help', 'personal', 'personal');
             show({ ...request, client, id: call.id, answer });
             const hide = attention(`bridge-personal-${uid++}`, t('사이드 패널에서 개인 정보 요청을 확인하세요.', 'Check the personal information request in the side panel.'));
             return () => { show(null); hide(); };
@@ -477,10 +559,21 @@ export function useBridge(
     const lanes = new McpLanes({
       store: latest.current.lanes.store,
       challenge: (session, nonce) => link.current?.challenge(session, nonce),
+      // The session's delegated runs go on through a drop, and stop when it ends or does not come back in time (delegate-task §4.6).
       lifecycle: {
-        bridgeDropped: (owner) => latest.current.lifecycle?.bridgeDropped(owner),
-        bridgeReturned: (owner) => latest.current.lifecycle?.bridgeReturned(owner),
-        endSession: (owner) => latest.current.lifecycle?.endSession(owner),
+        bridgeDropped: (owner) => {
+          delegates.current?.manager.bridgeDropped(owner);
+          latest.current.lifecycle?.bridgeDropped(owner);
+        },
+        bridgeReturned: (owner) => {
+          delegates.current?.manager.bridgeReturned(owner);
+          latest.current.lifecycle?.bridgeReturned(owner);
+        },
+        endSession: (owner) => {
+          delegates.current?.manager.endSession(owner);
+          refreshKept();
+          latest.current.lifecycle?.endSession(owner);
+        },
       },
       // The lane is gone for good: its read state (collected text, image ids) and its session go too.
       // It stays in the store, ended, while its ✓ tab group is shown (useScopeGroup lets go of it then).
@@ -509,9 +602,12 @@ export function useBridge(
       token,
       onStatus: setStatus,
       run: (c, s) => runRef.current(c, s),
+      // A delegated run's result and stop: never behind a browser action, never holding one up.
+      direct: (c) => DIRECT_DELEGATE_TOOLS.has(c.name),
       // A session whose proof is under way waits here, outside the queue, so it holds up only itself.
       admit: async (c, s) => {
-        await lanes.laneFor(c.session, c.client, s);
+        if (DIRECT_DELEGATE_TOOLS.has(c.name)) await lanes.existingLane(c.session, s);
+        else await lanes.laneFor(c.session, c.client, s);
       },
       onRegister: (session, key) => lanes.register(session, key),
       onAnswer: (session, nonce, signature) => void lanes.answer(session, nonce, signature),
@@ -549,7 +645,7 @@ export function useBridge(
     link.current?.setTools(JSON.parse(toolsKey));
   }, [toolsKey]);
 
-  return { enabled, status, records, recordsFor: (lane: LaneId) => recordsFor(records, lane), pending, personalPending, identityPending, unlockPending, captchaPending, port, clear: () => setRecords([]) };
+  return { enabled, status, records, recordsFor: (lane: LaneId) => recordsFor(records, lane), cards, port, clear: () => setRecords([]) };
 }
 
 export type BridgeState = ReturnType<typeof useBridge>;

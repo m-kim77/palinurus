@@ -212,7 +212,7 @@ describe('stop', () => {
     const { manager, tabs, request } = setup({ clients: { p1: scripted(['hang']) } });
     const rec = await started(manager, request());
 
-    const stopping = manager.stop('s1', rec.run);
+    const stopping = await manager.stop('s1', rec.run);
     const done = await settle(manager, rec.run);
 
     expect(stopping?.state).toBe('stopping');
@@ -226,7 +226,7 @@ describe('stop', () => {
     manager.stop('s1', rec.run);
     await settle(manager, rec.run);
 
-    const again = manager.stop('s1', rec.run);
+    const again = await manager.stop('s1', rec.run);
 
     expect(again).toMatchObject({ state: 'done', reason: 'aborted' });
   });
@@ -441,7 +441,7 @@ describe('ownership', () => {
 
     const read = manager.get('stranger', rec.run);
     const waited = await manager.wait('stranger', rec.run, { timeoutMs: 1000 });
-    const stopped = manager.stop('stranger', rec.run);
+    const stopped = await manager.stop('stranger', rec.run);
 
     expect(read).toBeUndefined();
     expect(waited).toBeUndefined();

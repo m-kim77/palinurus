@@ -34,13 +34,32 @@ export interface ChatToolContextInput extends PanelFields {
   ask: AskChoice;
   /** The chat's "allow this session" answer. */
   allowance: SessionAllowance;
+  /**
+   * Risky-click questions must be asked whatever the setting says (an assistant terminal is on, or a
+   * panel-launched CLI session asked: confirmRiskyInForce). Read each time the rules are built, so
+   * before every action through livePolicy.
+   */
+  forceConfirm?: () => boolean;
+  /** Who presses and where each risky press is recorded (an MCP client's delegation: the helper audit). Default: the chat's. */
+  autoAllowHook?: AutoAllowHook;
 }
 
 const chatAutoAllow = (): AutoAllowHook => ({ by: 'chat', check: (action) => autoAllow.check(action) });
 
+/** A check that cannot be read counts as forced: asking is the safe side. */
+const forced = (check?: () => boolean): boolean => {
+  if (!check) return false;
+  try {
+    return check();
+  } catch {
+    return true;
+  }
+};
+
 /** The tool rules of a chat run: everything the settings and the connection decide, plus what the caller passes in. */
 export function buildChatToolContext(input: ChatToolContextInput): ToolContext {
-  const { settings, provider, ask, allowance, ...panel } = input;
+  const { settings, provider, ask, allowance, forceConfirm, autoAllowHook, ...panel } = input;
+  const hook = () => autoAllowHook ?? chatAutoAllow();
   return {
     ...panel,
     vision: !!provider.vision,
@@ -52,11 +71,11 @@ export function buildChatToolContext(input: ChatToolContextInput): ToolContext {
     pageDetail: settings.pageDetail,
     reader: readerChoice(settings, provider),
     confirmEval: (expression) => ask(expression, 'eval').then((c) => c !== 'deny'),
-    confirm: settings.confirmRisky === false ? undefined : allowingConfirm(ask, allowance, undefined, chatAutoAllow()),
+    confirm: settings.confirmRisky === false && !forced(forceConfirm) ? undefined : allowingConfirm(ask, allowance, undefined, hook()),
     // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
-    confirmResend: allowingConfirm(ask, allowance, undefined, chatAutoAllow()),
+    confirmResend: allowingConfirm(ask, allowance, undefined, hook()),
     // A local file going to a page is always asked about, even with "Ask before clicking pay / buy / delete / send" off.
-    confirmUpload: allowingUpload((what) => ask(what, 'upload').then((c) => c !== 'deny'), chatAutoAllow()),
+    confirmUpload: allowingUpload((what) => ask(what, 'upload').then((c) => c !== 'deny'), hook()),
   };
 }
 

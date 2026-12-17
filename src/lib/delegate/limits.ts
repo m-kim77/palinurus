@@ -12,6 +12,9 @@ export const BRIDGE_GRACE_MS = 2 * MINUTE;
 export const STOP_GRACE_MS = 10_000;
 /** The longest one wait for a result may last (§3.2: 300 seconds). */
 export const MAX_RESULT_WAIT_MS = 300_000;
+/** Result waits open at once for one run, and for one session (all its runs): a call past them answers at once. */
+export const MAX_WAITS_PER_RUN = 1;
+export const MAX_WAITS_PER_SESSION = 4;
 /** max_steps may ask for at most this many (§3.1). */
 export const MAX_STEPS_CAP = 100;
 

@@ -100,7 +100,12 @@ describe('bridge tools', () => {
   it('classifies every MCP bridge tool for assistant workspace initialization', async () => {
     const { WORKSPACE_TOOLS } = await import('../../src/lib/native/workspace-tools');
     const categorized = new Set(WORKSPACE_TOOLS.filter(({ category }) => category).map(({ name }) => name));
-    expect(names(bridgeToolDefs(FULL_TOOL_CONTEXT)).filter((name) => !categorized.has(name))).toEqual([]);
+    // With the delegation tools too: the static lists leave them out, a workspace may still be offered them.
+    const offered = names(bridgeToolDefs({ ...FULL_TOOL_CONTEXT, delegate: { models: ['m'], kept: true } }));
+    expect(offered).toEqual(expect.arrayContaining(['delegate_task', 'get_delegate_result', 'stop_delegate']));
+    expect(offered.filter((name) => !categorized.has(name))).toEqual([]);
+    const categories = new Map(WORKSPACE_TOOLS.map(({ name, category }) => [name, category]));
+    expect([categories.get('get_delegate_result'), categories.get('stop_delegate'), categories.get('delegate_task')]).toEqual(['read', 'action', 'high_risk']);
     expect(new Set(names(WORKSPACE_TOOLS)).size).toBe(WORKSPACE_TOOLS.length);
   });
 

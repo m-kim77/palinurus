@@ -4,7 +4,7 @@
  * only what §4.3 names: the tabs are the run's lease, the folders its own grant, help goes to the
  * run's waits, it is never unattended, and delegating again is refused.
  */
-import { newSessionAllowance } from '../agent/allow';
+import { newSessionAllowance, type AutoAllowHook } from '../agent/allow';
 import { liveChatToolContext, type VaultState } from '../agent/chat-tool-context';
 import { buildUserTurn } from '../agent/prompt';
 import { getToolDefs, type LivePolicy, type ToolContext } from '../agent/tools';
@@ -44,6 +44,23 @@ export class RunSecrets {
   readonly turn = new Set<string>();
   private vault: VaultEntry[] = [];
 
+  /**
+   * `parent`: the requesting session's own secrets (values its calls typed into password fields),
+   * read live. Those it has at the start are the run's from the start too, so its tools hide them
+   * from the model and its record never holds them.
+   */
+  constructor(private readonly parent?: () => Iterable<string>) {
+    for (const s of this.parentValues()) this.active.add(s);
+  }
+
+  private parentValues(): string[] {
+    try {
+      return [...(this.parent?.() ?? [])].filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
   /** Remembers the vault's entries: a vault locked later still has its values hidden in what the run keeps. */
   see(entries: readonly VaultEntry[] | undefined): void {
     const fresh = (entries ?? []).filter((e) => e.value && !this.vault.some((v) => v.key === e.key && v.value === e.value));
@@ -52,7 +69,8 @@ export class RunSecrets {
 
   values(): string[] {
     const ids = expandSecretVariants(loginIdValues(this.vault));
-    return [...new Set([...collectMaskSecrets({ activeSecrets: this.active, turnSecrets: this.turn, vault: this.vault }), ...ids])];
+    const active = [...this.active, ...this.parentValues()];
+    return [...new Set([...collectMaskSecrets({ activeSecrets: active, turnSecrets: this.turn, vault: this.vault }), ...ids])];
   }
 
   /** The run's own CAPTCHA answers go with it. */
@@ -78,6 +96,10 @@ export interface RunContextInput {
   clientId: string;
   /** The requesting session's own object: counts kept per conversation (resend_request's cap) live under it. */
   conversation: object;
+  /** Risky-click questions are forced now (the requester's terminal rules), whatever the setting says. */
+  forceConfirm?: () => boolean;
+  /** Who presses, and where each risky press is recorded (the helper audit). */
+  autoAllowHook?: AutoAllowHook;
 }
 
 export interface RunContext {
@@ -122,6 +144,8 @@ export function buildRunContext(input: RunContextInput): RunContext {
       ask: waits.ask,
       allowance: newSessionAllowance(),
       activity: lease.activity,
+      ...(input.forceConfirm ? { forceConfirm: input.forceConfirm } : {}),
+      ...(input.autoAllowHook ? { autoAllowHook: input.autoAllowHook } : {}),
     },
     { settings: input.settings, ...input.vault },
     { settings: input.readSettings, vault: readVault },

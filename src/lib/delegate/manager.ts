@@ -3,6 +3,7 @@
  * records, answers waits and stops, ends runs whose session is gone, and lets only the requester's
  * session read or stop a run: to anyone else a run answers like one that does not exist (§4.4).
  */
+import type { AutoAllowHook } from '../agent/allow';
 import type { VaultState } from '../agent/chat-tool-context';
 import type { IdentityHint } from '../identity/profile';
 import type { LLMClient, ProviderConfig } from '../providers/types';
@@ -10,7 +11,7 @@ import type { Settings } from '../settings-store';
 import { capacityBusy, CAPACITY, type CapacityLimits, type Slot } from './capacity';
 import { realTimers, type TimerHandle, type Timers } from './clock';
 import { buildRunContext, RunSecrets, type DelegateTabs } from './context';
-import { BRIDGE_GRACE_MS, MAX_RESULT_WAIT_MS, MAX_STEPS_CAP, RUN_LIMIT_MS, STOP_GRACE_MS, WAIT_LIMIT_MS } from './limits';
+import { BRIDGE_GRACE_MS, MAX_RESULT_WAIT_MS, MAX_STEPS_CAP, MAX_WAITS_PER_RUN, MAX_WAITS_PER_SESSION, RUN_LIMIT_MS, STOP_GRACE_MS, WAIT_LIMIT_MS } from './limits';
 import { delegateModels } from './models';
 import { endClient } from '../read/store';
 import { recordBytes, RETENTION, toEvict, unviewedFull, type KeptRun, type RetentionLimits } from './retention';
@@ -61,6 +62,12 @@ export interface StartRequest {
   scope?: DelegateScope;
   /** The parent's vault state, read at the start and before each model call (§4.3). */
   vault: () => Promise<VaultState>;
+  /** The requesting session's own secrets, read live: hidden from the run's model and record from the start. */
+  parentSecrets?: () => Iterable<string>;
+  /** Risky-click questions are forced now whatever the setting says (workspaces §8); read before every action. */
+  forceConfirm?: () => boolean;
+  /** Who presses and where each risky press of the run is recorded (the helper audit). */
+  autoAllowHook?: AutoAllowHook;
 }
 
 export type StartError = 'unknown_model' | 'capacity_busy' | 'unread_full' | 'scope_denied' | 'session_ended' | 'start_failed';
@@ -74,6 +81,13 @@ export interface WaitOptions {
   signal?: AbortSignal;
 }
 
+/** A wait's answer: the record, and why it did not wait when too many waits were open already. */
+export interface WaitResult {
+  record: DelegateRecord;
+  /** run: another wait for this run is open; session: the session has MAX_WAITS_PER_SESSION open. */
+  limited?: 'run' | 'session';
+}
+
 interface Entry {
   run: DelegateRun;
   session: string;
@@ -85,9 +99,13 @@ interface Entry {
   finalized: boolean;
   viewedAt?: number;
   bytes: number;
-  /** Its session is gone: dropped once it ends. */
+  /** Its session is gone (or its start was cancelled): dropped once it ends. */
   orphan?: boolean;
   waiters: Set<() => void>;
+  /** Its start was cancelled: it holds no place among the runs while it stops. */
+  cancelled?: boolean;
+  /** Settles once the finished record is stored (set when the run's end is being handled). */
+  final?: Promise<void>;
 }
 
 const NO_SCOPE: DelegateScope = { folders: [], parent: async () => [] };
@@ -170,7 +188,7 @@ export class DelegateManager {
       stage = 'setup';
       // The last wait is over: from here to the stored run nothing waits.
       if (this.generationOf(session) !== generation) throw new SessionEnded();
-      const secrets = new RunSecrets();
+      const secrets = new RunSecrets(req.parentSecrets);
       const maxSteps = clampSteps(req.maxSteps);
       run = new DelegateRun({
         init: {
@@ -206,6 +224,8 @@ export class DelegateManager {
         signal: run.signal,
         clientId: clientOf(id),
         conversation: this.conversationOf(session),
+        ...(req.forceConfirm ? { forceConfirm: req.forceConfirm } : {}),
+        ...(req.autoAllowHook ? { autoAllowHook: req.autoAllowHook } : {}),
       });
       const record = run.begin(context.offeredTools);
       this.entries.set(id, { run, session, connection: provider.id, record, finished: false, finalized: false, bytes: 0, waiters: new Set() });
@@ -235,17 +255,28 @@ export class DelegateManager {
    * The record once the run ends or waits for a person, or as it is when the time is up or the
    * wait is cancelled. Cancelling ends only this wait, never the run.
    */
-  wait(session: string, run: string, opts: WaitOptions = {}): Promise<DelegateRecord | undefined> {
+  async wait(session: string, run: string, opts: WaitOptions = {}): Promise<DelegateRecord | undefined> {
+    return (await this.waitFor(session, run, opts))?.record;
+  }
+
+  /**
+   * As wait(), telling when it answered at once because too many waits were open: one per run and
+   * MAX_WAITS_PER_SESSION per session. A run whose end is being handled is answered once it is stored.
+   */
+  async waitFor(session: string, run: string, opts: WaitOptions = {}): Promise<WaitResult | undefined> {
     const e = this.owned(session, run);
-    if (!e) return Promise.resolve(undefined);
+    if (!e) return undefined;
+    await this.wrapUp(e);
     const ms = waitMs(opts.timeoutMs);
-    if (settled(e) || ms === 0 || opts.signal?.aborted) return Promise.resolve(this.read(e));
+    if (settled(e) || ms === 0 || opts.signal?.aborted) return { record: this.read(e) };
+    const limited = e.waiters.size >= MAX_WAITS_PER_RUN ? 'run' : this.openWaits(session) >= MAX_WAITS_PER_SESSION ? 'session' : undefined;
+    if (limited) return { record: this.read(e), limited };
     return new Promise((resolve) => {
       const finish = () => {
         this.timers.clear(timer);
         opts.signal?.removeEventListener('abort', finish);
         e.waiters.delete(check);
-        resolve(this.read(e));
+        resolve({ record: this.read(e) });
       };
       const check = () => {
         if (settled(e)) finish();
@@ -256,12 +287,29 @@ export class DelegateManager {
     });
   }
 
-  /** Stops the run: "stopping" until it has ended, then its final record. Stopping again gives the current one. */
-  stop(session: string, run: string): DelegateRecord | undefined {
+  /**
+   * Stops the run: "stopping" until it has ended, then its final record. Stopping again gives the
+   * current one; a run already wrapping up answers with its final record once it is stored.
+   */
+  async stop(session: string, run: string): Promise<DelegateRecord | undefined> {
     const e = this.owned(session, run);
     if (!e) return undefined;
-    e.run.end({ reason: 'aborted' });
+    if (!e.finalized) e.run.end({ reason: 'aborted' });
+    await this.wrapUp(e);
     return this.read(e);
+  }
+
+  /**
+   * The start's caller went away before it got the run (the MCP call was cancelled): the run stops,
+   * and is dropped once it has ended, so it is never counted as a result left unread.
+   */
+  cancelStart(session: string, run: string): void {
+    const e = this.owned(session, run);
+    if (!e) return;
+    e.orphan = true;
+    e.cancelled = true;
+    if (e.finished) this.entries.delete(run);
+    else e.run.end({ reason: 'aborted' });
   }
 
   /** The panel's own stop: the user may stop any run. */
@@ -315,6 +363,17 @@ export class DelegateManager {
     }
   }
 
+  /** Waits while the run's end is being handled (its tabs going back), so what is read is its final record. */
+  private async wrapUp(e: Entry): Promise<void> {
+    if (e.finalized && !e.finished) await e.final;
+  }
+
+  private openWaits(session: string): number {
+    let n = 0;
+    for (const e of this.entries.values()) if (e.session === session) n += e.waiters.size;
+    return n;
+  }
+
   private owned(session: string, run: string): Entry | undefined {
     const e = this.entries.get(run);
     return e && e.session === session ? e : undefined;
@@ -346,7 +405,17 @@ export class DelegateManager {
     const e = this.entries.get(id);
     if (!e || e.finalized) return;
     e.finalized = true;
-    await this.release(id);
+    let stored = (): void => undefined;
+    e.final = new Promise((resolve) => (stored = resolve));
+    try {
+      await this.release(id);
+    } finally {
+      this.store(id, e, record);
+      stored();
+    }
+  }
+
+  private store(id: string, e: Entry, record: DelegateRecord): void {
     // Its captures and what it read are its own: gone with it.
     endClient(clientOf(id));
     e.record = record;
@@ -387,7 +456,7 @@ export class DelegateManager {
   }
 
   private slots(): Slot[] {
-    const live = [...this.entries.entries()].filter(([, e]) => !e.finished).map(([run, e]) => ({ run, connection: e.connection }));
+    const live = [...this.entries.entries()].filter(([, e]) => !e.finished && !e.cancelled).map(([run, e]) => ({ run, connection: e.connection }));
     return [...live, ...[...this.reserved].map(([run, connection]) => ({ run, connection }))];
   }
 

@@ -4,6 +4,7 @@ import { PERSONAL_TOOLS } from '../agent/personal-tools';
 import { getToolDefs, type ToolContext } from '../agent/tools';
 import { TabScope } from '../browser/tabscope';
 import type { ToolDef } from '../providers/types';
+import { delegateToolDefs, type DelegateOffer } from './delegate';
 import { getVaultStatus, loadVaultEntries, type VaultEntry } from '../vault/store';
 
 /**
@@ -18,8 +19,12 @@ const SOME_TABS = new TabScope([], 0, new Map());
 /** Calls that may return images. Other results stay text: a screenshot with every action would be costly for the client. */
 export const IMAGE_TOOLS = new Set(['screenshot', 'read_file', 'view_images']);
 
-/** The tools an MCP client gets: the chat's (getToolDefs) under the same site limit, vault and tool-group settings. */
-export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'> & { personal?: boolean }): ToolDef[] {
+/**
+ * The tools an MCP client gets: the chat's (getToolDefs) under the same site limit, vault and
+ * tool-group settings, and the delegation tools while there is a connection to delegate to or a
+ * run kept. The list for before a panel connects (tools.json) is made without `delegate`.
+ */
+export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'> & { personal?: boolean; delegate?: DelegateOffer }): ToolDef[] {
   const defs = getToolDefs({
     folders: ctx.folders,
     vision: true,
@@ -33,7 +38,8 @@ export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'lin
     identity: ctx.identity,
     reader: ctx.reader,
   }).filter((d) => !LEFT_OUT.has(d.name));
-  return ctx.personal ? [...defs, ...PERSONAL_TOOLS] : defs;
+  const delegated = ctx.delegate ? delegateToolDefs(ctx.delegate) : [];
+  return [...defs, ...(ctx.personal ? PERSONAL_TOOLS : []), ...delegated];
 }
 
 /** The vault as an MCP call sees it: the open vault's entries, or that one exists but is locked. */

@@ -66,11 +66,7 @@ function makeBridgeMock(overrides: Partial<BridgeState> = {}): BridgeState {
     status: { state: 'off' },
     records: [],
     recordsFor: () => [],
-    pending: null,
-    identityPending: null,
-    unlockPending: null,
-    personalPending: null,
-    captchaPending: null,
+    cards: [],
     port: 18741,
     clear: vi.fn(),
     ...overrides,
@@ -428,12 +424,7 @@ describe('TerminalTab', () => {
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock({
-            pending: {
-              what: 'Pay now',
-              kind: 'pay',
-              client: 'Claude Code',
-              answer: vi.fn(),
-            },
+            cards: [{ id: 'c1', kind: 'confirm', owner: { label: 'Claude Code ①' }, card: { what: 'Pay now', kind: 'pay', client: 'Claude Code', answer: vi.fn() } }],
           })}
           openSettings={vi.fn()}
           isMac={true}
