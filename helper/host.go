@@ -83,6 +83,14 @@ type host struct {
 	// photos holds the photos attached to sessions; limits follows their CLI limits.
 	photos *photoBook
 	limits *limitsMonitor
+	// accountPaths are the account folders (a moved CLAUDE_CONFIG_DIR, an
+	// account's CODEX_HOME or agy .gemini) every start has named so far; each
+	// later protected plan write-denies them. Guarded by accountMu.
+	accountMu    sync.Mutex
+	accountPaths []sandbox.OwnedPath
+	// planDenies is the write denies of every protected plan built so far
+	// (guarded by accountMu), kept after the session ends.
+	planDenies [][]string
 }
 
 // inlineWait is how long the message loop waits for slow work before moving
@@ -179,6 +187,15 @@ type request struct {
 	// ConfirmPartial is the user's "일부 보호로 시작" for this start only. It
 	// answers an orange status that asks first and never starts a red one.
 	ConfirmPartial bool `json:"confirm_partial"`
+	// ProfileEnv is the account's environment: only the variables the panel's
+	// accounts allow, checked again by the helper (validateProfileEnv). Values
+	// are untyped here so a wrong type is a refusal, not an unreadable message.
+	ProfileEnv map[string]any `json:"profile_env"`
+	// Effort is the thinking depth, checked per CLI (adapter.ValidateEffort).
+	Effort string `json:"effort"`
+	// AccountFolders are the folders of all the panel's saved accounts, sent
+	// on every start; each valid one is write-denied to this session's plan.
+	AccountFolders []string `json:"account_folders"`
 }
 
 type detectedAgent struct {
@@ -364,6 +381,20 @@ func (h *host) start(req request) {
 		h.protocolError("unsupported_workspace_mode", agentName(agent)+" cannot run in a "+record.Mode+" workspace. Choose another agent or workspace.", "")
 		return
 	}
+	profileEnv, err := h.validateProfileEnv(req.Agent, req.ProfileEnv)
+	if err == nil {
+		err = adapter.ValidateEffort(req.Agent, req.Effort)
+	}
+	if err != nil {
+		h.startFailed(err)
+		return
+	}
+	cliAdapter, accountPaths, err := h.withProfileEnv(agent, profileEnv, req.Rights != nil)
+	if err != nil {
+		h.startFailed(err)
+		return
+	}
+	cliAdapter, accountPaths = h.withAccountFolders(cliAdapter, accountPaths, h.validAccountFolders(req.AccountFolders))
 	if record.Mode == "assistant" {
 		if err := template.Verify(record.Path, ""); err != nil {
 			h.workspaceProtectionError(err)
@@ -380,12 +411,13 @@ func (h *host) start(req request) {
 		return
 	}
 
-	plan, protection, ok := h.protection(req, agent.adapter, record.Path)
+	plan, protection, ok := h.protection(req, cliAdapter, record.Path, accountPaths)
 	if !ok {
 		return
 	}
 
-	cli, envRoot, sharedEnv, err := h.sessionEnvFolder(agent.adapter, plan)
+	h.recordPlan(plan)
+	cli, envRoot, sharedEnv, err := h.sessionEnvFolder(cliAdapter, plan)
 	if err != nil {
 		h.startFailed(err)
 		return
@@ -394,6 +426,7 @@ func (h *host) start(req request) {
 		MCP: req.MCP, WorkspaceID: record.ID, Mode: record.Mode, Dir: record.Path, Agent: req.Agent,
 		TaskID: req.TaskID, Resume: req.Resume, Cols: req.Cols, Rows: req.Rows,
 		Plan: plan, Protection: protection, EnvRoot: envRoot,
+		ProfileEnv: profileEnv, Effort: req.Effort,
 	}, cli)
 	if err != nil {
 		h.startFailed(err)
@@ -402,6 +435,7 @@ func (h *host) start(req request) {
 	if sharedEnv {
 		h.holdSharedEnv(active.ID)
 	}
+	h.rememberAccountPaths(accountPaths)
 	if err := h.workspaces.MarkUsed(record.ID); err != nil {
 		h.protocolError("workspace_save_failed", "Could not update the workspace registry.", active.ID)
 	}

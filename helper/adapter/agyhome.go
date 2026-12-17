@@ -69,7 +69,13 @@ func (g GenericCLI) prepareAgySession(plan *sandbox.Plan, realHome, workDir stri
 			return false, err
 		}
 	}
-	realState := filepath.Join(realHome, agyStateRel)
+	// The login and first-run state come from the account's folder when
+	// there is one; realHome stays the user's own for git and what is hidden.
+	loginHome := realHome
+	if g.AccountHome != "" {
+		loginHome = g.AccountHome
+	}
+	realState := filepath.Join(loginHome, agyStateRel)
 	for _, rel := range agyStateFiles {
 		raw, err := readSmallFile(filepath.Join(realState, rel))
 		if err != nil || !json.Valid(raw) {
@@ -79,10 +85,10 @@ func (g GenericCLI) prepareAgySession(plan *sandbox.Plan, realHome, workDir stri
 			return false, err
 		}
 	}
-	if err := writeAgySettings(plan, realHome, filepath.Join(plan.MCPDir(), agySettingsName)); err != nil {
+	if err := g.writeAgySettings(plan, realHome, filepath.Join(plan.MCPDir(), agySettingsName)); err != nil {
 		return false, err
 	}
-	token, err := g.readAgyLogin(realState, g.Home == "")
+	token, err := g.readAgyLogin(realState, g.Home == "" && g.AccountHome == "")
 	if err != nil {
 		return false, err
 	}
@@ -129,7 +135,8 @@ func parseAgyLogin(raw []byte) (time.Time, bool) {
 
 // readAgyLogin returns the user's agy login: the file in the real state
 // folder when it holds a valid login, else the Keychain item. The Keychain is read only when useKeychain is set (the user's real home,
-// never a test home). Nothing read is logged, and errors say only where it
+// never a test home and never an account's own HOME: the Keychain item is
+// the user's default login, not that account's). Nothing read is logged, and errors say only where it
 // failed.
 func (g GenericCLI) readAgyLogin(realState string, useKeychain bool) ([]byte, error) {
 	// A valid login file is the one used: the Keychain is not read then.
@@ -242,9 +249,15 @@ func safeSettingText(text string) bool {
 }
 
 // writeAgySettings writes the session's --settings file (0600) to path.
-func writeAgySettings(plan *sandbox.Plan, realHome, path string) error {
-	prefs := readAgyUserPrefs(realHome, plan)
-	raw, err := marshalAgySettings(agySessionSettings(plan, realHome, prefs))
+// realHome is where the user's .gemini is; an account's own folder is read
+// for the preferences, and both are hidden.
+func (g GenericCLI) writeAgySettings(plan *sandbox.Plan, realHome, path string) error {
+	prefsHome := realHome
+	if g.AccountHome != "" {
+		prefsHome = g.AccountHome
+	}
+	prefs := readAgyUserPrefs(prefsHome, plan)
+	raw, err := marshalAgySettings(agySessionSettings(plan, g.hiddenGemini(realHome), prefs))
 	if err != nil {
 		return err
 	}
@@ -267,7 +280,7 @@ func marshalAgySettings(settings agySettings) ([]byte, error) {
 // off, commands run without asking and the mode is never auto. The rules
 // repeat the plan for agy's own file tools, a second layer; a path that
 // agy's rule syntax cannot hold is left out and the profile still covers it.
-func agySessionSettings(plan *sandbox.Plan, realHome string, prefs agyUserPrefs) agySettings {
+func agySessionSettings(plan *sandbox.Plan, hiddenGemini []string, prefs agyUserPrefs) agySettings {
 	rules := &agyRuleSet{}
 	rwAndTemp := slices.Concat(plan.ReadWrite(), []string{plan.TempDir()})
 	for _, dir := range rwAndTemp {
@@ -285,7 +298,7 @@ func agySessionSettings(plan *sandbox.Plan, realHome string, prefs agyUserPrefs)
 		rules.deny("write_file", path)
 	}
 	// The user's real agy files and everything the CLI settings point to.
-	for _, gemini := range agyHiddenDirs(realHome) {
+	for _, gemini := range hiddenGemini {
 		rules.deny("read_file", gemini)
 		rules.deny("write_file", gemini)
 	}

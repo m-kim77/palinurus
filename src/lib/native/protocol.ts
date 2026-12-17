@@ -6,6 +6,7 @@
  * and relayed only to the panel that asked; paths in any other message are dropped.
  */
 
+import { ACCOUNT_ENV_NAMES, checkEnvOverride, type AccountEnv, type AccountEnvName } from '../accounts';
 import type { EndedSessionRecord } from './ended-session';
 
 export const TERMINAL_PORT_NAME = 'terminal';
@@ -101,6 +102,25 @@ export interface SessionRights {
 export const MAX_REQUEST_ID_BYTES = 128;
 export const MAX_PICKED_PATH_BYTES = 1024;
 
+/** Thinking depths a CLI takes at start; the helper checks the value again for the CLI it starts (adapter/effort.go). */
+export const EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
+
+/** Per helper agent id: the depths its CLI accepts. A CLI absent here (OpenCode, omp) has no start-time depth. */
+export const AGENT_EFFORT_LEVELS: Readonly<Record<string, readonly EffortLevel[]>> = {
+  codex: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  agy: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+};
+
+/** True when `effort` is a depth the agent's CLI takes. */
+export function effortAllowed(agent: string, effort: string): boolean {
+  return (AGENT_EFFORT_LEVELS[agent] ?? []).includes(effort as EffortLevel);
+}
+
+/** Must match the helper's maxAccountFolders (host_account.go). */
+export const MAX_ACCOUNT_FOLDERS = 32;
+
 /** Which prompt the helper's folder dialog shows; the text itself lives in the helper. */
 export type PickFolderKind = 'folder' | 'project';
 
@@ -166,6 +186,20 @@ export type ExtToHelperMessage =
        * that asks first. If the start turns out red, the helper refuses and asks for confirm_unprotected.
        */
       confirm_partial?: true;
+      /**
+       * The account's environment (src/lib/accounts.ts): only CODEX_HOME, CLAUDE_CONFIG_DIR, HOME and
+       * AGY_CLI_FORCE_FILE_TOKEN_STORAGE, folders under the user's home. The helper checks it again for the
+       * agent and refuses anything else. Build it from `envForHelper`; send every override or none.
+       */
+      profile_env?: AccountEnv;
+      /** Thinking depth for this CLI (`AGENT_EFFORT_LEVELS`); absent keeps the CLI's own setting. */
+      effort?: EffortLevel;
+      /**
+       * The folders (HOME, CODEX_HOME, CLAUDE_CONFIG_DIR values) of ALL saved accounts, sent on every start so the
+       * session's plan can deny them. At most MAX_ACCOUNT_FOLDERS; the helper drops each that is not a direct
+       * child of the home and denies the rest.
+       */
+      account_folders?: string[];
     }
   | { type: 'input'; session_id: string; data: string }
   | { type: 'resize'; session_id: string; cols: number; rows: number }
@@ -407,6 +441,19 @@ function parseFolderRight(raw: unknown): FolderRight | null {
   if (!isNonEmptyString(path) || !path.startsWith('/') || path.includes('\0')) return null;
   if (new TextEncoder().encode(path).length > MAX_RIGHTS_PATH_BYTES) return null;
   return { path, access: raw.access as FolderAccess };
+}
+
+/** The account's overrides, or null when any is not an allowed name with a valid value: never a partial account. */
+function parseProfileEnv(raw: unknown): AccountEnv | null {
+  if (!isRecord(raw)) return null;
+  const out: AccountEnv = {};
+  for (const [name, value] of Object.entries(raw)) {
+    if (typeof value !== 'string' || !(ACCOUNT_ENV_NAMES as readonly string[]).includes(name)) return null;
+    const check = checkEnvOverride(name, value);
+    if (!check.ok) return null;
+    out[name as AccountEnvName] = check.value;
+  }
+  return out;
 }
 
 function parseSessionRights(raw: unknown): SessionRights | null {
@@ -732,6 +779,21 @@ export function parseExtMessage(raw: unknown): ExtToHelperMessage | null {
       }
       if (raw.confirm_unprotected === true) out.confirm_unprotected = true;
       if (raw.confirm_partial === true) out.confirm_partial = true;
+      if (raw.profile_env !== undefined) {
+        const env = parseProfileEnv(raw.profile_env);
+        if (!env) return null;
+        out.profile_env = env;
+      }
+      if (raw.account_folders !== undefined) {
+        const folders = raw.account_folders;
+        if (!Array.isArray(folders) || folders.length > MAX_ACCOUNT_FOLDERS) return null;
+        if (!folders.every((f) => typeof f === 'string' && checkEnvOverride('HOME', f).ok)) return null;
+        out.account_folders = [...folders] as string[];
+      }
+      if (raw.effort !== undefined) {
+        if (typeof raw.effort !== 'string' || !(EFFORT_LEVELS as readonly string[]).includes(raw.effort)) return null;
+        out.effort = raw.effort as EffortLevel;
+      }
       return out;
     }
 

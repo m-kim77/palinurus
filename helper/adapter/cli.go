@@ -410,7 +410,7 @@ func (c Claude) ProtectedPaths() []sandbox.OwnedPath {
 func (c Claude) movedConfigDirs() []string {
 	home := c.userHome()
 	var dirs []string
-	for _, dir := range []string{os.Getenv("CLAUDE_CONFIG_DIR"), shellEnvironment()["CLAUDE_CONFIG_DIR"]} {
+	for _, dir := range []string{c.ConfigDir, os.Getenv("CLAUDE_CONFIG_DIR"), shellEnvironment()["CLAUDE_CONFIG_DIR"]} {
 		dir = filepath.Clean(dir)
 		if dir == "." || !filepath.IsAbs(dir) || dir == filepath.Join(home, ".claude") || slices.Contains(dirs, dir) {
 			continue

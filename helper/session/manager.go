@@ -55,6 +55,15 @@ type StartRequest struct {
 	// is removed with the session. Empty for protected sessions (the plan
 	// has their folders) and for CLIs that write no such file.
 	EnvRoot string
+	// ProfileEnv is the account's environment (CODEX_HOME, CLAUDE_CONFIG_DIR,
+	// HOME, AGY_CLI_FORCE_FILE_TOKEN_STORAGE), already checked by the host.
+	// It reaches the CLI before the adapter's own variables and never
+	// overrides PALINURUS_*, TMPDIR or a sandbox's own HOME. Adapters read it
+	// to find the account's real login folder.
+	ProfileEnv map[string]string
+	// Effort is the thinking depth the panel asked for, already checked for
+	// this CLI by adapter.ValidateEffort; empty keeps the CLI's own setting.
+	Effort string
 }
 
 // MaxSessions caps the CLI sessions one helper runs at once, over all

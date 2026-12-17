@@ -75,6 +75,19 @@ var persistencePaths = []struct{ Path, Owner string }{
 	{".omp", OwnerOmp},
 }
 
+// PersistenceHomeNames are the children of the home that hold a persistence
+// path (".zshrc", ".config", "Library", ".claude.json" …), once each.
+func PersistenceHomeNames() []string {
+	var names []string
+	for _, p := range persistencePaths {
+		name, _, _ := strings.Cut(p.Path, "/")
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // agyAccountGlob matches agy account homes; those present at start are denied.
 const agyAccountGlob = ".agy-account*"
 

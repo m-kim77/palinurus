@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/m-kim77/palinurus/helper/sandbox"
@@ -55,11 +56,11 @@ type prepared struct {
 // read from this request only and never stored, so the next start asks
 // again. Each answers only its own status: a partial confirmation whose start
 // turns out red is refused and asks for confirm_unprotected.
-func (h *host) protection(req request, cli session.Adapter, workDir string) (plan *sandbox.Plan, status sandbox.Status, ok bool) {
+func (h *host) protection(req request, cli session.Adapter, workDir string, accountPaths []sandbox.OwnedPath) (plan *sandbox.Plan, status sandbox.Status, ok bool) {
 	if req.Rights == nil {
 		return nil, sandbox.None(), true
 	}
-	plan, status = h.decideProtection(*req.Rights, cli, workDir)
+	plan, status = h.decideProtection(*req.Rights, cli, workDir, accountPaths)
 	switch {
 	case !status.Blocks():
 		return plan, status, true
@@ -81,8 +82,8 @@ func (h *host) protection(req request, cli session.Adapter, workDir string) (pla
 	return nil, status, false
 }
 
-func (h *host) decideProtection(rights sandbox.Rights, cli session.Adapter, workDir string) (*sandbox.Plan, sandbox.Status) {
-	plan, err := h.prepareInTime(rights)
+func (h *host) decideProtection(rights sandbox.Rights, cli session.Adapter, workDir string, accountPaths []sandbox.OwnedPath) (*sandbox.Plan, sandbox.Status) {
+	plan, err := h.prepareInTime(rights, accountPaths)
 	switch {
 	case errors.Is(err, errPrepareTimeout):
 		log.Printf("folder protection failed: %v", err)
@@ -108,7 +109,7 @@ func (h *host) refuseStart(code, message string, status sandbox.Status) {
 // prepareInTime runs Prepare with a deadline. A late result is discarded so
 // its session folder does not stay on disk. While an earlier Prepare is
 // still stuck, no new one is started.
-func (h *host) prepareInTime(rights sandbox.Rights) (*sandbox.Plan, error) {
+func (h *host) prepareInTime(rights sandbox.Rights, accountPaths []sandbox.OwnedPath) (*sandbox.Plan, error) {
 	if !h.preparing.CompareAndSwap(false, true) {
 		return nil, errPrepareTimeout
 	}
@@ -123,7 +124,7 @@ func (h *host) prepareInTime(rights sandbox.Rights) (*sandbox.Plan, error) {
 	go func() {
 		// Collecting the CLIs' paths reads the login shell and stats and
 		// opens files, so it runs under the same deadline.
-		plan, err := prepare(rights, h.sandboxEnv())
+		plan, err := prepare(rights, h.sandboxEnv(accountPaths))
 		h.preparing.Store(false)
 		done <- prepared{plan, err}
 	}()
@@ -138,7 +139,10 @@ func (h *host) prepareInTime(rights sandbox.Rights) (*sandbox.Plan, error) {
 	}
 }
 
-func (h *host) sandboxEnv() sandbox.Env {
+// sandboxEnv is where Palinurus keeps its files plus the write denies of the
+// CLIs' state folders: the presets' own, this start's account folders, and
+// the account folders of every start so far.
+func (h *host) sandboxEnv(accountPaths []sandbox.OwnedPath) sandbox.Env {
 	exe := h.helperExe
 	if exe == "" {
 		exe, _ = os.Executable()
@@ -147,6 +151,12 @@ func (h *host) sandboxEnv() sandbox.Env {
 	for _, preset := range h.presets {
 		if paths, ok := preset.adapter.(protectedPaths); ok {
 			extra = append(extra, paths.ProtectedPaths()...)
+		}
+	}
+	// An entry that names its CLI (a re-opened own folder) comes first and wins.
+	for _, path := range slices.Concat(accountPaths, h.knownAccountPaths()) {
+		if !slices.ContainsFunc(extra, func(have sandbox.OwnedPath) bool { return have.Path == path.Path }) {
+			extra = append(extra, path)
 		}
 	}
 	return sandbox.Env{

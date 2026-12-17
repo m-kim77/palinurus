@@ -97,6 +97,13 @@ type GenericCLI struct {
 	Home       string
 	SearchDirs []string
 	TempDir    string
+	// AccountHome is an agy account's HOME: its .gemini is the real login
+	// and settings folder. Binaries, git settings and the helper's own
+	// search folders still come from the user's home (Home, or the OS).
+	AccountHome string
+	// HiddenHomes are the other accounts' whole folders a protected agy
+	// session may neither read nor write (set from the start's account_folders).
+	HiddenHomes []string
 }
 
 func (g GenericCLI) Capabilities() session.Capabilities {
@@ -143,6 +150,7 @@ func (g GenericCLI) paramsFromSession(s *session.Session) LaunchParams {
 		s.PrepareMCP(&spec)
 		params.SessionEnvDir = s.Plan.MCPDir()
 		params.Plan, params.WorkDir = s.Plan, s.Dir
+		params.Effort = s.Effort
 	}
 	params.MCPEnv = spec.MCPEnv
 	return params
@@ -185,7 +193,7 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 	}
 
 	if g.Profile.ConfigRelPath != "" {
-		home, err := g.userHome()
+		home, err := g.geminiHome()
 		if err != nil {
 			return session.LaunchSpec{}, err
 		}
@@ -219,6 +227,9 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 		args = append(slices.Clone(g.Profile.ResumeArgsPrefix), params.ResumeSessionID)
 	case params.Continue && len(g.Profile.ContinueArgs) > 0:
 		args = slices.Clone(g.Profile.ContinueArgs)
+	}
+	if g.Profile.ID == AgyProfile.ID {
+		args = append(args, effortFlagArgs(AgyProfile.ID, params.Effort)...)
 	}
 	if wrapAgy {
 		// agy's own sandbox cannot start inside a profile, so the whole
@@ -271,6 +282,15 @@ func (g GenericCLI) userHome() (string, error) {
 		return g.Home, nil
 	}
 	return os.UserHomeDir()
+}
+
+// geminiHome is the folder whose .gemini holds agy's login and settings: the
+// account's HOME, else the user's home.
+func (g GenericCLI) geminiHome() (string, error) {
+	if g.AccountHome != "" {
+		return g.AccountHome, nil
+	}
+	return g.userHome()
 }
 
 func (g GenericCLI) knownDirs() []string {

@@ -83,7 +83,7 @@ func (c Codex) paramsFromSession(s *session.Session) LaunchParams {
 	var spec session.LaunchSpec
 	if s != nil {
 		s.PrepareMCP(&spec)
-		return LaunchParams{HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv, Plan: s.Plan, WorkDir: s.Dir}
+		return LaunchParams{HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv, Plan: s.Plan, WorkDir: s.Dir, Effort: s.Effort}
 	}
 	return LaunchParams{HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv}
 }
@@ -144,12 +144,13 @@ func (c Codex) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error) 
 		return session.LaunchSpec{}, err
 	}
 
-	var args []string
+	// Root options go before the resume subcommand.
+	args := codexEffortArgs(params.Effort)
 	switch {
 	case params.ResumeSessionID != "":
-		args = []string{"resume", params.ResumeSessionID}
+		args = append(args, "resume", params.ResumeSessionID)
 	case params.Continue:
-		args = []string{"resume", "--last"}
+		args = append(args, "resume", "--last")
 	}
 	// Codex 0.177+ otherwise starts a shared app-server daemon from the session's
 	// CODEX_HOME that outlives the session and the deleted temporary folder.

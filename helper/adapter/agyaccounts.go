@@ -44,6 +44,23 @@ func agyHiddenDirs(realHome string) []string {
 	return hidden
 }
 
+// hiddenGemini is agyHiddenDirs for the user's home and, for an account with
+// its own HOME, for that folder too: the user's own .gemini and the other
+// accounts stay hidden from the account's session, and the account's real
+// login from every other.
+func (g GenericCLI) hiddenGemini(realHome string) []string {
+	hidden := agyHiddenDirs(realHome)
+	// Whole folders, not just their .gemini: a folder that can be moved aside
+	// and replaced by a link, or that holds .zshenv, .gitconfig or .ssh/config
+	// agy or git would read later, is no safer than its .gemini.
+	for _, dir := range append([]string{g.AccountHome}, g.HiddenHomes...) {
+		if dir != "" && !slices.Contains(hidden, dir) {
+			hidden = append(hidden, dir)
+		}
+	}
+	return hidden
+}
+
 // agyProjectPointers are the paths, inside the read-write folders, that
 // each folder's .agents/plugins.json and .agents/skills.json name: a
 // protected session must not change what an unprotected agy loads through

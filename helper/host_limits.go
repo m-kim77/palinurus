@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -124,6 +125,22 @@ type limitWatch struct {
 	cancel  context.CancelFunc
 	last    []limitWindowWire
 	sent    bool
+	// safe, when set, says whether the account's folder may be read now: no
+	// running protected plan can write it. An unsafe folder is skipped.
+	safe    func() bool
+	skipped atomic.Bool
+}
+
+// allowed reports whether the follower may read or run on its account folder,
+// and logs one fixed line, once, when it may not.
+func (w *limitWatch) allowed() bool {
+	if w.safe == nil || w.safe() {
+		return true
+	}
+	if w.skipped.CompareAndSwap(false, true) {
+		log.Print("limits skipped: a protected session could write this account's folder")
+	}
+	return false
 }
 
 type agyAccount struct {
@@ -160,10 +177,11 @@ func (m *limitsMonitor) start(s *session.Session) {
 			m.followCodex(ctx, w, s.ID, m.codexHomes(s), since)
 		}
 	case agyID:
-		key, extra := "", []string(nil)
-		if m.cfg.agyAccountOf != nil {
-			key, extra = m.cfg.agyAccountOf(s)
+		accountOf := m.cfg.agyAccountOf
+		if accountOf == nil {
+			accountOf = agyAccountOfProfile
 		}
+		key, extra := accountOf(s)
 		follow = func(ctx context.Context, w *limitWatch) {
 			// Detection and the environment may run the login shell or the CLI.
 			path := m.h.cliPath(s.Agent)
@@ -179,6 +197,9 @@ func (m *limitsMonitor) start(s *session.Session) {
 	}
 	ctx, cancel := context.WithCancel(m.h.ctx)
 	w := &limitWatch{cancel: cancel}
+	if folder := accountFolderOf(s); folder != "" {
+		w.safe = func() bool { return m.h.protectedPlansDeny(folder) }
+	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -262,7 +283,10 @@ func (m *limitsMonitor) publish(w *limitWatch, sessionID string, windows []limit
 // (a session home that does not link sessions/ writes its logs there).
 func (m *limitsMonitor) codexHomes(s *session.Session) []string {
 	var homes []string
-	if dir := m.realCodexHome(); dir != "" {
+	if dir := s.ProfileEnv[adapter.EnvCodexHome]; dir != "" {
+		// An account's real home: the rate_limits lines of its sessions land here.
+		homes = append(homes, dir)
+	} else if dir := m.realCodexHome(); dir != "" {
 		homes = append(homes, dir)
 	}
 	if dir := s.Plan.ConfigDir(); dir != "" {
@@ -299,12 +323,15 @@ func (m *limitsMonitor) followCodex(ctx context.Context, w *limitWatch, sessionI
 	ticker := time.NewTicker(durationOr(m.cfg.codexPoll, codexPollInterval))
 	defer ticker.Stop()
 	for {
-		if path := newestRollout(homes, since); path != "" {
-			if got := tail.read(path); got != nil {
-				latest = got
+		readable := w.allowed() // nothing is read or shown from an unsafe folder
+		if path := ""; readable {
+			if path = newestRollout(homes, since); path != "" {
+				if got := tail.read(path); got != nil {
+					latest = got
+				}
 			}
 		}
-		if latest != nil {
+		if readable && latest != nil {
 			m.publish(w, sessionID, wireWindows(latest, time.Now()))
 		}
 		select {
@@ -443,6 +470,36 @@ func recentDayDirs(root string) []string {
 
 // ---- agy ----
 
+// accountFolderOf is the folder of the account whose files the limits follower
+// reads or runs on: an account's CODEX_HOME or agy HOME. Empty for the default.
+func accountFolderOf(s *session.Session) string {
+	switch s.Agent {
+	case adapter.CodexID:
+		return s.ProfileEnv[adapter.EnvCodexHome]
+	case agyID:
+		return s.ProfileEnv[adapter.EnvHome]
+	}
+	return ""
+}
+
+// agyAccountOfProfile is the agy account of a session: no key and no extra
+// environment for the default login, else a key of the account's variables
+// and the environment `agy usage` must run with, so each account is asked
+// for its own limits and with its own login. The values were checked at start.
+func agyAccountOfProfile(s *session.Session) (key string, env []string) {
+	home, file := s.ProfileEnv[adapter.EnvHome], s.ProfileEnv[adapter.EnvAgyFileAuth]
+	if home == "" && file == "" {
+		return "", nil
+	}
+	if home != "" {
+		env = append(env, adapter.EnvHome+"="+home)
+	}
+	if file != "" {
+		env = append(env, adapter.EnvAgyFileAuth+"="+file)
+	}
+	return strings.Join(env, "\x00"), env
+}
+
 func (m *limitsMonitor) account(key string) *agyAccount {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -458,7 +515,9 @@ func (m *limitsMonitor) followAgy(ctx context.Context, w *limitWatch, sessionID,
 	ticker := time.NewTicker(durationOr(m.cfg.agyInterval, agyRefreshInterval))
 	defer ticker.Stop()
 	for {
-		if got, ok := m.agyUsage(ctx, binary, key, env); ok {
+		if !w.allowed() {
+			// No `agy usage` on a folder a protected session could have changed.
+		} else if got, ok := m.agyUsage(ctx, binary, key, env); ok {
 			m.publish(w, sessionID, wireWindows(got, time.Now()))
 		}
 		select {

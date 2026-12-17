@@ -105,8 +105,12 @@ func (g GenericCLI) protectAgy(plan *sandbox.Plan, workDir string) sandbox.Suppo
 		return sandbox.Support{Failure: msgAgyConfigFailed}
 	}
 	realGemini := ""
-	if info, err := os.Stat(filepath.Join(realHome, ".gemini")); err == nil && info.IsDir() {
-		realGemini = filepath.Join(realHome, ".gemini")
+	geminiHome := realHome
+	if g.AccountHome != "" {
+		geminiHome = g.AccountHome
+	}
+	if info, err := os.Stat(filepath.Join(geminiHome, ".gemini")); err == nil && info.IsDir() {
+		realGemini = filepath.Join(geminiHome, ".gemini")
 	}
 	// The shell check is the OpenCode one: it names OpenCode's data folder
 	// in its log text; here the argument is agy's real ~/.gemini.
@@ -184,7 +188,7 @@ func (g GenericCLI) agySpec(plan *sandbox.Plan, cliPath, realHome string) sandbo
 		Reads: reads,
 		// The real settings, hooks, MCP config, plugins, conversations and
 		// tokens: an unprotected agy and `agy usage` load them later.
-		Hidden:            agyHiddenDirs(realHome),
+		Hidden:            g.hiddenGemini(realHome),
 		Needs:             install,
 		LoopbackDenyPorts: localServicePorts,
 		AnyHostDenyPorts:  remoteControlPorts,
@@ -303,7 +307,7 @@ func (g GenericCLI) agyLaunch(plan *sandbox.Plan, cliPath string, args []string,
 		if homeErr != nil {
 			return nil, "", homeErr
 		}
-		if err := writeAgySettings(plan, realHome, settings); err != nil {
+		if err := g.writeAgySettings(plan, realHome, settings); err != nil {
 			return nil, "", err
 		}
 	}

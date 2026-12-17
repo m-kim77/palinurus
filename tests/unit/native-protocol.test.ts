@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AGENT_EFFORT_LEVELS,
+  MAX_ACCOUNT_FOLDERS,
+  EFFORT_LEVELS,
+  effortAllowed,
   fromExtensionPage,
   isPickedPath,
   MAX_ATTACH_BASE64_LENGTH,
@@ -254,6 +258,76 @@ describe('parseExtMessage (Extension -> Helper)', () => {
       cols: 80,
       rows: 24,
       mcp: { port: 18741, token: 'tok' },
+    });
+  });
+
+  describe('account and thinking depth fields', () => {
+    const base = { type: 'start', workspace_id: 'w1', agent: 'codex', cols: 80, rows: 24, mcp: { port: 18741, token: 'tok' } };
+
+    it('passes an account env and an effort through on start', () => {
+      const profile_env = { CODEX_HOME: '/Users/me/codex-work' };
+      expect(parseExtMessage({ ...base, profile_env, effort: 'high' })).toEqual({ ...base, profile_env, effort: 'high' });
+      const agy = { HOME: '/Users/me/agy-work', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' };
+      expect(parseExtMessage({ ...base, agent: 'agy', profile_env: agy })).toEqual({ ...base, agent: 'agy', profile_env: agy });
+      expect(parseExtMessage({ ...base, profile_env: {} })).toEqual({ ...base, profile_env: {} });
+      expect(parseExtMessage(base)).toEqual(base);
+    });
+
+    it('refuses the whole start when any account variable is not allowed or has a bad value', () => {
+      const bad: unknown[] = [
+        { PATH: '/tmp/evil' },
+        { LD_PRELOAD: '/tmp/x.dylib' },
+        { PALINURUS_TOKEN: 'x' },
+        { TMPDIR: '/Users/me/tmp' },
+        { CODEX_HOME: '/Users/me/ok', PATH: '/x' },
+        { CODEX_HOME: 'relative/dir' },
+        { CODEX_HOME: '/Users/me/../../etc' },
+        { CODEX_HOME: '/Users/me/a\0b' },
+        { CODEX_HOME: 7 },
+        { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true' },
+        [['CODEX_HOME', '/Users/me/x']],
+        'CODEX_HOME=/Users/me/x',
+        null,
+      ];
+      for (const profile_env of bad) expect(parseExtMessage({ ...base, profile_env })).toBeNull();
+    });
+
+    it('passes the saved accounts\' folders and refuses a bad list', () => {
+      const account_folders = ['/Users/me/.agy-second', '/Users/me/codex-work'];
+      expect(parseExtMessage({ ...base, account_folders })).toEqual({ ...base, account_folders });
+      expect(parseExtMessage({ ...base, account_folders: [] })).toEqual({ ...base, account_folders: [] });
+      const many = Array.from({ length: MAX_ACCOUNT_FOLDERS }, (_, i) => `/Users/me/.a${i}`);
+      expect(parseExtMessage({ ...base, account_folders: many })).toEqual({ ...base, account_folders: many });
+      const bad: unknown[] = [
+        [...many, '/Users/me/.one-more'],
+        ['relative/dir'],
+        ['/Users/me/../etc'],
+        ['/Users/me/a\u2028b'],
+        ['/Users/me/a\0b'],
+        [7],
+        '/Users/me/.agy-second',
+        { 0: '/Users/me/x' },
+        null,
+      ];
+      for (const account_folders of bad) expect(parseExtMessage({ ...base, account_folders })).toBeNull();
+    });
+
+    it('refuses an effort that no CLI takes', () => {
+      for (const effort of ['extreme', 'HIGH', '', 7, null, 'high; rm']) {
+        expect(parseExtMessage({ ...base, effort })).toBeNull();
+      }
+      for (const effort of EFFORT_LEVELS) expect(parseExtMessage({ ...base, effort })).toEqual({ ...base, effort });
+    });
+
+    it('lists the depths each CLI takes, as the helper does', () => {
+      expect(effortAllowed('codex', 'minimal')).toBe(true);
+      expect(effortAllowed('codex', 'max')).toBe(false);
+      expect(effortAllowed('claude', 'max')).toBe(true);
+      expect(effortAllowed('claude', 'none')).toBe(false);
+      expect(effortAllowed('agy', 'none')).toBe(true);
+      expect(effortAllowed('opencode', 'high')).toBe(false);
+      expect(effortAllowed('unknown', 'low')).toBe(false);
+      expect(AGENT_EFFORT_LEVELS.codex).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh']);
     });
   });
 

@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,6 +56,11 @@ func (s *Session) launch(spec LaunchSpec) (*exec.Cmd, error) {
 	cmd := exec.Command(spec.Path, spec.Args...)
 	cmd.Dir = s.Dir
 	cmd.Env = append(cmd.Environ(), "TERM=xterm-256color")
+	// The account's variables come first so that the adapter's own (a
+	// sandbox's HOME, a private CODEX_HOME) and TMPDIR below win over them.
+	for _, name := range slices.Sorted(maps.Keys(s.ProfileEnv)) {
+		cmd.Env = append(cmd.Env, name+"="+s.ProfileEnv[name])
+	}
 	cmd.Env = append(cmd.Env, spec.Env...)
 	if dir := s.Plan.TempDir(); dir != "" {
 		// Last, so it wins over the inherited and adapter values.

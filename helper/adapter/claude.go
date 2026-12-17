@@ -44,6 +44,8 @@ type LaunchParams struct {
 	Plan *sandbox.Plan
 	// WorkDir is the folder the CLI starts in.
 	WorkDir string
+	// Effort is the thinking depth (--effort); empty keeps the CLI's own.
+	Effort string
 }
 
 // Claude implements session.Adapter for Claude Code.
@@ -56,6 +58,18 @@ type Claude struct {
 	Home       string
 	SearchDirs []string
 	TempDir    string
+	// ConfigDir is an account's CLAUDE_CONFIG_DIR; empty means the helper's
+	// own environment or ~/.claude.
+	ConfigDir string
+}
+
+// configDirOrDefault is the Claude folder this adapter reads: the account's
+// when set.
+func (c Claude) configDirOrDefault() string {
+	if c.ConfigDir != "" {
+		return c.ConfigDir
+	}
+	return c.claudeConfigDir()
 }
 
 func (Claude) Capabilities() session.Capabilities {
@@ -101,7 +115,7 @@ func (c Claude) paramsFromSession(s *session.Session) LaunchParams {
 			mode = s.Mode
 		}
 		s.PrepareMCP(&spec)
-		return LaunchParams{Mode: mode, HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv, Plan: s.Plan, WorkDir: s.Dir}
+		return LaunchParams{Mode: mode, HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv, Plan: s.Plan, WorkDir: s.Dir, Effort: s.Effort}
 	}
 	return LaunchParams{Mode: mode, HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv}
 }
@@ -147,7 +161,7 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 			// The newest conversation started in this very folder, or a
 			// new one: --continue could pick another folder's (shared slug).
 			if cwd, err := claudeStartDir(params.Plan, params.WorkDir); err == nil {
-				resume = claudeLatestConversation(c.claudeConfigDir(), cwd)
+				resume = claudeLatestConversation(c.configDirOrDefault(), cwd)
 			}
 		}
 		launch, err := claudeProtectedLaunch(params.Plan, params.Mode, resume)
@@ -208,6 +222,7 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 		"--append-system-prompt-file", promptPath,
 	}
 	args = append(args, protectedArgs...)
+	args = append(args, effortFlagArgs(ClaudeID, params.Effort)...)
 	// Claude Code 2.1 can start in auto mode, where a classifier approves tools
 	// that no rule names. The assistant start check requires the default mode.
 	if params.Mode == "assistant" {
