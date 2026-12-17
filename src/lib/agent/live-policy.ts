@@ -17,6 +17,7 @@ export async function readLivePolicy(ctx: ToolContext): Promise<LivePolicy | und
  */
 export function underLivePolicy(ctx: ToolContext, live: LivePolicy | undefined): ToolContext {
   if (!live) return ctx;
+  const vault = live.vaultLocked ? undefined : live.vault;
   return {
     ...ctx,
     sites: live.sites,
@@ -25,7 +26,10 @@ export function underLivePolicy(ctx: ToolContext, live: LivePolicy | undefined):
     rawRequestSites: live.rawRequestSites,
     confirm: ctx.confirm ?? live.confirm,
     // From the live read only: locked, or a read that could not tell, leaves no entries (never the old ones).
-    vault: live.vaultLocked ? undefined : live.vault,
+    vault,
+    ...(live.folders ? { folders: live.folders } : {}),
+    // A delegated run's saved identity profiles go with its vault.
+    ...(ctx.delegated && !vault ? { identity: undefined } : {}),
   };
 }
 

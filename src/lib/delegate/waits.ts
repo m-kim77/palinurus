@@ -22,13 +22,13 @@ export interface HelpRequest {
   message: string;
 }
 
-/** The panel side of delegated runs: where approval cards and help requests go. `signal` ends when the card is void. */
+/** The panel side of delegated runs: where approval cards and help requests go. `signal` ends when the card is void: the wait expired or the run ended (a notice is closed then, whatever the page check is doing). */
 export interface DelegateUser {
   ask(run: string, q: ApprovalQuestion, signal: AbortSignal): Promise<ConfirmChoice>;
   /** Absent: nobody can be asked for help, and a run that needs it ends as needs-user. */
   help?(run: string, req: HelpRequest, signal: AbortSignal): Promise<UserActionResult>;
   /** Absent: as for help. */
-  captcha?(run: string, notice: CaptchaNotice): CaptchaNoticeHandle;
+  captcha?(run: string, notice: CaptchaNotice, signal: AbortSignal): CaptchaNoticeHandle;
   /** Absent: fill_identity uses pre-approved sites only. */
   confirmIdentity?(run: string, req: IdentityApprovalRequest, signal: AbortSignal): Promise<IdentityDecision>;
 }
@@ -134,12 +134,29 @@ export function runWaits(host: WaitHost, user: DelegateUser): RunWaits {
       return { skipped: new Promise(() => undefined), close: () => undefined };
     }
     const opened = open('user', 'captcha', `${notice.label}: ${notice.tabTitle}`);
-    const inner = surface(host.run, notice);
+    const inner = surface(host.run, notice, opened.signal);
+    let closed = false;
+    let skipped = false;
+    // The notice goes when the wait ends for any reason (expired, stopped, cut off), not only when the page check returns.
+    const closeNotice = () => {
+      if (closed) return;
+      closed = true;
+      try {
+        inner.close();
+      } catch {
+        // a panel that cannot close its notice does not stop the run
+      }
+    };
+    opened.signal.addEventListener('abort', closeNotice);
+    void inner.skipped.then(() => (skipped = true), () => undefined);
+    if (opened.signal.aborted) closeNotice();
     return {
       skipped: inner.skipped,
       close: () => {
-        inner.close();
-        if (!opened.signal.aborted && !host.signal.aborted) resume = { resumed: true };
+        // Skip is the user giving up on it: not a "resumed" run (the page check told the model to stop).
+        const helped = !skipped && !opened.signal.aborted && !host.signal.aborted;
+        closeNotice();
+        if (helped) resume = { resumed: true };
         opened.close();
       },
     };

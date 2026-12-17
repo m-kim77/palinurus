@@ -31,6 +31,8 @@ export interface DelegateView {
   outcome?: DelegateOutcome;
   reason?: DelegateReason;
   timeout_scope?: TimeoutScope;
+  /** It did not stop in time after being told to, and was cut off. */
+  forced_end?: boolean;
   answer?: string;
   error?: string;
   steps_done?: number;
@@ -64,6 +66,7 @@ function answerView(r: DelegateRecord): DelegateView {
     ...(r.outcome ? { outcome: r.outcome } : {}),
     ...(r.reason ? { reason: r.reason } : {}),
     ...(r.timeoutScope ? { timeout_scope: r.timeoutScope } : {}),
+    ...(r.forcedEnd ? { forced_end: true } : {}),
     ...(r.answer ? { notice: PAGE_TEXT_NOTICE, answer: r.answer } : {}),
   };
 }
@@ -87,6 +90,7 @@ function fullView(r: DelegateRecord, resultChars: number): DelegateView {
     ...(r.outcome ? { outcome: r.outcome } : {}),
     ...(r.reason ? { reason: r.reason } : {}),
     ...(r.timeoutScope ? { timeout_scope: r.timeoutScope } : {}),
+    ...(r.forcedEnd ? { forced_end: true } : {}),
     ...(r.answer != null ? { answer: r.answer } : {}),
     ...(r.error ? { error: r.error } : {}),
     steps_done: stepsDone(r),

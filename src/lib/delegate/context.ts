@@ -7,7 +7,7 @@
 import { newSessionAllowance } from '../agent/allow';
 import { liveChatToolContext, type VaultState } from '../agent/chat-tool-context';
 import { buildUserTurn } from '../agent/prompt';
-import { getToolDefs, type ToolContext } from '../agent/tools';
+import { getToolDefs, type LivePolicy, type ToolContext } from '../agent/tools';
 import type { ActivityReporter } from '../activity/activity';
 import type { BrowserController } from '../browser/actions';
 import type { SnapshotMemo } from '../browser/delta';
@@ -16,7 +16,8 @@ import type { FolderSource } from '../files/store';
 import type { IdentityHint } from '../identity/profile';
 import type { ChatMessage, ProviderConfig } from '../providers/types';
 import { rawRequestSites, type Settings } from '../settings-store';
-import { collectMaskSecrets, type VaultEntry } from '../vault/store';
+import { loginIdValues } from '../vault/logins';
+import { collectMaskSecrets, expandSecretVariants, type VaultEntry } from '../vault/store';
 import type { RunWaits } from './waits';
 
 /** The tabs a run works in, lent for the run's life (workspaces §9). The lender prepares and ends the scope. */
@@ -33,20 +34,25 @@ export interface DelegateTabs {
   release(run: string): Promise<void>;
 }
 
-/** The values a run must hide: typed into password fields, this run's CAPTCHA answers, and every vault secret it was given. Memory only. */
+/**
+ * The values a run must hide: typed into password fields, this run's CAPTCHA answers, every vault
+ * secret it was given, and the saved login IDs. Memory only. Saved snippets are not hidden: in the
+ * chat they are not secrets either, and only a login's ID is hidden in labels.
+ */
 export class RunSecrets {
   readonly active = new Set<string>();
   readonly turn = new Set<string>();
   private vault: VaultEntry[] = [];
 
-  /** Remembers the vault's secrets: a vault locked later still has its values hidden in what the run keeps. */
+  /** Remembers the vault's entries: a vault locked later still has its values hidden in what the run keeps. */
   see(entries: readonly VaultEntry[] | undefined): void {
-    const known = new Set(this.vault.map((e) => e.value));
-    this.vault = [...this.vault, ...(entries ?? []).filter((e) => e.kind === 'secret' && e.value && !known.has(e.value))];
+    const fresh = (entries ?? []).filter((e) => e.value && !this.vault.some((v) => v.key === e.key && v.value === e.value));
+    if (fresh.length) this.vault = [...this.vault, ...fresh];
   }
 
   values(): string[] {
-    return collectMaskSecrets({ activeSecrets: this.active, turnSecrets: this.turn, vault: this.vault });
+    const ids = expandSecretVariants(loginIdValues(this.vault));
+    return [...new Set([...collectMaskSecrets({ activeSecrets: this.active, turnSecrets: this.turn, vault: this.vault }), ...ids])];
   }
 
   /** The run's own CAPTCHA answers go with it. */
@@ -68,6 +74,10 @@ export interface RunContextInput {
   waits: RunWaits;
   secrets: RunSecrets;
   signal: AbortSignal;
+  /** Who the run is for the read store and @captures/: its own, so no other run, session or the chat shares them. */
+  clientId: string;
+  /** The requesting session's own object: counts kept per conversation (resend_request's cap) live under it. */
+  conversation: object;
 }
 
 export interface RunContext {
@@ -78,17 +88,20 @@ export interface RunContext {
   offeredTools: string[];
 }
 
-const delegated = (ctx: ToolContext, folders: FolderSource[]): ToolContext => ({ ...ctx, folders, delegated: true });
+/** The vault as a run finds it when it cannot be read: closed. Never the state it last saw. */
+const CLOSED: VaultState = { vault: undefined, vaultLocked: true };
 
 export function buildRunContext(input: RunContextInput): RunContext {
   const { lease, waits, secrets } = input;
   const memo: SnapshotMemo = {};
-  let lastVault: VaultState = input.vault;
+  let current: VaultState = input.vault;
   const readVault = async (): Promise<VaultState> => {
-    lastVault = await input.readVault().catch(() => lastVault);
-    secrets.see(lastVault.vault);
-    return lastVault;
+    current = await input.readVault().catch((): VaultState => CLOSED);
+    secrets.see(current.vault);
+    return current;
   };
+  // Not being able to read the parent's folders means none.
+  const readFolders = (): Promise<FolderSource[]> => input.readFolders().catch((): FolderSource[] => []);
   secrets.see(input.vault.vault);
   const live = liveChatToolContext(
     {
@@ -98,7 +111,8 @@ export function buildRunContext(input: RunContextInput): RunContext {
       folders: input.folders,
       signal: input.signal,
       memo,
-      conversation: {},
+      conversation: input.conversation,
+      clientId: input.clientId,
       identity: input.identity,
       ...(waits.confirmIdentity ? { confirmIdentity: waits.confirmIdentity } : {}),
       captchaNotice: waits.captchaNotice,
@@ -112,13 +126,33 @@ export function buildRunContext(input: RunContextInput): RunContext {
     { settings: input.settings, ...input.vault },
     { settings: input.readSettings, vault: readVault },
   );
-  let folders = input.folders;
-  const refresh = async (current: ToolContext): Promise<ToolContext> => {
-    const next = await live.refresh(current);
-    folders = await input.readFolders().catch(() => folders);
-    return delegated(next, folders);
+  /** What a read of the rules finds, failing closed: a vault that cannot be read is locked, the folders none. */
+  const policy = async (): Promise<LivePolicy> => {
+    const folders = await readFolders();
+    try {
+      const p = await live.ctx.livePolicy!();
+      return { ...p, vaultLocked: p.vaultLocked || !current.vault, folders };
+    } catch {
+      return { sites: live.ctx.sites, toolGroups: live.ctx.toolGroups, confirm: live.ctx.confirm, vaultLocked: true, rawRequestSites: live.ctx.rawRequestSites, vault: undefined, folders };
+    }
   };
-  const ctx = delegated(live.ctx, folders);
+  const delegated = (ctx: ToolContext, folders: FolderSource[], vault: VaultState): ToolContext => ({
+    ...ctx,
+    folders,
+    vault: vault.vault,
+    vaultLocked: vault.vaultLocked,
+    // Saved identity profiles only while the vault is open.
+    identity: vault.vault ? input.identity : undefined,
+    unlockVault: undefined,
+    delegated: true,
+    livePolicy: policy,
+  });
+  const refresh = async (cur: ToolContext): Promise<ToolContext> => {
+    const vault = await readVault();
+    const folders = await readFolders();
+    return delegated(await live.refresh(cur), folders, vault);
+  };
+  const ctx = delegated(live.ctx, input.folders, input.vault);
   const turn = async (request: string): Promise<ChatMessage> => {
     const browser = lease.tabs?.browser() ?? lease.browser;
     const tabUrl = (await browser.tab().catch(() => undefined))?.url;

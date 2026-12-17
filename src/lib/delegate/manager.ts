@@ -12,6 +12,7 @@ import { realTimers, type TimerHandle, type Timers } from './clock';
 import { buildRunContext, RunSecrets, type DelegateTabs } from './context';
 import { BRIDGE_GRACE_MS, MAX_RESULT_WAIT_MS, MAX_STEPS_CAP, RUN_LIMIT_MS, STOP_GRACE_MS, WAIT_LIMIT_MS } from './limits';
 import { delegateModels } from './models';
+import { endClient } from '../read/store';
 import { recordBytes, RETENTION, toEvict, unviewedFull, type KeptRun, type RetentionLimits } from './retention';
 import { DelegateRun } from './run';
 import { beyondParent, grantedFolders, toolFolders, type DelegateScope } from './scope';
@@ -124,6 +125,8 @@ export class DelegateManager {
   private readonly grace = new Map<string, TimerHandle>();
   /** Bumped when a session ends: a start that began before it must not leave a run behind. */
   private readonly generations = new Map<string, number>();
+  /** One object per requesting session, shared by its runs: counts kept per conversation (resend_request's cap) cannot be reset by delegating again. */
+  private readonly conversations = new Map<string, object>();
   private readonly limits: ManagerLimits;
   private readonly timers: Timers;
   private seq = 0;
@@ -162,12 +165,13 @@ export class DelegateManager {
       const provider = this.deps.served ? await this.deps.served(model.provider) : model.provider;
       stage = 'vault';
       const vault = await req.vault();
-      const identity = await this.deps.identity?.().catch(() => undefined);
+      // Identity profiles live in the vault: read only when the parent's vault is open.
+      const identity = vault.vault ? await this.deps.identity?.().catch(() => undefined) : undefined;
       stage = 'setup';
       // The last wait is over: from here to the stored run nothing waits.
       if (this.generationOf(session) !== generation) throw new SessionEnded();
       const secrets = new RunSecrets();
-      const maxSteps = req.maxSteps != null ? clampSteps(req.maxSteps) : undefined;
+      const maxSteps = clampSteps(req.maxSteps);
       run = new DelegateRun({
         init: {
           run: id,
@@ -200,6 +204,8 @@ export class DelegateManager {
         waits: run.waits,
         secrets,
         signal: run.signal,
+        clientId: clientOf(id),
+        conversation: this.conversationOf(session),
       });
       const record = run.begin(context.offeredTools);
       this.entries.set(id, { run, session, connection: provider.id, record, finished: false, finalized: false, bytes: 0, waiters: new Set() });
@@ -213,6 +219,7 @@ export class DelegateManager {
     } catch (e) {
       run?.discard();
       this.reserved.delete(id);
+      endClient(clientOf(id));
       await this.release(id);
       return e instanceof SessionEnded ? fail('session_ended', 'The requesting session ended before the run could start.') : startFailed(stage);
     }
@@ -295,6 +302,7 @@ export class DelegateManager {
   endSession(session: string): void {
     this.bridgeReturned(session);
     this.generations.set(session, this.generationOf(session) + 1);
+    this.conversations.delete(session);
     for (const [id, e] of this.entries) {
       if (e.session !== session) continue;
       if (e.finished) {
@@ -302,6 +310,7 @@ export class DelegateManager {
         continue;
       }
       e.orphan = true;
+      endClient(clientOf(id));
       e.run.end({ reason: 'aborted' });
     }
   }
@@ -338,6 +347,8 @@ export class DelegateManager {
     if (!e || e.finalized) return;
     e.finalized = true;
     await this.release(id);
+    // Its captures and what it read are its own: gone with it.
+    endClient(clientOf(id));
     e.record = record;
     e.bytes = recordBytes(record);
     e.finished = true;
@@ -363,6 +374,14 @@ export class DelegateManager {
     }
   }
 
+  private conversationOf(session: string): object {
+    const known = this.conversations.get(session);
+    if (known) return known;
+    const fresh = {};
+    this.conversations.set(session, fresh);
+    return fresh;
+  }
+
   private generationOf(session: string): number {
     return this.generations.get(session) ?? 0;
   }
@@ -377,6 +396,10 @@ export class DelegateManager {
   }
 }
 
-function clampSteps(n: number): number {
-  return Math.min(MAX_STEPS_CAP, Math.max(1, Math.round(n)));
+/** max_steps within 1–MAX_STEPS_CAP; undefined (not given: the chat's limit applies) for a missing or non-finite value. */
+export function clampSteps(n: number | undefined): number | undefined {
+  return typeof n === 'number' && Number.isFinite(n) ? Math.min(MAX_STEPS_CAP, Math.max(1, Math.round(n))) : undefined;
 }
+
+/** The read store's and @captures/'s key for one run. */
+const clientOf = (run: string): string => `delegate:${run}`;

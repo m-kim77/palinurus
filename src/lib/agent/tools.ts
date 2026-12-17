@@ -194,7 +194,10 @@ export interface ToolContext {
 }
 
 /** The part of the rules the user can change while a run goes on, read again before every action. */
-export type LivePolicy = Pick<ToolContext, 'sites' | 'toolGroups' | 'confirm' | 'vaultLocked' | 'rawRequestSites' | 'vault'>;
+export type LivePolicy = Pick<ToolContext, 'sites' | 'toolGroups' | 'confirm' | 'vaultLocked' | 'rawRequestSites' | 'vault'> & {
+  /** The folders the run may use now (a delegated run's parent can take them back); absent: the run's own. */
+  folders?: FolderSource[];
+};
 
 export interface ToolOutput {
   text: string;

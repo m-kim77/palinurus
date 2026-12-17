@@ -165,14 +165,9 @@ export class DelegateRun {
     return this.ending ?? { reason: done.reason, ...(done.error ? { error: done.error } : {}) };
   }
 
+  /** The run was told to stop and did not: its record ends for the reason it was ending with, marked as forced. */
   private cutOffNow(): void {
-    const why = this.ending?.reason ?? 'aborted';
-    const seconds = Math.round(this.setup.limits.stopGraceMs / 1000);
-    this.settle({
-      reason: 'not-stopped',
-      ...(this.ending?.timeoutScope ? { timeoutScope: this.ending.timeoutScope } : {}),
-      error: `The run did not stop within ${seconds} s after it was told to (${why}) and was cut off.`,
-    });
+    this.settle({ reason: this.ending?.reason ?? 'aborted', ...(this.ending?.timeoutScope ? { timeoutScope: this.ending.timeoutScope } : {}), forcedEnd: true });
   }
 
   private finished(base: DelegateRecord, end: RunEnd): DelegateRecord {

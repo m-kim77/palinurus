@@ -4,6 +4,7 @@
  * is stored in the first place.
  */
 import { maskSecrets } from '../agent/steps';
+import { expandSecretVariants } from '../vault/store';
 import { maskFreeText } from '../mask/text';
 import { ARG_CHARS } from './limits';
 
@@ -14,6 +15,8 @@ export const HIDDEN = '(hidden)';
 export interface RecordMask {
   /** Free text (a result, a note, the answer): known secrets and recognisable credentials hidden. */
   text(s: string): string;
+  /** As text(), also hiding these values (typed by a call in the same reply, not known as secrets yet). */
+  textWith(s: string, values: readonly string[]): string;
   /** A tool call's arguments with typed values and credentials hidden and long strings cut. */
   args(args: Record<string, unknown>): Record<string, unknown>;
 }
@@ -28,10 +31,11 @@ export function clip(s: string, max: number): { text: string; cut: boolean } {
  * new ones (a value typed into a password field, a vault opened by the user) as it goes.
  */
 export function recordMask(secrets: () => readonly string[]): RecordMask {
-  const text = (s: string): string => {
-    const known = secrets();
+  const textWith = (s: string, values: readonly string[]): string => {
+    const known = [...secrets(), ...expandSecretVariants(values)];
     return maskFreeText(known.length ? maskSecrets(s, known) : s);
   };
+  const text = (s: string): string => textWith(s, []);
   const value = (v: unknown, depth: number): unknown => {
     if (typeof v === 'string') return clip(text(v), ARG_CHARS).text;
     if (depth > 4) return HIDDEN;
@@ -41,5 +45,5 @@ export function recordMask(secrets: () => readonly string[]): RecordMask {
   };
   const object = (o: Record<string, unknown>, depth: number): Record<string, unknown> =>
     Object.fromEntries(Object.entries(o).map(([k, v]) => [k, HIDDEN_KEY.test(k) && v != null && v !== '' ? HIDDEN : value(v, depth)]));
-  return { text, args: (a) => object(a, 0) };
+  return { text, textWith, args: (a) => object(a, 0) };
 }

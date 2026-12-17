@@ -32,6 +32,15 @@ export async function openVaultEntries(unlock: VaultUnlock | undefined, target: 
   return opened;
 }
 
+/**
+ * A delegated run's vault entries: only the ones its context was given. The global vault is never
+ * read for it and nobody is asked to open it: no entries means locked.
+ */
+export function contextVaultEntries(vault: readonly VaultEntry[] | undefined): VaultEntry[] {
+  if (!vault) throw new Error(LOCKED_OR_EMPTY);
+  return [...vault];
+}
+
 /** Fields a saved id may go into when no key says which value is meant; a search box or a number field is not one. */
 const ID_FIELD_TYPES = new Set(['', 'text', 'email', 'tel']);
 

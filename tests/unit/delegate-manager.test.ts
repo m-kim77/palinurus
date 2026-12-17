@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ChatResult, LLMClient, ToolCall } from '../../src/lib/providers/types';
-import type { ProviderConfig } from '../../src/lib/providers/types';
+import type { ChatResult, LLMClient } from '../../src/lib/providers/types';
 import { setLang } from '../../src/lib/i18n';
-import { DEFAULT_SETTINGS, type Settings } from '../../src/lib/settings-store';
+import type { Settings } from '../../src/lib/settings-store';
+import { answer, baseSettings, call, fakeBrowser, fakeTabs, scripted, table, TABLE } from './delegate-fakes';
 import type { VaultEntry } from '../../src/lib/vault/store';
 import type { UserActionResult } from '../../src/lib/agent/tools';
 
@@ -16,6 +16,7 @@ vi.mock('../../src/lib/autoallow/store', () => ({
 
 const { DelegateManager, waitMs } = await import('../../src/lib/delegate/manager');
 const { STOP_GRACE_MS } = await import('../../src/lib/delegate/limits');
+const { FatalPageError } = await import('../../src/lib/browser/actions');
 type Deps = import('../../src/lib/delegate/manager').DelegateDeps;
 type StartRequest = import('../../src/lib/delegate/manager').StartRequest;
 type DelegateUser = import('../../src/lib/delegate/waits').DelegateUser;
@@ -24,70 +25,6 @@ setLang('en');
 
 const MIN = 60_000;
 const SECRET = 'Sup3r-Secret-Value';
-
-const provider = (id: string): ProviderConfig => ({ id, name: `Local ${id}`, kind: 'openai', baseUrl: 'http://localhost:1234/v1', model: `model-${id}` });
-
-const baseSettings = (over: Partial<Settings> = {}): Settings => ({
-  ...DEFAULT_SETTINGS,
-  providers: [provider('p1'), provider('p2'), provider('p3')],
-  delegateModels: ['p1', 'p2', 'p3'],
-  splitTasks: false,
-  stream: false,
-  ...over,
-});
-
-type Reply = ChatResult | 'hang' | 'stuck';
-
-/**
- * A model that answers with the given replies in order, and waits for Stop on 'hang' or when it has none left.
- * 'stuck' ignores Stop: it answers only when `unstick` is called.
- */
-function scripted(replies: Reply[]): LLMClient & { calls: number; unstick: (r: ChatResult) => void } {
-  let unstick: (r: ChatResult) => void = () => undefined;
-  const client = {
-    calls: 0,
-    unstick: (r: ChatResult) => unstick(r),
-    async listModels() {
-      return [];
-    },
-    async chat(_m: unknown, _t: unknown, signal?: AbortSignal): Promise<ChatResult> {
-      client.calls++;
-      const next = replies.shift();
-      if (next === 'stuck') return new Promise<ChatResult>((resolve) => (unstick = resolve));
-      if (next && next !== 'hang') return next;
-      return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted'))));
-    },
-  };
-  return client;
-}
-
-const TABLE = { title: 'Dates', columns: ['what', 'when'], rows: [['deadline', '3 March']] };
-const table = (content = ''): ChatResult => call('present_table', TABLE, content);
-const answer = (content: string): ChatResult => ({ content, toolCalls: [] });
-const call = (name: string, args: Record<string, unknown> = {}, content = ''): ChatResult => ({ content, toolCalls: [{ id: `c-${name}-${Math.random()}`, name, arguments: args } as ToolCall] });
-
-/** A page that answers every browser call. */
-function fakeBrowser() {
-  return new Proxy(
-    { tabId: 1 },
-    {
-      get(target, prop) {
-        if (prop in target) return (target as Record<string | symbol, unknown>)[prop];
-        if (prop === 'then') return undefined;
-        return async () => {
-          if (prop === 'snapshotText') return '<page_snapshot>\nURL: https://example.com/\n</page_snapshot>';
-          if (prop === 'tab') return { id: 1, url: 'https://example.com/', title: 'Example' };
-          if (prop === 'captchaProbe') return { url: 'https://example.com/', origin: 'https://example.com', frames: [] };
-          return '';
-        };
-      },
-    },
-  ) as never;
-}
-
-function fakeTabs() {
-  return { lease: vi.fn(async () => ({ browser: fakeBrowser() })), release: vi.fn(async () => undefined) };
-}
 
 interface Setup {
   clients?: Record<string, LLMClient>;
@@ -172,13 +109,17 @@ describe('starting a run and getting its answer', () => {
     expect(tabs.lease).not.toHaveBeenCalled();
   });
 
-  it('never runs unattended and keeps the chat approvals', async () => {
-    const { manager, request } = setup({ clients: { p1: scripted(['hang']) } });
+  it('asks the approval card for a risky action, as the chat does, instead of running it unattended', async () => {
+    const ask = vi.fn(async () => 'once' as const);
+    const client = scripted([call('evaluate_js', { expression: 'document.title' }), answer('fine')]);
+    const { manager, request } = setup({ user: { ask }, settings: baseSettings({ toolGroups: { dev: true } }), clients: { p1: client } });
 
     const rec = await started(manager, request());
+    const done = await finished(manager, rec.run);
 
-    expect(rec.offeredTools).toContain('request_user_action');
-    manager.stop('s1', rec.run);
+    expect(ask).toHaveBeenCalledWith(rec.run, expect.objectContaining({ kind: 'eval', what: 'document.title' }), expect.any(AbortSignal));
+    expect(done?.steps[0]).toMatchObject({ tool: 'evaluate_js' });
+    expect(done?.steps[0].result).not.toMatch(/unattended/);
   });
 });
 
@@ -257,9 +198,12 @@ describe('a start that fails', () => {
 
     const res = await manager.start(request());
 
+    const again = await manager.start(request());
+
     expect(res).toMatchObject({ ok: false, error: 'start_failed' });
     expect(tabs.release).toHaveBeenCalledTimes(1);
-    expect(manager.records()).toEqual([]);
+    expect(manager.records().map((r) => r.run)).toEqual(['d2']);
+    expect(again.ok).toBe(true);
   });
 });
 
@@ -425,8 +369,13 @@ describe('lifetime', () => {
     expect(done).toMatchObject({ reason: 'timeout', timeoutScope: 'user' });
   });
 
-  it('does not run the rest of a reply after the user helped, and reads the page again', async () => {
-    const help = vi.fn(async () => ({ resumed: true }));
+  it('does not run the rest of a reply after the user helped, and the next model call sees the page as it is now', async () => {
+    let page = 'OLD-PAGE';
+    let snapshots = 0;
+    const help = vi.fn(async () => {
+      page = 'NEW-PAGE-AFTER-LOGIN';
+      return { resumed: true };
+    });
     const reply: ChatResult = {
       content: '',
       toolCalls: [
@@ -434,13 +383,25 @@ describe('lifetime', () => {
         { id: 'b', name: 'present_table', arguments: TABLE },
       ],
     };
-    const { manager, request } = setup({ user: { help }, clients: { p1: scripted([reply, answer('ok')]) } });
+    const client = scripted([reply, answer('ok')]);
+    const tabs = fakeTabs({
+      snapshot: () => {
+        snapshots++;
+        return `<page_snapshot>\n${page}\n</page_snapshot>`;
+      },
+    });
+    const { manager, request } = setup({ tabs, user: { help }, clients: { p1: client } });
     const rec = await started(manager, request());
 
     const done = await finished(manager, rec.run);
 
+    const second = JSON.stringify(client.seen[1]);
     expect(done?.steps.map((s) => s.tool)).toEqual(['request_user_action']);
     expect(done?.reason).toBe('answer');
+    expect(snapshots).toBeGreaterThan(0);
+    expect(second).toContain('NEW-PAGE-AFTER-LOGIN');
+    expect(JSON.stringify(client.seen[0])).not.toContain('NEW-PAGE-AFTER-LOGIN');
+    expect(second).toContain('Not run: the user paused');
   });
 });
 
@@ -515,17 +476,57 @@ describe('re-delegation', () => {
 });
 
 describe('masking', () => {
-  it('never keeps a vault value in the record', async () => {
-    const vault: VaultEntry[] = [{ key: 'pw', label: 'Password', value: SECRET, kind: 'secret', origins: ['https://example.com'] }];
-    const client = scripted([call('type', { ref: 3, text: SECRET }, `I will type ${SECRET}`), answer(`The password was ${SECRET}.`)]);
+  const LOGIN_ID = 'alice-login-id';
+  const SNIPPET = 'plain-snippet-text';
+  const vault: VaultEntry[] = [
+    { key: 'site_id', label: 'Site ID', value: LOGIN_ID, kind: 'snippet', origins: ['https://example.com'] },
+    { key: 'site_pw', label: 'Site password', value: SECRET, kind: 'secret', origins: ['https://example.com'] },
+    { key: 'note', label: 'Note', value: SNIPPET, kind: 'snippet', origins: ['https://example.com'] },
+  ];
+
+  it('never keeps a vault secret or a saved login ID in the record', async () => {
+    const client = scripted([call('type', { ref: 3, text: SECRET }, `I will type ${SECRET} for ${LOGIN_ID}`), answer(`The password was ${SECRET} and the ID ${LOGIN_ID}.`)]);
     const { manager, request } = setup({ vault, clients: { p1: client } });
-    const rec = await started(manager, request({ task: `Log in with ${SECRET}` }));
+    const rec = await started(manager, request({ task: `Log in as ${LOGIN_ID} with ${SECRET}` }));
 
     const done = await settle(manager, rec.run);
 
     expect(done?.state).toBe('done');
     expect(JSON.stringify(done)).not.toContain(SECRET);
+    expect(JSON.stringify(done)).not.toContain(LOGIN_ID);
     expect(done?.steps[0].args.text).toBe('(hidden)');
+  });
+
+  it('leaves a saved snippet that is not a login ID, as the chat does', async () => {
+    const { manager, request } = setup({ vault, clients: { p1: scripted([answer(`The note says ${SNIPPET}.`)]) } });
+    const rec = await started(manager, request());
+
+    const done = await settle(manager, rec.run);
+
+    expect(done?.answer).toContain(SNIPPET);
+  });
+
+  it('never shows a typed value in a step label, last, or notes, also when the action stops the run', async () => {
+    const TYPED = 'hunter2-typed-by-the-model';
+    const tabs = fakeTabs({
+      methods: {
+        type: () => {
+          throw new FatalPageError('The target tab was closed.');
+        },
+      },
+    });
+    const client = scripted([call('type', { ref: 3, text: TYPED, submit: true }, `Typing ${TYPED} now`)]);
+    const { manager, request } = setup({ tabs, clients: { p1: client } });
+    const rec = await started(manager, request());
+
+    const done = await finished(manager, rec.run);
+
+    expect(done?.reason).toBe('error');
+    expect(done?.steps[0].tool).toBe('type');
+    expect(JSON.stringify(done)).not.toContain(TYPED);
+    expect(done?.steps[0].label).toContain('••••');
+    expect(done?.last).not.toContain(TYPED);
+    expect(done?.notes[0]).not.toContain(TYPED);
   });
 });
 
@@ -591,8 +592,7 @@ describe('a run that does not stop', () => {
     const done = manager.get('s1', rec.run);
 
     expect(before?.state).toBe('stopping');
-    expect(done).toMatchObject({ state: 'done', reason: 'not-stopped', outcome: 'failed' });
-    expect(done?.error).toMatch(/did not stop within 10 s/);
+    expect(done).toMatchObject({ state: 'done', reason: 'aborted', forcedEnd: true, outcome: 'failed' });
     expect(tabs.release).toHaveBeenCalledTimes(1);
     expect((await manager.start(request({ connection: 'p1' }))).ok).toBe(true);
   });
@@ -605,7 +605,7 @@ describe('a run that does not stop', () => {
     await vi.advanceTimersByTimeAsync(30 * MIN + STOP_GRACE_MS);
     const done = manager.get('s1', rec.run);
 
-    expect(done).toMatchObject({ state: 'done', reason: 'not-stopped', timeoutScope: 'execution' });
+    expect(done).toMatchObject({ state: 'done', reason: 'timeout', timeoutScope: 'execution', forcedEnd: true });
   });
 
   it('cuts off a run whose session did not come back', async () => {

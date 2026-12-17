@@ -5,8 +5,8 @@ import type { StepStatus } from '../agent/agent';
 /** running → (waiting_approval | waiting_user ⇄ running) → stopping → done. */
 export type DelegateState = 'running' | 'waiting_approval' | 'waiting_user' | 'stopping' | 'done';
 
-/** Why a run ended (§5). 'not-stopped': it did not stop in time after being told to and was cut off. */
-export type DelegateReason = 'answer' | 'max-steps' | 'repeating' | 'aborted' | 'error' | 'declined' | 'needs-user' | 'timeout' | 'not-stopped';
+/** Why a run ended (§5). */
+export type DelegateReason = 'answer' | 'max-steps' | 'repeating' | 'aborted' | 'error' | 'declined' | 'needs-user' | 'timeout';
 
 /** Which limit a timeout hit: an approval card, a wait for the user's help, or the run's own time (§4.7). */
 export type TimeoutScope = 'approval' | 'user' | 'execution';
@@ -108,6 +108,8 @@ export interface DelegateRecord {
   outcome?: DelegateOutcome;
   reason?: DelegateReason;
   timeoutScope?: TimeoutScope;
+  /** The run did not stop in time after being told to (the reason above) and was cut off. */
+  forcedEnd?: boolean;
   error?: string;
   wait?: DelegateWait;
   /** The latest progress line ("Click [12] → ok"). */

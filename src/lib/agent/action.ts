@@ -20,7 +20,7 @@ import { isIdentitySubmit } from '../identity/hints';
 import { briefSection, type BriefRaw } from '../read/brief';
 import { sleep } from '../timers';
 import { isAllowedSecretOrigin, sessionActiveSecrets, touchVaultActivity } from '../vault/store';
-import { openVaultEntries, pickSavedEntry } from './saved-fill';
+import { contextVaultEntries, openVaultEntries, pickSavedEntry } from './saved-fill';
 import { originOfUrl } from './allow';
 import { parseBool, parseRef } from './history';
 import { loadAllAction } from './read-tools';
@@ -317,7 +317,8 @@ async function fillSaved(ctx: ToolContext, args: Record<string, unknown>, dialog
   // The field first: the user is asked for the vault password only for a field that exists, with its site named.
   const info = await b.refOriginInfo(ref);
   if (!info?.ok) throw new Error(info?.error ?? `ref ${ref} not found.`);
-  const liveVault = await openVaultEntries(ctx.unattended ? undefined : ctx.unlockVault, info);
+  // A delegated run takes its entries from its own context only, never from the global vault, and is never offered an unlock.
+  const liveVault = ctx.delegated ? contextVaultEntries(ctx.vault) : await openVaultEntries(ctx.unattended ? undefined : ctx.unlockVault, info);
   const entry = pickSavedEntry(liveVault, String(args.key ?? '').trim(), info);
   const key = entry.key;
   if (entry.kind === 'secret' && (!info.origin || !isAllowedSecretOrigin(info.origin))) {
@@ -349,12 +350,18 @@ async function fillSaved(ctx: ToolContext, args: Record<string, unknown>, dialog
   return { msg: `Filled saved snippet "${entry.key}" into [${ref}]${submit ? ' and pressed Enter' : ''}`, step: { action: 'type', target: b.lastTarget, value: entry.value, submit, dialog } };
 }
 
+const LOCKED_IDENTITY = 'The vault is locked or empty, so saved identity profiles cannot be used. Tell the user that the identity form needs them.';
+
 async function fillIdentity(ctx: ToolContext, args: Record<string, unknown>): Promise<Ran | { declined: string }> {
   const b = ctx.browser;
+  // A delegated run uses profiles only while its own context's vault is open, and never asks to open it.
+  const delegated = !!ctx.delegated;
+  if (delegated && !ctx.vault) throw new Error(LOCKED_IDENTITY);
   const filled = await runIdentityFill(
-    { browser: b, mode: 'agent', profileLabel: args.profile != null ? String(args.profile) : undefined, confirm: ctx.confirmIdentity, unlock: ctx.unattended ? undefined : ctx.unlockVault },
+    { browser: b, mode: 'agent', profileLabel: args.profile != null ? String(args.profile) : undefined, confirm: ctx.confirmIdentity, unlock: ctx.unattended || delegated ? undefined : ctx.unlockVault },
     {
       ...defaultIdentityDeps,
+      ...(delegated ? { loadProfiles: () => (ctx.vault ? defaultIdentityDeps.loadProfiles() : Promise.resolve(null)) } : {}),
       // Also in the run's own set, which masks its reports and exported scripts.
       registerSecrets: (values) => {
         defaultIdentityDeps.registerSecrets(values);
