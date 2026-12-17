@@ -9,6 +9,8 @@ import { t } from '../../lib/i18n';
 import { startChoice, type AccountCli } from '../../lib/accounts';
 import { chatClientId, currentSurface, FIRST_VIEW, loadChatViews, storeChatViews, surfaceId, type ChatSurface } from '../../lib/chat-session';
 import { forgetClient } from '../../lib/read/store';
+import { listChatSessions } from '../../lib/chats/store';
+import { sleep } from '../../lib/timers';
 import { activeProvider, type Settings } from '../../lib/settings';
 import type { FolderSource } from '../../lib/files/store';
 import { otherOwner, useChatLane } from '../chat-lane-tabs';
@@ -26,7 +28,7 @@ import { ProjectRow } from './ProjectRow';
 import { NewSessionMenu } from './NewSessionMenu';
 import type { AccountOf } from './session-accounts';
 import { ExternalSessionScreen } from './ExternalSessionScreen';
-import { AllSessionsMenu } from './AllSessionsMenu';
+import { AllSessionsMenu, type RecentChat } from './AllSessionsMenu';
 import { orderSessions, sessionDot, sessionStatus, statusLabel, type SessionFacts } from './model';
 import { chatPending, sessionFacts } from './screen-model';
 import { SessionTabs, type SessionTabItem } from './SessionTabs';
@@ -80,7 +82,7 @@ function useViewDraft(ref: SessionRef | null): { value: string; set: (text: stri
   return ready ? { value: draft, set: setDraft } : { value: early, set: setEarly };
 }
 
-function ChatSessionView({ view, shown, surface, ...p }: ViewProps & { view: string; shown: boolean; surface: ChatSurface | null }) {
+function ChatSessionView({ view, shown, surface, onOpenRecent, ...p }: ViewProps & { view: string; shown: boolean; surface: ChatSurface | null; onOpenRecent?: (id: string) => void }) {
   const { views, lanes, settings, enabled } = p;
   const lane = useChatLane(lanes, activeProvider(settings)?.name, view);
   const target = useLaneTarget(lanes, lane.id, { pinned: lane.pinned });
@@ -107,10 +109,15 @@ function ChatSessionView({ view, shown, surface, ...p }: ViewProps & { view: str
         openSettings={p.openSettings}
         draft={enabled ? draft : undefined}
         ownerOf={(tab) => otherOwner(lanes.store, lane.id, tab)}
+        onOpenRecent={onOpenRecent}
       />
     </div>
   );
 }
+
+/** How long a reopened conversation waits for its new tab's chat to be ready, and how often it looks. */
+const READY_WAIT_MS = 5000;
+const READY_POLL_MS = 50;
 
 type RowEntry = SessionTabItem & { facts: SessionFacts };
 
@@ -128,8 +135,22 @@ function rowEntries(views: ChatViews, store: PanelLanes['store'], screen: Sessio
 }
 
 /** The session tab row (D1): `■ name ●` per session, ＋ and ▾ on the right, and a close for the shown conversation. */
-function SessionRow({ views, store, screen, canAdd, onAdd, addMenu, onClose, onOpenStartSetting }: { views: ChatViews; store: PanelLanes['store']; screen: SessionScreen | undefined; canAdd: boolean; onAdd: () => void; addMenu?: ReactNode; onClose: (view: string) => void; onOpenStartSetting: () => void }) {
+function SessionRow({ views, store, screen, canAdd, onAdd, addMenu, onClose, onOpenStartSetting, onOpenRecent }: { views: ChatViews; store: PanelLanes['store']; screen: SessionScreen | undefined; canAdd: boolean; onAdd: () => void; addMenu?: ReactNode; onClose: (view: string) => void; onOpenStartSetting: () => void; onOpenRecent?: (id: string) => void }) {
   const [allOpen, setAllOpen] = useState(false);
+  const [saved, setSaved] = useState<Awaited<ReturnType<typeof listChatSessions>>>([]);
+  // The saved direct chats are read when the list opens: another tab of the panel may have saved since.
+  useEffect(() => {
+    if (!allOpen || !onOpenRecent) return;
+    let live = true;
+    listChatSessions().then(
+      (list) => live && setSaved(list),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [allOpen, onOpenRecent]);
+  const recent: RecentChat[] | undefined = onOpenRecent ? saved.map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt, open: !!views.viewOfSession(s.id) })) : undefined;
   const entries = rowEntries(views, store, screen);
   const shown = views.shown;
   const openLane = screen?.openLane;
@@ -152,7 +173,7 @@ function SessionRow({ views, store, screen, canAdd, onAdd, addMenu, onClose, onO
       {addMenu && <div className="ss-pop">{addMenu}</div>}
       {allOpen && (
         <div className="ss-pop">
-          <AllSessionsMenu tabs={orderSessions(entries.map((e) => ({ ...e, ...e.facts })))} activeId={activeId} onSelect={select} onOpenStartSetting={onOpenStartSetting} onClose={() => setAllOpen(false)} />
+          <AllSessionsMenu tabs={orderSessions(entries.map((e) => ({ ...e, ...e.facts })))} activeId={activeId} onSelect={select} onOpenStartSetting={onOpenStartSetting} recent={recent} onOpenRecent={onOpenRecent} onClose={() => setAllOpen(false)} />
         </div>
       )}
     </div>
@@ -235,9 +256,9 @@ export function ChatSessionHost(p: ViewProps) {
 
   // Adds go one after another: a second click's id is taken only once the first view is in, so views
   // come in click order and the last click is the one shown, whatever order their cleanups finish in.
-  const addQueue = useRef<Promise<void>>(Promise.resolve());
-  const add = () => {
-    addQueue.current = addQueue.current.then(async () => {
+  const addQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const add = (): Promise<string> => {
+    const added = addQueue.current.then(async () => {
       const id = views.nextId();
       // An id that comes back after a reopen starts empty: nothing of a closed view's is left under it.
       if (surface) {
@@ -246,8 +267,34 @@ export function ChatSessionHost(p: ViewProps) {
       }
       views.add(id);
       views.show(id);
+      return id;
     });
-    return addQueue.current;
+    addQueue.current = added.catch(() => undefined);
+    return added;
+  };
+
+  /**
+   * A recent conversation (session-screen §7): one already open goes to its tab; a closed one reopens its record
+   * only, in the shown tab when that is empty, else in a new tab. Its old folder rights, tabs and approvals do not come back.
+   */
+  const opening = useRef(new Set<string>());
+  const openRecent = async (sessionId: string) => {
+    screen?.closeExternal();
+    const open = views.viewOfSession(sessionId);
+    if (open) return views.show(open);
+    if (opening.current.has(sessionId)) return;
+    opening.current.add(sessionId);
+    try {
+      const here = views.active();
+      const view = here && here.chat.ready && !here.chat.running && here.chat.items.length === 0 ? here.view : await add();
+      for (let waited = 0; waited < READY_WAIT_MS; waited += READY_POLL_MS) {
+        const chat = views.get(view)?.chat;
+        if (chat?.ready) return await chat.openSession(sessionId);
+        await sleep(READY_POLL_MS);
+      }
+    } finally {
+      opening.current.delete(sessionId);
+    }
   };
 
   const { screen, settings, saveSettings, cli } = p;
@@ -322,14 +369,14 @@ export function ChatSessionHost(p: ViewProps) {
         />
       ) : (
         <>
-          {(enabled || list.length > 1) && <SessionRow views={views} store={lanes.store} screen={screen} canAdd={enabled} onAdd={onAdd} addMenu={addMenu} onClose={(v) => close(v)} onOpenStartSetting={() => p.openSettings('start-with')} />}
+          {(enabled || list.length > 1) && <SessionRow views={views} store={lanes.store} screen={screen} canAdd={enabled} onAdd={onAdd} addMenu={addMenu} onClose={(v) => close(v)} onOpenStartSetting={() => p.openSettings('start-with')} onOpenRecent={enabled ? openRecent : undefined} />}
           {enabled && shownLane && <WorkTargetBar key={shownLane} lanes={lanes} lane={shownLane} />}
           {enabled && screen && <BridgeConfirmBar bridge={screen.bridge} only={screen.cardsFor(shownLane)} />}
           {openLane && screen && <ExternalSessionScreen screen={screen} lane={openLane} folders={p.folders} />}
         </>
       )}
       {list.map((v) => (
-        <ChatSessionView key={v} {...p} view={v} shown={!firstStart && v === shown && !openLane} surface={surface} />
+        <ChatSessionView key={v} {...p} view={v} shown={!firstStart && v === shown && !openLane} surface={surface} onOpenRecent={enabled ? openRecent : undefined} />
       ))}
     </>
   );

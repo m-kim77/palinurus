@@ -329,8 +329,10 @@ export async function startMockLLM() {
     const lastUserIdx = userTurns.includes(true) ? userTurns.lastIndexOf(true) : messages.map((m) => m.role).lastIndexOf('user');
     const step = messages.slice(lastUserIdx).filter((m) => m.role === 'assistant').length;
     const snap = latestSnapshot(messages);
+    // scenario:usage: the server reports its token counts, as a hosted API does.
+    const usage = firstUser.includes('scenario:usage') ? { usage: { prompt_tokens: 1000, completion_tokens: 234 } } : {};
     const reply = (content: string, tool_calls?: any[]) =>
-      json(200, { choices: [{ message: { role: 'assistant', content, ...(tool_calls ? { tool_calls } : {}) } }] });
+      json(200, { choices: [{ message: { role: 'assistant', content, ...(tool_calls ? { tool_calls } : {}) } }], ...usage });
 
     // Translation prompts: "[KO] " in front of every string (tags kept), and one text box per image piece.
     const system = textOf(messages.find((m) => m.role === 'system') ?? { role: 'system', content: '' });
@@ -642,6 +644,15 @@ export async function startMockLLM() {
         // Allowed at first, then the server sends the page to the other site: the run must stop here.
         if (step === 2) return reply('', [call('navigate', { url: `${allowed}/redirect?to=${encodeURIComponent(`${blocked}/page2.html`)}` })]);
         return reply('sitelimit fail: the run went on after leaving the sites');
+      }
+      if (firstUser.includes('scenario:guide')) {
+        // A slow run of scrolls that gives the test time to send an instruction; the reply shows which kind the model was given.
+        const last = textOf(messages[messages.length - 1]);
+        if (last.includes('The user CHANGED the task')) return reply(`changed: ${last.split('\n').slice(1).join(' ')}`);
+        if (last.includes('The user sent an instruction')) return reply(`added: ${last.split('\n').slice(1).join(' ')}`);
+        if (step >= 3) return reply('no instruction came');
+        await new Promise((r) => setTimeout(r, 1200));
+        return reply('', [call('scroll', { direction: 'down' })]);
       }
       if (firstUser.includes('scenario:interrupt')) {
         // Slow enough that a test can close the panel mid-request; picks up again on "계속".

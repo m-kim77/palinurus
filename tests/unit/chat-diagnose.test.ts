@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
-import { diagnoseChatRun, diagRunOfTrace, startTrace, tracePlanFailed, traceCall, traceOffered, traceResult, wantsChatDiagnosis, type ChatEndReason, type RunTrace } from '../../src/lib/chat-diagnose';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { diagnoseChatRun, diagRunOfTrace, startTrace, tracePlanFailed, traceCall, traceOffered, traceResult, wantsChatDiagnosis, withDiagnosisUsage, type ChatEndReason, type DiagnosisUsage, type RunTrace } from '../../src/lib/chat-diagnose';
+import { appendUsageRecord, loadUsageRecords, upsertUsageRecord, type RunRecord } from '../../src/lib/usage/store';
 
 const OFFERED = ['get_page', 'click', 'type'];
 
@@ -113,5 +114,63 @@ describe('diagnoseChatRun', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('the diagnosis question is part of the chat run\'s usage (delegate-task §4.8, §6.1)', () => {
+  const connection = { kind: 'openai', local: false, model: 'mock-model' };
+  const runRecord = (): RunRecord => ({ id: 'run-1', at: 1_700_000_000_000, source: 'chat', providerKind: 'openai', model: 'mock-model', thinking: 'default', llmCalls: 4, toolCalls: 3, promptTokens: 1000, outputTokens: 200, totalMs: 9000, tokPerSec: 30, reason: 'max-steps' });
+  let mem: Record<string, unknown>;
+  beforeEach(() => {
+    mem = {};
+    vi.stubGlobal('chrome', { storage: { local: { get: async (k: string) => ({ [k]: mem[k] }), set: async (o: Record<string, unknown>) => Object.assign(mem, o), remove: async (k: string) => { delete mem[k]; } } } });
+  });
+
+  it('reports what the one question cost, with the model\'s own counts', async () => {
+    const onUsage = vi.fn();
+    const client = { chat: vi.fn(async () => ({ content: '{"kind":"model","needed":"","needed_text":"","where":0,"note":""}', toolCalls: [], promptTokens: 120, outputTokens: 30 })) };
+    await diagnoseChatRun({ run: diagRunOfTrace(traceOf(), 'max-steps'), client, signal: new AbortController().signal, version: '1', connection, scrub: [], onUsage });
+    expect(onUsage).toHaveBeenCalledTimes(1);
+    expect(onUsage.mock.calls[0][0]).toMatchObject({ modelCalls: 1, promptTokens: 120, outputTokens: 30 });
+    expect(onUsage.mock.calls[0][0].modelMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('reports it also when the run was stopped while the question was out (the tokens were spent)', async () => {
+    const onUsage = vi.fn();
+    const stop = new AbortController();
+    const client = { chat: vi.fn(async () => { stop.abort(); return { content: '{}', toolCalls: [], promptTokens: 50, outputTokens: 5 }; }) };
+    expect(await diagnoseChatRun({ run: diagRunOfTrace(traceOf(), 'max-steps'), client, signal: stop.signal, version: '1', connection, scrub: [], onUsage })).toBeNull();
+    expect(onUsage).toHaveBeenCalledWith(expect.objectContaining({ modelCalls: 1, promptTokens: 50, outputTokens: 5 }));
+  });
+
+  it('says nothing when the question was not asked or never got an answer', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const onUsage = vi.fn();
+    const quiet = { chat: vi.fn(async () => ({ content: '{}', toolCalls: [] })) };
+    await diagnoseChatRun({ run: diagRunOfTrace(traceOf(), 'answer'), client: quiet, signal: new AbortController().signal, version: '1', connection, scrub: [], onUsage });
+    const broken = { chat: vi.fn(async () => { throw new Error('down'); }) };
+    await diagnoseChatRun({ run: diagRunOfTrace(traceOf(), 'error'), client: broken, signal: new AbortController().signal, version: '1', connection, scrub: [], onUsage });
+    expect(onUsage).not.toHaveBeenCalled();
+  });
+
+  it('adds the question to the run\'s own record: same id, source chat, no new record', async () => {
+    const usage: DiagnosisUsage = { modelCalls: 1, modelMs: 800, promptTokens: 120, outputTokens: 30 };
+    const withIt = withDiagnosisUsage(runRecord(), usage);
+    expect(withIt).toMatchObject({ id: 'run-1', source: 'chat', llmCalls: 5, toolCalls: 3, promptTokens: 1120, outputTokens: 230, totalMs: 9800, tokPerSec: 30 });
+    // Nothing is edited in place.
+    expect(runRecord().llmCalls).toBe(4);
+
+    // The run is written when it ends; the question's cost is merged into that record later.
+    await appendUsageRecord(runRecord());
+    await upsertUsageRecord(withIt);
+    const stored = await loadUsageRecords();
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ id: 'run-1', source: 'chat', llmCalls: 5, promptTokens: 1120, outputTokens: 230, totalMs: 9800 });
+  });
+
+  it('keeps a rating given between the run and the question', async () => {
+    await appendUsageRecord({ ...runRecord(), rating: 'down' });
+    await upsertUsageRecord(withDiagnosisUsage(runRecord(), { modelCalls: 1, modelMs: 10, promptTokens: 1, outputTokens: 1 }));
+    expect((await loadUsageRecords())[0].rating).toBe('down');
   });
 });

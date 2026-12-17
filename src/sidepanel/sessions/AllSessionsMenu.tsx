@@ -4,6 +4,14 @@ import { LANE_COLOR_CSS, needsUser, type SessionFacts } from './model';
 import type { SessionTabItem } from './SessionTabs';
 import './sessions.css';
 
+/** A saved direct chat in the ▾ list (session-screen §7); `open`: a tab has it open now. */
+export interface RecentChat {
+  id: string;
+  title: string;
+  updatedAt: number;
+  open: boolean;
+}
+
 export interface AllSessionsMenuProps {
   /** Already ordered: sessions that wait for the user come first. */
   tabs: readonly (SessionTabItem & { facts: SessionFacts })[];
@@ -11,11 +19,14 @@ export interface AllSessionsMenuProps {
   onSelect: (id: string) => void;
   /** Opens Settings at "시작할 AI". Left out: the row is not shown. */
   onOpenStartSetting?: () => void;
+  /** The recent direct chats; left out: the section is not shown. Choosing one goes to its tab when open, else reopens the record. */
+  recent?: readonly RecentChat[];
+  onOpenRecent?: (id: string) => void;
   onClose: () => void;
 }
 
 /** The ▾ list: every session, those waiting for the user first. Choosing one only changes what the panel shows. */
-export function AllSessionsMenu({ tabs, activeId, onSelect, onOpenStartSetting, onClose }: AllSessionsMenuProps) {
+export function AllSessionsMenu({ tabs, activeId, onSelect, onOpenStartSetting, recent, onOpenRecent, onClose }: AllSessionsMenuProps) {
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
     root.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus();
@@ -43,6 +54,21 @@ export function AllSessionsMenu({ tabs, activeId, onSelect, onOpenStartSetting, 
           <span className={needsUser(tab.facts) ? 'ss-reason' : 'ss-sub'}>{tab.status}</span>
         </button>
       ))}
+      {recent && onOpenRecent && (
+        <>
+          <div className="ss-sep" role="separator" />
+          <div className="ss-label" id="ss-recent-label">{t('최근 대화', 'Recent chats')}</div>
+          <div className="ss-recent" role="group" aria-labelledby="ss-recent-label" data-testid="recent-chats">
+            {recent.length === 0 && <p className="ss-note">{t('저장된 대화가 없습니다.', 'No saved chats yet.')}</p>}
+            {recent.map((r) => (
+              <button key={r.id} type="button" role="menuitem" className="ss-item" data-testid={`recent-chat-${r.id}`} data-open={r.open || undefined} title={r.title} onClick={() => { onOpenRecent(r.id); onClose(); }}>
+                <span className="ss-grow ss-clip">{r.title}</span>
+                <span className="ss-sub">{r.open ? t('열림', 'open') : new Date(r.updatedAt).toLocaleDateString()}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
       {onOpenStartSetting && (
         <>
           <div className="ss-sep" role="separator" />

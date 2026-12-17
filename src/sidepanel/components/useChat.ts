@@ -17,7 +17,9 @@ import type { SnapshotMemo } from '../../lib/browser/delta';
 import { aliasFor, TabScope } from '../../lib/browser/tabscope';
 import type { UserActionReason, UserActionResult } from '../../lib/agent/tools';
 import { chatClientId } from '../../lib/chat-session';
-import { diagnoseChatRun, diagRunOfTrace, startTrace, tracePlanFailed, traceCall, traceOffered, traceResult, wantsChatDiagnosis, type RunTrace } from '../../lib/chat-diagnose';
+import { diagnoseChatRun, diagRunOfTrace, startTrace, tracePlanFailed, traceCall, traceOffered, traceResult, wantsChatDiagnosis, withDiagnosisUsage, type RunTrace } from '../../lib/chat-diagnose';
+import { RunGuidance, type GuidanceMode, type SubmitResult } from '../../lib/agent/guidance';
+import { answerModelOf, dividerFor, withoutThinking } from './chatModel';
 import { getToolDefs } from '../../lib/agent/tool-defs';
 import { recordMask } from '../../lib/delegate/mask';
 import { extensionVersion } from './StuckReport';
@@ -27,7 +29,7 @@ import type { FolderSource } from '../../lib/files/store';
 import { laneFolderRights } from '../../lib/files/rights';
 import { createClient, type ChatMessage } from '../../lib/providers';
 import { thinkingOf } from '../../lib/providers/thinking';
-import { appendUsageRecord, rateUsageRecord } from '../../lib/usage/store';
+import { appendUsageRecord, rateUsageRecord, upsertUsageRecord, type RunRecord } from '../../lib/usage/store';
 import { servedNote, syncServedModel } from '../../lib/providers/served';
 import { t } from '../../lib/i18n';
 import { ChatSessionDeletedError, deleteChatSession, listChatSessions, loadChatSession, saveChatSession, truncateChatAtUserItem, type ChatSessionMeta } from '../../lib/chats/store';
@@ -86,6 +88,12 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     resume: (note?: string) => void;
     stop: () => void;
   } | null>(null);
+  /** The running request's instruction channel (session-screen §4.1); only while a run goes and the session screen is on. */
+  const guidanceRef = useRef<RunGuidance | null>(null);
+  /** The guidance entry of each instruction item, so a state change finds its item. */
+  const guidanceItems = useRef(new Map<string, number>());
+  /** The questions on screen now, for a change of the task to withdraw. */
+  const asking = useRef<{ pending: typeof pending; identityPending: typeof identityPending }>({ pending: null, identityPending: null });
   const [running, setRunningState] = useState(false);
   const runningRef = useRef(false);
   const setRunning = (v: boolean) => {
@@ -113,6 +121,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const releaseLock = useRef<(() => void) | undefined>(undefined);
   // What the lane shows while the chat runs: paused, or waiting for the user's answer.
   const waitingForUser = !!(pending || identityPending || captchaPending || unlockPending);
+  asking.current = { pending, identityPending };
   useEffect(() => {
     if (runningRef.current) lane.store.setActivity(lane.id, paused ? 'paused' : waitingForUser ? 'waiting' : 'running');
   }, [lane, running, paused, waitingForUser]);
@@ -193,6 +202,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
 
   const reset = () => {
     dropStuck();
+    guidanceItems.current = new Map();
     chatGen.current += 1;
     abort.current?.abort();
     runFrom.current = null;
@@ -224,6 +234,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     const loaded = await loadChatSession(id).catch(() => null);
     if (!loaded || chatGen.current !== gen || runningRef.current) return;
     dropStuck();
+    guidanceItems.current = new Map();
     runFrom.current = null;
     unsavedWarned.current = false;
     persistWarned.current = false;
@@ -360,6 +371,14 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     lastTabId.current = startId;
     setCurrentTab(startId);
     const sendGen = chatGen.current;
+    // The model changed since the chat's last answer: a divider marks the spot, and the new model gets the conversation without the old one's thinking (§7).
+    const sessionScreen = !!settings.sessionScreen;
+    const answerModel = sessionScreen ? answerModelOf(saved) : undefined;
+    const changedTo = answerModel ? dividerFor(itemsRef.current, answerModel) : null;
+    if (changedTo) {
+      push({ kind: 'divider', model: changedTo });
+      history.current = withoutThinking(history.current);
+    }
     const historyIndex = history.current.length;
     const userItemId = push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: start?.url, tab: alias(startId), historyIndex });
     if (attachments.length) attachmentsByItemId.current.set(userItemId, attachments);
@@ -368,6 +387,22 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     // Taken in the same step as the check above: nothing awaited in between.
     releaseLock.current = runLock.tryTake(lane.id);
     runFrom.current = historyIndex;
+    // Instructions sent during this run (§4.1); the run takes them up between actions.
+    const guidance = sessionScreen
+      ? new RunGuidance(crypto.randomUUID(), {
+          onEntry: (entry) => {
+            if (chatGen.current !== sendGen) return;
+            const known = guidanceItems.current.get(entry.id);
+            if (known != null) patch(known, { state: entry.state });
+            else guidanceItems.current.set(entry.id, push({ kind: 'guidance', mode: entry.mode, text: entry.text, state: entry.state }));
+          },
+          // A change voids the approvals given so far ("allow this session"); new actions are asked about again.
+          onApply: (applied) => {
+            if (applied.change) allowance.current.clicksAllowed = false;
+          },
+        })
+      : undefined;
+    guidanceRef.current = guidance ?? null;
     const ctrl = new AbortController();
     abort.current = ctrl;
     // From the moment the run holds the lock: a tab the user drags into a session's group leaves
@@ -566,7 +601,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       if (streamId) {
         patch(streamId, { text: streamText, reasoning: streamReasoning || undefined });
       } else {
-        streamId = push({ kind: 'assistant', text: streamText, reasoning: streamReasoning || undefined, streaming: true });
+        streamId = push({ kind: 'assistant', text: streamText, reasoning: streamReasoning || undefined, streaming: true, ...(answerModel ? { model: answerModel } : {}) });
       }
     };
     const clearStream = (removeItem: boolean) => {
@@ -637,7 +672,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
               lastAssistantId = streamId;
               streamId = 0;
             } else {
-              lastAssistantId = push({ kind: 'assistant', text: finalText, reasoning: e.reasoning });
+              lastAssistantId = push({ kind: 'assistant', text: finalText, reasoning: e.reasoning, ...(answerModel ? { model: answerModel } : {}) });
             }
           } else if (streamId) {
             const dropId = streamId;
@@ -689,7 +724,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         }
         case 'tool-end': {
           const traced = traceSteps.get(e.call.id);
-          if (traced) trace = traceResult(trace, traced, !e.output.error, e.output.error ? mask.text(e.output.text) : undefined);
+          // A question the user's change of the task withdrew is not a failed call: the stuck report must not count it.
+          if (traced) trace = traceResult(trace, traced, !e.output.error || !!e.output.voided, e.output.error && !e.output.voided ? mask.text(e.output.text) : undefined);
           const id = toolItems.get(e.call.id);
           toolTotal += e.output.ms ?? 0;
           for (const v of outputSecrets(e.output)) secrets.current.add(v);
@@ -699,6 +735,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           break;
         }
         case 'done': {
+          // The run is over: an instruction it did not take up is dropped, not sent to a new run.
+          guidance?.end();
           clearStream(true);
           setThinking(false);
           const total = Date.now() - t0;
@@ -709,26 +747,28 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
                 ? outputTokensTotal / (evalMsTotal / 1000)
                 : undefined;
           const runId = crypto.randomUUID();
-          if (lastAssistantId) patch(lastAssistantId, { runId });
-          if (llmCalls > 0 || toolCallsCount > 0 || e.reason === 'error') {
-            appendUsageRecord({
-              id: runId,
-              at: Date.now(),
-              source: 'chat',
-              providerKind: provider.kind,
-              model: provider.model || provider.name || 'unknown',
-              thinking: thinkingOf(provider) ?? 'default',
-              llmCalls,
-              toolCalls: toolCallsCount,
-              promptTokens: promptTokensTotal,
-              outputTokens: outputTokensTotal,
-              ...(outputEstimated ? { estimatedOutput: true } : {}),
-              totalMs: total,
-              ...(firstTtftMs != null ? { ttftMs: firstTtftMs } : {}),
-              ...(tps != null ? { tokPerSec: tps } : {}),
-              reason: e.reason,
-            }).catch(() => {});
-          }
+          // The answer's own statistics stay with the chat, for its usage line (session-screen §5.2).
+          const stats = sessionScreen && (promptTokensTotal > 0 || outputTokensTotal > 0) ? { promptTokens: promptTokensTotal, outputTokens: outputTokensTotal, ...(outputEstimated ? { estimated: true } : {}), ...(tps != null ? { tokPerSec: tps } : {}) } : undefined;
+          if (lastAssistantId) patch(lastAssistantId, { runId, ...(stats ? { stats } : {}) });
+          // One record per run, source 'chat'; a stuck-diagnosis question below adds its cost to this same record.
+          const usageRecord: RunRecord = {
+            id: runId,
+            at: Date.now(),
+            source: 'chat',
+            providerKind: provider.kind,
+            model: provider.model || provider.name || 'unknown',
+            thinking: thinkingOf(provider) ?? 'default',
+            llmCalls,
+            toolCalls: toolCallsCount,
+            promptTokens: promptTokensTotal,
+            outputTokens: outputTokensTotal,
+            ...(outputEstimated ? { estimatedOutput: true } : {}),
+            totalMs: total,
+            ...(firstTtftMs != null ? { ttftMs: firstTtftMs } : {}),
+            ...(tps != null ? { tokPerSec: tps } : {}),
+            reason: e.reason,
+          };
+          if (llmCalls > 0 || toolCallsCount > 0 || e.reason === 'error') appendUsageRecord(usageRecord).catch(() => {});
           const hasSpeedStats = showSpeed && (promptTokensTotal > 0 || outputTokensTotal > 0 || firstTtftMs != null);
           if (llmCalls > 1 || toolTotal > 0 || (llmCalls >= 1 && hasSpeedStats)) {
             const parts = [
@@ -775,6 +815,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
               connection: { kind: provider.kind, local: provider.kind === 'ollama' || isLocalUrl(provider.baseUrl), model: provider.model || provider.name },
               scrub: [text, ...answers],
               mask: mask.text,
+              onUsage: (u) => void upsertUsageRecord(withDiagnosisUsage(usageRecord, u)).catch(() => {}),
             }).then(
               (report) => {
                 if (asking.signal.aborted || chatGen.current !== sendGen) return;
@@ -808,10 +849,13 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         maxSteps: settings.stepLimit,
         waitIfPaused,
         refresh,
+        ...(guidance ? { guidance } : {}),
         signal: ctrl.signal,
         onEvent,
       });
     } finally {
+      guidance?.end();
+      if (guidanceRef.current === guidance) guidanceRef.current = null;
       const sameChat = chatGen.current === sendGen;
       clearStream(sameChat);
       setPauseRequested(false);
@@ -879,7 +923,31 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     if (existingMeta) persistCurrent(existingMeta.model, chatGen.current);
   };
 
+  /**
+   * An instruction for the run that is going (session-screen §4.1): "add" keeps the rest of the plan, "change" voids it and the
+   * approvals asked or given so far. The run takes it up between actions; until it does, the item shows it as waiting.
+   */
+  const guide = (mode: GuidanceMode, text: string): SubmitResult => {
+    const g = guidanceRef.current;
+    if (!g || !runningRef.current) return { ok: false, reason: 'ended' };
+    const res = g.submit(mode, text);
+    if (res.ok && mode === 'change') {
+      // The questions on screen are withdrawn at once; the user's "no" is not what ends them.
+      const { pending: ask, identityPending: identity } = asking.current;
+      if (ask || identity) g.markVoided();
+      ask?.answer('deny');
+      identity?.answer({ choice: 'deny' });
+    }
+    return res;
+  };
+
+  /** The pictures sent with a user message, while the panel still holds them (they are not saved with the chat). */
+  const photosOf = (itemId: number): { name: string; url: string }[] =>
+    (attachmentsByItemId.current.get(itemId) ?? []).flatMap((a) => (a.image ? [{ name: a.name, url: a.image }] : []));
+
   return {
+    guide,
+    photosOf,
     items,
     sessions,
     currentSessionId: sessionId.current,

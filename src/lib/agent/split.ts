@@ -4,6 +4,7 @@
 // and tool results, so it does not lose the beginning of the request halfway through.
 import type { ChatMessage } from '../providers/types';
 import { buildSystemPrompt, chatWithRetry, runAgent, type AgentEvent, type RunOptions, type StepStatus } from './agent';
+import { revisedRequest } from './guidance';
 import { hasKorean } from './prompt';
 
 export const MAX_PLAN_STEPS = 8;
@@ -121,8 +122,9 @@ Now write the final answer to the user from these results: what was done and wha
 }
 
 /** What stays in the chat's history: the request with the plan's outcome (no tool traffic). */
-function compactTurn(text: string, steps: PlanStep[]): ChatMessage {
-  return { role: 'user', content: `User request: ${text}\n(Done in steps:\n${planLines(steps).join('\n')})` };
+function compactTurn(text: string, steps: PlanStep[], revised = false): ChatMessage {
+  const changed = revised ? '\n(The user then changed the rest of the work: the steps not done are void, and the changed request follows. Steps marked done stay done.)' : '';
+  return { role: 'user', content: `User request: ${text}\n(Done in steps:\n${planLines(steps).join('\n')})${changed}` };
 }
 
 /**
@@ -207,6 +209,7 @@ async function runSteps(opts: TaskOptions, plan: string[]) {
       stepHistory.push(await opts.turn(stepRequest(text, steps, i, earlier)));
       await runAgent({
         ...opts,
+        planned: true,
         history: stepHistory,
         onEvent: (e) => {
           if (e.type === 'done') done = e;
@@ -215,6 +218,13 @@ async function runSteps(opts: TaskOptions, plan: string[]) {
       });
     } catch (e) {
       done = { type: 'done', reason: 'error', error: (e as Error).message };
+    }
+    // The user changed the task during this step: the rest of the plan is void, and the changed request is planned afresh.
+    const revision = opts.guidance?.takeRevision();
+    if (revision) {
+      set(i, 'pending', hasKorean(text) ? '지시 변경으로 중단' : 'stopped: the task was changed');
+      history.push(compactTurn(text, steps, true));
+      return runTask({ ...opts, text: revisedRequest(revision) });
     }
     if (done.reason === 'answer') {
       const last = stepHistory[stepHistory.length - 1];

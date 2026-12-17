@@ -17,6 +17,10 @@ import { VaultUnlockCard } from './VaultUnlock';
 import { IdentityChip } from './IdentityChip';
 import { Files } from './Files';
 import type { ChatState } from './useChat';
+import { answerModelOf } from './chatModel';
+import { ChatUsageLine } from '../sessions/ChatUsageLine';
+import { photoRefusal } from '../sessions/photos';
+import { PhotoLightbox, SessionPhotoRow, type PreviewPhoto } from '../sessions/SessionPhotoRow';
 
 export { chatToMarkdown, chatToPlaywright } from './chatItems';
 export { useChat, type ChatState } from './useChat';
@@ -61,6 +65,7 @@ export function Chat({
   shown = true,
   draft,
   ownerOf,
+  onOpenRecent,
 }: {
   active?: boolean;
   chat: ChatState;
@@ -76,6 +81,8 @@ export function Chat({
   draft?: { value: string; set: (text: string) => void };
   /** The name of the other lane (session) that has this tab, if one has it: the chat cannot add it. */
   ownerOf?: (tabId: number) => string | undefined;
+  /** The session screen opens a recent conversation: one already open in a tab goes to that tab (session-screen §7). Absent: the chat opens it here. */
+  onOpenRecent?: (id: string) => void;
 }) {
   const tabs = useTabList(shown);
   const [localInput, setLocalInput] = useState('');
@@ -101,6 +108,13 @@ export function Chat({
   const [trError, setTrError] = useState('');
   const [editingItemId, setEditingItemId] = useState<number | null>(null);
   const [pauseNote, setPauseNote] = useState('');
+  // The session screen's direct chat (session-screen §4): photo previews, the wait notice and instructions during a run.
+  const sessionScreen = !!settings.sessionScreen;
+  const [bigPhoto, setBigPhoto] = useState<Pick<PreviewPhoto, 'name' | 'url'> | null>(null);
+  const [busyNote, setBusyNote] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideText, setGuideText] = useState('');
+  const [guideError, setGuideError] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const inputEl = useRef<HTMLTextAreaElement>(null);
@@ -121,6 +135,14 @@ export function Chat({
   useEffect(() => {
     if (!chat.paused) setPauseNote('');
   }, [chat.paused]);
+
+  // A run that ends closes what belongs to it: the wait notice and the instruction sheet.
+  useEffect(() => {
+    if (chat.running) return;
+    setBusyNote(false);
+    setGuideOpen(false);
+    setGuideError('');
+  }, [chat.running]);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
@@ -146,8 +168,18 @@ export function Chat({
 
   const addFiles = async (files: FileList | File[]) => {
     setAttachError('');
+    let photos = attachments.filter((a) => a.image).length;
     for (const f of Array.from(files)) {
       try {
+        // A picture: 4 at a time, png, jpeg, webp or gif, 10 MB each (session-screen §4.3).
+        if (sessionScreen && (isImageFile(f.name) || f.type.startsWith('image/'))) {
+          const refusal = photoRefusal({ type: f.type, size: f.size }, photos);
+          if (refusal) {
+            setAttachError(refusal);
+            continue;
+          }
+          photos += 1;
+        }
         const a = await toAttachment(f);
         setAttachments((xs) => [...xs, a]);
       } catch (e) {
@@ -158,13 +190,36 @@ export function Chat({
 
   const submit = () => {
     const text = input.trim();
-    if (!text || chat.running || !chat.ready) return;
+    if (!text) return;
+    // While it works the text stays a draft; an instruction for the running work goes through "작업 지시" (§4.1).
+    if (sessionScreen && chat.running) {
+      setBusyNote(true);
+      return;
+    }
+    if (chat.running || !chat.ready) return;
     void chat.send(text, attachments, editingItemId ?? undefined, () => {
       setInput('');
       setAttachments([]);
       setEditingItemId(null);
       setHistoryOpen(false);
     });
+  };
+
+  const sendGuidance = (mode: 'add' | 'change') => {
+    const res = chat.guide(mode, guideText);
+    if (res.ok) {
+      setGuideText('');
+      setGuideError('');
+      setGuideOpen(false);
+      return;
+    }
+    setGuideError(
+      res.reason === 'empty'
+        ? t('지시를 적어 주세요.', 'Write the instruction first.')
+        : res.reason === 'stale'
+          ? t('계획이 바뀌어 이 지시는 보내지 않았습니다. 다시 적어 주세요.', 'The plan changed, so this was not sent. Write it again.')
+          : t('작업이 이미 끝나 전달하지 못했습니다.', 'The work already ended, so it was not delivered.'),
+    );
   };
 
   // The tab the next request starts in: where the AI last worked, else the first picked, else the viewed one.
@@ -364,7 +419,8 @@ export function Chat({
                     className="history-open"
                     title={s.title}
                     onClick={() => {
-                      chat.openSession(s.id);
+                      if (onOpenRecent) onOpenRecent(s.id);
+                      else chat.openSession(s.id);
                       setHistoryOpen(false);
                       setEditingItemId(null);
                     }}
@@ -485,6 +541,8 @@ export function Chat({
             showReasoning={settings.showReasoning !== false}
             canEdit={!chat.running && chat.ready && !chat.locked}
             onRate={chat.rateItem}
+            photos={sessionScreen && it.kind === 'user' ? chat.photosOf(it.id) : undefined}
+            onOpenPhoto={setBigPhoto}
             onRetry={(id) => {
               setEditingItemId(null);
               chat.retryItem(id);
@@ -509,16 +567,24 @@ export function Chat({
         )}
       </div>
 
-      {attachments.length > 0 && (
+      {sessionScreen && (
+        <SessionPhotoRow
+          photos={attachments.flatMap((a, i): PreviewPhoto[] => (a.image ? [{ id: String(i), name: a.name, url: a.image }] : []))}
+          onRemove={(id) => setAttachments((xs) => xs.filter((_, j) => String(j) !== id))}
+        />
+      )}
+      {attachments.some((a) => !sessionScreen || !a.image) && (
         <div className="attachments">
-          {attachments.map((a, i) => (
-            <span key={i} className="chip">
-              {a.image ? '🖼' : '📄'} {a.name} <small>{formatSize(a.size)}</small>
-              <button onClick={() => setAttachments((xs) => xs.filter((_, j) => j !== i))} aria-label={t('제거', 'Remove')}>
-                ×
-              </button>
-            </span>
-          ))}
+          {attachments.map((a, i) =>
+            sessionScreen && a.image ? null : (
+              <span key={i} className="chip">
+                {a.image ? '🖼' : '📄'} {a.name} <small>{formatSize(a.size)}</small>
+                <button onClick={() => setAttachments((xs) => xs.filter((_, j) => j !== i))} aria-label={t('제거', 'Remove')}>
+                  ×
+                </button>
+              </span>
+            ),
+          )}
         </div>
       )}
       {attachError && <div className="attach-error">{attachError}</div>}
@@ -621,10 +687,33 @@ export function Chat({
           </div>
         </div>
       )}
+      {sessionScreen && guideOpen && chat.running && (
+        <div className="guidance-sheet" data-testid="guidance-sheet">
+          <textarea data-testid="guidance-input" rows={3} value={guideText} placeholder={t('예) 모바일 화면도 확인해 줘', 'e.g. also check the mobile layout')} onChange={(e) => setGuideText(e.target.value)} />
+          <p>{t('현재 동작이 끝나면 반영합니다. 변경하면 남은 계획과 이전 승인 요청을 취소합니다. 이미 한 조작은 되돌리지 않습니다.', 'Applied when the current action ends. A change cancels the rest of the plan and earlier approvals; what was done stays done.')}</p>
+          {guideError && <div className="attach-error" data-testid="guidance-error">{guideError}</div>}
+          <div className="row tight">
+            <button data-testid="guidance-add" disabled={!guideText.trim()} onClick={() => sendGuidance('add')}>
+              {t('지시 추가', 'Add instruction')}
+            </button>
+            <button data-testid="guidance-change" className="ghost" disabled={!guideText.trim()} onClick={() => sendGuidance('change')}>
+              {t('남은 작업 변경', 'Change the rest')}
+            </button>
+            <button className="ghost" data-testid="guidance-close" onClick={() => setGuideOpen(false)}>
+              {t('닫기', 'Close')}
+            </button>
+          </div>
+        </div>
+      )}
       {active && <ChatApproval chat={chat} />}
       {chat.captchaPending && <CaptchaCard pending={chat.captchaPending} testPrefix="captcha" />}
       {chat.unlockPending && <VaultUnlockCard pending={chat.unlockPending} testPrefix="vault-unlock" />}
       {chat.identityPending && <IdentityConfirm key={`${chat.identityPending.request.origin} ${chat.identityPending.request.suggestedId}`} pending={chat.identityPending} testPrefix="identity-confirm" />}
+      {sessionScreen && busyNote && chat.running && (
+        <div className="chat-busy-note" data-testid="chat-busy-note" role="status">
+          {t('현재 작업이 끝나면 보낼 수 있습니다. 쓴 글은 초안으로 남습니다.', 'You can send this when the current work ends. Your text stays as a draft.')}
+        </div>
+      )}
       <div className="composer">
         <textarea
           ref={inputEl}
@@ -689,6 +778,11 @@ export function Chat({
           <span className="spacer" />
           {chat.running ? (
             <>
+              {sessionScreen && (
+                <button className={`ghost${guideOpen ? ' active-btn' : ''}`} data-testid="guidance-btn" aria-expanded={guideOpen} onClick={() => setGuideOpen((v) => !v)}>
+                  {t('작업 지시', 'Instruct')}
+                </button>
+              )}
               {!chat.paused && (
                 <button className="ghost" data-testid="pause-btn" disabled={chat.pauseRequested} onClick={chat.pause}>
                   {chat.pauseRequested ? t('대기 중…', 'Pausing…') : t('일시정지', 'Pause')}
@@ -705,6 +799,8 @@ export function Chat({
           )}
         </div>
       </div>
+      {sessionScreen && provider && <ChatUsageLine items={chat.items} local={answerModelOf(provider).local} />}
+      {bigPhoto && <PhotoLightbox photo={bigPhoto} onClose={() => setBigPhoto(null)} />}
     </div>
   );
 }

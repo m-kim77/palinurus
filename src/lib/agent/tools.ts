@@ -217,6 +217,8 @@ export interface ToolOutput {
   sources?: { title: string; url: string; date?: string }[];
   /** The user said no to this action: the run ends here, whatever the model would do next. */
   declined?: boolean;
+  /** The question about this action was withdrawn because the user changed the task (not a "no", not a failure): the run goes on. */
+  voided?: boolean;
   /** The task reported its result (finish_item): the run ends here as finished. */
   final?: boolean;
   /** The user pressed Stop while a tool was waiting for them (e.g. request_user_action). */

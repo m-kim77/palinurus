@@ -30,6 +30,11 @@ test('a chat run that ends after a failed call is asked once and offers a report
   expect(asked).toHaveLength(1);
   expect(asked[0].body.tools ?? []).toEqual([]);
 
+  // The question's cost is part of the run's own usage record (source chat): 2 model calls of the run and the 1 question.
+  await expect
+    .poll(async () => (await page.evaluate(async () => (await chrome.storage.local.get('usage')).usage as { source: string; llmCalls: number; reason: string }[])).map((r) => `${r.source}:${r.llmCalls}`))
+    .toEqual(['chat:3']);
+
   await button.click();
   const preview = await page.getByTestId('delegate-report-text').inputValue();
   expect(preview).toContain('Palinurus stuck report. Nothing was sent');

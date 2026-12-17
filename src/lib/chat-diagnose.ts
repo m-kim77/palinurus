@@ -6,10 +6,11 @@
  * extension sends nothing: the user opens the prefilled link themselves.
  */
 import { DIAGNOSE_LIMIT_MS } from './delegate/limits';
-import { diagnose, shouldDiagnose, type AskReply, type DiagRun, type DiagStep } from './delegate/diagnose';
+import { diagnose, shouldDiagnose, type AskReply, type DiagRun, type DiagStep, type Diagnosis } from './delegate/diagnose';
 import { buildReport, type Report } from './delegate/report';
 import type { DelegateReason } from './delegate/types';
 import type { LLMClient } from './providers/types';
+import type { RunRecord } from './usage/store';
 
 /** What a chat run did, kept as it goes (a new trace per change: nothing is edited in place). */
 export interface RunTrace {
@@ -71,6 +72,22 @@ export interface ChatDiagnosisInput {
   limitMs?: number;
   /** Masks the run's secrets (typed passwords and the turn's secrets; tool output is already vault-masked) out of the question and the notes. */
   mask?: (s: string) => string;
+  /** Told what the one question cost, also when its answer is dropped (a stopped or replaced question that was already answered). */
+  onUsage?: (usage: DiagnosisUsage) => void;
+}
+
+/** What the diagnosis question cost: part of the chat run's own usage (delegate-task §4.8, §6.1), never a record of its own. */
+export type DiagnosisUsage = Diagnosis['usage'];
+
+/** The run's usage record with the diagnosis question's calls, tokens and time added (same id and source: it stays one record of the chat). */
+export function withDiagnosisUsage(run: RunRecord, d: DiagnosisUsage): RunRecord {
+  return {
+    ...run,
+    llmCalls: run.llmCalls + d.modelCalls,
+    promptTokens: run.promptTokens + d.promptTokens,
+    outputTokens: run.outputTokens + d.outputTokens,
+    totalMs: run.totalMs + d.modelMs,
+  };
 }
 
 /**
@@ -88,6 +105,7 @@ export async function diagnoseChatRun(input: ChatDiagnosisInput): Promise<Report
       const res = await input.client.chat([{ role: 'user', content: question }], [], ctrl.signal);
       return { text: res.content, usage: { ms: Date.now() - started, promptTokens: res.promptTokens, outputTokens: res.outputTokens } };
     }, input.mask ? { mask: input.mask } : {});
+    if (diagnosis && diagnosis.usage.modelCalls > 0) input.onUsage?.(diagnosis.usage);
     if (!diagnosis || input.signal.aborted) return null;
     return buildReport({ version: input.version, connection: input.connection, run: input.run, blockedBy: diagnosis.blockedBy, scrub: input.scrub.filter((v) => v.length > 0) });
   } finally {

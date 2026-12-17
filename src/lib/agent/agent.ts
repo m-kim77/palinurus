@@ -11,6 +11,7 @@ import { sitePolicyLines } from './sites';
 import { forgetSnapshot, rememberSnapshot } from '../browser/delta';
 import { resolveDetail } from '../read/detail';
 import { folderNames } from '../files/rights';
+import { guidanceMessage, SKIPPED_FOR_GUIDANCE, VOIDED_APPROVAL, type RunGuidance } from './guidance';
 
 /** Today's date in the user's time zone, so the model can tell "latest" from stale. */
 export function todayLine(now = new Date()) {
@@ -119,6 +120,13 @@ export interface RunOptions {
    * mid-run). The result gives that call its tools and system prompt and is used by its tool calls.
    */
   refresh?: (current: ToolContext) => Promise<ToolContext>;
+  /**
+   * Instructions the user sends while the run goes (session-screen §4.1). Taken up after the current action, before the next one runs.
+   * Only the direct chat passes it.
+   */
+  guidance?: RunGuidance;
+  /** This run is one step of a plan: a change of the task ends it so the plan runner can start over (guidance.takeRevision). */
+  planned?: boolean;
   signal: AbortSignal;
   onEvent: (e: AgentEvent) => void;
 }
@@ -241,7 +249,7 @@ async function appendResumed(history: ChatMessage[], ctx: ToolContext, resumed: 
   appendToLastTool(history, extra, img || undefined, !!snap);
 }
 
-export async function runAgent({ client, contextLimit, ctx: startCtx, history, maxSteps, stream = true, waitIfPaused, refresh, signal, onEvent }: RunOptions) {
+export async function runAgent({ client, contextLimit, ctx: startCtx, history, maxSteps, stream = true, waitIfPaused, refresh, guidance, planned, signal, onEvent }: RunOptions) {
   let warned = false;
   let nudged = false;
   let repeatWarned = false;
@@ -280,6 +288,17 @@ export async function runAgent({ client, contextLimit, ctx: startCtx, history, m
         evalMs: res.evalMs,
       });
       if (!calls.length) {
+        // An instruction that came in while the model was answering counts before the run is allowed to end.
+        const late = guidance?.take();
+        if (late) {
+          if (planned && late.change) {
+            guidance?.setRevision(late);
+            return onEvent({ type: 'done', reason: 'answer' });
+          }
+          history.push({ role: 'user', content: guidanceMessage(late) });
+          seen = [];
+          continue;
+        }
         // Small models often announce the next step ("I'll go to…"), tell the user to
         // click an element themselves, or run out of tokens while thinking and return
         // nothing at all. Nudge once.
@@ -332,8 +351,15 @@ export async function runAgent({ client, contextLimit, ctx: startCtx, history, m
             continue;
           }
         }
+        // An instruction sent meanwhile is taken up before the next action runs, not after it.
+        if (guidance?.hasPending()) {
+          history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: SKIPPED_FOR_GUIDANCE });
+          continue;
+        }
         onEvent({ type: 'tool-start', call });
-        const output = await runCall(call, res.truncated, ctx);
+        const ran = await runCall(call, res.truncated, ctx);
+        // A question to the user that a change of the task withdrew is not the user's "no": the run goes on.
+        const output: ToolOutput = ran.declined && guidance?.consumeVoided() ? { text: VOIDED_APPROVAL, error: true, voided: true } : ran;
         results.push(output.text + (output.images ?? []).join(''));
         history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: output.text, images: output.images });
         onEvent({ type: 'tool-end', call, output });
@@ -348,6 +374,16 @@ export async function runAgent({ client, contextLimit, ctx: startCtx, history, m
       if (declined) return onEvent({ type: 'done', reason: 'declined' });
       // finish_item closed the task: nothing more is asked of the model.
       if (finished) return onEvent({ type: 'done', reason: 'answer' });
+      const applied = guidance?.take();
+      if (applied) {
+        if (planned && applied.change) {
+          guidance?.setRevision(applied);
+          return onEvent({ type: 'done', reason: 'answer' });
+        }
+        history.push({ role: 'user', content: guidanceMessage(applied) });
+        seen = [];
+        continue;
+      }
       if (!pausedResult) {
         seen = rememberStep(seen, stepSignature(calls, results));
         if (isRepeating(seen)) {

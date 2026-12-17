@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { toCSV, toMarkdownTable } from '../../lib/agent/table';
 import { t } from '../../lib/i18n';
-import { downloadText, type Source, type UIItem } from './chatItems';
+import { dividerText, downloadText, type Source, type UIItem } from './chatItems';
 import { Markdown } from './ChatMarkdown';
 
 export function Item({
@@ -11,6 +11,8 @@ export function Item({
   onRetry,
   onEdit,
   onRate,
+  photos,
+  onOpenPhoto,
 }: {
   item: UIItem;
   showReasoning?: boolean;
@@ -18,6 +20,9 @@ export function Item({
   onRetry?: (id: number) => void;
   onEdit?: (id: number) => void;
   onRate?: (itemId: number, runId: string, rating: 'up' | 'down') => void;
+  /** The pictures sent with this message, while the panel still has them (session-screen §4.3): shown in the bubble. */
+  photos?: readonly { name: string; url: string }[];
+  onOpenPhoto?: (photo: { name: string; url: string }) => void;
 }) {
   const [open, setOpen] = useState(false);
   switch (item.kind) {
@@ -25,6 +30,15 @@ export function Item({
       return (
         <div className="msg user" data-testid="msg-user">
           <div>{item.text}</div>
+          {photos && photos.length > 0 && (
+            <div className="msg-photos" data-testid="msg-photos">
+              {photos.map((p, i) => (
+                <button key={i} type="button" className="msg-photo" aria-label={t(`${p.name} 크게 보기`, `View ${p.name} larger`)} onClick={() => onOpenPhoto?.(p)}>
+                  <img src={p.url} alt={p.name} />
+                </button>
+              ))}
+            </div>
+          )}
           {item.attachments.length > 0 && <div className="msg-attach">📎 {item.attachments.join(', ')}</div>}
           {canEdit && (onRetry || onEdit) && (
             <div className="msg-actions">
@@ -55,6 +69,12 @@ export function Item({
     case 'assistant':
       return (
         <>
+          {item.model && (
+            <div className="msg-head" data-testid="msg-model">
+              <b>{item.model.model || item.model.name}</b>
+              <span className={`badge ${item.model.local ? 'local' : 'api'}`}>{item.model.local ? t('로컬', 'Local') : 'API'}</span>
+            </div>
+          )}
           <div className={`msg assistant${item.streaming ? ' streaming' : ''}`} data-testid={item.streaming ? 'msg-streaming' : 'msg-assistant'}>
             {showReasoning && item.reasoning && (
               <details className="reasoning" open={item.streaming && !item.text ? true : undefined}>
@@ -117,6 +137,25 @@ export function Item({
       );
     case 'info':
       return <div className="msg info">{item.text}</div>;
+    case 'divider':
+      return (
+        <div className="msg-divider" role="separator" data-testid="model-divider">
+          <span>{dividerText(item.model)}</span>
+        </div>
+      );
+    case 'guidance':
+      return (
+        <div className={`msg guidance ${item.state}`} data-testid="msg-guidance" data-state={item.state}>
+          <div className="guidance-head">
+            <b>{item.mode === 'change' ? t('남은 작업 변경', 'Change the rest') : t('지시 추가', 'Added instruction')}</b>
+            <span className="badge" data-testid="guidance-state">
+              {item.state === 'pending' ? t('대기', 'Waiting') : item.state === 'applied' ? t('반영됨', 'Applied') : t('전달 안 됨', 'Not delivered')}
+            </span>
+          </div>
+          <div>{item.text}</div>
+          {item.state === 'discarded' && <small className="muted">{t('실행이 끝났거나 계획이 먼저 바뀌어서 전달하지 않았습니다. 새 실행으로 보내지 않습니다.', 'The run ended or the plan changed first, so it was not delivered. It is not sent to a new run.')}</small>}
+        </div>
+      );
     case 'plan':
       return (
         <div className="msg plan" data-testid="plan">

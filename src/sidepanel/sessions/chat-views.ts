@@ -126,6 +126,11 @@ export class ChatViews {
     return this.handles.get(this.shownId);
   }
 
+  /** The view that has this saved chat open, if one does (a recent conversation is not opened twice). */
+  viewOfSession(sessionId: string): string | undefined {
+    return this.ids.find((v) => this.handles.get(v)?.chat.currentSessionId === sessionId);
+  }
+
   /** The first view's hooks: its tabs are the panel's own chat group. */
   primary(): ChatViewHandle | undefined {
     return this.handles.get(this.ids[0]);

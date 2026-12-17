@@ -92,7 +92,7 @@ export function packChat(chat: ChatSnapshot, maxBytes = MAX_CHAT_BYTES): SavedCh
   return byteSize(small) <= maxBytes ? small : null;
 }
 
-const ITEM_KINDS = new Set<string>(['user', 'assistant', 'tool', 'error', 'info', 'plan', 'table']);
+const ITEM_KINDS = new Set<string>(['user', 'assistant', 'tool', 'error', 'info', 'plan', 'table', 'divider', 'guidance']);
 const ROLES = new Set<string>(['system', 'user', 'assistant', 'tool']);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -159,6 +159,7 @@ function lastRequest(items: UIItem[]): { text: string; plan: PlanStep[] } | null
 
 function settle(item: UIItem): UIItem {
   if (item.kind === 'tool' && item.status === 'running') return { ...item, status: 'error', detail: t('패널이 닫혀 끝나지 않았습니다.', 'Did not finish: the panel was closed.') };
+  if (item.kind === 'guidance' && item.state === 'pending') return { ...item, state: 'discarded' };
   if (item.kind === 'plan') return { ...item, steps: item.steps.map((s) => (s.status === 'running' ? { ...s, status: 'pending' as const } : s)) };
   return item;
 }
