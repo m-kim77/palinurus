@@ -233,15 +233,21 @@ export function ChatSessionHost(p: ViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [surface, enabled, restored, listKey]);
 
-  const add = async () => {
-    const id = views.nextId();
-    // An id that comes back after a reopen starts empty: nothing of a closed view's is left under it.
-    if (surface) {
-      const ref = draftRef(surface, id);
-      await Promise.all([dropChat(surface, id), ref ? dropUiState(ref) : undefined, ref ? dropLaneRights(ref) : undefined]).catch(() => {});
-    }
-    views.add(id);
-    views.show(id);
+  // Adds go one after another: a second click's id is taken only once the first view is in, so views
+  // come in click order and the last click is the one shown, whatever order their cleanups finish in.
+  const addQueue = useRef<Promise<void>>(Promise.resolve());
+  const add = () => {
+    addQueue.current = addQueue.current.then(async () => {
+      const id = views.nextId();
+      // An id that comes back after a reopen starts empty: nothing of a closed view's is left under it.
+      if (surface) {
+        const ref = draftRef(surface, id);
+        await Promise.all([dropChat(surface, id), ref ? dropUiState(ref) : undefined, ref ? dropLaneRights(ref) : undefined]).catch(() => {});
+      }
+      views.add(id);
+      views.show(id);
+    });
+    return addQueue.current;
   };
 
   const { screen, settings, saveSettings, cli } = p;

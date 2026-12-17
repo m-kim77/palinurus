@@ -268,6 +268,28 @@ describe('with the session screen on', () => {
     expect(p().views.list()).toEqual(['v1', 'v2', 'v3']);
   });
 
+  it('two quick clicks on ＋ keep their order when the first one’s cleanup is slower', async () => {
+    const p = await mount({ ...ON, providers: [] });
+    const remove = chrome.storage.session.remove.bind(chrome.storage.session);
+    const slowKey = chatKey(SURFACE, 'v2');
+    vi.spyOn(chrome.storage.session, 'remove').mockImplementation(async (k: string | string[]) => {
+      if ([k].flat().includes(slowKey)) await new Promise((r) => setTimeout(r, 30));
+      return remove(k);
+    });
+    await run(() => {
+      const add = host.querySelector<HTMLElement>('[data-testid=session-add]')!;
+      add.click();
+      add.click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    await run();
+    expect(p().views.list()).toEqual(['v1', 'v2', 'v3']);
+    expect(p().views.shown).toBe('v3');
+    vi.restoreAllMocks();
+  });
+
   it('a hidden view keeps its draft, its chat and its tabs while another is shown, and its draft comes back after a reopen', async () => {
     const p = await mount(ON);
     await click('session-add');

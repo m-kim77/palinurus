@@ -90,7 +90,7 @@ type host struct {
 	accountPaths []sandbox.OwnedPath
 	// planDenies is the write denies of every protected plan built so far
 	// (guarded by accountMu), kept after the session ends.
-	planDenies [][]string
+	planDenies []*[]string
 }
 
 // inlineWait is how long the message loop waits for slow work before moving
@@ -423,9 +423,10 @@ func (h *host) start(req request) {
 		return
 	}
 
-	h.recordPlan(plan)
+	forgetPlan := h.recordPlan(plan)
 	cli, envRoot, sharedEnv, err := h.sessionEnvFolder(cliAdapter, plan)
 	if err != nil {
+		forgetPlan()
 		h.startFailed(err)
 		return
 	}
@@ -436,6 +437,7 @@ func (h *host) start(req request) {
 		ProfileEnv: profileEnv, Effort: req.Effort,
 	}, cli)
 	if err != nil {
+		forgetPlan()
 		h.startFailed(err)
 		return
 	}

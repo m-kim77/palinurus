@@ -95,9 +95,8 @@ export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top,
   const screenOf = useCallback((lane: LaneId) => screenLaneId((id) => store.get(id), lane), [store]);
   const cardsFor = useCallback((lane: LaneId | undefined) => (card: BridgeCard) => cardBelongsTo(card, lane, screenOf), [screenOf]);
 
-  const shown = openLane ?? shownChatLane;
-  const latest = useRef({ chatRows, externalRows, shown, bridge, terminal });
-  latest.current = { chatRows, externalRows, shown, bridge, terminal };
+  const latest = useRef({ chatRows, externalRows, terminalLanes: terminalSources.map((t) => t.lane), current, bridge, terminal });
+  latest.current = { chatRows, externalRows, terminalLanes: terminalSources.map((t) => t.lane), current, bridge, terminal };
 
   const goTo = useCallback(
     (lane: LaneId) => {
@@ -129,7 +128,7 @@ export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top,
     }, () => undefined);
     const onActivated = (info: { tabId: number; windowId: number }) => {
       if (panelWindow === undefined) return;
-      const { chatRows: chats, externalRows: externals, shown } = latest.current;
+      const { chatRows: chats, externalRows: externals, terminalLanes, current } = latest.current;
       const result = followedSession({
         activated: info.tabId,
         windowId: info.windowId,
@@ -138,25 +137,21 @@ export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top,
           const owner = store.ownerOf(tab);
           return owner === undefined ? undefined : screenLaneId((id) => store.get(id), owner);
         },
-        current: shown,
-        sessions: [...chats, ...externals].map((r) => r.lane),
+        current,
+        sessions: [...chats, ...externals].map((r) => r.lane).concat(terminalLanes),
         own: ownSwitches(),
         now: Date.now(),
       });
       keepOwnSwitches(result.own);
       if (!result.lane) return;
-      const chat = chats.find((r) => r.lane === result.lane);
-      if (chat) {
-        setOpen(undefined);
-        views.show(chat.id);
-      } else setOpen(result.lane);
+      goTo(result.lane);
     };
     chrome.tabs.onActivated.addListener(onActivated);
     return () => {
       live = false;
       chrome.tabs.onActivated.removeListener(onActivated);
     };
-  }, [enabled, store, views]);
+  }, [enabled, store, goTo]);
 
   const openExternal = useCallback((lane: LaneId) => setOpen(lane), []);
   const closeExternal = useCallback(() => setOpen(undefined), []);

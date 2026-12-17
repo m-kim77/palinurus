@@ -297,14 +297,21 @@ func (h *host) withAccountFolders(cli session.Adapter, paths []sandbox.OwnedPath
 // recordPlan keeps what a protected plan write-denies for the helper's whole
 // life, even after its session ends: a session that could write an account's
 // folder can leave a planted file there and exit. It runs right after the plan
-// is built, before the session starts.
-func (h *host) recordPlan(plan *sandbox.Plan) {
+// is built, before the session starts. A start that fails calls the returned
+// function: no CLI ever ran under that plan, so its denies are not counted.
+func (h *host) recordPlan(plan *sandbox.Plan) (forget func()) {
 	if plan == nil {
-		return
+		return func() {}
 	}
+	denies := plan.WriteDenies()
 	h.accountMu.Lock()
 	defer h.accountMu.Unlock()
-	h.planDenies = append(h.planDenies, plan.WriteDenies())
+	h.planDenies = append(h.planDenies, &denies)
+	return func() {
+		h.accountMu.Lock()
+		defer h.accountMu.Unlock()
+		h.planDenies = slices.DeleteFunc(h.planDenies, func(have *[]string) bool { return have == &denies })
+	}
 }
 
 // protectedPlansDeny reports whether every protected plan this helper has
@@ -316,7 +323,7 @@ func (h *host) protectedPlansDeny(folder string) bool {
 	h.accountMu.Lock()
 	defer h.accountMu.Unlock()
 	for _, denies := range h.planDenies {
-		if !slices.ContainsFunc(denies, func(denied string) bool { return pathWithin(folder, denied) }) {
+		if !slices.ContainsFunc(*denies, func(denied string) bool { return pathWithin(folder, denied) }) {
 			return false
 		}
 	}

@@ -588,3 +588,27 @@ func TestCodexLimitsAreNotReadFromAnUnsafeAccountFolder(t *testing.T) {
 		t.Fatal("limits were read from an unsafe folder")
 	}
 }
+
+// A start that fails after its plan was recorded forgets it: no CLI ran under that plan, and
+// its write denies must not stay to make the limits of a later account folder skip.
+func TestAFailedStartForgetsItsPlanButAnotherPlanStays(t *testing.T) {
+	h := &host{}
+	t.Cleanup(h.sessions.Close)
+	account := "/Users/x/.agy-second"
+	kept := sandbox.Build(nil, false, sandbox.SessionDirs{}, sandbox.Denies{Write: []sandbox.OwnedPath{{Path: account}}})
+	failed := sandbox.Build(nil, false, sandbox.SessionDirs{}, sandbox.Denies{Write: []sandbox.OwnedPath{{Path: "/Users/x/.codex"}}})
+	h.recordPlan(kept)
+	forget := h.recordPlan(failed)
+	if h.protectedPlansDeny(account) {
+		t.Fatal("a recorded plan that lacks the folder must block the limits")
+	}
+	forget()
+	forget() // forgetting twice is harmless
+	if !h.protectedPlansDeny(account) {
+		t.Fatal("the failed start's plan was still counted")
+	}
+	if len(h.planDenies) != 1 {
+		t.Fatalf("%d plans recorded, want the one that stayed", len(h.planDenies))
+	}
+	h.recordPlan(nil)()
+}
