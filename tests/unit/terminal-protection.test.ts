@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ExtToHelperMessage, HelperToExtMessage, PanelToSwMessage, SwToPanelMessage } from '../../src/lib/native/protocol';
 import { setLang } from '../../src/lib/i18n';
 import { TerminalClient } from '../../src/sidepanel/terminal';
+import { CHECK_REQUEST_TIMEOUT_MS } from '../../src/sidepanel/terminal-client';
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
@@ -203,6 +204,34 @@ describe('the check of stored folders before a start', () => {
     expect(failing.sent('start')).toHaveLength(1);
     expect(failing.client.getSnapshot().protectionPrompt).toBeUndefined();
     expect(failing.client.getSnapshot().lastError).toBeUndefined();
+  });
+
+  it('goes on with the start when an older helper answers unknown_message, or nobody answers in time', async () => {
+    const old = makeRig();
+    old.client.startSession(START);
+    old.helper({ type: 'error', code: 'unknown_message', message: 'Unknown Native Messaging request type.' });
+    await flush();
+    expect(old.sent('start')).toHaveLength(1);
+    expect(old.client.getSnapshot().lastError).toBeUndefined();
+    expect(old.client.getSnapshot().protectionPrompt).toBeUndefined();
+
+    vi.useFakeTimers();
+    try {
+      const silent = makeRig();
+      silent.client.startSession(START);
+      expect(silent.sent('start')).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(CHECK_REQUEST_TIMEOUT_MS + 1);
+      expect(silent.sent('start')).toHaveLength(1);
+      expect(silent.client.getSnapshot().lastError).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps showing unknown_message when no check is waiting', () => {
+    const rig = makeRig();
+    rig.helper({ type: 'error', code: 'unknown_message', message: 'x' });
+    expect(rig.client.getSnapshot().lastError).toBeDefined();
   });
 
   it('builds the panel\'s own refusal red, with the list', () => {

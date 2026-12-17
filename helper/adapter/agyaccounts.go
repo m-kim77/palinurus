@@ -50,8 +50,14 @@ func agyHiddenDirs(realHome string) []string {
 // in a granted folder is not: a session that wrote it would change the
 // settings an unprotected agy loads later. home is where .gemini lives.
 func agySettingsTargets(root, home string) []sandbox.OwnedPath {
-	targets, _ := sandbox.ConfigFileTargets(root, []string{filepath.Join(home, agyStateRel, "settings.json")})
+	targets, _ := agySettingsLinks(root, home)
 	return targets
+}
+
+// agySettingsLinks is agySettingsTargets plus the names of the settings
+// files that point out of root, for the status reasons.
+func agySettingsLinks(root, home string) ([]sandbox.OwnedPath, []string) {
+	return sandbox.ConfigFileTargets(root, []string{filepath.Join(home, agyStateRel, "settings.json")})
 }
 
 // hiddenGemini is agyHiddenDirs for the user's home and, for an account with

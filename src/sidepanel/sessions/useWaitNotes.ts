@@ -36,7 +36,8 @@ export function openSession(lane: LaneId, store: Pick<LaneStore, 'tabsOf'>, goTo
   void goToTab(tab);
 }
 
-export function useWaitNotes({ enabled, notify, store, sources, current, runs, goTo }: Args): void {
+/** Returns the waits being told: the sessions' own and the held ends of delegated runs. */
+export function useWaitNotes({ enabled, notify, store, sources, current, runs, goTo }: Args): { waits: WaitEntry[]; held: WaitEntry[] } {
   // Runs of a delegate lane, by the session that asked: a run's lane is gone by the time its end is seen.
   const parents = useRef(new Map<string, LaneId>());
   const seen = useRef<Set<string> | undefined>(undefined);
@@ -122,4 +123,6 @@ export function useWaitNotes({ enabled, notify, store, sources, current, runs, g
     chrome.notifications.onClicked.addListener(onClicked);
     return () => chrome.notifications.onClicked.removeListener(onClicked);
   }, [enabled]);
+
+  return { waits, held: enabled ? stillHeld : [] };
 }

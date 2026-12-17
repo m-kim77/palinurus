@@ -158,6 +158,7 @@ export function App() {
     backgroundStatus ? backgroundGroupLabel(backgroundStatus) : null,
     firstLane,
     chatViewGroupBases(lanes.store, firstLane),
+    screen?.waits ?? [],
   );
   useActivityDisplay(settings, work, backgroundStatus);
   // Local servers serve what is loaded in their own app (Unsloth Studio, LM Studio, Ollama):

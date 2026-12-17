@@ -67,6 +67,7 @@ export const PICK_REQUEST_TIMEOUT_MS = 11 * 60_000;
 
 /** How long a folder check may wait: the helper gives up on a stale network mount after 5 seconds. */
 export const CHECK_REQUEST_TIMEOUT_MS = 6_000;
+const CHECK_REQUEST_PREFIX = 'chk';
 
 /** The check_folders states of a folder that is no longer where it was stored. */
 const STALE_STATES: readonly FolderCheck['state'][] = ['missing', 'not_dir', 'moved'];
@@ -428,7 +429,7 @@ export class TerminalClient {
     for (let at = 0; at < paths.length; at += MAX_CHECK_FOLDERS) {
       const chunk = paths.slice(at, at + MAX_CHECK_FOLDERS);
       results.push(
-        ...(await this.request<FolderCheck[]>((requestId) => ({ type: 'check_folders', request_id: requestId, paths: chunk }), 'chk', CHECK_REQUEST_TIMEOUT_MS)),
+        ...(await this.request<FolderCheck[]>((requestId) => ({ type: 'check_folders', request_id: requestId, paths: chunk }), CHECK_REQUEST_PREFIX, CHECK_REQUEST_TIMEOUT_MS)),
       );
     }
     return results;
@@ -594,6 +595,13 @@ export class TerminalClient {
     this.pendingRequests.delete(requestId);
     act(pending);
     return true;
+  }
+
+  /** Rejects the pending check_folders requests: the helper does not know the message. Whether any was pending. */
+  private settleUnsupportedChecks(): boolean {
+    const ids = [...this.pendingRequests.keys()].filter((id) => id.startsWith(`${CHECK_REQUEST_PREFIX}-`));
+    for (const id of ids) this.settle(id, (p) => p.reject(new Error('check_folders is not supported by this helper')));
+    return ids.length > 0;
   }
 
   private rejectPending(error: Error): void {
@@ -951,6 +959,9 @@ export class TerminalClient {
       const text = msg.reason || describeHelperError(msg.message, msg.code, msg.setting_key);
       if (this.settle(msg.request_id, (p) => p.reject(new Error(text)))) return;
     }
+    // A same-version helper that predates check_folders answers unknown_message with no request id:
+    // the check is skipped, and the start's own refusal covers stale paths.
+    if (msg.code === 'unknown_message' && msg.request_id === undefined && this.settleUnsupportedChecks()) return;
     if (msg.code === 'version_mismatch') {
       this.update({ versionMismatch: describeHelperError(msg.message, msg.code) });
       return;

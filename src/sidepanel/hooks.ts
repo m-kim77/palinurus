@@ -17,7 +17,7 @@ import { GROUP_TITLE } from '../lib/browser/tabgroup';
 import type { GroupColor } from '../lib/activity/brand';
 import { LaneGroups } from '../lib/browser/lane-groups';
 import { liveLaneTabs } from '../lib/bridge/lane-tabs';
-import { withActivity, withTerminalLabel, type LaneGroupBase, type LaneId } from '../lib/lane';
+import { withActivity, withTerminalLabel, withWaits, type LaneGroupBase, type LaneId, type WaitKind } from '../lib/lane';
 import { PickLog } from './pick-log';
 import type { PanelLanes } from './lanes';
 import { useTabInfo, useViewedTab } from './tab-info';
@@ -242,6 +242,8 @@ export function useScopeGroup(
   chatLane?: LaneId,
   /** The panel's other conversation tabs' lanes (chatViewGroupBases): a group each, as a session's. */
   otherChats: readonly LaneGroupBase[] = [],
+  /** The waits the sessions have beyond their lanes' pending lists (stuck, delegate results): their groups turn red too. */
+  waits: readonly { lane: LaneId; kind: WaitKind }[] = [],
 ): { collapseDeferred: boolean } {
   const targetRef = useRef(target);
   targetRef.current = target;
@@ -302,7 +304,7 @@ export function useScopeGroup(
   }, []);
 
   // The chat's tabs in one group, each lane's in its own; a lane's activity is in its title.
-  const laneGroups = withTerminalLabel(withActivity([...(lanes?.groups ?? []), ...otherChats], work), lanes?.terminal ?? new Set(), terminalLabel);
+  const laneGroups = withTerminalLabel(withActivity(withWaits([...(lanes?.groups ?? []), ...otherChats], waits), work), lanes?.terminal ?? new Set(), terminalLabel);
   const key = JSON.stringify([target.scopeIds, laneGroups]);
   useEffect(() => {
     const live = lanesRef.current;

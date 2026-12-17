@@ -12,5 +12,7 @@ export { LaneStore } from './store';
 export type { EndResult, FirstTabAssignment, FirstTabResult, ReplaceEvent, StoreClaim, StoreMove, TabLeftEvent, TabTakenEvent } from './store';
 export { LaneDelegateTabs } from './delegate-tabs';
 export type { LaneDelegateTabsDeps, LaneGrant, LentTab } from './delegate-tabs';
-export { chatViewGroupBases, laneGroupBases, withActivity, withTerminalLabel } from './group-input';
+export { chatViewGroupBases, laneGroupBases, withActivity, withTerminalLabel, withWaits } from './group-input';
+export { mostUrgent, WAIT_URGENCY, waitKindLabel } from './wait-kind';
+export type { WaitKind } from './wait-kind';
 export type { LaneGroupBase, LaneGroupInput, LaneWork } from './group-input';

@@ -1,10 +1,11 @@
 // What the session screen decides without React or Chrome (session-screen §2 and §3.2, workspaces
 // §6.3 and §7.1): the work-target row's tabs, the "이 탭 넣기" sheet, the other-session waiting
 // strip, and which cards belong on which session's screen.
-import type { Lane, LaneColor, LaneId, PendingItem, TabId } from '../../lib/lane';
+import { mostUrgent, WAIT_URGENCY, waitKindLabel, type Lane, type LaneColor, type LaneId, type PendingItem, type TabId, type WaitKind } from '../../lib/lane';
 import { t } from '../../lib/i18n';
 import type { BridgeCard } from '../card-queue';
-import { needsUser, sessionStatus, statusLabel, type SessionFacts, type SessionStatus } from './model';
+import { sessionStatus, statusLabel, type SessionFacts, type SessionStatus } from './model';
+import { allWaits, type WaitEntry } from './wait-notes';
 
 // ---- Which session a lane is shown as -------------------------------------------------------
 
@@ -76,7 +77,7 @@ export function cardBelongsTo(card: Pick<BridgeCard, 'owner'>, screen: LaneId | 
 
 // ---- The waiting strip ----------------------------------------------------------------------
 
-export type WaitStatus = Extract<SessionStatus, 'approval' | 'help' | 'folder'>;
+export type WaitStatus = WaitKind;
 
 export interface StripSource {
   lane: LaneId;
@@ -94,21 +95,22 @@ export interface StripItem {
   count: number;
 }
 
-const URGENCY: readonly WaitStatus[] = ['approval', 'help', 'folder'];
-
 /**
- * The other sessions that wait for the user (session-screen §2.5): approvals first, then help, then
- * folders; each group in the order the sessions come. The session being shown is left out: its own
- * waits are cards on its screen.
+ * The other sessions that wait for the user (session-screen §2.5, workspaces §7): approvals first,
+ * then help, folders, stuck sessions and delegated results; each group in the order the sessions
+ * come. `held` are the delegated runs' ends not yet looked at. The session being shown is left out:
+ * its own waits are cards on its screen.
  */
-export function waitingStrip(sources: readonly StripSource[], current: LaneId | undefined): StripItem[] {
-  const items = sources
-    .filter((s) => s.lane !== current && needsUser(s.facts))
-    .map((s): StripItem => {
-      const status = sessionStatus(s.facts) as WaitStatus;
-      return { lane: s.lane, name: s.name, color: s.color, status, count: s.facts.pending.length };
-    });
-  return URGENCY.flatMap((status) => items.filter((i) => i.status === status));
+export function waitingStrip(sources: readonly StripSource[], current: LaneId | undefined, held: readonly WaitEntry[] = []): StripItem[] {
+  const waits = allWaits(sources, held).filter((w) => w.lane !== current);
+  const lanes = [...new Set(waits.map((w) => w.lane))];
+  const items = lanes.flatMap((lane): StripItem[] => {
+    const mine = waits.filter((w) => w.lane === lane);
+    const status = mostUrgent(mine.map((w) => w.kind));
+    const [first] = mine;
+    return status && first ? [{ lane, name: first.name, color: first.color, status, count: mine.length }] : [];
+  });
+  return WAIT_URGENCY.flatMap((status) => items.filter((i) => i.status === status));
 }
 
 export interface StripSummary {
@@ -124,7 +126,7 @@ export function stripSummary(items: readonly StripItem[]): StripSummary | undefi
   const [head] = items;
   if (!head) return undefined;
   const more = items.reduce((n, i) => n + i.count, 0) - 1;
-  const base = `${head.name} · ${statusLabel(head.status)}`;
+  const base = `${head.name} · ${waitKindLabel(head.status)}`;
   return { head, more, label: more > 0 ? t(`${base} 외 ${more}건`, `${base} and ${more} more`) : base };
 }
 

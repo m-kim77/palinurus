@@ -133,6 +133,14 @@ func (g GenericCLI) protectAgy(plan *sandbox.Plan, workDir string) sandbox.Suppo
 	if agyHooksInProject(plan) {
 		partial = append(partial, msgAgyHooks)
 	}
+	// The same root as the write denies: an account's whole home, else the user's ~/.gemini.
+	stateRoot := filepath.Join(geminiHome, ".gemini")
+	if g.AccountHome != "" {
+		stateRoot = geminiHome
+	}
+	if _, linked := agySettingsLinks(stateRoot, geminiHome); len(linked) > 0 {
+		partial = append(partial, msgCodexLinkedConfig+strings.Join(linked, ", "))
+	}
 	partial = append(partial, gitConfigReasons(sandbox.ScanProjectConfig(plan, globalGitConfigs(realHome)).Unreadable)...)
 	if keys := agyAPIKeysInEnv(cliEnv); len(keys) > 0 {
 		partial = append(partial, msgAgyAPIKeys+strings.Join(keys, ", "))

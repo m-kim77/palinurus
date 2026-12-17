@@ -2,9 +2,8 @@
  * What each tab group should show and hold (workspaces §3.1, §3.2, §7): which tabs go to which
  * group, and each lane group's title and colour. Pure; LaneGroups does the Chrome calls.
  */
-import { t } from '../i18n';
 import type { GroupColor } from '../activity/brand';
-import { APPROVAL_COLOR, DONE_MARK, type LaneGroupInput } from '../lane';
+import { APPROVAL_COLOR, DONE_MARK, waitKindLabel, type LaneGroupInput } from '../lane';
 
 /** The chat's group; lane ids are "lane-N", so none is this. */
 export const CHAT_KEY = 'chat';
@@ -14,11 +13,11 @@ export interface GroupLabel {
   color: GroupColor;
 }
 
-/** Waiting turns the group red with "⚠ name · 승인 대기"; an ended lane shows "name ✓"; else its activity title. */
+/** Waiting turns the group red with "⚠ name · 승인 대기" (or the kind of wait: 도움 필요, 폴더 허용 대기, 막힘, 위임 막힘, 위임 결과); an ended lane shows "name ✓"; else its activity title. */
 export function groupLabel(lane: LaneGroupInput): GroupLabel {
   if (lane.label) return { title: lane.label.title, color: lane.label.color };
   if (lane.done) return { title: `${lane.name} ${DONE_MARK}`, color: lane.color };
-  if (lane.waiting) return { title: `⚠ ${lane.name} · ${t('승인 대기', 'waiting for approval')}`, color: APPROVAL_COLOR };
+  if (lane.waiting) return { title: `⚠ ${lane.name} · ${waitKindLabel(lane.waitKind ?? 'approval').toLowerCase()}`, color: APPROVAL_COLOR };
   return { title: lane.title || lane.name, color: lane.color };
 }
 

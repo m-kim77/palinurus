@@ -5,7 +5,8 @@
 import type { GroupColor } from '../activity/brand';
 import { activityOf } from './registry';
 import type { LaneStore } from './store';
-import type { LaneId, TabId } from './types';
+import type { LaneId, PendingItem, TabId } from './types';
+import { mostUrgent, type WaitKind } from './wait-kind';
 
 export interface LaneGroupBase {
   readonly id: LaneId;
@@ -15,6 +16,8 @@ export interface LaneGroupBase {
   readonly tabIds: readonly TabId[];
   /** An approval, a folder request or a request for help is waiting for the user. */
   readonly waiting: boolean;
+  /** What it waits for, when known; a waiting group with no kind is read as an approval. */
+  readonly waitKind?: WaitKind;
   /** Ended: the group stays with a ✓ until the user ungroups it. */
   readonly done: boolean;
 }
@@ -27,6 +30,8 @@ export interface LaneGroupInput extends LaneGroupBase {
   readonly label?: { readonly title: string; readonly color: GroupColor };
 }
 
+const pendingKind = (pending: readonly PendingItem[]): WaitKind | undefined => mostUrgent(pending.map((p) => p.kind));
+
 /** The lane's group inputs. Chat lanes are left out: a chat's tabs are the chat's own group, under the chat's label (LaneGroups' chat group). */
 export function laneGroupBases(store: LaneStore): LaneGroupBase[] {
   return store
@@ -38,6 +43,7 @@ export function laneGroupBases(store: LaneStore): LaneGroupBase[] {
       color: l.color,
       tabIds: store.groupTabs(l.id),
       waiting: !l.done && (l.pending.length > 0 || activityOf(l) === 'waiting'),
+      ...(l.done || l.pending.length === 0 ? {} : { waitKind: pendingKind(l.pending) }),
       done: l.done,
     }));
 }
@@ -75,4 +81,16 @@ export function withTerminalLabel(
   label: { readonly title: string; readonly color: GroupColor } | null | undefined,
 ): LaneGroupInput[] {
   return inputs.map((l) => (label && terminal.has(l.id) ? { ...l, label } : l));
+}
+
+/**
+ * Marks the groups of sessions that wait on the user for something the lane does not list: a stuck
+ * session, a finished or stuck delegated run, a chat view's own card. The most urgent kind names the wait.
+ */
+export function withWaits<T extends LaneGroupBase>(bases: readonly T[], waits: readonly { readonly lane: LaneId; readonly kind: WaitKind }[]): T[] {
+  return bases.map((b) => {
+    if (b.done) return b;
+    const kind = mostUrgent([...waits.filter((w) => w.lane === b.id).map((w) => w.kind), ...(b.waitKind ? [b.waitKind] : [])]);
+    return kind ? { ...b, waiting: true, waitKind: kind } : b;
+  });
 }

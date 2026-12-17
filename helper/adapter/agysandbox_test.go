@@ -849,3 +849,49 @@ func TestAgySettingsLinkedOutOfTheStateFolderIsWriteDenied(t *testing.T) {
 		t.Fatalf("targets of a plain file: %+v", got)
 	}
 }
+
+func TestAgyProtectIsOrangeWhenSettingsAreLinkedOutOfTheStateFolder(t *testing.T) {
+	// Arrange
+	useFakeSandboxExec(t, t.TempDir(), agyStartupBehaviour(`exit 0`))
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	g := agyFixture(t, "1.6.0", agyHelp)
+	dotfiles := t.TempDir()
+	writeTree(t, dotfiles, map[string]string{"agy-settings.json": `{"model":"Gemini 4 Hydrogen (High)"}`})
+	settings := filepath.Join(g.Home, agyStateRel, "settings.json")
+	if err := os.Remove(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dotfiles, "agy-settings.json"), settings); err != nil {
+		t.Fatal(err)
+	}
+	project := canonicalDir(t.TempDir())
+	plan := protectedPlanWithInternet(t, true, sandbox.Folder{Path: project, Access: sandbox.ReadWrite})
+
+	// Act
+	got := g.protectAgy(plan, project)
+
+	// Assert
+	if !got.Applied || !slices.Contains(got.Partial, msgCodexLinkedConfig+"settings.json") {
+		t.Fatalf("support = %+v", got)
+	}
+	if status := sandbox.Decide(got); status.Level != sandbox.LevelOrange {
+		t.Fatalf("status = %+v", status)
+	}
+}
+
+func TestAgyProtectNamesNoLinkForAPlainSettingsFile(t *testing.T) {
+	// Arrange
+	useFakeSandboxExec(t, t.TempDir(), agyStartupBehaviour(`exit 0`))
+	g := agyFixture(t, "1.6.0", agyHelp)
+	project := canonicalDir(t.TempDir())
+	plan := protectedPlanWithInternet(t, true, sandbox.Folder{Path: project, Access: sandbox.ReadWrite})
+
+	// Act
+	got := g.protectAgy(plan, project)
+
+	// Assert
+	if slices.Contains(got.Partial, msgCodexLinkedConfig+"settings.json") {
+		t.Fatalf("partial = %q", got.Partial)
+	}
+}

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { setLang } from '../../src/lib/i18n';
 import { groupLabel, planGroups, CHAT_KEY } from '../../src/lib/browser/lane-group-plan';
-import { laneGroupBases, LaneStore, withActivity, withTerminalLabel, type LaneGroupInput } from '../../src/lib/lane';
+import { laneGroupBases, LaneStore, withActivity, withTerminalLabel, withWaits, type LaneGroupInput } from '../../src/lib/lane';
 
 beforeEach(() => setLang('ko'));
 
@@ -127,5 +127,47 @@ describe('the panel terminal’s CLI lane', () => {
   it('keeps the lane’s own label outside terminal background mode', () => {
     const lanes = [input({ id: 'lane-1', waiting: true })];
     expect(withTerminalLabel(lanes, new Set(['lane-1']), null).map(groupLabel)).toEqual([{ title: '⚠ Claude Code ① · 승인 대기', color: 'red' }]);
+  });
+});
+
+describe('the kind of wait in the group title', () => {
+  it('names the kind: approval, help, folder, stuck, delegate result', () => {
+    const title = (waitKind: LaneGroupInput['waitKind']) => groupLabel(input({ waiting: true, waitKind })).title;
+
+    expect(title(undefined)).toBe('⚠ Claude Code ① · 승인 대기');
+    expect(title('approval')).toBe('⚠ Claude Code ① · 승인 대기');
+    expect(title('help')).toBe('⚠ Claude Code ① · 도움 필요');
+    expect(title('folder')).toBe('⚠ Claude Code ① · 폴더 허용 대기');
+    expect(title('blocked')).toBe('⚠ Claude Code ① · 막힘');
+    expect(title('delegate-stuck')).toBe('⚠ Claude Code ① · 위임 막힘');
+    expect(title('delegate-done')).toBe('⚠ Claude Code ① · 위임 결과');
+  });
+
+  it('laneGroupBases takes the kind from the most urgent pending item', () => {
+    const store = new LaneStore();
+    const a = store.open({ kind: 'mcp', session: 's1', client: 'Claude Code' });
+    store.addPending(a.id, { id: 'f', kind: 'folder' });
+    store.addPending(a.id, { id: 'h', kind: 'help' });
+
+    expect(laneGroupBases(store)[0]).toMatchObject({ waiting: true, waitKind: 'help' });
+  });
+
+  it('withWaits marks a stuck or delegate wait red and keeps a more urgent pending kind', () => {
+    const bases = [input({ id: 'a' }), input({ id: 'b', waiting: true, waitKind: 'approval' }), input({ id: 'c' }), input({ id: 'd', done: true })];
+
+    const marked = withWaits(bases, [
+      { lane: 'a', kind: 'delegate-done' },
+      { lane: 'a', kind: 'blocked' },
+      { lane: 'b', kind: 'blocked' },
+      { lane: 'd', kind: 'blocked' },
+    ]);
+
+    expect(marked.map((m) => [m.waiting, m.waitKind])).toEqual([
+      [true, 'blocked'],
+      [true, 'approval'],
+      [false, undefined],
+      [false, undefined],
+    ]);
+    expect(bases[0]!.waiting).toBe(false);
   });
 });

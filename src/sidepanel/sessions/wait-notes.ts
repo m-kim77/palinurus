@@ -1,12 +1,12 @@
 // What the session screen tells the user when a session waits on them, without React or Chrome
 // (workspaces §7): which waits count, what the badge and the notification say, and when the
 // finished or stuck delegate of a session is held until the user has looked at the session.
-import type { LaneColor, LaneId } from '../../lib/lane';
+import type { LaneColor, LaneId, WaitKind } from '../../lib/lane';
 import { t } from '../../lib/i18n';
 import type { StripSource } from './screen-model';
 
 /** Approval, help and folder waits come from the lane's pending list; the rest from the session itself. */
-export type NoteKind = 'approval' | 'help' | 'folder' | 'blocked' | 'delegate-done' | 'delegate-stuck';
+export type NoteKind = WaitKind;
 
 export interface WaitEntry {
   /** One per wait: the lane and the pending item, or the lane and the run. */

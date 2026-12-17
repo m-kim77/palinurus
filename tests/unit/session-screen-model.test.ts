@@ -173,8 +173,34 @@ describe('waitingStrip', () => {
     expect(waitingStrip([source('a', { pending: wait('folder') }), source('b', { pending: wait('approval') })], undefined).map((i) => i.lane)).toEqual(['b', 'a']);
   });
 
-  it('sessions that only work or are blocked are not listed', () => {
-    expect(waitingStrip([source('a', { activity: 'running' }), source('b', { blocked: true }), source('c', { delegating: true })], undefined)).toEqual([]);
+  it('sessions that only work or delegate are not listed', () => {
+    expect(waitingStrip([source('a', { activity: 'running' }), source('c', { delegating: true })], undefined)).toEqual([]);
+  });
+
+  it('a stuck session is listed after the approvals, help and folders', () => {
+    const items = waitingStrip([source('a', { blocked: true }), source('b', { pending: wait('folder') })], undefined);
+
+    expect(items.map((i) => [i.lane, i.status])).toEqual([
+      ['b', 'folder'],
+      ['a', 'blocked'],
+    ]);
+    expect(stripSummary(items.slice(1))!.label).toBe('S a · 막힘');
+  });
+
+  it('a held delegate end is listed on the session that asked, as stuck or as a result', () => {
+    const held = [
+      { key: 'a:run:1', lane: 'a', name: 'S a', color: 'blue' as const, kind: 'delegate-done' as const },
+      { key: 'b:run:2', lane: 'b', name: 'S b', color: 'blue' as const, kind: 'delegate-stuck' as const },
+    ];
+
+    const items = waitingStrip([source('a'), source('b'), source('c')], 'c', held);
+
+    expect(items.map((i) => [i.lane, i.status])).toEqual([
+      ['b', 'delegate-stuck'],
+      ['a', 'delegate-done'],
+    ]);
+    expect(stripSummary(items)!.label).toBe('S b · 위임 막힘 외 1건');
+    expect(waitingStrip([source('a')], 'a', held).map((i) => i.lane)).toEqual(['b']);
   });
 
   it('summarises as "name · status 외 N건" and has nothing to say when empty', () => {

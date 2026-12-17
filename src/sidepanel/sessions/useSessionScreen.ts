@@ -14,6 +14,7 @@ import type { TerminalController } from '../terminal-hook';
 import type { ChatViews } from './chat-views';
 import { followedSession, sessionStatus, statusLabel, type SessionFacts } from './model';
 import { useWaitNotes } from './useWaitNotes';
+import type { WaitEntry } from './wait-notes';
 import { cardBelongsTo, chatPending, laneOfTerminalSession, screenLaneId, sessionFacts, terminalSessionOfLane, waitingStrip, type StripItem, type StripSource } from './screen-model';
 
 /** A session as a row of the session tab row. A chat view's id is its view id, an external session's its lane id. */
@@ -39,6 +40,8 @@ export interface SessionScreen {
   cardsFor: (lane: LaneId | undefined) => (card: BridgeCard) => boolean;
   /** Sessions other than the one on screen that wait for the user. */
   strip: readonly StripItem[];
+  /** Every wait the sessions have (workspaces §7): the tab groups name the kind of each. */
+  waits: readonly WaitEntry[];
   /** Switches the panel to that session (the strip's button): nothing else. */
   goTo: (lane: LaneId) => void;
 }
@@ -93,8 +96,6 @@ export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top,
   const terminalLane = laneOfTerminalSession(bridge.records, terminal.selectedSessionId);
   const current = top === 'chat' ? (openLane ?? shownChatLane) : top === 'terminal' ? terminalLane : undefined;
 
-  const strip = enabled ? waitingStrip([...chatRows, ...externalRows, ...terminalSources], current) : [];
-
   const screenOf = useCallback((lane: LaneId) => screenLaneId((id) => store.get(id), lane), [store]);
   const cardsFor = useCallback((lane: LaneId | undefined) => (card: BridgeCard) => cardBelongsTo(card, lane, screenOf), [screenOf]);
 
@@ -121,7 +122,8 @@ export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top,
     [views, showTop],
   );
 
-  useWaitNotes({ enabled, notify, store, sources: [...chatRows, ...externalRows, ...terminalSources], current, runs: bridge.delegates.runs, goTo });
+  const { waits, held } = useWaitNotes({ enabled, notify, store, sources: [...chatRows, ...externalRows, ...terminalSources], current, runs: bridge.delegates.runs, goTo });
+  const strip = enabled ? waitingStrip([...chatRows, ...externalRows, ...terminalSources], current, held) : [];
 
   // The panel follows the lane of a tab the user switched to; the extension's own switches are not the user's.
   useEffect(() => {
@@ -162,5 +164,5 @@ export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top,
   const closeExternal = useCallback(() => setOpen(undefined), []);
 
   if (!enabled) return undefined;
-  return { externalRows, openLane, openExternal, closeExternal, bridge, cardsFor, strip, goTo };
+  return { externalRows, openLane, openExternal, closeExternal, bridge, cardsFor, strip, waits, goTo };
 }
