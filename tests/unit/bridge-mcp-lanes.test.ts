@@ -29,6 +29,7 @@ function setup() {
   const life = { dropped: [] as string[], returned: [] as string[], ended: [] as string[] };
   const ended: [string, number[]][] = [];
   const returned: string[] = [];
+  const superseded: string[] = [];
   const lanes = new McpLanes({
     store,
     challenge: (session, nonce) => challenges.push({ session, nonce }),
@@ -39,6 +40,7 @@ function setup() {
     },
     onEnded: (lane, tabs) => ended.push([lane, [...tabs]]),
     onReturned: (lane) => returned.push(lane),
+    onSuperseded: (session) => superseded.push(session),
   });
   const challengeOf = (session: string) => challenges.filter((c) => c.session === session).at(-1)!;
   /** The process holding `key` answers the session's latest challenge, as the bridge does. */
@@ -54,7 +56,7 @@ function setup() {
   };
   /** A call from a session that never registered a key. */
   const unkeyed = async (session: string, client = 'claude-code') => laneOfResult(await lanes.laneFor(session, client));
-  return { unkeyed, store, lanes, challenges, life, ended, returned, challengeOf, prove, connect };
+  return { superseded, unkeyed, store, lanes, challenges, life, ended, returned, challengeOf, prove, connect };
 }
 
 beforeEach(() => vi.useFakeTimers());
@@ -148,6 +150,28 @@ describe('lanes across a dropped connection', () => {
     vi.advanceTimersByTime(BRIDGE_GRACE_MS);
     expect(store.get(lane.id)?.done).toBe(false);
     expect(life.ended).toEqual([]);
+  });
+
+  it('a proven return on a new connection, before the hub dropped the old one, stops the old connection’s calls', async () => {
+    const { lanes, connect, superseded, returned } = setup();
+    const key = await newSessionKey();
+    const lane = await connect(S1, key);
+    // No drop: the old connection is still open when the same process proves itself again.
+    const back = await connect(S2, key);
+    expect(back.id).toBe(lane.id);
+    expect(superseded).toEqual([S1]);
+    expect(returned).toEqual([lane.id]);
+    expect(lanes.laneOf(S1)).toBeUndefined();
+    expect(await lanes.laneFor(S1, 'claude-code')).toEqual({ ok: false, reason: 'gone' });
+  });
+
+  it('a return after the hub dropped the old connection supersedes nothing', async () => {
+    const { lanes, connect, superseded } = setup();
+    const key = await newSessionKey();
+    await connect(S1, key);
+    lanes.drop(S1);
+    await connect(S2, key);
+    expect(superseded).toEqual([]);
   });
 
   it('a call made while the proof is under way waits for it and lands in the returning lane', async () => {

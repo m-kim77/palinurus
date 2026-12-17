@@ -56,6 +56,8 @@ export class BridgeLink {
   private queue: Promise<void> = Promise.resolve();
   private terminalCalls = new Map<string, string>();
   private running = new Map<string, AbortController>();
+  /** The hub session of each running or queued call. */
+  private callSessions = new Map<string, string>();
   /** Sockets whose hub proved the token: the only ones whose calls are run. */
   private readyFlags = new WeakSet<WebSocket>();
   private opts: LinkOptions;
@@ -76,6 +78,14 @@ export class BridgeLink {
       this.ws!.send(JSON.stringify({ type: 'result', id, error: true, text }));
       this.running.delete(id);
     }
+  }
+
+  /**
+   * Stops every running and queued call of a hub session: its connection no longer speaks for its
+   * lane (the same process proved itself on a newer one), so nothing it asked for may still happen.
+   */
+  cancelSession(session: string) {
+    for (const [id, s] of this.callSessions) if (s === session) this.running.get(id)?.abort();
   }
 
   cancelTerminal(sessionId: string) {
@@ -171,6 +181,7 @@ export class BridgeLink {
   private enqueue(ws: WebSocket, call: BridgeCall) {
     const ctrl = new AbortController();
     this.running.set(call.id, ctrl);
+    this.callSessions.set(call.id, call.session);
     if (call.sessionId) this.terminalCalls.set(call.id, call.sessionId);
     const admit = this.opts.admit;
     if (!admit) return this.take(ws, call, ctrl);
@@ -191,6 +202,7 @@ export class BridgeLink {
         }
       }
       this.terminalCalls.delete(call.id);
+      this.callSessions.delete(call.id);
       if (!this.running.delete(call.id)) return;
       if (this.ready(ws)) ws.send(JSON.stringify({ type: 'result', id: call.id, ...r }));
     });

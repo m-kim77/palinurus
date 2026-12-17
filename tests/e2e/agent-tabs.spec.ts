@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { SwToPanelMessage } from '../../src/lib/native/protocol';
 import { expect, test } from './fixtures';
-import { freePort, mcpClient, textOf } from './mcp-client';
+import { freePort, helperMcpClient, textOf } from './mcp-client';
 import { startSite } from './servers';
 
 let site: Awaited<ReturnType<typeof startSite>>;
@@ -139,13 +139,15 @@ test('background mode collapses Pilot group, updates static labels/colors, suppo
   await expect.poll(async () => (await groupInfo(gid)).collapsed).toBe(true);
   await expect(panel.getByTestId('terminal-collapse-notice')).toHaveCount(0);
 
-  // Connect real MCP client and operate inside the COLLAPSED tab group!
-  const claude = await mcpClient('claude-code', port, token);
+  // Connect the terminal CLI's MCP server (its calls carry the terminal session's id) and operate inside the COLLAPSED tab group!
+  const claude = await helperMcpClient('claude-code', port, token, 's-bg');
   let openedTabId = -1;
   try {
-    await expect(panel.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    await expect(panel.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 30_000 });
 
-    // 1. open_tab creates a background tab (active: false), keeps panelTabId active, and stays in the collapsed group.
+    // 1. open_tab creates a background tab (active: false), keeps panelTabId active, and joins the MCP session's own group:
+    // the tab it works in left the chat's Pilot group for its lane's group, which collapses the same way. The terminal
+    // CLI's lane keeps the terminal's labels (🤖 Pilot ●/!/✓), as the Pilot group showed before lanes.
     const openRes = textOf(await claude.callTool({ name: 'open_tab', arguments: { url: `${site.url}/page2.html` } }));
     expect(openRes).toContain('Opened T2');
     await expect(panel.getByTestId('terminal-agent-tabs-status')).toContainText('에이전트 탭 1 / 6');
@@ -154,8 +156,12 @@ test('background mode collapses Pilot group, updates static labels/colors, suppo
     expect(activeNow).toBe(panelTabId);
 
     openedTabId = await panel.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)!.id!, `${site.url}/page2.html`);
-    await expect.poll(() => groupOf(openedTabId)).toBe(gid);
-    await expect.poll(async () => (await groupInfo(gid)).collapsed).toBe(true);
+    await expect.poll(() => groupOf(openedTabId)).toBeGreaterThan(0);
+    const laneGid = await groupOf(openedTabId);
+    expect(laneGid).not.toBe(gid);
+    expect(await groupOf(targetTabId)).toBe(laneGid);
+    await expect.poll(() => groupInfo(laneGid)).toMatchObject({ title: '🤖 Pilot ●', color: 'purple' });
+    await expect.poll(async () => (await groupInfo(laneGid)).collapsed).toBe(true);
 
     // 2. Debugger operation (real click + snapshot) & screenshot inside the COLLAPSED tab group ([확인 필요] check).
     const shotRes = await claude.callTool({ name: 'screenshot', arguments: {} });
@@ -173,19 +179,19 @@ test('background mode collapses Pilot group, updates static labels/colors, suppo
     const clickOut = textOf(await claude.callTool({ name: 'click', arguments: { ref: farBtnRef } }));
     expect(clickOut).toContain('Clicked');
     expect(await target.locator('#result').textContent()).toBe('Far button clicked');
-    expect((await groupInfo(gid)).collapsed).toBe(true);
+    expect((await groupInfo(laneGid)).collapsed).toBe(true);
 
-    // Trigger a risky click to verify waiting group label "🤖 Pilot !" + color change.
+    // Trigger a risky click to verify the waiting label "🤖 Pilot !" + color change on the CLI's group.
     const payRef = Number(/\[(\d+)\] button "Pay now"/.exec(swRes)?.[1]);
     expect(payRef).toBeGreaterThan(0);
 
     const pendingClick = claude.callTool({ name: 'click', arguments: { ref: payRef } });
     await expect(panel.getByTestId('terminal-drawer')).toBeVisible({ timeout: 15_000 });
-    await expect.poll(() => groupInfo(gid)).toMatchObject({ title: '🤖 Pilot !', color: 'yellow' });
+    await expect.poll(() => groupInfo(laneGid)).toMatchObject({ title: '🤖 Pilot !', color: 'yellow' });
 
     await panel.getByTestId('bridge-confirm-deny').click();
     await pendingClick;
-    await expect.poll(() => groupInfo(gid)).toMatchObject({ title: '🤖 Pilot ●', color: 'purple' });
+    await expect.poll(() => groupInfo(laneGid)).toMatchObject({ title: '🤖 Pilot ●', color: 'purple' });
 
     // 3. Top bar "에이전트 탭 정리" closes the agent-opened tab and keeps the user's tab open.
     await panel.getByTestId('terminal-cleanup-tabs').click();

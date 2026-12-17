@@ -4,11 +4,13 @@ export { DONE_MARK, laneName, laneTitle, numberMark, smallestFree } from './name
 export { aliasText, parseAlias } from './aliases';
 export { activityOf } from './registry';
 export type { ClaimOutcome, GoneOutcome, MoveOutcome, Ownership, ReplaceOutcome } from './owners';
-export { chooseFirstTab, NOTE_HANDOVER, NOTE_NEW_TAB } from './first-tab';
+export { chooseFirstTab, NOTE_HANDOVER, NOTE_NEW_TAB, NOTE_VIEWED_TAKEN } from './first-tab';
 export type { FirstTabChoice, FirstTabInput, TabOwnerFacts } from './first-tab';
 export { decidePopup } from './popup';
 export type { PopupDecision, PopupFacts, PopupOpener, PopupReason, UnassignedReason } from './popup';
 export { LaneStore } from './store';
-export type { EndResult, FirstTabAssignment, FirstTabResult, ReplaceEvent, StoreClaim, StoreMove } from './store';
+export type { EndResult, FirstTabAssignment, FirstTabResult, ReplaceEvent, StoreClaim, StoreMove, TabLeftEvent, TabTakenEvent } from './store';
 export { LaneDelegateTabs } from './delegate-tabs';
 export type { LaneDelegateTabsDeps, LaneGrant, LentTab } from './delegate-tabs';
+export { laneGroupBases, withActivity, withTerminalLabel } from './group-input';
+export type { LaneGroupBase, LaneGroupInput, LaneWork } from './group-input';

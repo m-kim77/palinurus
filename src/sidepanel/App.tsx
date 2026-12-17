@@ -1,8 +1,9 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import type { ChatLanes } from './chat-lane-tabs';
 import { getLang, setLang, t } from '../lib/i18n';
 import { syncAllServed } from '../lib/providers/served';
 import { loadSavedRequests, type SavedRequests } from '../lib/netruns/store';
-import { isBackgroundTabMode, resolveBackgroundGroupStatus } from '../lib/browser/agent-tabs';
+import { backgroundGroupLabel, isBackgroundTabMode, resolveBackgroundGroupStatus } from '../lib/browser/agent-tabs';
 import { terminalViewMode, useSettings } from '../lib/settings';
 import { AutomationTab } from './components/AutomationTab';
 import { AutoAllowBar } from './components/autoallow/AutoAllow';
@@ -53,7 +54,18 @@ export function App() {
   const lanes = usePanelLanes();
   const agentTabs = useAgentTabs(target, lanes);
   const [folders, reloadFolders] = useFolders();
-  const chat = useChat(settings, target, folders);
+  // The chat never works in a tab an MCP session's lane has (§3.1 handover).
+  const chatLanes = useMemo<ChatLanes>(
+    () => ({
+      nameOf: (tab) => {
+        const owner = lanes.store.ownerOf(tab);
+        return owner ? lanes.store.get(owner)?.name : undefined;
+      },
+      onTabTaken: (f) => lanes.store.onTabTaken((e) => f(e.tab, lanes.store.get(e.lane)?.name ?? e.lane)),
+    }),
+    [lanes.store],
+  );
+  const chat = useChat(settings, target, folders, chatLanes);
   // Kept by the panel, not the service worker (which Chrome stops when idle): runs while the panel is open.
   const terminal = useTerminal(!!settings?.terminal?.enabled);
   useEffect(() => {
@@ -120,12 +132,11 @@ export function App() {
     target,
     !!settings && settings.groupTabs !== false,
     bgModeActive,
-    (id) => {
-      agentTabs.unregister(id);
-      // Taken out of the group by the user: its lane lets go of it too.
-      lanes.leave(id);
-    },
-    lanes.tabs,
+    // Taken out of a group by the user: the group's lane has let go of it already (useScopeGroup).
+    (id) => agentTabs.unregister(id),
+    lanes,
+    work,
+    backgroundStatus ? backgroundGroupLabel(backgroundStatus) : null,
   );
   useActivityDisplay(settings, work, backgroundStatus);
   // Local servers serve what is loaded in their own app (Unsloth Studio, LM Studio, Ollama):

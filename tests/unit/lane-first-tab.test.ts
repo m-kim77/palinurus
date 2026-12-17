@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chooseFirstTab, LaneStore, NOTE_HANDOVER, NOTE_NEW_TAB } from '../../src/lib/lane';
+import { chooseFirstTab, LaneStore, NOTE_HANDOVER, NOTE_NEW_TAB, NOTE_VIEWED_TAKEN } from '../../src/lib/lane';
 import type { FirstTabResult, LaneActivity, TabOwnerFacts } from '../../src/lib/lane';
 
 const choiceOf = (r: FirstTabResult) => (r.ok ? r.choice : undefined);
@@ -24,6 +24,12 @@ describe('first tab of a new lane', () => {
     const choice = chooseFirstTab({ picked: 1, viewed: 2, ownerOf: owners({ 1: mcpLane }), firstMcp: false });
 
     expect(choice).toEqual({ action: 'claim', tab: 2, source: 'viewed' });
+  });
+
+  it('with nothing picked and the viewed tab another session’s, the note names the viewed tab, not a pick', () => {
+    const choice = chooseFirstTab({ viewed: 2, ownerOf: owners({ 2: mcpLane }), firstMcp: false });
+
+    expect(choice).toEqual({ action: 'new-tab', note: NOTE_VIEWED_TAKEN });
   });
 
   it('opens a new tab and says why when both tabs belong to other lanes', () => {

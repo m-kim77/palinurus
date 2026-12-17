@@ -49,7 +49,7 @@ test('an MCP client shows who works where, out of the way of its own reading, cl
       const g = (await chrome.tabs.get(t)).groupId;
       return g > 0 ? (await chrome.tabGroups.get(g)).title : '';
     }, tabId);
-    await expect.poll(groupTitle).toMatch(/^Claude Code · /);
+    await expect.poll(groupTitle).toMatch(/^Claude Code ① · /);
 
     // A screenshot is taken with the indicators hidden (the page sees the host's style change).
     await target.evaluate(() => {

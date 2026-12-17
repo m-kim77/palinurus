@@ -1,7 +1,8 @@
 /**
- * The chat's tabs as a Chrome tab group, one per window, titled with who works there and what
+ * One set of tabs as a Chrome tab group, one per window, titled with who works there and what
  * it does ("Sonnet 5.5 · 클릭 중"; "🤖 Pilot" until told), so the tab strip shows
- * which tabs the AI works in. It goes both ways: a tab the user drags into the group joins the
+ * which tabs the AI works in. The chat's tabs and each lane's are one of these each, kept
+ * together by LaneGroups (lane-groups.ts). It goes both ways: a tab the user drags into the group joins the
  * chat's tabs, and one dragged out leaves them. Tabs already in a group of the user's own, and
  * pinned tabs (which cannot be grouped), stay where they are.
  */
@@ -61,6 +62,16 @@ export class ScopeGroup {
   /** Our group ids, for the background worker to ungroup when the panel closes. */
   list(): number[] {
     return [...this.owned];
+  }
+
+  /** The tabs the group is meant to hold now (what the last sync asked for, and tabs the user dragged in or out since). */
+  tabs(): number[] {
+    return [...this.ids];
+  }
+
+  /** Whether a sync Chrome refused is waiting to be tried again. */
+  isRetrying(): boolean {
+    return this.retry !== undefined;
   }
 
   /** Shows `title` in `color` on our groups (now, and on groups made later). */
@@ -186,6 +197,7 @@ export class ScopeGroup {
 
   private async apply() {
     clearTimeout(this.retry);
+    this.retry = undefined;
     const result = await this.regroup();
     // Tabs the user had put in a second group of ours are the chat's too (counted here first, so
     // the groupId event of the merge is not taken for another join).
@@ -195,9 +207,9 @@ export class ScopeGroup {
       this.hooks.onJoin(id);
     }
     await this.syncCollapse();
-    this.changed();
     if (result.ok) this.retries = 0;
     else if (this.retries++ < 10) this.retry = setTimeout(() => void this.enqueue(() => this.apply()), 500);
+    this.changed();
   }
 
   /** Reconciles each owned group's collapsed state; never calls update when already in the target state. */

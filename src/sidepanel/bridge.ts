@@ -10,6 +10,7 @@ import { autoAllow, type PressedAction } from '../lib/autoallow/store';
 import { allowingConfirm, allowingUpload, hostOfUrl, newSessionAllowance, type AskKind, type AskOffer, type RiskyOutcome, type SessionAllowance } from '../lib/agent/allow';
 import { runLock } from '../lib/agent/runlock';
 import { describeCall, executeTool, type ToolContext } from '../lib/agent/tools';
+import { recordFailure, recordOutcome, runRecorded, type CallRecords } from './bridge-record';
 import { MASK } from '../lib/agent/steps';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
 import { bridgeToolDefs, bridgeVault, personalSession, IMAGE_TOOLS } from '../lib/bridge/tools';
@@ -19,7 +20,7 @@ import type { SnapshotMemo } from '../lib/browser/delta';
 import { endClient, forgetClient } from '../lib/read/store';
 import { MAX_AGENT_TABS } from '../lib/browser/agent-tabs';
 import { TabScope } from '../lib/browser/tabscope';
-import { isFolderPermissionError, type FolderSource } from '../lib/files/store';
+import type { FolderSource } from '../lib/files/store';
 import { t } from '../lib/i18n';
 import { rawRequestSites, readerChoice, sitePolicy, type Settings } from '../lib/settings';
 import { VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
@@ -30,9 +31,12 @@ import type { AgentTabsController, TargetTab } from './hooks';
 import { ANSWER_WAIT_MS, PANEL_CLOSED, waitingCards, waitForCard, attention, bridgeAsk, type BridgePending } from './bridge-ask';
 import { captchaAsker, type CaptchaPending } from './captcha-ask';
 import { McpLanes, TOO_MANY_SESSIONS, type SessionLifecycle } from '../lib/bridge/mcp-lanes';
-import { keepScopeToLane } from '../lib/bridge/lane-tabs';
-import type { LaneId } from '../lib/lane';
+import { LaneScopeSync } from '../lib/bridge/lane-tabs';
+import { BrowserController } from '../lib/browser/actions';
+import { linkedAbort, tabTakenAway, TABLESS_TOOLS, watchLaneTabs } from './bridge-call-tabs';
+import type { Lane, LaneId, PendingKind } from '../lib/lane';
 import { laneRunTabs } from './bridge-lane';
+import { laneCard } from './bridge-pending';
 import type { PanelLanes } from './lanes';
 
 /** How long an MCP client's indicators stay after its last call. */
@@ -183,8 +187,10 @@ export function useBridge(
     return id;
   };
   const patch = (id: number, p: Partial<BridgeRecord>) => setRecords((xs) => xs.map((x) => (x.id === id ? { ...x, ...p } : x)));
+  // The user is likely in the terminal: Chrome took a folder's access back, and only they can give it again.
+  const callRecords: CallRecords = { push, patch, folderLost: (client) => notifyFolder(client) };
 
-  const ask = (what: string, kind: AskKind, client: string, signal: AbortSignal, tab: string, site?: string, offer?: AskOffer) =>
+  const ask = (what: string, kind: AskKind, client: string, signal: AbortSignal, tab: string, show: (p: BridgePending | null) => void, site?: string, offer?: AskOffer) =>
     bridgeAsk({
       what,
       kind,
@@ -193,7 +199,7 @@ export function useBridge(
       tab,
       site,
       signal,
-      show: setPending,
+      show,
       // The user is likely in the terminal, not looking at the panel.
       notify: () =>
         attention(
@@ -221,13 +227,21 @@ export function useBridge(
   const notifyIdentity = (client: string) =>
     attention(`bridge-identity-${uid++}`, t(`${client}가 본인정보를 입력하려고 합니다. 사이드 패널에서 확인하세요.`, `${client} wants to fill your identity details. Answer it in the side panel.`));
 
-  /** Each MCP client's indicators, kept between its calls and taken away once it goes quiet. */
-  const activities = useRef(new Map<string, { reporter: ActivityReporter; idle?: ReturnType<typeof setTimeout> }>());
-  const activityOf = (client: string) => {
-    let a = activities.current.get(client);
-    if (!a) activities.current.set(client, (a = { reporter: new ActivityReporter('mcp', client, brandOf(client)) }));
+  /** Each MCP lane's indicators, kept between its calls and taken away once it goes quiet. */
+  const activities = useRef(new Map<LaneId, { reporter: ActivityReporter; idle?: ReturnType<typeof setTimeout> }>());
+  /** The lane's own: two sessions of one client each show their name (Claude Code ①, Claude Code ②) and their own tab group title. */
+  const activityOf = (lane: Lane, client: string) => {
+    let a = activities.current.get(lane.id);
+    if (!a) activities.current.set(lane.id, (a = { reporter: new ActivityReporter('mcp', lane.name, brandOf(client), undefined, lane.id) }));
     clearTimeout(a.idle);
     return a;
+  };
+  const endActivity = (lane: LaneId) => {
+    const a = activities.current.get(lane);
+    if (!a) return;
+    clearTimeout(a.idle);
+    void a.reporter.end();
+    activities.current.delete(lane);
   };
   const endActivities = () => {
     for (const a of activities.current.values()) {
@@ -238,7 +252,7 @@ export function useBridge(
   };
 
   const run = async (call: BridgeCall, signal: AbortSignal): Promise<CallResult> => {
-    const { settings, target, folders, agentTabs: tabsCtrl } = latest.current;
+    const { settings, folders, agentTabs: tabsCtrl } = latest.current;
     if (!settings) return { text: 'Palinurus is still starting.', error: true };
     const sites = sitePolicy(settings);
     // The same reading as the offered list's: a locked vault is offered, and so it is run.
@@ -257,10 +271,48 @@ export function useBridge(
     if (!found || signal.aborted) return { text: SESSION_GONE, error: true };
     if (!found.ok) return { text: found.reason === 'full' ? TOO_MANY_SESSIONS : found.reason === 'cancelled' ? 'Cancelled.' : SESSION_GONE, error: true };
     const lane = found.lane;
-    if (runLock.busy) return { text: BUSY, error: true };
-    // The lane's own tabs; its first call claims the picked tab, else the viewed one, else a new tab.
+    // Taken with the check, before anything is awaited (a new tab, the page): a chat or automation run cannot start in between.
+    const release = runLock.tryTake();
+    if (!release) return { text: BUSY, error: true };
+    const call$ = linkedAbort(signal);
+    try {
+      return await runInLane(call, call$, lane, { settings, folders, tabsCtrl, sites, vault, vaultLocked, identityNow, reader, sessionId, personal });
+    } finally {
+      call$.dispose();
+      release();
+    }
+  };
+
+  /** A file-only call of a lane that has no tab yet: it gets none (tabs are assigned at the first browser call). */
+  const runTabless = async (call: BridgeCall, signal: AbortSignal, lane: Lane, base: Pick<ToolContext, 'folders' | 'sites' | 'toolGroups'>): Promise<CallResult> => {
+    let own = sessions.current.get(lane.id);
+    if (!own) sessions.current.set(lane.id, (own = newBridgeSession()));
+    const ctx: ToolContext = { ...base, browser: new BrowserController(chrome.tabs.TAB_ID_NONE, signal), vision: IMAGE_TOOLS.has(call.name), signal, clientId: readClient(lane.id), activeSecrets: own.secrets, turnSecrets: new Set<string>() };
+    return runRecorded(callRecords, clientLabel(call.client), call.name, describeCall(call.name, call.args), () => executeTool(call.name, call.args, ctx));
+  };
+
+  type RunBase = {
+    settings: Settings;
+    folders: FolderSource[];
+    tabsCtrl?: AgentTabsController;
+    sites: ReturnType<typeof sitePolicy>;
+    vault: Awaited<ReturnType<typeof bridgeVault>>['vault'];
+    vaultLocked: boolean;
+    identityNow: IdentityHint[];
+    reader: ReturnType<typeof readerChoice>;
+    sessionId?: string;
+    personal: boolean;
+  };
+
+  const runInLane = async (call: BridgeCall, call$: ReturnType<typeof linkedAbort>, lane: Lane, base: RunBase): Promise<CallResult> => {
+    const { settings, folders, tabsCtrl, sites, vault, vaultLocked, identityNow, reader, sessionId, personal } = base;
+    const signal = call$.signal;
     const laneStore = latest.current.lanes.store;
-    const start = await laneRunTabs(latest.current.lanes, lane.id, target, tabsCtrl?.current).catch((e: Error) => ({ error: `Error: ${e.message}` }));
+    markTerminalLane(lane.id, sessionId);
+    if (TABLESS_TOOLS.has(call.name) && laneStore.tabsOf(lane.id).length === 0) return runTabless(call, signal, lane, { folders, sites, toolGroups: settings.toolGroups });
+    // The lane's own tabs; its first browser call claims the picked tab, else the viewed one, else a new tab.
+    // The panel's target is read when the tabs are decided, not as it was when the call came in.
+    const start = await laneRunTabs(latest.current.lanes, lane.id, () => latest.current.target, tabsCtrl?.current).catch((e: Error) => ({ error: `Error: ${e.message}` }));
     if ('error' in start) return { text: start.error, error: true };
     const ids = [...start.ids];
     const client = clientLabel(call.client);
@@ -274,13 +326,16 @@ export function useBridge(
       own.closable.add(start.opened);
       tabsCtrl?.register(start.opened);
     }
-    runLock.set(true);
     tabsCtrl?.setRunning(true);
     // The user's CAPTCHA answer: hidden for this call only, kept nowhere, gone when it returns.
     const turnSecrets = new Set<string>();
-    const work = activityOf(client);
+    const work = activityOf(lane, client);
+    // The cards this call shows: while one waits, the lane's tab group is red.
+    const card = <T>(kind: PendingKind, name: string, show: (p: T | null) => void) => laneCard(latest.current.lanes, lane.id, kind, `${call.id}:${name}`, show);
     // T1, T2… are the lane's: numbered by the lane store, resolved only among the lane's tabs.
-    const scope = new TabScope(ids, own.current ?? ids[0], new Map(laneStore.aliasNumbers(lane.id)), {
+    const sync = new LaneScopeSync(laneStore, lane.id, ids);
+    let taken: string | undefined;
+    const scope: TabScope = new TabScope(ids, start.current ?? own.current ?? ids[0], new Map(laneStore.aliasNumbers(lane.id)), {
       signal,
       // Its own: one client cannot close a tab another client opened.
       closable: own.closable,
@@ -288,7 +343,7 @@ export function useBridge(
       onChange: (_next, cur) => {
         // Tabs it opened (or a page opened) join the lane; tabs it closed leave it. A tab another
         // lane has is taken out of the scope again (that change reports itself).
-        if (keepScopeToLane(laneStore, lane.id, scope)) return;
+        if (sync.apply(scope)) return;
         latest.current.lanes.changed();
         own.current = cur;
       },
@@ -301,13 +356,24 @@ export function useBridge(
         latest.current.agentTabs?.replace(oldId, newId);
       },
     });
+    // A tab the lane loses meanwhile leaves the call; losing the one it works in stops the call.
+    const unwatch = watchLaneTabs({
+      store: laneStore,
+      lane: lane.id,
+      scope,
+      sync,
+      onCurrentLost: (tab) => {
+        taken = scope.alias(tab);
+        call$.abort();
+      },
+    });
     try {
       await scope.begin();
       const askInScope = async (what: string, kind: AskKind, host?: string, offer?: AskOffer) => {
         const browser = scope.browser();
         const tab = scope.alias(browser.tabId);
         const site = hostOfUrl(host) ?? host ?? hostOfUrl((await browser.tab().catch(() => undefined))?.url);
-        return ask(what, kind, client, signal, tab, site, offer);
+        return ask(what, kind, client, signal, tab, card<BridgePending>('approval', 'ask', setPending), site, offer);
       };
       // Each risky press by this client ends in one audit event, queued until the helper is there.
       const autoHook = {
@@ -335,13 +401,13 @@ export function useBridge(
         identity: identityNow,
         reader,
         // The user is likely in the terminal: a notification points to the notice; the call waits as long as approvals do.
-        captchaNotice: captchaAsker(setCaptchaPending, client, (n) =>
+        captchaNotice: captchaAsker(card<CaptchaPending>('help', 'captcha', setCaptchaPending), client, (n) =>
           // The origin, not the tab's title: the page writes its title, and a notification looks like Palinurus speaking.
           attention(`bridge-captcha-${uid++}`, t(`${client}의 작업이 ${n.origin || '페이지'}의 보안 확인(CAPTCHA)에 막혔습니다. Palinurus 패널에서 확인해 주세요.`, `${client} is blocked by a CAPTCHA on ${n.origin || 'a page'}. See the Palinurus panel.`)),
         ),
         captchaWaitMs: ANSWER_WAIT_MS,
-        confirmIdentity: identityAsker(signal, setIdentityPending, client, () => notifyIdentity(client)),
-        unlockVault: vaultUnlocker(signal, setUnlockPending, client, () => notifyIdentity(client)),
+        confirmIdentity: identityAsker(signal, card<IdentityPending>('approval', 'identity', setIdentityPending), client, () => notifyIdentity(client)),
+        unlockVault: vaultUnlocker(signal, card<UnlockPending>('help', 'unlock', setUnlockPending), client, () => notifyIdentity(client)),
         personal: personal && sessionId ? {
           sessionId,
           audit: event => {
@@ -349,14 +415,16 @@ export function useBridge(
           },
           current: () => latest.current.personalId === sessionId,
           confirmFill: rows => waitForCard<boolean[] | null>(signal, null, answer => {
-            setPersonalPending({ rows, client, id: call.id, answer });
+            const show = card<PersonalPending>('approval', 'fill', setPersonalPending);
+            show({ rows, client, id: call.id, answer });
             const hide = attention(`bridge-fill-${uid++}`, t('개인 정보를 입력할 사이트를 확인하세요.', 'Review the site requesting personal information.'));
-            return () => { setPersonalPending(null); hide(); };
+            return () => { show(null); hide(); };
           }),
           ask: request => waitForCard<PersonalAnswer | null>(signal, null, answer => {
-            setPersonalPending({ ...request, client, id: call.id, answer });
+            const show = card<PersonalPending>('help', 'personal', setPersonalPending);
+            show({ ...request, client, id: call.id, answer });
             const hide = attention(`bridge-personal-${uid++}`, t('사이드 패널에서 개인 정보 요청을 확인하세요.', 'Check the personal information request in the side panel.'));
-            return () => { setPersonalPending(null); hide(); };
+            return () => { show(null); hide(); };
           }),
         } : undefined,
         activeSecrets: own.secrets,
@@ -370,33 +438,25 @@ export function useBridge(
         activity: work.reporter,
       };
       const out = await executeTool(call.name, call.args, ctx);
-      // The user is likely in the terminal: Chrome took a folder's access back, and only they can give it again.
-      if (out.error && isFolderPermissionError(out.text)) notifyFolder(client);
-      patch(id, {
-        status: out.declined ? 'declined' : out.error ? 'error' : 'ok',
-        ms: out.ms,
-        detail: out.text,
-        label: out.label ?? describeCall(call.name, call.args),
-        tab: scope.alias(ctx.browser.tabId),
-        images: out.images?.length || undefined,
-      });
+      if (taken) return recordFailure(callRecords, id, tabTakenAway(taken));
+      recordOutcome(callRecords, id, client, describeCall(call.name, call.args), out, scope.alias(ctx.browser.tabId));
       return { text: withNote(out.text, start.note), images: out.images, error: out.error, declined: out.declined };
     } catch (e) {
-      patch(id, { status: 'error', detail: (e as Error).message });
-      return { text: `Error: ${(e as Error).message}`, error: true };
+      return recordFailure(callRecords, id, taken ? tabTakenAway(taken) : `Error: ${(e as Error).message}`);
     } finally {
       turnSecrets.clear();
       // A client's calls come one after another: the indicators stay until it has been quiet a while.
       clearTimeout(work.idle);
-      work.idle = setTimeout(() => {
-        void work.reporter.end();
-        activities.current.delete(client);
-      }, MCP_IDLE_MS);
+      work.idle = setTimeout(() => endActivity(lane.id), MCP_IDLE_MS);
+      unwatch();
       scope.end();
       own.current = scope.current;
       latest.current.agentTabs?.setRunning(false);
-      runLock.set(false);
     }
+  };
+  /** The terminal CLI's own MCP session (its calls carry the terminal's session id): its lane's group keeps the terminal labels. */
+  const markTerminalLane = (lane: LaneId, sessionId?: string) => {
+    if (sessionId && sessionId === latest.current.terminal?.session?.session_id) latest.current.lanes.markTerminal(lane);
   };
   const runRef = useRef(run);
   runRef.current = run;
@@ -418,17 +478,20 @@ export function useBridge(
         endSession: (owner) => latest.current.lifecycle?.endSession(owner),
       },
       // The lane is gone for good: its read state (collected text, image ids) and its session go too.
+      // It stays in the store, ended, while its ✓ tab group is shown (useScopeGroup lets go of it then).
       onEnded: (lane) => {
         endClient(readClient(lane));
         void endPersonalSessionMasks(lane);
         sessions.current.delete(lane);
-        latest.current.lanes.store.forget(lane);
+        endActivity(lane);
       },
       // Back on a proven new connection: the tabs stay, approvals and the last snapshot do not.
       onReturned: (lane) => {
         const kept = sessions.current.get(lane);
         if (kept) sessions.current.set(lane, { ...kept, memo: {}, allowance: newSessionAllowance() });
       },
+      // The same process proved itself on a newer connection first: the older one's calls and cards stop.
+      onSuperseded: (session) => link.current?.cancelSession(session),
       onChange: () => latest.current.lanes.changed(),
     });
     mcp.current = lanes;

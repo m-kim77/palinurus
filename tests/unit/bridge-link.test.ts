@@ -185,4 +185,35 @@ describe('BridgeLink', () => {
     await vi.waitFor(() => expect(ran).toEqual(['f1', 's2']));
     link.stop();
   });
+
+  it('cancels every running and queued call of one hub session, and no other', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const token = randomHex(32);
+    const release: (() => void)[] = [];
+    const link = new BridgeLink({
+      port: 18741,
+      token,
+      onStatus: () => {},
+      run: (call, signal) =>
+        new Promise((resolve) => {
+          signal.addEventListener('abort', () => resolve({ text: `stopped ${call.id}`, error: true }));
+          release.push(() => resolve({ text: `done ${call.id}` }));
+        }),
+    });
+    link.start();
+    const ws = FakeWebSocket.last!;
+    await authenticate(ws, token);
+    await ws.deliver({ type: 'call', id: 'old-1', name: 'click', args: {}, session: 'aaaaaaaaaaaa' });
+    await ws.deliver({ type: 'call', id: 'old-2', name: 'click', args: {}, session: 'aaaaaaaaaaaa' });
+    await ws.deliver({ type: 'call', id: 'other', name: 'click', args: {}, session: 'bbbbbbbbbbbb' });
+    link.cancelSession('aaaaaaaaaaaa');
+    const results = () => ws.sent.filter((m) => m.type === 'result');
+    await vi.waitFor(() => expect(results().map((m) => m.id)).toEqual(['old-1', 'old-2']));
+    expect(results()[0]).toMatchObject({ text: 'stopped old-1', error: true });
+    expect(results()[1]).toMatchObject({ text: 'Cancelled.', error: true });
+    await vi.waitFor(() => expect(release.length).toBe(2));
+    release[1]();
+    await vi.waitFor(() => expect(results().at(-1)).toMatchObject({ id: 'other', text: 'done other' }));
+    link.stop();
+  });
 });

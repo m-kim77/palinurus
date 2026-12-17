@@ -34,6 +34,7 @@ export type FirstTabChoice =
   | { readonly action: 'new-tab'; readonly note?: string };
 
 export const NOTE_NEW_TAB = 'The tab you picked is used by another session, so this session started in a new tab.';
+export const NOTE_VIEWED_TAKEN = 'The tab being viewed is used by another session, so this session started in a new tab.';
 export const NOTE_HANDOVER = 'Took over the tab from the chat, which was idle.';
 
 type Candidate = { tab: TabId; source: 'picked' | 'viewed' };
@@ -53,15 +54,17 @@ function verdict(owner: TabOwnerFacts | undefined, input: FirstTabInput): Verdic
 }
 
 export function chooseFirstTab(input: FirstTabInput): FirstTabChoice {
-  let refused = false;
+  const refused = new Set<Candidate['source']>();
   for (const c of candidates(input)) {
     const v = verdict(input.ownerOf(c.tab), input);
     if (!v.take) {
-      refused = true;
+      refused.add(c.source);
       continue;
     }
     if (v.handover) return { action: 'claim', ...c, handover: v.handover, note: NOTE_HANDOVER };
     return { action: 'claim', ...c };
   }
-  return refused ? { action: 'new-tab', note: NOTE_NEW_TAB } : { action: 'new-tab' };
+  // The note names the tab the user meant: the picked one if there was one, else the viewed one.
+  if (refused.has('picked')) return { action: 'new-tab', note: NOTE_NEW_TAB };
+  return refused.has('viewed') ? { action: 'new-tab', note: NOTE_VIEWED_TAKEN } : { action: 'new-tab' };
 }

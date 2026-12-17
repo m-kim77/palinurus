@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LaneStore, type TabId } from '../lib/lane';
+import { laneGroupBases, LaneStore, type LaneGroupBase, type LaneId, type TabId } from '../lib/lane';
 import { liveLaneTabs, scopeEdit } from '../lib/bridge/lane-tabs';
 
 /** The panel's one lane store (workspaces §3), with the tabs of every live lane for the tab group. */
@@ -7,10 +7,22 @@ export interface PanelLanes {
   readonly store: LaneStore;
   /** Every live lane's tabs, as of the last change. */
   readonly tabs: readonly TabId[];
-  /** Call after changing the store, so the tab group and the panel follow. */
+  /** What each lane's tab group shows (its tabs, whether it waits or ended), as of the last change. */
+  readonly groups: readonly LaneGroupBase[];
+  /** Call after changing the store, so the tab groups and the panel follow. */
   changed: () => void;
-  /** The user took the tab out of the group: its lane lets go of it. */
+  /** The tab left the combined list of tabs: its lane lets go of it. */
   leave: (tab: TabId) => void;
+  /** The user took the tab out of this lane's group: the lane lets go of it, if it is still the lane's. */
+  leaveFrom: (lane: LaneId, tab: TabId) => void;
+  /** The user dragged the tab into this lane's group: it is the lane's now. */
+  join: (lane: LaneId, tab: TabId) => void;
+  /** An ended lane's ✓ group is gone: the lane is dropped from the list. */
+  forget: (lane: LaneId) => void;
+  /** The lanes of the panel terminal's own CLI: their groups keep the terminal's labels (🤖 Pilot ●/!/✓). */
+  readonly terminal: ReadonlySet<LaneId>;
+  /** The lane belongs to the panel terminal's CLI. */
+  markTerminal: (lane: LaneId) => void;
   /**
    * Applies a change of the combined tab list (the chat's and the lanes') to the lanes: a tab
    * missing from `after` is released, a tab swapped for a new id keeps its owner and alias.
@@ -23,10 +35,11 @@ export function usePanelLanes(): PanelLanes {
   const store = useRef<LaneStore | null>(null);
   store.current ??= new LaneStore();
   const lanes = store.current;
-  const [tabs, setTabs] = useState<readonly TabId[]>([]);
+  const [view, setView] = useState<{ tabs: readonly TabId[]; groups: readonly LaneGroupBase[]; key: string }>({ tabs: [], groups: [], key: '[]' });
   const changed = useCallback(() => {
-    const next = liveLaneTabs(lanes);
-    setTabs((prev) => (prev.join(',') === next.join(',') ? prev : next));
+    const groups = laneGroupBases(lanes);
+    const key = JSON.stringify(groups);
+    setView((prev) => (prev.key === key ? prev : { tabs: liveLaneTabs(lanes), groups, key }));
   }, [lanes]);
 
   useEffect(() => {
@@ -58,6 +71,31 @@ export function usePanelLanes(): PanelLanes {
     [lanes, changed],
   );
 
+  const leaveFrom = useCallback(
+    (lane: LaneId, tab: TabId) => {
+      if (lanes.release(lane, tab)) changed();
+    },
+    [lanes, changed],
+  );
+
+  const join = useCallback(
+    (lane: LaneId, tab: TabId) => {
+      if (lanes.move(tab, lane).ok) changed();
+    },
+    [lanes, changed],
+  );
+
+  const [terminal, setTerminal] = useState<ReadonlySet<LaneId>>(new Set());
+  const forget = useCallback(
+    (lane: LaneId) => {
+      if (!lanes.forget(lane)) return;
+      setTerminal((prev) => (prev.has(lane) ? new Set([...prev].filter((l) => l !== lane)) : prev));
+      changed();
+    },
+    [lanes, changed],
+  );
+  const markTerminal = useCallback((lane: LaneId) => setTerminal((prev) => (prev.has(lane) ? prev : new Set([...prev, lane]))), []);
+
   const edit = useCallback(
     (before: readonly TabId[], after: readonly TabId[]) => {
       const { removed, replaced } = scopeEdit(before, after);
@@ -68,5 +106,9 @@ export function usePanelLanes(): PanelLanes {
     [lanes, leave, changed],
   );
 
-  return useMemo(() => ({ store: lanes, tabs, changed, leave, edit }), [lanes, tabs, changed, leave, edit]);
+  const { tabs, groups } = view;
+  return useMemo(
+    () => ({ store: lanes, tabs, groups, changed, leave, leaveFrom, join, forget, terminal, markTerminal, edit }),
+    [lanes, tabs, groups, changed, leave, leaveFrom, join, forget, terminal, markTerminal, edit],
+  );
 }

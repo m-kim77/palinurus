@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { expect, openSettings, test } from './fixtures';
-import { freePort, mcpClient, pidOf, textOf, type Content } from './mcp-client';
+import { freePort, logOf, mcpClient, pidOf, textOf, type Content } from './mcp-client';
 import { startSite } from './servers';
 
 // The MCP path end to end: real bridge processes on stdio (as Claude Code and Codex start them),
@@ -37,7 +37,7 @@ test('Claude Code and Codex share one bridge port and drive the panel under its 
     expect(pay).toBeGreaterThan(0);
     const first = textOf(await codex.callTool({ name: 'list_tabs', arguments: {} }));
     expect(first).toContain('T1');
-    expect(first).toContain('used by another session, so this session started in a new tab');
+    expect(first).toContain('No tab was picked or viewed, so this session started in a new tab');
     await codex.callTool({ name: 'navigate', arguments: { url: site.url + '/' } });
     const shot = (await codex.callTool({ name: 'screenshot', arguments: {} })).content as Content;
     expect(shot[1]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
@@ -92,6 +92,104 @@ test('Claude Code and Codex share one bridge port and drive the panel under its 
   // Both clients gone: the panel waits for the next one.
   await openSettings(page, 'mcp');
   await expect(page.getByTestId('bridge-status')).toContainText('브릿지를 기다리는 중', { timeout: 15_000 });
+});
+
+test('each MCP session works in a tab group of its own, named and coloured as its lane; one that waits for the user turns red', async ({ openPanel }) => {
+  const port = await freePort();
+  const token = randomBytes(32).toString('hex');
+  const { page, tabId } = await openPanel(site.url + '/', { bridge: { enabled: true, port, token } });
+  const claude = await mcpClient('claude-code', port, token);
+  const codex = await mcpClient('codex-mcp-client', port, token);
+  try {
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    // Claude Code works in the tab the user picked, Codex in a new one.
+    const snap = textOf(await claude.callTool({ name: 'get_page', arguments: {} }));
+    const pay = Number(/\[(\d+)\] button "Pay now"/.exec(snap)?.[1]);
+    expect(pay).toBeGreaterThan(0);
+    await codex.callTool({ name: 'navigate', arguments: { url: `${site.url}/page2.html` } });
+    const codexTab: number = await page.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)!.id!, `${site.url}/page2.html`);
+
+    // What the tab strip shows, as the extension reads it from Chrome: every group, and the group of a tab.
+    const strip = () =>
+      page.evaluate(async () => (await chrome.tabGroups.query({})).map((g) => ({ title: g.title ?? '', color: g.color })).sort((a, b) => a.title.localeCompare(b.title)));
+    const groupOf = (id: number) =>
+      page.evaluate(async (i) => {
+        const g = (await chrome.tabs.get(i)).groupId;
+        const info = g > 0 ? await chrome.tabGroups.get(g) : undefined;
+        return { id: g, title: info?.title ?? '', color: info?.color ?? '' };
+      }, id);
+
+    // Two sessions, two groups: each with its lane's name and colour (a call's activity may follow the name).
+    await expect.poll(strip).toEqual([
+      { title: expect.stringMatching(/^Claude Code ①/), color: 'blue' },
+      { title: expect.stringMatching(/^Codex ①/), color: 'green' },
+    ]);
+    const claudeGroup = await groupOf(tabId);
+    const codexGroup = await groupOf(codexTab);
+    expect(claudeGroup.id).toBeGreaterThan(0);
+    expect(codexGroup.id).toBeGreaterThan(0);
+    expect(claudeGroup.id).not.toBe(codexGroup.id);
+    expect(claudeGroup.title).toMatch(/^Claude Code ①/);
+    expect(codexGroup.title).toMatch(/^Codex ①/);
+    // Quiet for a while: the names alone.
+    await expect.poll(strip, { timeout: 20_000 }).toEqual([
+      { title: 'Claude Code ①', color: 'blue' },
+      { title: 'Codex ①', color: 'green' },
+    ]);
+
+    // A session that waits for the user's answer: its group is red with the warning; the other one is not.
+    const waiting = claude.callTool({ name: 'click', arguments: { ref: pay } });
+    await expect(page.getByTestId('bridge-confirm-bar')).toContainText('Claude Code가 누르려고 합니다: Pay now');
+    await expect.poll(() => groupOf(tabId)).toEqual({ id: claudeGroup.id, title: '⚠ Claude Code ① · 승인 대기', color: 'red' });
+    expect(await groupOf(codexTab)).toMatchObject({ id: codexGroup.id, title: 'Codex ①', color: 'green' });
+    await page.getByTestId('bridge-confirm-deny').click();
+    expect((await waiting).isError).toBe(true);
+    // Answered: back to the lane's colour, and still one group per session.
+    await expect.poll(async () => (await groupOf(tabId)).color).toBe('blue');
+    expect((await groupOf(tabId)).title).toMatch(/^Claude Code ①/);
+    expect((await groupOf(tabId)).title).not.toContain('⚠');
+    expect((await strip()).length).toBe(2);
+  } finally {
+    await codex.close();
+    await claude.close();
+  }
+  // Both sessions ended: their groups stay, with a ✓, until the user ungroups them.
+  await expect
+    .poll(async () => page.evaluate(async () => (await chrome.tabGroups.query({})).map((g) => g.title ?? '').sort()), { timeout: 20_000 })
+    .toEqual(['Claude Code ① ✓', 'Codex ① ✓']);
+  await page.evaluate(async () => {
+    const tabs = await chrome.tabs.query({});
+    const grouped = tabs.filter((t) => t.groupId > 0).map((t) => t.id!);
+    await chrome.tabs.ungroup(grouped as [number, ...number[]]);
+  });
+  await expect.poll(() => page.evaluate(async () => (await chrome.tabGroups.query({})).length)).toBe(0);
+  // Ungrouped for good: nothing groups them again.
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(async () => (await chrome.tabGroups.query({})).length)).toBe(0);
+});
+
+test('closing the panel ungroups an ended session’s ✓ group and leaves its tab', async ({ context, extensionId, openPanel }) => {
+  const port = await freePort();
+  const token = randomBytes(32).toString('hex');
+  const { page, tabId } = await openPanel(site.url + '/', { bridge: { enabled: true, port, token } });
+  const claude = await mcpClient('claude-code', port, token);
+  const groupOf = (p: typeof page, id: number) => p.evaluate(async (i) => (await chrome.tabs.get(i)).groupId, id);
+  try {
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    await claude.callTool({ name: 'get_page', arguments: {} });
+    await expect.poll(() => groupOf(page, tabId)).toBeGreaterThan(0);
+  } finally {
+    await claude.close();
+  }
+  await expect
+    .poll(() => page.evaluate(async (i) => (await chrome.tabGroups.get((await chrome.tabs.get(i)).groupId).catch(() => undefined))?.title, tabId), { timeout: 20_000 })
+    .toBe('Claude Code ① ✓');
+  // A second extension page to look from once the panel is gone.
+  const helper = await context.newPage();
+  await helper.goto(`chrome-extension://${extensionId}/sidepanel.html?helper=1&tabId=999999`);
+  await page.close();
+  await expect.poll(() => groupOf(helper, tabId), { timeout: 5000 }).toBe(-1);
+  expect(await helper.evaluate((i) => chrome.tabs.get(i).then(() => true, () => false), tabId)).toBe(true);
 });
 
 test('the panel runs nothing for a program on the port that cannot prove the token', async ({ openPanel }) => {
@@ -234,11 +332,11 @@ test('two MCP sessions keep to their own tabs, and only the process that proves 
   let later: Awaited<ReturnType<typeof mcpClient>> | undefined;
   let paused = false;
   try {
-    // Claude Code starts in the tab the user picked; Codex, finding it taken, in a new tab.
+    // Claude Code starts in the tab the user picked (the chat lets go of it); Codex, with nothing else picked or viewed, in a new tab.
     const claudeTabs = textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }));
     expect(claudeTabs).toContain(`T1 "Test Shop Login"`);
     const codexFirst = textOf(await codex.callTool({ name: 'navigate', arguments: { url: `${site.url}/page2.html` } }));
-    expect(codexFirst).toContain('used by another session, so this session started in a new tab');
+    expect(codexFirst).toContain('No tab was picked or viewed, so this session started in a new tab');
     const codexTabs = textOf(await codex.callTool({ name: 'list_tabs', arguments: {} }));
     expect(codexTabs).toMatch(/T1 "[^"]*" — \S*\/page2\.html/);
     expect(codexTabs).not.toContain(`${site.url}/ `);
@@ -247,6 +345,11 @@ test('two MCP sessions keep to their own tabs, and only the process that proves 
     expect((await codex.callTool({ name: 'switch_tab', arguments: { tab: 'T2' } })).isError).toBe(true);
     expect((await claude.callTool({ name: 'close_tab', arguments: { tab: 'T2' } })).isError).toBe(true);
     await expect(target).toHaveURL(`${site.url}/`);
+
+    // Codex's bridge joined once, as a relay.
+    const joins = () => logOf(codex).match(/joined the bridge on port \d+ \(relay\)/g)?.length ?? 0;
+    expect(joins()).toBe(1);
+    expect(logOf(codex)).not.toContain('the hub went away');
 
     // Codex's bridge freezes: the hub stops hearing it and tells the panel the connection dropped.
     process.kill(pidOf(codex), 'SIGSTOP');
@@ -263,6 +366,10 @@ test('two MCP sessions keep to their own tabs, and only the process that proves 
     // The old process wakes up, reconnects on a new session, proves its key and gets its tab back.
     process.kill(pidOf(codex), 'SIGCONT');
     paused = false;
+    // The hub had closed the frozen bridge's connection: once awake it finds it gone and joins again,
+    // on a new connection, which the hub gives a new session id.
+    await expect.poll(() => logOf(codex), { timeout: 15_000 }).toContain('the hub went away');
+    await expect.poll(joins, { timeout: 15_000 }).toBe(2);
     await expect
       .poll(async () => textOf(await codex.callTool({ name: 'list_tabs', arguments: {} })), { timeout: 20_000 })
       .toMatch(/T1 "[^"]*" — \S*\/page2\.html/);

@@ -194,7 +194,7 @@ export function Chat({
     if (!value) return;
     if (value === 'follow') return target.setScope([], 'user');
     // Picking a tab is the user's choice from then on, also for a tab the chat took by itself.
-    target.setScope([...target.scopeIds, Number(value)], 'user');
+    target.pickTab(Number(value));
   };
 
   return (

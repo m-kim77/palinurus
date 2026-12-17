@@ -15,11 +15,37 @@ export async function freePort(): Promise<number> {
   return port;
 }
 
+/** What each bridge process wrote to stderr so far (its log: hub or relay, reconnects). */
+const logs = new WeakMap<Client, string[]>();
+
 export async function mcpClient(name: string, port: number, token: string): Promise<Client> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [BRIDGE],
     env: { ...getDefaultEnvironment(), PALINURUS_TOKEN: token, PALINURUS_PORT: String(port) },
+    stderr: 'pipe',
+  });
+  const client = new Client({ name, version: '1.0.0' });
+  const log: string[] = [];
+  transport.stderr?.on('data', (d: Buffer) => log.push(d.toString()));
+  logs.set(client, log);
+  await client.connect(transport);
+  return client;
+}
+
+/** The bridge's log so far. */
+export const logOf = (client: Client): string => (logs.get(client) ?? []).join('');
+
+/**
+ * The helper's own MCP server (`palinurus mcp`), as the panel terminal starts it for its CLI: its
+ * calls carry the terminal session's id (PALINURUS_SESSION_ID).
+ */
+export async function helperMcpClient(name: string, port: number, token: string, sessionId: string): Promise<Client> {
+  const transport = new StdioClientTransport({
+    command: 'go',
+    args: ['run', '.', 'mcp'],
+    cwd: join(import.meta.dirname, '../../helper'),
+    env: { ...getDefaultEnvironment(), PALINURUS_TOKEN: token, PALINURUS_PORT: String(port), PALINURUS_SESSION_ID: sessionId },
     stderr: 'pipe',
   });
   const client = new Client({ name, version: '1.0.0' });

@@ -15,6 +15,20 @@ export const runLock = {
     busy = b;
     for (const l of listeners) l(b);
   },
+  /**
+   * Takes the lock now, in the same step as the check, or returns undefined when it is taken. The
+   * returned function lets go of it once; nothing awaited between check and take can slip in.
+   */
+  tryTake(): (() => void) | undefined {
+    if (busy) return undefined;
+    runLock.set(true);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      runLock.set(false);
+    };
+  },
   subscribe(l: Listener) {
     listeners.add(l);
     return () => {

@@ -38,6 +38,19 @@ export interface ReplaceEvent {
   readonly previousVersion: number;
 }
 
+/** A tab stopped being a lane's: anything still running on it for that lane must stop (§4). */
+/** A tab given to a lane. */
+export interface TabTakenEvent {
+  readonly lane: LaneId;
+  readonly tab: TabId;
+}
+
+export interface TabLeftEvent {
+  readonly lane: LaneId;
+  readonly tab: TabId;
+  readonly reason: 'released' | 'moved' | 'closed' | 'ended';
+}
+
 export interface FirstTabAssignment {
   readonly choice: FirstTabChoice;
   /** The previous owner when the tab was taken over; its runs and approvals for the tab must be cancelled. */
@@ -48,7 +61,11 @@ export interface FirstTabAssignment {
 export class LaneStore {
   private registry: reg.LaneRegistry = reg.emptyRegistry;
   private table: owners.OwnerTable = owners.emptyTable;
+  /** The tabs an ended lane released, for its ✓ group: the owner table forgets them at once. */
+  private readonly endedTabs = new Map<LaneId, readonly TabId[]>();
   private readonly replaceListeners = new Set<(e: ReplaceEvent) => void>();
+  private readonly leftListeners = new Set<(e: TabLeftEvent) => void>();
+  private readonly takenListeners = new Set<(e: TabTakenEvent) => void>();
 
   /** A new live lane. Chat lanes are one per conversation tab; the conversation id stays the history's key. */
   open(spec: LaneSpec): Lane {
@@ -90,6 +107,8 @@ export class LaneStore {
     const dropped = owners.dropLane(this.table, id);
     this.registry = ended.state;
     this.table = dropped.state;
+    this.endedTabs.set(id, dropped.result);
+    for (const tab of dropped.result) this.left({ lane: id, tab, reason: 'ended' });
     return { lane: ended.result.lane, releasedTabs: dropped.result, dropped: ended.result.dropped };
   }
 
@@ -97,7 +116,13 @@ export class LaneStore {
   forget(id: LaneId): boolean {
     const step = reg.forgetLane(this.registry, id);
     this.registry = step.state;
+    if (step.result) this.endedTabs.delete(id);
     return step.result;
+  }
+
+  /** The tabs a lane's tab group shows: a live lane's own, an ended lane's as they were when it ended. */
+  groupTabs(id: LaneId): TabId[] {
+    return this.get(id)?.done ? [...(this.endedTabs.get(id) ?? [])] : this.tabsOf(id);
   }
 
   setActivity(id: LaneId, activity: LaneActivity): void {
@@ -121,14 +146,20 @@ export class LaneStore {
     if (!this.live(lane)) return { ok: false, reason: 'no-lane' };
     const step = owners.claimTab(this.table, lane, tab);
     this.table = step.state;
-    if (step.result.ok) this.registry = reg.patchLane(this.registry, lane, { awaitingTab: false });
+    if (step.result.ok) {
+      this.registry = reg.patchLane(this.registry, lane, { awaitingTab: false });
+      this.taken({ lane, tab });
+    }
     return step.result;
   }
 
   release(lane: LaneId, tab: TabId): boolean {
     const step = owners.releaseTab(this.table, lane, tab);
     this.table = step.state;
-    if (step.result) this.awaitTabIfEmpty(lane);
+    if (step.result) {
+      this.awaitTabIfEmpty(lane);
+      this.left({ lane, tab, reason: 'released' });
+    }
     return step.result;
   }
 
@@ -144,6 +175,8 @@ export class LaneStore {
     this.registry = reg.patchLane(this.registry, to, { awaitingTab: false });
     const lastTabGone = changed && from !== undefined && owners.tabsOf(this.table, from).length === 0;
     if (lastTabGone && from && !opts.lent) this.registry = reg.patchLane(this.registry, from, { awaitingTab: true });
+    if (changed && from !== undefined && from !== to) this.left({ lane: from, tab, reason: 'moved' });
+    if (changed) this.taken({ lane: to, tab });
     return { ok: true, changed, ...(from ? { from } : {}), version, lastTabGone };
   }
 
@@ -182,6 +215,7 @@ export class LaneStore {
     const step = owners.closeTab(this.table, tab);
     this.table = step.state;
     this.awaitIfLast(step.result);
+    if (step.result.owner) this.left({ lane: step.result.owner, tab, reason: 'closed' });
     return step.result;
   }
 
@@ -200,6 +234,26 @@ export class LaneStore {
   onTabReplaced(f: (e: ReplaceEvent) => void): () => void {
     this.replaceListeners.add(f);
     return () => void this.replaceListeners.delete(f);
+  }
+
+  /** Called after a tab stopped being a lane's (released, moved away, closed, or its lane ended). Returns the way to stop listening. */
+  onTabLeft(f: (e: TabLeftEvent) => void): () => void {
+    this.leftListeners.add(f);
+    return () => void this.leftListeners.delete(f);
+  }
+
+  private left(e: TabLeftEvent): void {
+    for (const f of [...this.leftListeners]) f(e);
+  }
+
+  /** Reports each tab a lane is given (claimed, moved to it): whoever else works in it lets go (§4). */
+  onTabTaken(f: (e: TabTakenEvent) => void): () => void {
+    this.takenListeners.add(f);
+    return () => void this.takenListeners.delete(f);
+  }
+
+  private taken(e: TabTakenEvent): void {
+    for (const f of [...this.takenListeners]) f(e);
   }
 
   /** A tab coming back to the lane under a new id takes the alias it had there under `from`. */
@@ -227,6 +281,13 @@ export class LaneStore {
     const id = this.ownerOf(tab);
     const lane = id ? this.get(id) : undefined;
     return lane ? { lane: lane.id, kind: lane.kind, activity: reg.activityOf(lane) } : undefined;
+  }
+
+  /** What assignFirstTab would choose now, changing nothing; undefined when it would refuse. */
+  previewFirstTab(id: LaneId, pick: { picked?: TabId; viewed?: TabId }): FirstTabChoice | undefined {
+    const lane = this.live(id);
+    if (!lane || lane.firstTabAssigned || this.tabsOf(id).length > 0) return undefined;
+    return chooseFirstTab({ ...pick, lane: id, ownerOf: (t) => this.ownerFacts(t), firstMcp: this.isFirstMcp(lane) });
   }
 
   /**

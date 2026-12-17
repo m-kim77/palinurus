@@ -38,6 +38,11 @@ export interface McpLanesDeps {
   onEnded?: (lane: LaneId, released: readonly TabId[]) => void;
   /** The lane is back with a proven session: approvals given on the old connection do not carry over. */
   onReturned?: (lane: LaneId) => void;
+  /**
+   * An older connection of the lane's process, still open, no longer speaks for the lane (a newer
+   * one proved the key first): its running and queued calls, and their approval cards, must stop.
+   */
+  onSuperseded?: (session: string) => void;
   /** Lanes or their bindings changed. */
   onChange?: () => void;
 }
@@ -207,7 +212,10 @@ export class McpLanes {
     const [lane, binding] = found;
     if (binding.grace !== undefined) this.timers.clear(binding.grace);
     // The same process on an older connection the hub has not dropped yet: that one no longer speaks for the lane.
-    if (binding.session && binding.session !== session) this.forgetConn(binding.session);
+    if (binding.session && binding.session !== session) {
+      this.forgetConn(binding.session);
+      this.deps.onSuperseded?.(binding.session);
+    }
     this.setBinding(lane, { key, session });
     this.setConn(session, { ...this.conns.get(session)!, lane });
     this.deps.lifecycle?.bridgeReturned(lane);

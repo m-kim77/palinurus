@@ -9,6 +9,7 @@ import { runTask } from '../../lib/agent/split';
 import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
 import { liveChatToolContext } from '../../lib/agent/chat-tool-context';
 import { newSessionAllowance, type AskKind, type AskOffer, type ConfirmChoice } from '../../lib/agent/allow';
+import { letGoOfTakenTabs, NO_LANES, type ChatLanes } from '../chat-lane-tabs';
 import { runLock } from '../../lib/agent/runlock';
 import { describeCall } from '../../lib/agent/tools';
 import type { SnapshotMemo } from '../../lib/browser/delta';
@@ -35,7 +36,12 @@ let uid = 1;
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
-export function useChat(settings: Settings | null, target: TargetTab, folders: FolderSource[]) {
+/**
+ * `lanes`: the MCP sessions' lanes. The chat never reads or acts on a lane's tab (workspaces §3.1):
+ * it was handed over when the session took it, and a running chat lets go of it (see chat-lane-tabs).
+ */
+export function useChat(settings: Settings | null, target: TargetTab, folders: FolderSource[], lanes: ChatLanes = NO_LANES) {
+  const laneOf = lanes.nameOf;
   const [items, setItemsState] = useState<UIItem[]>([]);
   const itemsRef = useRef<UIItem[]>([]);
   const setItems = (next: UIItem[] | ((prev: UIItem[]) => UIItem[])) => {
@@ -279,10 +285,17 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     }
     // The chat keeps working in its own tabs whichever tab the user looks at. With none picked,
     // it takes the tab being viewed now and keeps it until New chat.
-    let ids = target.scopeIds;
+    const now = target.currentIds();
+    let ids = now.filter((id) => laneOf(id) === undefined);
+    if (ids.length !== now.length) target.dropFromScope(now.filter((id) => !ids.includes(id)));
     if (!ids.length) {
       if (!target.viewing?.id) {
         push({ kind: 'error', text: t('대상 탭을 찾을 수 없습니다.', 'The target tab could not be found.') });
+        return;
+      }
+      const owner = laneOf(target.viewing.id);
+      if (owner) {
+        push({ kind: 'error', text: t(`이 탭은 ${owner}이(가) 쓰고 있습니다. 다른 탭을 보거나 고른 뒤 보내세요.`, `${owner} works in this tab. View or pick another tab, then send again.`) });
         return;
       }
       ids = [target.viewing.id];
@@ -660,6 +673,12 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     };
     // Exposed for debugging from DevTools / tests: the raw conversation sent to the model.
     (window as unknown as { __bpHistory: ChatMessage[] }).__bpHistory = history.current;
+    // A tab the user drags into a session's group leaves the run; losing the one it works in stops it (§4).
+    const letGo = letGoOfTakenTabs(lanes, scope, (tab, lane) => {
+      if (chatGen.current !== sendGen) return;
+      push({ kind: 'info', text: t(`${lane}이(가) ${tab} 탭을 가져가서 멈췄습니다.`, `${lane} took ${tab}, so the chat stopped.`) });
+      ctrl.abort();
+    });
     try {
       await scope.begin();
       await runTask({
@@ -683,6 +702,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       clearStream(sameChat);
       setPauseRequested(false);
       setPaused(null);
+      letGo();
       scope.end();
       if (sameChat) {
         lastTabId.current = scope.current;

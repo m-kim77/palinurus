@@ -13,8 +13,12 @@ import {
   type BackgroundGroupStatus,
   type CleanupResult,
 } from '../lib/browser/agent-tabs';
-import { GROUP_TITLE, ScopeGroup } from '../lib/browser/tabgroup';
+import { GROUP_TITLE } from '../lib/browser/tabgroup';
+import type { GroupColor } from '../lib/activity/brand';
+import { LaneGroups } from '../lib/browser/lane-groups';
 import { liveLaneTabs, scopeEdit } from '../lib/bridge/lane-tabs';
+import { withActivity, withTerminalLabel } from '../lib/lane';
+import { PickLog } from './pick-log';
 import type { PanelLanes } from './lanes';
 
 /** The chat's tabs and every live lane's, once each. */
@@ -42,6 +46,14 @@ export interface TargetTab {
   scopeBy: 'user' | 'chat';
   /** Replace the scope; `by` defaults to who chose it so far. */
   setScope: (ids: number[], by?: 'user' | 'chat') => void;
+  /** The scope as it is now, not as of the last render: read it where a decision is made. */
+  currentIds: () => number[];
+  /** Takes these tabs out of the scope as it is now; the rest, and who chose it, stay. */
+  dropFromScope: (ids: readonly number[]) => void;
+  /** The user picked this tab in the panel's picker: it joins the scope, chosen by the user, and counts as a pick. */
+  pickTab: (id: number) => void;
+  /** The tabs the user picked since the last call of this, still in the scope (see PickLog). */
+  takePicks: () => number[];
   /** Every tab of the scope was closed, so the chat follows the viewed tab again. */
   lockLost: boolean;
 }
@@ -132,13 +144,31 @@ export function useTargetTab(): TargetTab {
     if (who) setBy(who);
   }, []);
 
+  const picks = useRef(new PickLog());
+  const currentIds = useCallback(() => [...idsRef.current], []);
+  const dropFromScope = useCallback(
+    (drop: readonly number[]) => {
+      const next = idsRef.current.filter((id) => !drop.includes(id));
+      if (next.length !== idsRef.current.length) setScope(next);
+    },
+    [setScope],
+  );
+  const pickTab = useCallback(
+    (id: number) => {
+      picks.current.record(id);
+      setScope([...idsRef.current, id], 'user');
+    },
+    [setScope],
+  );
+  const takePicks = useCallback(() => picks.current.take(idsRef.current), []);
+
   const scope = ids.map((id) => tabs.get(id)).filter((t): t is chrome.tabs.Tab => !!t);
   const tab = by === 'user' && ids.length ? (tabs.get(ids[0]) ?? null) : viewing;
-  return { tab, viewing, scope, scopeIds: ids, scopeBy: by, setScope, lockLost };
+  return { tab, viewing, scope, scopeIds: ids, scopeBy: by, setScope, currentIds, dropFromScope, pickTab, takePicks, lockLost };
 }
 
-/** This panel's tab group; one per panel, so the close handler can report it. */
-let panelGroup: ScopeGroup | null = null;
+/** This panel's tab groups; one set per panel, so the close handler can report them. */
+let panelGroup: LaneGroups | null = null;
 const groupListeners = new Set<() => void>();
 
 export interface AgentTabsController extends AgentTabSnapshot {
@@ -241,32 +271,44 @@ export function useAgentTabs(target: TargetTab, lanes?: PanelLanes): AgentTabsCo
 }
 
 /**
- * Shows the chat's tabs as a "🤖 Pilot" tab group and takes tabs the user drags in or out of
- * it into the chat's tabs (Settings → agent, on by default).
+ * Shows the chat's tabs as a "🤖 Pilot" tab group and each MCP lane's tabs as a group of its own
+ * (its name, colour and what it does), and takes tabs the user drags in or out of a group into or
+ * out of that group's tabs (Settings → agent, on by default).
  */
 export function useScopeGroup(
   target: TargetTab,
   enabled: boolean,
   collapsed = false,
   onTabLeftScope?: (tabId: number) => void,
-  laneTabs: readonly number[] = [],
+  lanes?: PanelLanes,
+  work: readonly ActivityEntry[] = [],
+  /** Terminal background mode's label ("🤖 Pilot ●/!/✓"): the terminal CLI's lane groups show it. */
+  terminalLabel?: { title: string; color: GroupColor } | null,
 ): { collapseDeferred: boolean } {
   const targetRef = useRef(target);
   targetRef.current = target;
+  const lanesRef = useRef(lanes);
+  lanesRef.current = lanes;
   const onLeaveRef = useRef(onTabLeftScope);
   onLeaveRef.current = onTabLeftScope;
-  const group = useRef<ScopeGroup | null>(null);
+  const group = useRef<LaneGroups | null>(null);
   if (!group.current) {
-    group.current = new ScopeGroup({
-      onJoin: (id) => {
+    group.current = new LaneGroups({
+      onJoin: (lane, id) => {
         const t = targetRef.current;
-        if (!t.scopeIds.includes(id)) t.setScope([...t.scopeIds, id], 'user');
+        // Into a lane's group: the lane's now, and no longer the chat's (§3.1 handover).
+        if (lane) {
+          lanesRef.current?.join(lane, id);
+          t.dropFromScope([id]);
+        } else if (!t.scopeIds.includes(id)) t.setScope([...t.scopeIds, id], 'user');
       },
-      onLeave: (id) => {
+      onLeave: (lane, id) => {
         const t = targetRef.current;
         if (t.scopeIds.includes(id)) t.setScope(t.scopeIds.filter((x) => x !== id), 'user');
+        if (lane) lanesRef.current?.leaveFrom(lane, id);
         onLeaveRef.current?.(id);
       },
+      onDoneGone: (lane) => lanesRef.current?.forget(lane),
     });
     panelGroup = group.current;
   }
@@ -295,13 +337,21 @@ export function useScopeGroup(
     };
   }, []);
 
-  // One group still (per-lane groups come later), showing the chat's tabs and every live lane's.
-  const shown = combinedTabs(target.scopeIds, laneTabs);
-  const key = shown.join(',');
+  // The chat's tabs in one group, each lane's in its own; a lane's activity is in its title.
+  const laneGroups = withTerminalLabel(withActivity(lanes?.groups ?? [], work), lanes?.terminal ?? new Set(), terminalLabel);
+  const key = JSON.stringify([target.scopeIds, laneGroups]);
   useEffect(() => {
-    if (!chrome.tabGroups) return;
-    if (enabled) void group.current!.sync(shown);
-    else void group.current!.stop();
+    const live = lanesRef.current;
+    if (!chrome.tabGroups) {
+      // Nothing can show a ✓: the ended lanes are dropped.
+      for (const l of live?.groups ?? []) if (l.done) live?.forget(l.id);
+      return;
+    }
+    if (enabled) void group.current!.sync(laneGroups, target.scopeIds);
+    else {
+      void group.current!.stop();
+      for (const l of live?.groups ?? []) if (l.done) live?.forget(l.id);
+    }
   }, [key, enabled]);
 
   useEffect(() => {
@@ -427,12 +477,13 @@ export function useActivityDisplay(
     if (settings) setActivityOptions(activityOptionsOf(settings));
   }, [settings]);
   const provider = settings ? activeProvider(settings) : undefined;
-  const now = work[work.length - 1];
+  // Each MCP lane's group says what that lane does (useScopeGroup); the chat's group, what the chat does.
+  const now = work.filter((w) => w.source === 'chat').at(-1);
   const idle = provider ? connectionWorker(provider, isLocalUrl) : undefined;
   const bg = backgroundStatus ? backgroundGroupLabel(backgroundStatus) : null;
   const title = bg ? bg.title : now ? `${now.who} · ${now.verb}` : (idle?.who ?? GROUP_TITLE);
   const color = bg ? bg.color : (now ?? idle)?.brand.group;
   useEffect(() => {
-    if (color) panelGroup?.setLabel(title, color);
+    if (color) panelGroup?.setChatLabel(title, color);
   }, [title, color]);
 }
