@@ -30,8 +30,8 @@ export interface DelegateLease {
 
 /** Lends tabs to runs and takes them back. Workspaces implement it. */
 export interface DelegateTabs {
-  /** `tab`: one of the requester's tabs ("T1"); none: a new tab. */
-  lease(run: string, want: { session: string; tab?: string }): Promise<DelegateLease>;
+  /** `tab`: one of the requester's tabs ("T1"); none: a new tab. `model`: the label of the model the run uses, for the run's lane name. */
+  lease(run: string, want: { session: string; tab?: string; model?: string }): Promise<DelegateLease>;
   release(run: string): Promise<void>;
 }
 

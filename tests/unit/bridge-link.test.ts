@@ -94,13 +94,13 @@ describe('BridgeLink', () => {
     // Enqueue two calls from different terminal sessions; cancelTerminal aborts only term-B.
     await ws.deliver({ type: 'call', id: 'c-b', name: 'click', args: {}, session: 'hub-1', session_id: 'term-B' });
     await ws.deliver({ type: 'call', id: 'c-c', name: 'get_page', args: {}, session: 'hub-2', session_id: 'term-C' });
-    await vi.waitFor(() => expect(controllers).toHaveLength(2));
+    // Different hub sessions run side by side.
+    await vi.waitFor(() => expect(controllers).toHaveLength(3));
 
     link.cancelTerminal('term-B');
     expect(controllers[1].signal.aborted).toBe(true);
     controllers[1].resolve('aborted');
 
-    await vi.waitFor(() => expect(controllers).toHaveLength(3));
     expect(controllers[2].signal.aborted).toBe(false);
     controllers[2].resolve('ok-c');
     await vi.waitFor(() => expect(ws.sent).toContainEqual({ type: 'result', id: 'c-c', text: 'ok-c' }));
@@ -254,6 +254,8 @@ describe('BridgeLink', () => {
     expect(ran).toEqual(['f1']);
     // A held call that is let through runs in turn.
     await ws.deliver({ type: 'call', id: 's2', name: 'get_page', args: {}, session: 'slow' });
+    // It takes its turn in the session's queue: admitted once the call before it is answered.
+    await vi.waitFor(() => expect(held.has('s2')).toBe(true));
     held.get('s2')!();
     await vi.waitFor(() => expect(ran).toEqual(['f1', 's2']));
     link.stop();

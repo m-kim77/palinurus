@@ -198,7 +198,7 @@ export class DelegateManager {
     let run: DelegateRun | undefined;
     let stage: Stage = 'tabs';
     try {
-      const lease = await this.deps.tabs.lease(id, { session, ...(req.tab ? { tab: req.tab } : {}) });
+      const lease = await this.deps.tabs.lease(id, { session, model: model.label, ...(req.tab ? { tab: req.tab } : {}) });
       stage = 'model';
       const provider = this.deps.served ? await this.deps.served(model.provider) : model.provider;
       stage = 'vault';

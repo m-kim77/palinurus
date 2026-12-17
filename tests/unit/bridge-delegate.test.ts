@@ -128,7 +128,7 @@ describe('delegate_task', () => {
   it('lends the named tab, written in any of the ways a model writes it', async () => {
     const { call, tabs } = setup();
     await startRun(call, { tab: 't2' });
-    expect(tabs.lease).toHaveBeenCalledWith(expect.any(String), { session: 'lane-1', tab: 'T2' });
+    expect(tabs.lease).toHaveBeenCalledWith(expect.any(String), { session: 'lane-1', tab: 'T2', model: expect.any(String) });
   });
 
   it('refuses an unknown model, naming the ones there are', async () => {

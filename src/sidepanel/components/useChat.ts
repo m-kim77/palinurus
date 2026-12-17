@@ -111,8 +111,14 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     stuckAbort.current = null;
     setStuck(undefined);
   };
-  const [locked, setLocked] = useState(runLock.busy);
-  useEffect(() => runLock.subscribe(setLocked), []);
+  // Held for the chat's own workspace (its lane): another chat or an MCP session at work elsewhere does not lock this one (workspaces §5.1).
+  const [locked, setLocked] = useState(runLock.busyFor(lane.id));
+  useEffect(() => {
+    setLocked(runLock.busyFor(lane.id));
+    return runLock.subscribe(() => setLocked(runLock.busyFor(lane.id)));
+  }, [lane.id]);
+  /** The lock of this chat's workspace while a run holds it. */
+  const releaseLock = useRef<(() => void) | undefined>(undefined);
   // What the lane shows while the chat runs: paused, or waiting for the user's answer.
   const waitingForUser = !!(pending || identityPending || captchaPending || unlockPending);
   useEffect(() => {
@@ -318,7 +324,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const send = async (text: string, attachments: Attachment[], editFromItemId?: number, onAccepted?: () => void) => {
     // Before the saved chat is back, a request would start from an empty history and the wrong tab.
     if (!settings || running || !ready) return;
-    if (runLock.busy) {
+    if (runLock.busyFor(lane.id)) {
       push({ kind: 'error', text: otherChatAtWork(lane) ? otherChatBusy() : t('자동화 탭에서 테스트가 실행 중입니다. 끝난 뒤 보내세요.', 'A test run is in progress in the Automation tab. Send again when it has finished.') });
       return;
     }
@@ -366,7 +372,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     if (attachments.length) attachmentsByItemId.current.set(userItemId, attachments);
     dropStuck();
     setRunning(true);
-    runLock.set(true);
+    // Taken in the same step as the check above: nothing awaited in between.
+    releaseLock.current = runLock.tryTake(lane.id);
     runFrom.current = historyIndex;
     const ctrl = new AbortController();
     abort.current = ctrl;
@@ -411,7 +418,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     const provider = served.provider;
     if (chatGen.current !== sendGen) {
       watch.dispose();
-      runLock.set(false);
+      releaseLock.current?.();
+      releaseLock.current = undefined;
       setRunning(false);
       if (abort.current === ctrl) abort.current = null;
       return;
@@ -433,7 +441,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       const to = otherOwner(store, laneId, startId);
       if (chatGen.current === sendGen) push({ kind: 'info', text: to ? tookTab(to, alias(startId)) : leftChat(alias(startId)) });
       runFrom.current = null;
-      runLock.set(false);
+      releaseLock.current?.();
+      releaseLock.current = undefined;
       setRunning(false);
       if (abort.current === ctrl) abort.current = null;
       return;
@@ -823,7 +832,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       }
       turnSecrets.clear();
       void activity.end();
-      runLock.set(false);
+      releaseLock.current?.();
+      releaseLock.current = undefined;
       setRunning(false);
       setThinking(false);
       if (abort.current === ctrl) abort.current = null;
@@ -845,7 +855,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   };
 
   const retryItem = (itemId: number) => {
-    if (!settings || runningRef.current || !ready || runLock.busy) return;
+    if (!settings || runningRef.current || !ready || runLock.busyFor(lane.id)) return;
     if (!activeProvider(settings)) return;
     if (!target.scopeIds.length && !target.viewing?.id) return;
     const origAttachments = attachmentsByItemId.current.get(itemId) ?? [];

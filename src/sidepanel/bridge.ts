@@ -99,7 +99,17 @@ const SESSION_GONE = 'This MCP session’s connection to Palinurus changed durin
 const withNote = (text: string, note?: string) => (note ? `${text}\n\n${note}` : text);
 
 const BUSY =
-  'Palinurus is busy: a chat or automation run is using the browser in the side panel. Wait until it has finished and call the tool again, or ask the user.';
+  'Palinurus is busy: an automation run is using the browser in the side panel. Wait until it has finished and call the tool again, or ask the user.';
+
+/**
+ * The workspace's lock for this call, waiting behind the calls already in the workspace: undefined with
+ * the answer to give when the call must not run (the whole panel is held, or it was cancelled meanwhile).
+ */
+async function takeWorkspace(lane: LaneId, signal: AbortSignal): Promise<{ release: () => void } | { refused: CallResult }> {
+  const release = await runLock.take(lane, signal);
+  if (release === 'cancelled') return { refused: { text: 'Cancelled.', error: true } };
+  return release ? { release } : { refused: { text: BUSY, error: true } };
+}
 
 /**
  * Connects the panel to the MCP bridge while Settings → MCP connection is on, and runs the calls
@@ -341,14 +351,15 @@ export function useBridge(
     }
     // No lane: an owner no run has, so the run asked for answers as unknown.
     const owner = laneId ?? `no-lane:${call.session}`;
-    const release = direct ? () => undefined : runLock.tryTake();
-    if (!release) return { text: BUSY, error: true };
+    // A start lends a tab of the requester's workspace (or opens one of the run's own): it counts as acting there.
+    const taken = direct || !laneId ? { release: () => undefined } : await takeWorkspace(laneId, signal);
+    if ('refused' in taken) return taken.refused;
+    const { release } = taken;
     const client = clientLabel(call.client);
     const claim = claimSession(call, laneId);
     const id = push({ client, name: call.name, label: describeDelegateCall(call), status: 'running', ...ownerOf(laneId, claim.sessionId, ownTerminalSessions(latest.current.terminal)) });
     const began = Date.now();
-    const { manager, naming } = delegatesNow();
-    const named = call.name === 'delegate_task' && typeof call.args.model === 'string' ? naming(call.args.model) : undefined;
+    const { manager } = delegatesNow();
     try {
       const r = await runDelegateCall(call, {
         manager,
@@ -368,7 +379,6 @@ export function useBridge(
     } catch (e) {
       return recordFailure(callRecords, id, `Error: ${(e as Error).message}`);
     } finally {
-      named?.();
       release();
       refreshKept();
     }
@@ -413,15 +423,16 @@ export function useBridge(
       const refused = unavailable(personal);
       if (refused) return refused;
     }
-    // Taken with the check, before anything is awaited (a new tab, the page): a chat or automation run cannot start in between.
-    const release = runLock.tryTake();
-    if (!release) return { text: BUSY, error: true };
+    // The workspace's lock, taken before anything else is awaited (a new tab, the page): an automation run cannot start in between.
+    // Another call in this workspace (a connection of the same session that was just replaced, a run it started) is waited for.
+    const taken = await takeWorkspace(lane.id, signal);
+    if ('refused' in taken) return taken.refused;
     const call$ = linkedAbort(signal);
     try {
       return await runInLane(call, call$, lane, { settings, folders, tabsCtrl, sites, vault, vaultLocked, identityNow, reader, sessionId: claim.sessionId, confirmSessionId: claim.confirmId, personal });
     } finally {
       call$.dispose();
-      release();
+      taken.release();
     }
   };
 
@@ -432,6 +443,19 @@ export function useBridge(
     const ctx: ToolContext = { ...base, browser: new BrowserController(chrome.tabs.TAB_ID_NONE, signal), vision: IMAGE_TOOLS.has(call.name), signal, clientId: readClient(lane.id), activeSecrets: own.secrets, turnSecrets: new Set<string>() };
     const owner = ownerOf(lane.id, sessionId, ownTerminalSessions(latest.current.terminal));
     return runRecorded(callRecords, clientLabel(call.client), call.name, describeCall(call.name, call.args), () => executeTool(call.name, call.args, ctx), owner);
+  };
+
+  /** Calls running in all workspaces now: the agent tabs are idle only when none runs (one workspace ending must not stop the others' protection). */
+  const runningCount = useRef(0);
+  const runningCalls = {
+    begin: () => {
+      runningCount.current += 1;
+      latest.current.agentTabs?.setRunning(true);
+    },
+    end: () => {
+      runningCount.current = Math.max(0, runningCount.current - 1);
+      latest.current.agentTabs?.setRunning(runningCount.current > 0);
+    },
   };
 
   type RunBase = {
@@ -471,7 +495,6 @@ export function useBridge(
       own.closable.add(start.opened);
       tabsCtrl?.register(start.opened);
     }
-    tabsCtrl?.setRunning(true);
     // The user's CAPTCHA answer: hidden for this call only, kept nowhere, gone when it returns.
     const turnSecrets = new Set<string>();
     const work = activityOf(lane, client);
@@ -514,6 +537,7 @@ export function useBridge(
         call$.abort();
       },
     });
+    runningCalls.begin();
     try {
       await scope.begin();
       const askInScope = async (what: string, kind: AskKind, host?: string, offer?: AskOffer) => {
@@ -598,7 +622,7 @@ export function useBridge(
       unwatch();
       scope.end();
       own.current = scope.current;
-      latest.current.agentTabs?.setRunning(false);
+      runningCalls.end();
     }
   };
   /** The terminal CLI's own MCP session (its calls carry the terminal's session id): its lane's group keeps the terminal labels. */

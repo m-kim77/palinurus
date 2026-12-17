@@ -41,11 +41,6 @@ export interface PanelDelegatesDeps {
 
 export interface PanelDelegates {
   manager: DelegateManager;
-  /**
-   * Marks the next delegate_task start: its lane is named after the model. Starts come one at a
-   * time (delegate_task runs on the action queue), so one name pending at a time is enough.
-   */
-  naming: (model: string) => () => void;
 }
 
 let noteSeq = 1;
@@ -60,7 +55,6 @@ const delegatedName = (model: string) => t(`${model} (위임)`, `${model} (deleg
 
 export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
   const store = deps.lanes().store;
-  let pendingName: string | undefined;
   /** What ends each lease: its tab scope, its watch on the lane's tabs, its browser calls. */
   const leaseEnds = new WeakMap<DelegateLease, () => void>();
   const runEnds = new Map<string, () => void>();
@@ -129,7 +123,8 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
 
   const lanesTabs = new LaneDelegateTabs({
     store,
-    clientName: () => pendingName ?? delegatedName('?'),
+    // Each start names its own lane: the model label travels with the lease, so starts that overlap cannot swap names.
+    clientName: (_run, _session, model) => delegatedName(model ?? '?'),
     openTab,
     makeLease,
     // The lane a run's owner names is the requesting session's lane itself (the run manager is keyed by lane).
@@ -236,12 +231,6 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
 
   return {
     manager,
-    naming: (model) => {
-      pendingName = delegatedName(model);
-      return () => {
-        pendingName = undefined;
-      };
-    },
   };
 }
 

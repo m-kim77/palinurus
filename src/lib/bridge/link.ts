@@ -1,8 +1,10 @@
 /**
  * The side panel's end of the MCP bridge: connects to the bridge hub on 127.0.0.1:<port>, proves
- * it has the pairing token and checks that the hub has it too, then runs the hub's tool calls one
- * at a time. The panel does this, not the service worker, which Chrome stops when idle.
+ * it has the pairing token and checks that the hub has it too, then runs the hub's tool calls: each
+ * session's one after another, different sessions side by side (workspaces §5.1). The panel does
+ * this, not the service worker, which Chrome stops when idle.
  */
+import { KeyedQueue } from './session-queues';
 import { CLOSE, makeProof, PROTOCOL_VERSION, randomHex, sameProof, SESSION_PROOF_CAP, validNonce, validTerminalId, type CallResult, type WireTool } from '../../../mcp-bridge/src/protocol';
 
 export type LinkStatus =
@@ -58,13 +60,13 @@ export interface LinkOptions {
    */
   proveCall?: (call: BridgeCall) => Promise<BridgeCall>;
   /**
-   * Runs before a call takes its turn in the queue (e.g. waiting for its session's proof), so a
-   * call held up there holds up only its own session's calls, not every session's.
+   * Runs at the start of a call's turn in its session's queue (e.g. waiting for the session's proof),
+   * so a call held up there holds up only its own session's calls, not every session's.
    */
   admit?: (call: BridgeCall, signal: AbortSignal) => Promise<void>;
   /**
    * Calls that never act on a tab (a delegated run's result and stop): once admitted they run at
-   * once, beside the queue, so a long wait never holds up the browser actions and a stop never
+   * once, beside their session's queue, so a long wait never holds up the browser actions and a stop never
    * waits behind one.
    */
   direct?: (call: BridgeCall) => boolean;
@@ -87,7 +89,8 @@ export class BridgeLink {
   private stopped = true;
   private timer?: ReturnType<typeof setTimeout>;
   private tools: WireTool[] = [];
-  private queue: Promise<void> = Promise.resolve();
+  /** A queue per hub session: its calls run in the order they arrived, and a stuck one holds up no other session. */
+  private queues = new KeyedQueue();
   /** Calls are proven one after another, so checking one never lets a later one pass it. */
   private intake: Promise<void> = Promise.resolve();
   private terminalCalls = new Map<string, string>();
@@ -233,18 +236,19 @@ export class BridgeLink {
       .then((checked) => this.enqueue(ws, checked, ctrl));
   }
 
-  /** Browser actions on the same tabs cannot overlap: calls run one after another, once admitted (direct ones beside them). */
+  /**
+   * A session's calls cannot overlap (they act on the same tabs): each goes into its session's queue,
+   * in the order the proofs were checked, and is admitted and run when its turn comes. Direct ones
+   * are admitted and run at once. Sessions do not wait for each other here; calls that reach the
+   * same workspace are held back where they run (the workspace's lock).
+   */
   private enqueue(ws: WebSocket, call: BridgeCall, ctrl: AbortController) {
-    const admit = this.opts.admit;
-    if (!admit) return this.take(ws, call, ctrl);
-    void admit(call, ctrl.signal)
-      .catch(() => undefined)
-      .then(() => this.take(ws, call, ctrl));
-  }
-
-  private take(ws: WebSocket, call: BridgeCall, ctrl: AbortController) {
-    if (this.opts.direct?.(call)) return void this.answer(ws, call, ctrl);
-    this.queue = this.queue.then(() => this.answer(ws, call, ctrl));
+    const turn = async () => {
+      await this.opts.admit?.(call, ctrl.signal).catch(() => undefined);
+      await this.answer(ws, call, ctrl);
+    };
+    if (this.opts.direct?.(call)) return void turn();
+    void this.queues.add(call.session, turn);
   }
 
   private async answer(ws: WebSocket, call: BridgeCall, ctrl: AbortController) {

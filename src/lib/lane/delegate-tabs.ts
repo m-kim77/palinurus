@@ -24,8 +24,8 @@ export interface LentTab {
 
 export interface LaneDelegateTabsDeps {
   readonly store: LaneStore;
-  /** The client name the run's lane shows ("gemma (위임)"). */
-  readonly clientName: (run: string, session: string) => string;
+  /** The client name the run's lane shows ("gemma (위임)"); `model` is the label this very start was made for. */
+  readonly clientName: (run: string, session: string, model?: string) => string;
   /** Opens an empty tab; the only place this class reaches the browser. */
   readonly openTab: () => Promise<TabId>;
   /** Builds the browser and tab scope for the run (Chrome-side, injected). */
@@ -71,7 +71,7 @@ export class LaneDelegateTabs implements DelegateTabs {
     this.stopListening();
   }
 
-  async lease(run: string, want: { session: string; tab?: string }): Promise<DelegateLease> {
+  async lease(run: string, want: { session: string; tab?: string; model?: string }): Promise<DelegateLease> {
     // Marked before any await: a second lease for the run is refused while this one is under way.
     if (this.entries.has(run) || this.pending.has(run)) throw new Error(`Run ${run} already has tabs.`);
     const token: Pending = { cancelled: false };
@@ -83,12 +83,12 @@ export class LaneDelegateTabs implements DelegateTabs {
     }
   }
 
-  private async start(run: string, want: { session: string; tab?: string }, token: Pending): Promise<DelegateLease> {
+  private async start(run: string, want: { session: string; tab?: string; model?: string }, token: Pending): Promise<DelegateLease> {
     const { store } = this.deps;
     const parent = (this.deps.parentOf ?? ((s: string) => store.laneOfSession(s)?.id))(want.session);
     if (!parent || !this.isLive(parent)) throw new Error('The requesting session has no live lane.');
     const lent = want.tab != null ? this.resolveLent(parent, want.tab) : undefined;
-    const lane = store.open({ kind: 'delegate', run, parent, client: this.deps.clientName(run, want.session) });
+    const lane = store.open({ kind: 'delegate', run, parent, client: this.deps.clientName(run, want.session, want.model) });
     let loan: Loan | undefined;
     let lease: DelegateLease | undefined;
     try {
