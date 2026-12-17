@@ -4,8 +4,6 @@ import type { DetectedAgent, RunningSessionInfo } from '../../lib/native/protoco
 import type { ExitedSessionInfo } from '../terminal';
 import type { SessionTabItem } from './SessionTabs';
 import { orderSessions, sessionDot, sessionStatus, statusLabel, type SessionFacts } from './model';
-import { defaultAccountId, type OpenSession } from './newSessionCandidates';
-import type { AccountCli } from '../../lib/accounts';
 
 /** The tab id of the ended session restored from storage, which has no helper id. */
 export const RESTORED_TAB_ID = 'restored';
@@ -73,7 +71,5 @@ export function allSessions(tabs: readonly CliTab[]): CliTab[] {
   return orderSessions(tabs.map((t) => ({ ...t, ...t.facts })));
 }
 
-/** The sessions as the ＋ menu counts them: every CLI session sits on its CLI's default account (the helper takes no account yet). */
-export function openCliSessions(running: readonly RunningSessionInfo[]): OpenSession[] {
-  return running.map((s) => ({ kind: 'cli', accountId: defaultAccountId(s.agent as AccountCli) }));
-}
+/** The sessions as the ＋ menu counts them (the account each runs on comes from `session-accounts`). */
+export { openSessionsOf as openCliSessions } from './session-accounts';

@@ -4,11 +4,13 @@ import type { AuditEvent } from '../lib/native/audit-queue';
  * Side panel terminal client: connects to the Service Worker's 'terminal' runtime port,
  * relays Native Messaging helper messages, decodes base64 PTY output, and exposes React state.
  */
+import type { AccountEnv } from '../lib/accounts';
 import { chromeEndedSessionStore, type EndedSessionRecord, type EndedSessionStore } from '../lib/native/ended-session';
 import { hasNativeMessagingPermission } from '../lib/native/permissions';
 import {
   TERMINAL_PORT_NAME,
   type ActivityState,
+  type EffortLevel,
   type ExtToHelperMessage,
   type HelperHelloMessage,
   type HelperToExtMessage,
@@ -90,6 +92,10 @@ export interface StartSessionOptions {
   task_id?: string;
   resume?: boolean;
   rights?: SessionRights;
+  /** The folders of all saved accounts: required, so no start leaves them out (`startExtras`). */
+  account_folders: string[];
+  profile_env?: AccountEnv;
+  effort?: EffortLevel;
 }
 
 export interface TerminalSnapshot {
@@ -361,6 +367,9 @@ export class TerminalClient {
     if (opts.task_id) message.task_id = opts.task_id;
     if (opts.resume) message.resume = true;
     if (opts.rights) message.rights = opts.rights;
+    message.account_folders = [...opts.account_folders];
+    if (opts.profile_env) message.profile_env = { ...opts.profile_env };
+    if (opts.effort) message.effort = opts.effort;
     this.resumeOf = opts.resume && this.ended.some((e) => e.session_id === this.selected) ? this.selected : null;
 
     const workspace = this.snapshot.workspaces.find((w) => w.workspace_id === opts.workspace_id);

@@ -34,7 +34,7 @@ function makeRig() {
 const info = (id: string, agent = 'claude', extra: Partial<RunningSessionInfo> = {}): RunningSessionInfo => ({ session_id: id, workspace_id: 'w1', agent, ...extra });
 /** A session this panel asked for: startSession, then the helper's started. */
 const start = (rig: ReturnType<typeof makeRig>, id: string, agent = 'claude') => {
-  rig.client.startSession({ workspace_id: 'w1', agent, cols: 80, rows: 24, mcp: { port: 1, token: 't' } });
+  rig.client.startSession({ workspace_id: 'w1', agent, cols: 80, rows: 24, mcp: { port: 1, token: 't' }, account_folders: [], });
   rig.helper({ type: 'started', session_id: id, workspace_id: 'w1', agent });
 };
 /** A session started by someone else (another panel): only the helper's started. */
@@ -156,7 +156,7 @@ describe('TerminalClient with several sessions', () => {
     start(rig, 's1');
     rig.helper({ type: 'exit', session_id: 's1', code: 0 });
     rig.helper({ type: 'workspaces', workspaces: [{ workspace_id: 'w1', mode: 'developer', name: 'p', last_used: '' }], done: true });
-    rig.client.startSession({ workspace_id: 'w1', agent: 'claude', cols: 80, rows: 24, mcp: { port: 1, token: 't' }, resume: true });
+    rig.client.startSession({ workspace_id: 'w1', agent: 'claude', cols: 80, rows: 24, mcp: { port: 1, token: 't' }, account_folders: [], resume: true });
     start(rig, 's3');
     const snap = rig.client.getSnapshot();
     expect(snap.endedSessions).toEqual([]);
@@ -165,7 +165,7 @@ describe('TerminalClient with several sessions', () => {
 
   it('starts another session while one runs, up to the helper cap', () => {
     for (let i = 1; i <= MAX_HELPER_SESSIONS; i += 1) start(rig, `s${i}`);
-    rig.client.startSession({ workspace_id: 'w1', agent: 'claude', cols: 80, rows: 24, mcp: { port: 1, token: 't' } });
+    rig.client.startSession({ workspace_id: 'w1', agent: 'claude', cols: 80, rows: 24, mcp: { port: 1, token: 't' }, account_folders: [], });
     expect(rig.sent('start')).toHaveLength(MAX_HELPER_SESSIONS);
     expect(rig.client.getSnapshot().lastError).toBeTruthy();
     expect(rig.client.getSnapshot().starting).toBeFalsy();
@@ -173,7 +173,7 @@ describe('TerminalClient with several sessions', () => {
 
   it('keeps a started session when a second start is asked for', () => {
     start(rig, 's1');
-    rig.client.startSession({ workspace_id: 'w1', agent: 'claude', cols: 80, rows: 24, mcp: { port: 1, token: 't' } });
+    rig.client.startSession({ workspace_id: 'w1', agent: 'claude', cols: 80, rows: 24, mcp: { port: 1, token: 't' }, account_folders: [], });
     expect(rig.sent('start')).toHaveLength(2);
     expect(rig.client.getSnapshot().starting).toBe(true);
     startOutside(rig, 's2');

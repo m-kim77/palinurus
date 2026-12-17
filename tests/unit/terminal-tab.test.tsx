@@ -309,6 +309,7 @@ describe('TerminalTab', () => {
     expect(savedBridge.token!.length).toBeGreaterThanOrEqual(32);
 
     expect(ctrl.startSession).toHaveBeenCalledWith({
+      account_folders: [],
       workspace_id: 'w-assist',
       agent: 'claude',
       cols: 96,

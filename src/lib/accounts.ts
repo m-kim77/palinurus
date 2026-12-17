@@ -40,7 +40,7 @@ export interface StartWith {
   id: string;
 }
 
-export type EnvRefusal = 'not-allowed' | 'not-absolute' | 'dot-dot' | 'bad-character' | 'too-long' | 'bad-flag';
+export type EnvRefusal = 'not-allowed' | 'not-absolute' | 'dot-dot' | 'bad-character' | 'too-long' | 'bad-flag' | 'not-home-child';
 
 export type EnvCheck = { ok: true; value: string } | { ok: false; reason: EnvRefusal };
 
@@ -48,7 +48,7 @@ const isEnvName = (name: string): name is AccountEnvName => (ACCOUNT_ENV_NAMES a
 const isPathEnv = (name: AccountEnvName) => PATH_ENV_NAMES.includes(name);
 const isCli = (v: unknown): v is AccountCli => (ACCOUNT_CLIS as readonly unknown[]).includes(v);
 
-/** The panel cannot know the home folder: only the shape is checked. The helper checks "under the user's home" again at start. */
+/** The panel cannot know the home folder: only the shape is checked (see isHomeChildShape). The helper checks the real home again at start. */
 function pathShape(value: string): EnvRefusal | undefined {
   if (!value || UNSAFE_CHAR.test(value) || /\s$/.test(value)) return 'bad-character';
   if (new TextEncoder().encode(value).length > MAX_PATH_BYTES) return 'too-long';
@@ -58,7 +58,24 @@ function pathShape(value: string): EnvRefusal | undefined {
   if (value.split(/[\\/]/).includes('..')) return 'dot-dot';
   // A bare root is not "under the home".
   if (value.replace(/^[A-Za-z]:/, '').replace(/[\\/]+/g, '') === '') return 'not-absolute';
-  return undefined;
+  return isHomeChildShape(value) ? undefined : 'not-home-child';
+}
+
+/** A folder name directly under the home: `name` or `.name`, one segment, never `.` or `..`. */
+export function isHomeChildName(name: string): boolean {
+  return name !== '' && name !== '.' && name !== '..' && !/[\\/]/.test(name) && !UNSAFE_CHAR.test(name);
+}
+
+/**
+ * The folder rule: an account folder is a direct child of the home (`~/name` or `~/.name`), never a deeper path.
+ * The panel does not know the home, so it checks the usual shapes (`/Users/me/name`, `/home/me/name`, `/root/name`,
+ * `C:\Users\me\name`); the helper checks the real home again at start.
+ */
+function isHomeChildShape(value: string): boolean {
+  const parts = value.replace(/^[A-Za-z]:/, '').split(/[\\/]+/).filter(Boolean);
+  const [root, user] = parts;
+  const homeDepth = root === 'root' ? 1 : root === 'Users' || root === 'home' ? 2 : -1;
+  return homeDepth > 0 && user !== undefined && parts.length === homeDepth + 1 && isHomeChildName(parts[homeDepth]);
 }
 
 /** One override as the user typed it, kept only when the name is allowed and the value has the right shape. */

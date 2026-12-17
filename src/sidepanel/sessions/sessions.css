@@ -101,3 +101,9 @@ button.ss-close { flex: none; width: 28px; height: 28px; padding: 0; background:
 .ss-anchor.ss-with-close { display: flex; align-items: flex-end; background: var(--bg2); }
 .ss-anchor.ss-with-close > .ss-strip { flex: 1; min-width: 0; }
 .ss-anchor.ss-with-close > button.ss-close { margin: 0 6px 3px 0; }
+
+/* First start (D4). */
+.ss-first { display: flex; flex-direction: column; gap: 10px; padding: 14px 12px; overflow: auto; flex: 1; min-height: 0; }
+.ss-first h3 { margin: 0; font-size: 14px; }
+.ss-first-warn { margin: 0; padding: 6px 10px; border-radius: 8px; background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn); font-size: 12px; }
+button.ss-first-go { padding: 9px 12px; font-size: 13px; font-weight: 650; text-align: left; }

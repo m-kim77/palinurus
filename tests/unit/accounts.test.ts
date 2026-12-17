@@ -57,12 +57,38 @@ describe('checkEnvOverride', () => {
   });
 
   it('caps a path at 1024 bytes of UTF-8, not characters', () => {
-    const ascii = (n: number) => `/${'a'.repeat(n - 1)}`;
+    const ascii = (n: number) => `/Users/me/${'a'.repeat(n - 10)}`;
     expect(checkEnvOverride('CODEX_HOME', ascii(MAX_PATH_BYTES)).ok).toBe(true);
     expect(checkEnvOverride('CODEX_HOME', ascii(MAX_PATH_BYTES + 1))).toEqual({ ok: false, reason: 'too-long' });
-    const korean = `/${'한'.repeat(342)}`; // 1 + 342 * 3 = 1027 bytes, but only 343 characters
+    const korean = `/Users/me/${'한'.repeat(339)}`; // 10 + 339 * 3 = 1027 bytes, but only 349 characters
     expect(checkEnvOverride('CODEX_HOME', korean)).toEqual({ ok: false, reason: 'too-long' });
-    expect(checkEnvOverride('CODEX_HOME', `/${'한'.repeat(341)}`).ok).toBe(true);
+    expect(checkEnvOverride('CODEX_HOME', `/Users/me/${'한'.repeat(338)}`).ok).toBe(true);
+  });
+
+  describe('the folder rule: a direct child of the home', () => {
+    it.each(['/Users/me/.codex-second', '/Users/me/codex-work', '/home/me/.claude-2', '/root/.codex2', 'C:\\Users\\me\\agy2'])('accepts %s', (value) => {
+      expect(checkEnvOverride('CODEX_HOME', value).ok).toBe(true);
+    });
+
+    it.each([
+      '/Users/me/work/.codex',
+      '/Users/me/.config/codex',
+      '/home/me/a/b',
+      '/Users/me',
+      '/Users',
+      '/opt/codex',
+      '/tmp/codex-second',
+      '/root/a/b',
+      'C:\\Users\\me\\a\\b',
+    ])('refuses %s', (value) => {
+      for (const name of ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'HOME']) expect(checkEnvOverride(name, value)).toEqual({ ok: false, reason: 'not-home-child' });
+    });
+
+    it('leaves the flag alone and refuses a deeper path in the helper list too', () => {
+      expect(checkEnvOverride('AGY_CLI_FORCE_FILE_TOKEN_STORAGE', '1').ok).toBe(true);
+      expect(() => envForHelper({ env: { CODEX_HOME: '/Users/me/deeper/.codex' } })).toThrow(/not-home-child/);
+      expect(normalizeAccount({ id: 'a1', cli: 'codex', name: 'x', env: { CODEX_HOME: '/Users/me/deeper/.codex' } })).toBeUndefined();
+    });
   });
 
   it('accepts ordinary non-ASCII folder names', () => {

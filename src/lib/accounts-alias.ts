@@ -1,6 +1,6 @@
 // Suggests accounts from shell alias lines such as `codex2 = CODEX_HOME="$HOME/.codex-second" codex`.
 // It only reads text the user pastes or the helper sends; nothing here adds an account.
-import { ACCOUNT_CLIS, MAX_ACCOUNT_NAME, checkEnvOverride, normalizeAccount, type Account, type AccountCli, type AccountEnvName } from './accounts';
+import { ACCOUNT_CLIS, MAX_ACCOUNT_NAME, checkEnvOverride, isHomeChildName, normalizeAccount, type Account, type AccountCli, type AccountEnvName } from './accounts';
 
 export interface SuggestedEnv {
   name: AccountEnvName;
@@ -20,6 +20,7 @@ export interface AccountSuggestion {
 
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
 const ALIAS_LINE = /^(?:alias\s+)?([A-Za-z0-9_.-]+)\s*=\s*(.+)$/;
+const PATH_NAMES: readonly string[] = ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'HOME'];
 const HOME_PREFIX = /^(?:~|\$HOME|\$\{HOME\})\//;
 const UNSAFE_UNQUOTED = /[;|&<>()`]/;
 
@@ -68,9 +69,10 @@ function suggestedEnv(name: string, raw: string): SuggestedEnv | undefined {
   const homeRelative = HOME_PREFIX.test(raw);
   const value = homeRelative ? raw.replace(HOME_PREFIX, '') : raw;
   if (/[$`]/.test(value) || (!homeRelative && value.startsWith('~'))) return undefined;
-  // A home-relative value is checked as if it were rooted, which also refuses '..' and an empty rest.
-  const check = checkEnvOverride(name, homeRelative ? `/${value}` : value);
-  return check.ok ? { name: name as AccountEnvName, value, homeRelative } : undefined;
+  // A home-relative value must be one folder name directly under the home (`~/name`, `~/.name`); anything else is checked as it is.
+  if (homeRelative && !PATH_NAMES.includes(name)) return undefined;
+  const ok = homeRelative ? isHomeChildName(value) : checkEnvOverride(name, value).ok;
+  return ok ? { name: name as AccountEnvName, value, homeRelative } : undefined;
 }
 
 function suggestLine(text: string, line: number): AccountSuggestion | undefined {

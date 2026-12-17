@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { getLang, setLang, t } from '../lib/i18n';
 import { syncAllServed } from '../lib/providers/served';
 import { loadSavedRequests, type SavedRequests } from '../lib/netruns/store';
@@ -27,6 +27,9 @@ import {
 import { useTerminal } from './terminal';
 import { usePanelLanes } from './lanes';
 import { ChatSessionHost } from './sessions/ChatSessionHost';
+import { useSessionAccounts } from './sessions/session-accounts';
+import type { StartRequest } from './components/TerminalTab';
+import type { AccountCli } from '../lib/accounts';
 import { useChatViews, useViewTargets } from './sessions/chat-views';
 import { laneOfTerminalSession } from './sessions/screen-model';
 import { useSessionScreen } from './sessions/useSessionScreen';
@@ -69,6 +72,14 @@ export function App() {
   const chats = views.all();
   // Kept by the panel, not the service worker (which Chrome stops when idle): runs while the panel is open.
   const terminal = useTerminal(!!settings?.terminal?.enabled);
+  // Which account each CLI session runs on, and a CLI picked in the Chat tab's ＋ menu or first-start screen (it opens the Terminal tab's start form).
+  const sessionAccounts = useSessionAccounts(terminal.sessions, !!terminal.starting);
+  const [startRequest, setStartRequest] = useState<StartRequest>();
+  const startCli = useCallback((cli: AccountCli, accountId: string) => {
+    setStartRequest((prev) => ({ cli, accountId, nonce: (prev?.nonce ?? 0) + 1 }));
+    setTab('terminal');
+  }, []);
+  const startHandled = useCallback(() => setStartRequest(undefined), []);
   useEffect(() => {
     const storage = chrome.storage.session;
     if (!storage || !chrome.windows?.getCurrent) return;
@@ -244,6 +255,7 @@ export function App() {
             lanes={lanes}
             enabled={!!settings.sessionScreen}
             screen={screen}
+            cli={{ terminal, accountOf: sessionAccounts.accountOf, onStart: startCli }}
             active={tab === 'chat'}
             settings={settings}
             saveSettings={saveSettings}
@@ -265,6 +277,9 @@ export function App() {
                 collapseDeferred={collapseDeferred}
                 openSettings={openSettingsAt}
                 cardFilter={screen?.cardsFor(laneOfTerminalSession(bridge.records, terminal.selectedSessionId))}
+                sessionAccounts={sessionAccounts}
+                startRequest={startRequest}
+                onStartRequestHandled={startHandled}
               />
             </Suspense>
           </div>

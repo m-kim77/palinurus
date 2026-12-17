@@ -82,6 +82,31 @@ const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
     '폴더 선택 창이 이미 열려 있습니다. 먼저 그 창을 마치거나 닫으세요.',
     'A folder dialog is already open. Finish or close it first.',
   ),
+  invalid_profile_env: () => t(
+    '이 계정의 환경 설정이 올바르지 않아 시작하지 않았습니다. 설정에서 계정의 폴더를 확인하세요.',
+    'This account\'s environment settings are invalid, so nothing was started. Check the account\'s folder in Settings.',
+  ),
+  profile_env_not_for_agent: () => t(
+    '이 계정의 설정은 선택한 CLI에서 쓸 수 없는 항목을 포함합니다. 계정의 CLI와 설정을 확인하세요.',
+    'This account sets something the selected CLI does not use. Check the account\'s CLI and settings.',
+  ),
+  profile_env_folder_refused: () => t(
+    '이 계정의 폴더를 쓸 수 없습니다. 홈 폴더 바로 아래의 전용 폴더(~/이름 또는 ~/.이름)여야 하고, Documents나 Library 같은 기존 폴더나 다른 CLI의 폴더는 안 됩니다.',
+    'This account\'s folder cannot be used. It must be its own folder directly under your home (~/name or ~/.name), not a folder like Documents or Library, nor another CLI\'s folder.',
+  ),
+  profile_env_unsupported: () => t(
+    '선택한 CLI는 계정별 환경 설정을 지원하지 않습니다. 기본 계정으로 시작하세요.',
+    'The selected CLI does not support per-account settings. Start it with its default account.',
+  ),
+  invalid_effort: () => t('생각 깊이 값이 올바르지 않습니다. 목록에서 다시 고르세요.', 'The thinking depth is not valid. Choose one from the list.'),
+  effort_unsupported: () => t(
+    '선택한 CLI는 시작할 때 생각 깊이를 정할 수 없습니다. 깊이를 "CLI 기본값"으로 두고 시작하세요.',
+    'The selected CLI cannot take a thinking depth at start. Leave it on the CLI\'s default and start again.',
+  ),
+  account_protection_unsupported: () => t(
+    '이 계정의 설정 폴더로는 아직 폴더 보호를 적용할 수 없습니다. 보호 없이 시작하거나 기본 계정을 쓰세요.',
+    'Folder protection cannot be applied to this account\'s config folder yet. Start without protection, or use the default account.',
+  ),
 };
 
 /** Plain, length-capped text for a helper error; control characters are dropped, empty falls back to a generic line. */

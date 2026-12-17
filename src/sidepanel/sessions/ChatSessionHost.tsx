@@ -4,8 +4,9 @@
  * that are not shown stay mounted, so a run, its results and an unsent draft survive a look at
  * another view. With the session screen off there is one view and the panel is as it was.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../lib/i18n';
+import { startChoice, type AccountCli } from '../../lib/accounts';
 import { chatClientId, currentSurface, FIRST_VIEW, loadChatViews, storeChatViews, surfaceId, type ChatSurface } from '../../lib/chat-session';
 import { forgetClient } from '../../lib/read/store';
 import { activeProvider, type Settings } from '../../lib/settings';
@@ -17,7 +18,12 @@ import { dropChat } from '../components/chatStore';
 import { useChat } from '../components/useChat';
 import { useLaneTarget } from '../lane-target';
 import type { PanelLanes } from '../lanes';
+import type { TerminalController } from '../terminal-hook';
 import type { ChatViews } from './chat-views';
+import { candidatesFor } from './candidates-input';
+import { FirstStart } from './FirstStart';
+import { NewSessionMenu } from './NewSessionMenu';
+import type { AccountOf } from './session-accounts';
 import { ExternalSessionScreen } from './ExternalSessionScreen';
 import { AllSessionsMenu } from './AllSessionsMenu';
 import { orderSessions, sessionDot, sessionStatus, statusLabel, type SessionFacts } from './model';
@@ -42,6 +48,15 @@ interface ViewProps {
   enabled: boolean;
   /** The screen's state above the Chat tab (external sessions, cards, strip); absent with the screen off. */
   screen?: SessionScreen;
+  /** What the ＋ menu and the first-start screen need to offer terminals; absent in tests that have no terminal. */
+  cli?: CliStart;
+}
+
+/** The terminal side of the ＋ menu: the helper's state, the account of each session, and starting a CLI (which opens the Terminal tab's form). */
+export interface CliStart {
+  terminal: Pick<TerminalController, 'connectionState' | 'hello' | 'sessions'>;
+  accountOf: AccountOf;
+  onStart: (cli: AccountCli, accountId: string) => void;
 }
 
 const draftRef = (surface: ChatSurface | null, view: string): SessionRef | null => (surface ? { kind: 'chat', conversationId: surfaceId(surface), viewId: view } : null);
@@ -110,7 +125,7 @@ function rowEntries(views: ChatViews, store: PanelLanes['store'], screen: Sessio
 }
 
 /** The session tab row (D1): `■ name ●` per session, ＋ and ▾ on the right, and a close for the shown conversation. */
-function SessionRow({ views, store, screen, canAdd, onAdd, onClose }: { views: ChatViews; store: PanelLanes['store']; screen: SessionScreen | undefined; canAdd: boolean; onAdd: () => void; onClose: (view: string) => void }) {
+function SessionRow({ views, store, screen, canAdd, onAdd, addMenu, onClose }: { views: ChatViews; store: PanelLanes['store']; screen: SessionScreen | undefined; canAdd: boolean; onAdd: () => void; addMenu?: ReactNode; onClose: (view: string) => void }) {
   const [allOpen, setAllOpen] = useState(false);
   const entries = rowEntries(views, store, screen);
   const shown = views.shown;
@@ -125,12 +140,13 @@ function SessionRow({ views, store, screen, canAdd, onAdd, onClose }: { views: C
   };
   return (
     <div className="ss-anchor ss-with-close" data-testid="chat-view-switcher">
-      <SessionTabs tabs={entries} activeId={activeId} onSelect={select} onAdd={onAdd} onShowAll={() => setAllOpen((o) => !o)} allOpen={allOpen} hideAdd={!canAdd} />
+      <SessionTabs tabs={entries} activeId={activeId} onSelect={select} onAdd={onAdd} onShowAll={() => setAllOpen((o) => !o)} addOpen={!!addMenu} allOpen={allOpen} hideAdd={!canAdd} />
       {!openLane && shown !== FIRST_VIEW && (
         <button type="button" className="ss-close" data-testid="session-close" title={t('이 대화 탭 닫기', 'Close this conversation tab')} aria-label={t('이 대화 탭 닫기', 'Close this conversation tab')} disabled={running} onClick={() => onClose(shown)}>
           ✕
         </button>
       )}
+      {addMenu && <div className="ss-pop">{addMenu}</div>}
       {allOpen && (
         <div className="ss-pop">
           <AllSessionsMenu tabs={orderSessions(entries.map((e) => ({ ...e, ...e.facts })))} activeId={activeId} onSelect={select} onClose={() => setAllOpen(false)} />
@@ -215,19 +231,86 @@ export function ChatSessionHost(p: ViewProps) {
     views.show(id);
   };
 
-  const { screen } = p;
+  const { screen, settings, saveSettings, cli } = p;
   const openLane = screen?.openLane;
   const shown = views.shown;
   // The session on screen: an external session when one is open, else the shown conversation.
   const shownLane = openLane ?? views.active()?.lane.id;
+
+  // The ＋ menu and the first-start screen offer connected models and, when the helper has them, CLIs with their accounts.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [picked, setPicked] = useState(false);
+  const modelId = activeProvider(settings)?.id;
+  const candidates = useMemo(
+    () => candidatesFor(settings, cli?.terminal ?? { connectionState: 'disconnected', hello: undefined, sessions: [] }, cli?.accountOf, modelId ? { [modelId]: list.length } : {}),
+    [settings, cli?.terminal.connectionState, cli?.terminal.hello, cli?.terminal.sessions, cli?.accountOf, modelId, list.length],
+  );
+  const hasCli = candidates.clis.length > 0;
+  const choice = useMemo(
+    () => startChoice({
+      startWith: settings.startWith,
+      accounts: candidates.clis.flatMap((g) => g.accounts.map((a) => ({ id: a.accountId }))),
+      providerIds: candidates.models.map((m) => m.providerId),
+      activeProviderId: settings.activeProviderId,
+    }),
+    [settings.startWith, settings.activeProviderId, candidates],
+  );
+  // Nothing is started yet while the first conversation is empty and no model was picked. A single model with no CLI and no chosen start is no choice: the chat is shown as it was.
+  const first = views.get(FIRST_VIEW)?.chat;
+  const untouched = !picked && !screen?.externalRows.length && list.length === 1 && !!first && first.ready && first.items.length === 0 && !first.running;
+  const firstStart = enabled && untouched && (hasCli || !!settings.startWith) && (candidates.models.length > 0 || hasCli);
+
+  const pickModel = (providerId: string) => {
+    setMenuOpen(false);
+    setPicked(true);
+    // Every conversation tab uses the connection chosen for the panel: picking another one makes it the panel's.
+    if (providerId !== modelId) void saveSettings({ ...settings, activeProviderId: providerId });
+    // The empty first conversation is the tab a first start opens; later picks add a tab.
+    if (!firstStart) void add();
+  };
+  const pickCli = (c: AccountCli, accountId: string) => {
+    setMenuOpen(false);
+    cli?.onStart(c, accountId);
+  };
+  const onAdd = () => {
+    // One model and no terminal: nothing to choose, so a tab is added at once.
+    if (candidates.models.length <= 1 && !hasCli) void add();
+    else setMenuOpen((o) => !o);
+  };
+  const addMenu = menuOpen ? (
+    <NewSessionMenu
+      candidates={candidates}
+      onPickModel={pickModel}
+      onPickCli={pickCli}
+      onOpenModelSettings={() => {
+        setMenuOpen(false);
+        p.openSettings('models');
+      }}
+      onClose={() => setMenuOpen(false)}
+    />
+  ) : undefined;
+
   return (
     <>
-      {(enabled || list.length > 1) && <SessionRow views={views} store={lanes.store} screen={screen} canAdd={enabled} onAdd={() => void add()} onClose={(v) => close(v)} />}
-      {enabled && shownLane && <WorkTargetBar key={shownLane} lanes={lanes} lane={shownLane} />}
-      {enabled && screen && <BridgeConfirmBar bridge={screen.bridge} only={screen.cardsFor(shownLane)} />}
-      {openLane && screen && <ExternalSessionScreen screen={screen} lane={openLane} />}
+      {firstStart ? (
+        <FirstStart
+          candidates={candidates}
+          choice={choice}
+          onPickModel={pickModel}
+          onPickCli={pickCli}
+          onOpenModelSettings={() => p.openSettings('models')}
+          onOpenStartSetting={() => p.openSettings('start-with')}
+        />
+      ) : (
+        <>
+          {(enabled || list.length > 1) && <SessionRow views={views} store={lanes.store} screen={screen} canAdd={enabled} onAdd={onAdd} addMenu={addMenu} onClose={(v) => close(v)} />}
+          {enabled && shownLane && <WorkTargetBar key={shownLane} lanes={lanes} lane={shownLane} />}
+          {enabled && screen && <BridgeConfirmBar bridge={screen.bridge} only={screen.cardsFor(shownLane)} />}
+          {openLane && screen && <ExternalSessionScreen screen={screen} lane={openLane} />}
+        </>
+      )}
       {list.map((v) => (
-        <ChatSessionView key={v} {...p} view={v} shown={v === shown && !openLane} surface={surface} />
+        <ChatSessionView key={v} {...p} view={v} shown={!firstStart && v === shown && !openLane} surface={surface} />
       ))}
     </>
   );

@@ -32,6 +32,7 @@ type Screen = 'home' | SettingsGroup;
 const SECTION_GROUP: Record<string, SettingsGroup> = {
   models: 'model',
   agent: 'chat',
+  'start-with': 'chat',
   quick: 'chat',
   vault: 'safety',
   sites: 'safety',
@@ -231,7 +232,7 @@ export function SettingsView({ settings, save, bridge, terminal, target, folders
           </>
         )}
 
-        {screen === 'chat' && <ChatSection settings={settings} save={save} />}
+        {screen === 'chat' && <ChatSection settings={settings} save={save} terminal={terminal} />}
 
         {screen === 'tools' && (
           <>

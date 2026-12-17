@@ -199,7 +199,7 @@ describe('TerminalClient', () => {
       agent: 'claude',
       cols: 80,
       rows: 24,
-      mcp: { port: 18741, token: 'tok-1234567890123456' },
+      mcp: { port: 18741, token: 'tok-1234567890123456' }, account_folders: [],
     });
     expect(port.posted[0]).toEqual({
       kind: 'helper',
@@ -210,6 +210,7 @@ describe('TerminalClient', () => {
         cols: 80,
         rows: 24,
         mcp: { port: 18741, token: 'tok-1234567890123456' },
+        account_folders: [],
       },
     });
 
@@ -326,7 +327,7 @@ describe('TerminalClient', () => {
       agent: 'claude',
       cols: 80,
       rows: 24,
-      mcp: { port: 18741, token: 'tok-1234567890123456' },
+      mcp: { port: 18741, token: 'tok-1234567890123456' }, account_folders: [],
     });
     expect(port.posted).toContainEqual(
       expect.objectContaining({
@@ -385,7 +386,7 @@ describe('TerminalClient', () => {
       agent: 'claude',
       cols: 80,
       rows: 24,
-      mcp: { port: 18741, token: 'tok-1234567890123456' },
+      mcp: { port: 18741, token: 'tok-1234567890123456' }, account_folders: [],
     });
 
     expect(port.posted).toEqual([

@@ -3,16 +3,25 @@ import { effectiveQuickPrompts, type Settings } from '../../../lib/settings';
 import { Check, LimitField } from './fields';
 import { QuickPromptsEditor } from './QuickPromptsEditor';
 import { PageDetailField } from './PageDetailField';
+import { StartWithField } from './StartWithField';
+import type { TerminalController } from '../../terminal-hook';
 
 interface SectionProps {
   settings: Settings;
   save: (s: Settings) => Promise<void>;
+  /** The helper's state: which CLIs the "시작할 AI" list can offer. */
+  terminal?: Pick<TerminalController, 'connectionState' | 'hello' | 'sessions'>;
 }
 
 /** How a chat request is carried out and shown. */
-export function ChatSection({ settings, save }: SectionProps) {
+export function ChatSection({ settings, save, terminal }: SectionProps) {
   return (
     <>
+      {settings.sessionScreen && (
+        <section id="set-start-with">
+          <StartWithField settings={settings} save={save} terminal={terminal} />
+        </section>
+      )}
       <section id="set-agent">
         <Check checked={settings.autoAttachPage} onChange={(on) => save({ ...settings, autoAttachPage: on })} label={t('페이지 자동 첨부', 'Attach the page')} desc={t('메시지마다 현재 페이지 내용을 함께 보냅니다.', 'Sends the current page with every message.')} />
         <Check

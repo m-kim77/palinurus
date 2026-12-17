@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatAgentTabStatus, MAX_AGENT_TABS } from '../../lib/browser/agent-tabs';
 import { t } from '../../lib/i18n';
-import type { AttachMime, WorkspaceMode } from '../../lib/native/protocol';
+import { MAX_TABS_PER_ACCOUNT, type AccountCli } from '../../lib/accounts';
+import { AGENT_EFFORT_LEVELS, type AttachMime, type WorkspaceMode } from '../../lib/native/protocol';
 import {
   bridgePort,
   newBridgeToken,
@@ -27,18 +28,30 @@ import {
 } from '../terminal';
 import { describeHelperError } from '../terminal-errors';
 import { STOP_KEY } from '../terminal-keys';
+import { startExtras } from '../terminal-start';
 import { AllSessionsMenu } from '../sessions/AllSessionsMenu';
-import { allSessions, cliTabs, helperIdOf, openCliSessions, tabIdOf } from '../sessions/cli-tabs';
+import { candidatesFor } from '../sessions/candidates-input';
+import { allSessions, cliTabs, helperIdOf, tabIdOf } from '../sessions/cli-tabs';
 import { NewSessionMenu } from '../sessions/NewSessionMenu';
-import { newSessionCandidates, totalLimitReason } from '../sessions/newSessionCandidates';
+import { accountLimitReason, defaultAccountId, totalLimitReason } from '../sessions/newSessionCandidates';
 import { isPhotoMime, photoRefusal, toBase64, type SessionPhoto } from '../sessions/photos';
 import { SessionMenu } from '../sessions/SessionMenu';
 import { SessionPhotoRow } from '../sessions/SessionPhotoRow';
+import { openSessionsOf, type SessionAccounts } from '../sessions/session-accounts';
 import { SessionTabs } from '../sessions/SessionTabs';
 import type { BridgeCard } from '../card-queue';
 import { BridgeConfirmBar, CopyBlock, hasBridgeWaitingCard } from './Bridge';
 import { TerminalCanvas, type TerminalAdapter } from './TerminalCanvas';
 import { TerminalVersionNotice } from './TerminalVersionNotice';
+
+/** A CLI and account picked outside the Terminal tab. `nonce` tells one pick from the next. */
+export interface StartRequest {
+  cli: AccountCli;
+  accountId: string;
+  nonce: number;
+}
+
+const NO_ACCOUNTS: SessionAccounts = { accountOf: new Map(), expectStart: () => {} };
 
 export interface TerminalTabProps {
   active: boolean;
@@ -52,6 +65,11 @@ export interface TerminalTabProps {
   openSettings: (section?: string) => void;
   /** With the session screen on: the cards that belong on the shown session's screen; the others wait behind the strip (workspaces §7.1). */
   cardFilter?: (card: BridgeCard) => boolean;
+  /** Which account each session runs on, and the account of the next start (shared with the Chat tab's ＋ menu). */
+  sessionAccounts?: SessionAccounts;
+  /** A CLI picked in the Chat tab's ＋ menu or first-start screen: opens the start form on it. Handled once. */
+  startRequest?: StartRequest;
+  onStartRequestHandled?: () => void;
   /** Optional override for tests; defaults to navigator platform detection. */
   isMac?: boolean;
   /** Optional xterm factory override for unit tests. */
@@ -84,6 +102,9 @@ export function TerminalTab({
   collapseDeferred = false,
   openSettings,
   cardFilter,
+  sessionAccounts = NO_ACCOUNTS,
+  startRequest,
+  onStartRequestHandled,
   isMac = isMacPlatform(),
   terminalFactory,
 }: TerminalTabProps) {
@@ -97,6 +118,9 @@ export function TerminalTab({
   const [stopPromptSessionId, setStopPromptSessionId] = useState<string | null>(null);
   const [rememberStopChoice, setRememberStopChoice] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
+  const [selectedAccountId, setSelectedAccountId] = useState('');
+  const [effort, setEffort] = useState('');
+  const [startError, setStartError] = useState<string | undefined>();
   const [menu, setMenu] = useState<'add' | 'all' | 'session' | null>(null);
   const [photosBySession, setPhotosBySession] = useState<Record<string, readonly SessionPhoto[]>>({});
   const [photoError, setPhotoError] = useState<string | undefined>();
@@ -122,16 +146,20 @@ export function TerminalTab({
     [sessions, terminal.endedSessions, detectedAgents, terminal.waitingSessionIds],
   );
   const candidates = useMemo(
-    () => newSessionCandidates({
-      terminalEnabled: true,
-      helperPresent: connected,
-      installedClis: detectedAgents.map((a) => a.id),
-      accounts: [],
-      providers: [],
-      open: openCliSessions(sessions),
-    }),
-    [connected, detectedAgents, sessions],
+    () => candidatesFor(settings, { connectionState: terminal.connectionState, hello: terminal.hello, sessions }, sessionAccounts.accountOf),
+    [settings, terminal.connectionState, terminal.hello, sessions, sessionAccounts.accountOf],
   );
+  const savedAccounts = settings.accounts ?? [];
+
+  // A CLI picked outside this tab opens the start form on it.
+  useEffect(() => {
+    if (!startRequest) return;
+    setSelectedAgentId(startRequest.cli);
+    setSelectedAccountId(startRequest.accountId);
+    setNewOpen(true);
+    setStartError(undefined);
+    onStartRequestHandled?.();
+  }, [startRequest, onStartRequestHandled]);
 
   // A session's photos go with it: when it ends, its previews are released.
   const runningKey = sessions.map((s) => s.session_id).join('\n');
@@ -187,6 +215,12 @@ export function TerminalTab({
     return compatibleAgents[0]?.id ?? '';
   }, [selectedAgentId, compatibleAgents, settings.terminal?.defaultAgent]);
 
+  const agentAccounts = savedAccounts.filter((a) => a.cli === effectiveAgentId);
+  const effectiveAccountId = selectedAccountId === defaultAccountId(effectiveAgentId as AccountCli) || agentAccounts.some((a) => a.id === selectedAccountId)
+    ? selectedAccountId
+    : defaultAccountId(effectiveAgentId as AccountCli);
+  const effortLevels = AGENT_EFFORT_LEVELS[effectiveAgentId] ?? [];
+
   if (!isMac) {
     return (
       <div className="terminal-tab terminal-unsupported" data-testid="terminal-unsupported">
@@ -231,7 +265,27 @@ export function TerminalTab({
     const agentId = resume ? (terminal.exited?.agent || effectiveAgentId) : effectiveAgentId;
     if (savingStartRef.current || starting || !wsId || !agentId || requiresConfirmation(wsId)) return;
 
+    // A resumed session goes back to the account it ran on; a new one to the account picked in the form.
+    const accountId = resume ? (sessionAccounts.accountOf.get(terminal.exited?.session_id ?? '') ?? defaultAccountId(agentId as AccountCli)) : effectiveAccountId;
+    const account = savedAccounts.find((a) => a.id === accountId && a.cli === agentId);
     terminal.clearError();
+    setStartError(undefined);
+    if (accountId.indexOf('default:') !== 0 && !account) {
+      setStartError(t('이 계정을 찾을 수 없습니다. 설정에서 계정을 확인하세요.', 'This account no longer exists. Check your accounts in Settings.'));
+      return;
+    }
+    const openOnAccount = openSessionsOf(sessions, sessionAccounts.accountOf).filter((s) => s.kind === 'cli' && s.accountId === accountId).length;
+    if (openOnAccount >= MAX_TABS_PER_ACCOUNT) {
+      setStartError(accountLimitReason());
+      return;
+    }
+    let extras;
+    try {
+      extras = startExtras({ agent: agentId, account, accounts: savedAccounts, effort: resume ? undefined : effort });
+    } catch (e) {
+      setStartError(e instanceof Error ? e.message : String(e));
+      return;
+    }
     setStopPromptSessionId(null);
     savingStartRef.current = true;
     setSavingStartSettings(true);
@@ -248,12 +302,14 @@ export function TerminalTab({
         });
       }
       const { cols, rows } = termSizeRef.current;
+      sessionAccounts.expectStart(accountId, agentId);
       terminal.startSession({
         workspace_id: wsId,
         agent: agentId,
         cols,
         rows,
         mcp: { port, token },
+        ...extras,
         ...(resume ? { resume: true, task_id: terminal.exited?.task_id } : {}),
       });
       setNewOpen(false);
@@ -363,8 +419,10 @@ export function TerminalTab({
                 candidates={candidates}
                 hideModels
                 onPickModel={() => {}}
-                onPickCli={(cli) => {
+                onPickCli={(cli, accountId) => {
                   setSelectedAgentId(cli);
+                  setSelectedAccountId(accountId);
+                  setStartError(undefined);
                   setNewOpen(true);
                   setMenu(null);
                 }}
@@ -723,6 +781,37 @@ export function TerminalTab({
                 ))
               )}
             </select>
+            {agentAccounts.length > 0 && (
+              <select
+                data-testid="terminal-account-select"
+                aria-label={t('계정', 'Account')}
+                value={effectiveAccountId}
+                onChange={(e) => setSelectedAccountId(e.target.value)}
+              >
+                <option value={defaultAccountId(effectiveAgentId as AccountCli)}>{t('기본 계정', 'Default account')}</option>
+                {agentAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {effortLevels.length > 0 && (
+              <select
+                data-testid="terminal-effort-select"
+                aria-label={t('생각 깊이', 'Thinking depth')}
+                title={t('시작할 때 정합니다. 다음 시작부터 적용됩니다.', 'Set at start.')}
+                value={effortLevels.some((l) => l === effort) ? effort : ''}
+                onChange={(e) => setEffort(e.target.value)}
+              >
+                <option value="">{t('생각 깊이: CLI 기본값', 'Depth: CLI default')}</option>
+                {effortLevels.map((level) => (
+                  <option key={level} value={level}>
+                    {level}
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               data-testid="terminal-tab-view-mode"
               aria-label={t('보기 방식', 'View mode')}
@@ -751,10 +840,10 @@ export function TerminalTab({
         </div>
       )}
 
-      {terminal.lastError && (
+      {(terminal.lastError || startError) && (
         <div className="terminal-error-bar" data-testid="terminal-error" role="alert">
-          <span className="small grow">{terminal.lastError}</span>
-          <button className="ghost small-btn" onClick={() => terminal.clearError()}>
+          <span className="small grow">{terminal.lastError ?? startError}</span>
+          <button className="ghost small-btn" onClick={() => { terminal.clearError(); setStartError(undefined); }}>
             ✕
           </button>
         </div>
