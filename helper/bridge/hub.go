@@ -63,7 +63,12 @@ func (b *Bridge) accept(w http.ResponseWriter, r *http.Request) {
 	}
 	p := newPeer(ws, true)
 	defer close(p.done)
-	p.send(Message{"type": "ready", "proof": proof(b.token, "hub", nonce, other)})
+	ready := Message{"type": "ready", "proof": proof(b.token, "hub", nonce, other)}
+	if role == "relay" {
+		// A relay is told its session now, so it can sign its calls for it from the first one.
+		ready["session"] = p.session
+	}
+	p.send(ready)
 	if role == "panel" {
 		b.upstream = p
 		b.panelProves = provesSessions(auth)

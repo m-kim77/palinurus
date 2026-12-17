@@ -6,15 +6,22 @@
  * new process) gets a new lane. An explicit end cleans up at once; a drop waits for the grace time,
  * but only for a lane a proven key can take back: any other lane ends at once.
  *
+ * Calls are proven one by one too (see proveCall): a hub session's lane is reachable only by a call
+ * signed under that session's key. Any other call on a session that registered a key (unsigned, bad
+ * or replayed signature, old stamp, an old relay that does not sign) goes to a second lane of that
+ * session, the unproven one: new, no tabs, no grants, and never the proven lane.
+ *
  * Live MCP lanes are capped (MAX_MCP_LANES): past the cap a new session's first call is refused.
  *
  * Nothing here touches Chrome; the panel wires it to the bridge link and the tab scope.
  */
-import { clientLabel, validSessionId, validSessionKey, verifySessionAnswer } from '../../../mcp-bridge/src/protocol';
+import { clientLabel, validSessionId, validSessionKey, verifyLaneCall, verifySessionAnswer } from '../../../mcp-bridge/src/protocol';
 import { realTimers, type TimerHandle, type Timers } from '../delegate/clock';
 import { BRIDGE_GRACE_MS } from '../delegate/limits';
 import type { Lane, LaneId, LaneStore, TabId } from '../lane';
+import { parseArgsText, StampBook } from './call-stamps';
 import { CHALLENGE_TTL_MS, ChallengeBook } from './challenges';
+import type { BridgeCall } from './link';
 
 /** What a delegate run manager needs to hear (DelegateManager has these). Keyed by lane id. */
 export interface SessionLifecycle {
@@ -24,12 +31,22 @@ export interface SessionLifecycle {
 }
 
 export type Verify = (key: string, nonce: string, session: string, signature: string) => Promise<boolean>;
+export type VerifyCall = (key: string, session: string, stamp: string, name: string, argsText: string, signature: string) => Promise<boolean>;
+
+/** Which of a session's lanes a call is for: the proven one only for a call that proved itself (BridgeCall.laneProven). */
+export interface LaneScope {
+  readonly unproven?: boolean;
+}
+
+/** The scope of a call, after proveCall. Anything not proven is unproven. */
+export const scopeOf = (call: Pick<BridgeCall, 'laneProven'>): LaneScope => ({ unproven: !call.laneProven });
 
 export interface McpLanesDeps {
   store: LaneStore;
   /** Sends a challenge to the session's process (through the hub). */
   challenge: (session: string, nonce: string) => void;
   verify?: Verify;
+  verifyCall?: VerifyCall;
   timers?: Timers;
   graceMs?: number;
   challengeTtlMs?: number;
@@ -68,6 +85,8 @@ interface Conn {
   readonly key?: string;
   readonly proof: Proof;
   readonly lane?: LaneId;
+  /** Where this session's calls go when they are not proven to be its own (only for a session with a key). */
+  readonly unprovenLane?: LaneId;
 }
 
 /** One MCP lane: the key it was proven with (if any) and the session it is reachable on now. */
@@ -87,10 +106,14 @@ export class McpLanes {
   private readonly book: ChallengeBook;
   private readonly timers: Timers;
   private readonly verify: Verify;
+  private readonly verifyCall: VerifyCall;
+  /** Stamps of calls proven as a lane's own: a signature is good for one call. */
+  private readonly stamps = new StampBook();
 
   constructor(private readonly deps: McpLanesDeps) {
     this.timers = deps.timers ?? realTimers;
     this.verify = deps.verify ?? verifySessionAnswer;
+    this.verifyCall = deps.verifyCall ?? verifyLaneCall;
     this.book = new ChallengeBook(() => this.timers.now(), this.ttl);
   }
 
@@ -124,20 +147,41 @@ export class McpLanes {
   }
 
   /**
+   * Checks a call's lane signature. It is the session's own call (`laneProven`, with `args` taken from
+   * the signed text) only when the session registered a key and the signature verifies under it over
+   * this session, stamp, tool and argument text, and the stamp is recent and unused. The stamp is spent
+   * only once the signature checked, so a forged call cannot burn a real one. Anything else comes back
+   * without `laneProven`: the hub's `args` stay as they are, and the call is for the unproven lane.
+   */
+  async proveCall(call: BridgeCall, now: number = this.timers.now()): Promise<BridgeCall> {
+    const claim = call.callProof;
+    const key = this.conns.get(call.session)?.key;
+    if (!claim?.laneProof || key === undefined || !this.stamps.isFresh(claim.stamp, now)) return call;
+    const ok = await this.verifyCall(key, call.session, claim.stamp, call.name, claim.argsText, claim.laneProof).catch(() => false);
+    const args = ok ? parseArgsText(claim.argsText) : undefined;
+    // The session may have gone, or been replaced, while the signature was checked; a copy of this call may have been proven meanwhile.
+    if (!args || this.conns.get(call.session)?.key !== key || !this.stamps.spend(claim.stamp, now)) return call;
+    return { ...call, args, laneProven: true };
+  }
+
+  /**
    * The session's lane for a call, made on its first call. A session whose proof is under way
    * waits for it, at most PROOF_WAIT_MS and only while the call is not cancelled; a proof not in by
    * then counts as failed, so the call gets a new lane, never the old one.
    */
-  async laneFor(session: string, client: string | undefined, signal?: AbortSignal): Promise<LaneResult> {
+  async laneFor(session: string, client: string | undefined, signal?: AbortSignal, scope: LaneScope = {}): Promise<LaneResult> {
     if (this.retired.includes(session)) return { ok: false, reason: 'gone' };
     if (!this.conns.has(session)) this.setConn(session, { proof: 'none' });
-    if ((await this.awaitProof(session, signal)) === 'cancelled') return { ok: false, reason: 'cancelled' };
+    // The unproven lane does not depend on the session's proof, so its calls do not wait for it.
+    const shadow = this.unprovenScope(session, scope);
+    if (!shadow && (await this.awaitProof(session, signal)) === 'cancelled') return { ok: false, reason: 'cancelled' };
     const conn = this.conns.get(session);
     if (!conn) return { ok: false, reason: 'gone' };
-    const current = conn.lane ? this.deps.store.get(conn.lane) : undefined;
+    const slot = shadow ? conn.unprovenLane : conn.lane;
+    const current = slot ? this.deps.store.get(slot) : undefined;
     if (current && !current.done) return { ok: true, lane: current };
     if (this.liveMcpLanes() >= MAX_MCP_LANES) return { ok: false, reason: 'full' };
-    return { ok: true, lane: this.open(session, conn, client) };
+    return { ok: true, lane: this.open(session, conn, client, shadow) };
   }
 
   /**
@@ -145,17 +189,21 @@ export class McpLanes {
    * never a new one. For calls that only read or stop what a lane already owns (a delegated run's
    * result or stop): a session that has no lane has nothing of its own to read.
    */
-  async existingLane(session: string, signal?: AbortSignal): Promise<Lane | undefined> {
+  async existingLane(session: string, signal?: AbortSignal, scope: LaneScope = {}): Promise<Lane | undefined> {
     if (this.retired.includes(session) || !this.conns.has(session)) return undefined;
-    if ((await this.awaitProof(session, signal)) === 'cancelled') return undefined;
-    const lane = this.conns.get(session)?.lane;
+    const shadow = this.unprovenScope(session, scope);
+    if (!shadow && (await this.awaitProof(session, signal)) === 'cancelled') return undefined;
+    const conn = this.conns.get(session);
+    const lane = shadow ? conn?.unprovenLane : conn?.lane;
     const found = lane ? this.deps.store.get(lane) : undefined;
     return found && !found.done ? found : undefined;
   }
 
   /** The session's connection dropped: its lane waits for a proven return until the grace time ends. */
   drop(session: string): void {
-    const lane = this.forgetConn(session);
+    const gone = this.forgetConn(session);
+    this.endUnproven(gone, session);
+    const lane = gone?.lane;
     const binding = lane ? this.bindings.get(lane) : undefined;
     if (!lane || !binding || binding.session !== session) return;
     // No proven key: nothing can ever take it back, so keeping it would only hold its tabs.
@@ -168,7 +216,9 @@ export class McpLanes {
 
   /** The session ended for good (bye, or an older hub): its lane ends now. */
   end(session: string): void {
-    const lane = this.forgetConn(session);
+    const gone = this.forgetConn(session);
+    this.endUnproven(gone, session);
+    const lane = gone?.lane;
     if (lane && this.bindings.get(lane)?.session === session) this.endLane(lane);
   }
 
@@ -209,8 +259,25 @@ export class McpLanes {
     return outcome === 'cancelled' ? 'cancelled' : 'settled';
   }
 
-  private open(session: string, conn: Conn, client: string | undefined): Lane {
+  /** A session with a key has a second, unproven lane for the calls that are not proven its own. Without a key it has just one. */
+  private unprovenScope(session: string, scope: LaneScope): boolean {
+    return !!scope.unproven && this.conns.get(session)?.key !== undefined;
+  }
+
+  /** An ended session's unproven lane goes with it at once: nothing can ever take it back. */
+  private endUnproven(gone: Conn | undefined, session: string): void {
+    const lane = gone?.unprovenLane;
+    if (lane && this.bindings.get(lane)?.session === session) this.endLane(lane);
+  }
+
+  private open(session: string, conn: Conn, client: string | undefined, unproven = false): Lane {
     const lane = this.deps.store.open({ kind: 'mcp', session, client: clientLabel(client) });
+    if (unproven) {
+      this.setConn(session, { ...conn, unprovenLane: lane.id });
+      this.setBinding(lane.id, { session });
+      this.deps.onChange?.();
+      return lane;
+    }
     const key = conn.proof === 'proven' ? conn.key : undefined;
     this.setConn(session, { ...conn, lane: lane.id });
     this.setBinding(lane.id, { key, session });
@@ -258,8 +325,8 @@ export class McpLanes {
     return !!l && !l.done;
   }
 
-  /** Removes the session; returns the lane it had. A call waiting on its proof goes on, without one. */
-  private forgetConn(session: string): LaneId | undefined {
+  /** Removes the session; returns what it had. A call waiting on its proof goes on, without one. */
+  private forgetConn(session: string): Conn | undefined {
     const conn = this.conns.get(session);
     if (!conn) return undefined;
     const next = new Map(this.conns);
@@ -268,7 +335,7 @@ export class McpLanes {
     this.retired = [...this.retired, session].slice(-RETIRED_KEPT);
     this.book.forget(session);
     this.release(session);
-    return conn.lane;
+    return conn;
   }
 
   private settle(session: string, proof: 'proven' | 'failed'): void {

@@ -146,10 +146,9 @@ func TestCallWithoutOwnTerminalSessionHasNoProof(t *testing.T) {
 		"a name the proof cannot cover":      {r, Message{"name": "click\nx", "args": Message{}, "session_id": testTerminalID}},
 	} {
 		got := callOf(t, tc.b, panel, tc.call)
-		for _, field := range []string{"tcall", "targs", "tproof"} {
-			if _, has := got[field]; has {
-				t.Errorf("%s: %s is set: %v", name, field, got)
-			}
+		// The terminal MAC only for a call of this process's own terminal session (the lane signature is another proof).
+		if _, has := got["tproof"]; has {
+			t.Errorf("%s: tproof is set: %v", name, got)
 		}
 	}
 }

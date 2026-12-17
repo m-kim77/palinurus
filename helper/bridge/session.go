@@ -36,6 +36,14 @@ func sessionProofData(nonce, session string) []byte {
 	return []byte("palinurus-session/1\n" + nonce + "\n" + session)
 }
 
+// laneCallProofData is the same bytes as mcp-bridge/src/protocol.ts laneCallProofData: what a
+// process signs for one call. The session, the one-time stamp, the tool and the exact argument
+// text are all covered, so a hub can neither move a signed call to another session or tool, change
+// its arguments, nor (with the panel refusing a used or old stamp) replay it.
+func laneCallProofData(session, stamp, name, argsText string) []byte {
+	return []byte("palinurus-lane-call/1\n" + session + "\n" + stamp + "\n" + name + "\n" + argsText)
+}
+
 type sessionKey struct {
 	priv *ecdsa.PrivateKey
 	pub  string
@@ -55,7 +63,16 @@ func newSessionKey() (*sessionKey, error) {
 
 // sign returns an IEEE P1363 signature (r || s), hex, as WebCrypto verifies it.
 func (k *sessionKey) sign(nonce, session string) (string, error) {
-	digest := sha256.Sum256(sessionProofData(nonce, session))
+	return k.signData(sessionProofData(nonce, session))
+}
+
+// signCall signs one call for a session (laneCallProofData), in the same format as sign.
+func (k *sessionKey) signCall(session, stamp, name, argsText string) (string, error) {
+	return k.signData(laneCallProofData(session, stamp, name, argsText))
+}
+
+func (k *sessionKey) signData(data []byte) (string, error) {
+	digest := sha256.Sum256(data)
 	r, s, err := ecdsa.Sign(rand.Reader, k.priv, digest[:])
 	if err != nil {
 		return "", err

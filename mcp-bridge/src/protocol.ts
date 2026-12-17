@@ -55,14 +55,16 @@ export interface CallResult {
 
 export type HubMessage =
   | { type: 'hello'; v: number; nonce: string }
-  | { type: 'ready'; proof: string }
+  /** `session` (to a relay only): the session the hub gives this connection; the relay signs its calls for it (see signCall). */
+  | { type: 'ready'; proof: string; session?: string }
   /**
    * To the panel: run a tool. `client` names the MCP client that asked (e.g. "claude-code");
    * `session` tells the clients apart (each keeps its own current tab and last snapshot).
    * A call of a CLI the helper started also carries `session_id` and its call proof (`tcall`,
-   * `targs`, `tproof`; see makeCallProof), which no hub can make.
+   * `targs`, `tproof`; see makeCallProof), which no hub can make. A call of a process with a session
+   * key carries the same stamp and argument text with `lproof`, its signature (see signCall).
    */
-  | { type: 'call'; id: string; name: string; args: Record<string, unknown>; client?: string; session?: string; session_id?: string; tcall?: string; targs?: string; tproof?: string }
+  | { type: 'call'; id: string; name: string; args: Record<string, unknown>; client?: string; session?: string; session_id?: string; tcall?: string; targs?: string; tproof?: string; lproof?: string }
   | { type: 'cancel'; id: string }
   /**
    * To the panel: the client of this session ended (its relay said `bye`, or closed when the panel
@@ -99,7 +101,7 @@ export type PeerMessage =
   /** From the panel: the answer to a call. */
   | ({ type: 'result'; id: string } & CallResult)
   /** From a relay: a call of its client, to pass on to the panel. */
-  | { type: 'call'; id: string; name: string; args: Record<string, unknown>; client?: string; session_id?: string; tcall?: string; targs?: string; tproof?: string }
+  | { type: 'call'; id: string; name: string; args: Record<string, unknown>; client?: string; session_id?: string; tcall?: string; targs?: string; tproof?: string; lproof?: string }
   | { type: 'cancel'; id: string }
   /** From a relay, first after `ready`: its process's public session key. One per connection. */
   | { type: 'register'; key: string }
@@ -168,6 +170,8 @@ export interface SessionKey {
   readonly publicKey: string;
   /** Signs a challenge for a session: an IEEE P1363 (r || s) signature, hex (128 characters). */
   sign(nonce: string, session: string): Promise<string>;
+  /** Signs one call for a session: the stamp, tool name and exact argument text (see laneCallProofData). Same format as `sign`. */
+  signCall(session: string, stamp: string, name: string, argsText: string): Promise<string>;
 }
 
 /** A public key as `register` carries it. */
@@ -196,6 +200,53 @@ function fromHex(h: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+/**
+ * Lane call proof (workspaces §3.4). The session proof above is per connection; a hub sits between
+ * the panel and every process, so it could still push an unsigned call into a proven session's lane.
+ * So every call of a process with a session key is signed too: ECDSA over the hub session the call is
+ * for, a one-time stamp (see newCallStamp), the tool name and the exact text of the arguments
+ * (`targs`). The panel counts a call as its session's lane's only when this verifies under the key
+ * that session registered, the stamp is recent and new, and it is checked in order. Anything else is
+ * a call of an unproven lane. The signature cannot be moved to another session, tool, arguments or time.
+ */
+export function laneCallProofData(session: string, stamp: string, name: string, argsText: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(`palinurus-lane-call/${PROTOCOL_VERSION}\n${session}\n${stamp}\n${name}\n${argsText}`);
+}
+
+/** A call's one-time stamp: Unix milliseconds (13 digits), a dot, 32 random hex characters. */
+export function newCallStamp(now: number = Date.now()): string {
+  return `${String(now).padStart(13, '0')}.${randomHex(16)}`;
+}
+
+/** Whether `signature` is the holder of `key` signing exactly this session, stamp, tool and arguments. False for anything malformed. */
+export async function verifyLaneCall(key: unknown, session: unknown, stamp: unknown, name: unknown, argsText: unknown, signature: unknown): Promise<boolean> {
+  if (!validSessionKey(key) || !validSessionId(session) || !validCallStamp(stamp) || !validCallName(name)) return false;
+  if (typeof argsText !== 'string' || argsText.length > MAX_PROVEN_ARGS || !validSignature(signature)) return false;
+  try {
+    const pub = await crypto.subtle.importKey('raw', fromHex(key), ECDSA_KEY, false, ['verify']);
+    return await crypto.subtle.verify(ECDSA_SIGN, pub, fromHex(signature), laneCallProofData(session, stamp, name, argsText));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The proof fields a process adds to a call it sends for `session`: the stamp, the exact argument
+ * text and the signature. None when there is no key, no session, or the call is one a proof cannot
+ * cover; the panel then counts the call as unproven.
+ */
+export async function proveLaneCall(key: SessionKey | null | undefined, session: string | undefined, name: string, args: Record<string, unknown>, now: number = Date.now()): Promise<{ tcall: string; targs: string; lproof: string } | null> {
+  if (!key || !validSessionId(session) || !validCallName(name)) return null;
+  const text = JSON.stringify(args);
+  if (typeof text !== 'string' || text.length > MAX_PROVEN_ARGS) return null;
+  const stamp = newCallStamp(now);
+  try {
+    return { tcall: stamp, targs: text, lproof: await key.signCall(session, stamp, name, text) };
+  } catch {
+    return null;
+  }
+}
+
 /** A new key pair for this process. The private key cannot be exported. */
 export async function newSessionKey(): Promise<SessionKey> {
   const pair = await crypto.subtle.generateKey(ECDSA_KEY, false, ['sign', 'verify']);
@@ -204,6 +255,7 @@ export async function newSessionKey(): Promise<SessionKey> {
   return {
     publicKey,
     sign: async (nonce, session) => hex(await crypto.subtle.sign(ECDSA_SIGN, privateKey, sessionProofData(nonce, session))),
+    signCall: async (session, stamp, name, argsText) => hex(await crypto.subtle.sign(ECDSA_SIGN, privateKey, laneCallProofData(session, stamp, name, argsText))),
   };
 }
 

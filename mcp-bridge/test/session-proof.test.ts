@@ -9,7 +9,7 @@ import { after, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
 import { Bridge } from '../src/bridge.ts';
 import { Hub } from '../src/hub.ts';
-import { makeProof, callStampTime, makeCallProof, newSessionKey, randomHex, SESSION_PROOF_CAP, verifySessionAnswer, verifyCallProof, type PeerRole } from '../src/protocol.ts';
+import { makeProof, callStampTime, laneCallProofData, makeCallProof, newCallStamp, newSessionKey, proveLaneCall, randomHex, SESSION_PROOF_CAP, verifyLaneCall, verifySessionAnswer, verifyCallProof, type PeerRole } from '../src/protocol.ts';
 
 const TOKEN = randomHex(32);
 const TOOLS = [{ name: 'get_page', description: 'Get the page', parameters: { type: 'object', properties: {} } }];
@@ -322,5 +322,108 @@ describe('terminal call proof', () => {
     assert.equal(answer.terminal, undefined);
     assert.equal(answer.terminal_proof, undefined);
     assert.equal(answer.signature, signature);
+  });
+});
+
+describe('lane call proof', () => {
+  const STAMP = '1766000000000.0123456789abcdef0123456789abcdef';
+  const ARGS = '{"ref":4,"text":"héllo <&>"}';
+  const SESSION = '0123456789ab';
+
+  /** Makes one call on `bridge` while `panel` answers it; returns the call as the panel got it. */
+  async function callOn(bridge: Bridge, panel: ReturnType<typeof peer>, name: string, args: Msg) {
+    const before = panel.of('call').length;
+    const done = bridge.call(name, args, 'test');
+    await until('call', () => panel.of('call').length === before + 1);
+    const call = panel.of('call')[before];
+    panel.send({ type: 'result', id: call.id, text: 'ok' });
+    await done;
+    return call;
+  }
+
+  it('signs the bytes the Go relay signs, bound to session, stamp, tool and argument text', async () => {
+    assert.equal(new TextDecoder().decode(laneCallProofData(SESSION, STAMP, 'click', ARGS)), `palinurus-lane-call/1\n${SESSION}\n${STAMP}\nclick\n${ARGS}`);
+    const key = await newSessionKey();
+    const sig = await key.signCall(SESSION, STAMP, 'click', ARGS);
+    assert.match(sig, /^[0-9a-f]{128}$/);
+    const check = (session: string, stamp: string, name: string, text: string, signature = sig, k = key.publicKey) => verifyLaneCall(k, session, stamp, name, text, signature);
+    assert.equal(await check(SESSION, STAMP, 'click', ARGS), true);
+    assert.equal(await check('ba9876543210', STAMP, 'click', ARGS), false, 'relabelled to another session');
+    assert.equal(await check(SESSION, STAMP.replace('.0', '.1'), 'click', ARGS), false, 'another stamp');
+    assert.equal(await check(SESSION, STAMP, 'type', ARGS), false, 'another tool');
+    assert.equal(await check(SESSION, STAMP, 'click', `${ARGS} `), false, 'changed arguments');
+    assert.equal(await check(SESSION, STAMP, 'click', ARGS, 'nope'), false, 'malformed signature');
+    assert.equal(await check(SESSION, STAMP, 'click', ARGS, sig, (await newSessionKey()).publicKey), false, 'another process’s key');
+    // A challenge signature is not a call signature, and the other way round.
+    assert.equal(await check(SESSION, STAMP, 'click', ARGS, await key.sign(STAMP, SESSION)), false);
+    assert.equal(await verifySessionAnswer(key.publicKey, randomHex(), SESSION, sig), false);
+    // A tool name with a newline could shift the fields of the signed text.
+    assert.equal(await check(SESSION, STAMP, 'click\n' + ARGS, ''), false);
+  });
+
+  it('proves nothing without a key, a session, a usable tool name or arguments it can cover', async () => {
+    const key = await newSessionKey();
+    assert.equal(await proveLaneCall(null, SESSION, 'click', {}), null);
+    assert.equal(await proveLaneCall(key, undefined, 'click', {}), null);
+    assert.equal(await proveLaneCall(key, 'not hex', 'click', {}), null);
+    assert.equal(await proveLaneCall(key, SESSION, 'click\nx', {}), null);
+    const proof = (await proveLaneCall(key, SESSION, 'click', { a: 1 }, 1766000000000))!;
+    assert.deepEqual([proof.targs, callStampTime(proof.tcall)], ['{"a":1}', 1766000000000]);
+    assert.equal(await verifyLaneCall(key.publicKey, SESSION, proof.tcall, 'click', proof.targs, proof.lproof), true);
+    assert.notEqual(newCallStamp(), newCallStamp());
+  });
+
+  it('the hub and a relay each sign every call for their own session, under the key they registered', async () => {
+    const port = await freePort();
+    const hub = bridgeOn(port);
+    await until('hub', () => hub.role === 'hub');
+    const relay = bridgeOn(port);
+    await until('relay', () => relay.role === 'relay');
+    const panel = panelOn(port);
+    await until('two registrations', () => panel.of('register').length === 2);
+    const [first, second] = panel.of('register');
+    const args = { ref: 4, text: 'héllo <&>' };
+    for (const [bridge, label] of [[hub, 'hub'], [relay, 'relay']] as const) {
+      const call = await callOn(bridge, panel, 'click', args);
+      const reg = panel.of('register').find((r) => r.session === call.session);
+      assert.ok(reg, `${label}'s call came in as a session the panel has a key for`);
+      assert.ok([first.session, second.session].includes(call.session));
+      assert.equal(call.targs, JSON.stringify(args));
+      assert.equal(await verifyLaneCall(reg.key, call.session, call.tcall, 'click', call.targs, call.lproof), true, label);
+      // The same signature, moved by a hub to the other session, does not verify.
+      const other = panel.of('register').find((r) => r.session !== call.session)!;
+      assert.equal(await verifyLaneCall(reg.key, other.session, call.tcall, 'click', call.targs, call.lproof), false);
+      assert.equal(await verifyLaneCall(other.key, call.session, call.tcall, 'click', call.targs, call.lproof), false);
+    }
+    const again = await callOn(relay, panel, 'click', args);
+    const last = panel.of('call').at(-2)!;
+    assert.notEqual(again.tcall, last.tcall, 'a stamp is never used twice');
+  });
+
+  it('the hub tells a relay its session in ready, and overwrites any session a relay puts on a call', async () => {
+    const hub = new Hub({ port: await freePort(), token: TOKEN });
+    await hub.listen();
+    cleanups.push(() => hub.close());
+    const panel = panelOn(hub.port);
+    await until('panel', () => panel.state.ready);
+    const relay = peer(hub.port, 'relay');
+    await until('relay', () => relay.state.ready);
+    const given = relay.of('ready')[0].session as string;
+    assert.match(given, /^[0-9a-f]{12}$/);
+    assert.equal(panel.of('ready')[0].session, undefined, 'a panel is given no session');
+    const key = await newSessionKey();
+    relay.send({ type: 'register', key: key.publicKey });
+    await until('register', () => panel.of('register').length === 1);
+    assert.equal(panel.of('register')[0].session, given);
+    const proof = (await proveLaneCall(key, given, 'click', { ref: 4 }))!;
+    relay.send({ type: 'call', id: 'a', name: 'click', args: { ref: 5 }, session: 'ffffffffffff', ...proof });
+    await until('call', () => panel.of('call').length === 1);
+    const call = panel.of('call')[0];
+    assert.deepEqual([call.session, call.tcall, call.targs, call.lproof], [given, proof.tcall, proof.targs, proof.lproof]);
+  });
+
+  it('a relay of a hub that gives no session sends its calls unsigned (an old hub: the panel counts them unproven)', async () => {
+    const key = await newSessionKey();
+    assert.equal(await proveLaneCall(key, undefined, 'click', {}), null);
   });
 });

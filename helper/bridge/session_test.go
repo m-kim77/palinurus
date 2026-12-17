@@ -20,6 +20,8 @@ type rawPeer struct {
 	mu   sync.Mutex
 	got  []Message
 	gone chan struct{}
+	// The session the hub gave this peer in `ready` (a relay only).
+	session string
 }
 
 func dialPeer(t *testing.T, b *Bridge, role string, caps bool) *rawPeer {
@@ -43,7 +45,7 @@ func dialPeer(t *testing.T, b *Bridge, role string, caps bool) *rawPeer {
 		t.Fatal(ready, err)
 	}
 	ws.SetReadDeadline(time.Time{})
-	p := &rawPeer{t: t, ws: ws, gone: make(chan struct{})}
+	p := &rawPeer{t: t, ws: ws, gone: make(chan struct{}), session: stringOf(ready["session"])}
 	go func() {
 		defer close(p.gone)
 		for {

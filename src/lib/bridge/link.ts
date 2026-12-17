@@ -13,11 +13,16 @@ export type LinkStatus =
   /** auth: the bridge has another token · hub-auth: the program on the port could not prove the token · busy: another panel is connected · version: different protocol. */
   | { state: 'refused'; reason: 'auth' | 'hub-auth' | 'busy' | 'version' };
 
-/** What a call carries to prove it is for a terminal session (see makeCallProof); not yet checked. */
+/**
+ * What a call carries to prove who made it; not yet checked. The stamp and the exact argument text
+ * are shared by both proofs: `proof` is the terminal session's MAC (see makeCallProof), `laneProof`
+ * the signature of the MCP process under its session key (see proveLaneCall). Either may be missing.
+ */
 export interface CallProofClaim {
   readonly stamp: string;
   readonly argsText: string;
-  readonly proof: string;
+  readonly proof?: string;
+  readonly laneProof?: string;
 }
 
 export interface BridgeCall {
@@ -32,6 +37,11 @@ export interface BridgeCall {
   sessionId?: string;
   /** The call proof as received; `proveCall` checks it. */
   callProof?: CallProofClaim;
+  /**
+   * Set when the call's signature checked under the key its hub session registered: the call is that
+   * session's own and `args` are the signed ones. Without it the call is an unproven lane's, whatever session the hub named.
+   */
+  laneProven?: boolean;
   /** Set by `proveCall` when the proof checked: the call is for this terminal session and `args` are the proven ones. */
   provenSessionId?: string;
 }
@@ -42,9 +52,9 @@ export interface LinkOptions {
   onStatus: (s: LinkStatus) => void;
   run: (call: BridgeCall, signal: AbortSignal) => Promise<CallResult>;
   /**
-   * Checks a call's proof, if it has one, before anything else: returns the call with `args` taken
-   * from the proven text and `provenSessionId` set, or without the proof when it does not check.
-   * Without it no call is ever proven.
+   * Checks a call's proofs, if it has any, before anything else: returns the call with `args` taken
+   * from the proven text and `provenSessionId` / `laneProven` set for what checked, or without them
+   * when it does not. Without it no call is ever proven. Calls are checked one at a time, in arrival order.
    */
   proveCall?: (call: BridgeCall) => Promise<BridgeCall>;
   /**
@@ -258,9 +268,11 @@ export class BridgeLink {
   }
 }
 
-/** The call proof fields of a `call` message, or none: all three must be there and well-formed enough to check. */
+/** The call proof fields of a `call` message, or none: the stamp and argument text, and at least one proof over them. */
 function callProofOf(msg: Record<string, unknown>): CallProofClaim | undefined {
-  const { tcall, targs, tproof } = msg;
-  if (typeof tcall !== 'string' || typeof targs !== 'string' || typeof tproof !== 'string' || !validTerminalId(msg.session_id)) return undefined;
-  return { stamp: tcall, argsText: targs, proof: tproof };
+  const { tcall, targs, tproof, lproof } = msg;
+  if (typeof tcall !== 'string' || typeof targs !== 'string') return undefined;
+  const proof = typeof tproof === 'string' && validTerminalId(msg.session_id) ? tproof : undefined;
+  const laneProof = typeof lproof === 'string' ? lproof : undefined;
+  return proof || laneProof ? { stamp: tcall, argsText: targs, proof, laneProof } : undefined;
 }

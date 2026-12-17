@@ -40,8 +40,10 @@ type Bridge struct {
 	upstream *peer
 	relays   map[*peer]bool
 	session  string
-	seq      uint64
-	pending  map[string]pending
+	// On a relay: the session the hub gave this connection when it became ready. Its calls are signed for it.
+	relaySession string
+	seq          uint64
+	pending      map[string]pending
 	// This process's session key (nil if it could not be made: then it never registers).
 	key *sessionKey
 	// The connected panel announced the session-proof capability.
@@ -144,10 +146,10 @@ func (b *Bridge) establish(port int) {
 				return
 			}
 		case errors.Is(err, syscall.EADDRINUSE):
-			ws, joinErr := b.join(port)
+			ws, session, joinErr := b.join(port)
 			if joinErr == nil {
 				b.log(fmt.Sprintf("joined the bridge on port %d (relay)", port))
-				b.runRelay(ws)
+				b.runRelay(ws, session)
 				b.log("the hub went away; taking over")
 				delay = jitter(150)
 			} else {
@@ -200,13 +202,15 @@ func (b *Bridge) Call(ctx context.Context, call Message) Message {
 	result := make(chan Message, 1)
 	b.pending[id] = pending{local: result}
 	m := maps.Clone(call)
-	// The proof is made for this call's own name and arguments, whatever route it takes.
-	b.terminal.prove(m, time.Now())
 	m["type"], m["id"] = "call", id
 	delete(m, "session")
+	session := b.relaySession
 	if b.role == "hub" {
-		m["session"] = b.session
+		session = b.session
+		m["session"] = session
 	}
+	// The proof is made for this call's own session, name and arguments, whatever route it takes.
+	b.proveCall(m, session, time.Now())
 	b.upstream.send(m)
 	b.mu.Unlock()
 	select {

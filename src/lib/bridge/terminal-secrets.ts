@@ -6,10 +6,10 @@
  * the session ends, and a panel that closes loses them all.
  */
 import type { BridgeCall } from './link';
-import { callStampTime, validCallStamp, validTerminalSecret, verifyCallProof } from '../../../mcp-bridge/src/protocol';
+import { validTerminalSecret, verifyCallProof } from '../../../mcp-bridge/src/protocol';
+import { CALL_PROOF_WINDOW_MS, parseArgsText, StampBook } from './call-stamps';
 
-/** How far a call's stamp may be from now, either way. A stamp is refused outside it, and remembered inside it. */
-export const CALL_PROOF_WINDOW_MS = 2 * 60_000;
+export { CALL_PROOF_WINDOW_MS };
 
 /** What a call carries to prove it is for a terminal session (see makeCallProof). */
 export interface CallProof {
@@ -22,8 +22,8 @@ export interface CallProof {
 
 export class TerminalSecrets {
   private secrets: ReadonlyMap<string, string> = new Map();
-  /** Stamps of proven calls still inside the window, with when each was made: a proof is good for one call. */
-  private seen: ReadonlyMap<string, number> = new Map();
+  /** Stamps of proven calls: a proof is good for one call. */
+  private readonly stamps = new StampBook();
 
   /** Keeps the secret of a session the panel learned of. A malformed one is ignored. */
   set(sessionId: string, secret: unknown): void {
@@ -60,14 +60,10 @@ export class TerminalSecrets {
    */
   async verifyCall(call: CallProof, now: number = Date.now()): Promise<boolean> {
     const secret = this.secrets.get(call.terminalId);
-    if (secret === undefined || !validCallStamp(call.stamp)) return false;
-    if (Math.abs(now - callStampTime(call.stamp)) > CALL_PROOF_WINDOW_MS || this.seen.has(call.stamp)) return false;
+    if (secret === undefined || !this.stamps.isFresh(call.stamp, now)) return false;
     if (!(await verifyCallProof(secret, call.terminalId, call.stamp, call.name, call.argsText, call.proof))) return false;
     // Another copy of the same call may have been proven while this one was checked.
-    if (this.seen.has(call.stamp)) return false;
-    const recent = [...this.seen].filter(([, madeAt]) => Math.abs(now - madeAt) <= CALL_PROOF_WINDOW_MS);
-    this.seen = new Map(recent).set(call.stamp, callStampTime(call.stamp));
-    return true;
+    return this.stamps.spend(call.stamp, now);
   }
 
   /**
@@ -78,21 +74,12 @@ export class TerminalSecrets {
    */
   async prove(call: BridgeCall): Promise<BridgeCall> {
     const { callProof, ...plain } = call;
-    if (!callProof || !call.sessionId) return plain;
+    if (!callProof?.proof || !call.sessionId) return plain;
     const proven = await this.verifyCall({ terminalId: call.sessionId, stamp: callProof.stamp, name: call.name, argsText: callProof.argsText, proof: callProof.proof });
-    const args = proven ? parseArgs(callProof.argsText) : undefined;
+    const args = proven ? parseArgsText(callProof.argsText) : undefined;
     return args ? { ...plain, args, provenSessionId: call.sessionId } : plain;
   }
 }
 
 /** The panel's secrets: terminal-client.ts fills them, the bridge reads them. */
 export const terminalSecrets = new TerminalSecrets();
-
-function parseArgs(text: string): Record<string, unknown> | undefined {
-  try {
-    const value: unknown = JSON.parse(text);
-    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-  } catch {
-    return undefined;
-  }
-}

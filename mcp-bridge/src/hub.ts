@@ -4,6 +4,7 @@ import {
   CLOSE,
   makeProof,
   PROTOCOL_VERSION,
+  proveLaneCall,
   randomHex,
   sameProof,
   SESSION_PROOF_CAP,
@@ -180,7 +181,9 @@ export class Hub implements Route {
     };
   }
 
-  call(name: string, args: Record<string, unknown>, client: string | undefined, signal?: AbortSignal): Promise<CallResult> {
+  async call(name: string, args: Record<string, unknown>, client: string | undefined, signal?: AbortSignal): Promise<CallResult> {
+    // This process's own call is signed for its own session like a relay's, so the panel can tell it from a hub's invention.
+    const proof = this.panel ? await proveLaneCall(this.opts.key, this.session, name, args) : null;
     return new Promise((resolve) => {
       const panel = this.panel;
       if (!panel) return resolve({ text: NOT_CONNECTED, error: true });
@@ -198,7 +201,7 @@ export class Hub implements Route {
           resolve(r);
         },
       });
-      send(panel, { type: 'call', id, name, args, client, session: this.session });
+      send(panel, { type: 'call', id, name, args, client, session: this.session, ...proof });
     });
   }
 
@@ -245,9 +248,11 @@ export class Hub implements Route {
       if (who === 'panel' && this.panel) return ws.close(CLOSE.busy, 'another side panel is connected');
       clearTimeout(timer);
       role = who;
-      send(ws, { type: 'ready', proof });
+      // A relay is told its session now, so it can sign its calls for it from the first one.
+      const session = who === 'relay' ? randomHex(6) : undefined;
+      send(ws, { type: 'ready', proof, session });
       if (who === 'panel') this.attachPanel(ws, provesSessions(msg));
-      else this.attachRelay(ws);
+      else this.attachRelay(ws, session!);
     });
   }
 
@@ -269,9 +274,9 @@ export class Hub implements Route {
     });
   }
 
-  private attachRelay(ws: WebSocket) {
+  private attachRelay(ws: WebSocket, session: string) {
     this.relays.add(ws);
-    this.sessions.set(ws, randomHex(6));
+    this.sessions.set(ws, session);
     send(ws, { type: 'tools', tools: this.tools });
     ws.on('close', () => {
       this.relays.delete(ws);

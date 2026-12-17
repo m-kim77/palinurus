@@ -53,19 +53,24 @@ func callStamp(now time.Time) string {
 	return fmt.Sprintf("%013d.%s", now.UnixMilli(), randomHex(16))
 }
 
-// prove adds the call proof (tcall, targs, tproof) to a call that names this process's own
-// terminal session. A process with no terminal session (nil), a call for another session id,
-// or one that cannot be proven adds nothing: the panel then counts the call as no claim.
-func (t *terminalProof) prove(call Message, now time.Time) {
-	if t == nil {
-		return
-	}
-	if id, _ := call["session_id"].(string); id != t.id {
-		return
-	}
+// proveCall adds the call proof fields to a call this process sends for `session` (its hub
+// session: its own when it is the hub, the one the hub gave it when it is a relay). `tcall` and
+// `targs` are the one-time stamp and the exact argument text. `lproof` is the process's signature
+// under its session key over the session, stamp, tool and text, so the panel can tell the call is
+// this session's own and no hub can say so for it; it is added when the process has a key and a
+// session. `tproof` is the terminal session's MAC, added when the call names this process's own
+// terminal session. A call neither can cover (a tool name the proof cannot hold, arguments that are
+// not an object or too long) carries nothing: the panel counts it as no claim, an unproven lane's call.
+func (b *Bridge) proveCall(call Message, session string, now time.Time) {
 	name, _ := call["name"].(string)
 	args, ok := call["args"].(Message)
 	if !ok || !validCallName(name) {
+		return
+	}
+	id, _ := call["session_id"].(string)
+	terminal := b.terminal != nil && id == b.terminal.id
+	lane := b.key != nil && validSessionID(session)
+	if !terminal && !lane {
 		return
 	}
 	text, err := json.Marshal(args)
@@ -73,7 +78,22 @@ func (t *terminalProof) prove(call Message, now time.Time) {
 		return
 	}
 	stamp := callStamp(now)
-	call["tcall"], call["targs"], call["tproof"] = stamp, string(text), callMAC(t.secret, t.id, stamp, name, string(text))
+	proofs := Message{}
+	if terminal {
+		proofs["tproof"] = callMAC(b.terminal.secret, b.terminal.id, stamp, name, string(text))
+	}
+	if lane {
+		if signature, err := b.key.signCall(session, stamp, name, string(text)); err == nil {
+			proofs["lproof"] = signature
+		}
+	}
+	if len(proofs) == 0 {
+		return
+	}
+	call["tcall"], call["targs"] = stamp, string(text)
+	for k, v := range proofs {
+		call[k] = v
+	}
 }
 
 // maxProvenArgs is the longest `targs` a proof covers (the panel's MAX_PROVEN_ARGS).

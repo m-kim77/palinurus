@@ -33,7 +33,7 @@ import { identityAsker, vaultUnlocker } from './identity-ask';
 import type { AgentTabsController, TargetTab } from './hooks';
 import { ANSWER_WAIT_MS, PANEL_CLOSED, waitingCards, waitForCard, attention, bridgeAsk, type BridgePending } from './bridge-ask';
 import { captchaAsker } from './captcha-ask';
-import { McpLanes, TOO_MANY_SESSIONS, type SessionLifecycle } from '../lib/bridge/mcp-lanes';
+import { McpLanes, scopeOf, TOO_MANY_SESSIONS, type SessionLifecycle } from '../lib/bridge/mcp-lanes';
 import { LaneScopeSync } from '../lib/bridge/lane-tabs';
 import { BrowserController } from '../lib/browser/actions';
 import { linkedAbort, tabTakenAway, TABLESS_TOOLS, watchLaneTabs } from './bridge-call-tabs';
@@ -331,10 +331,10 @@ export function useBridge(
     let laneId: LaneId | undefined;
     if (direct) {
       // A result or a stop reads what the session's lane owns: a session without one gets none made for it.
-      laneId = (await mcp.current?.existingLane(call.session, signal))?.id;
+      laneId = (await mcp.current?.existingLane(call.session, signal, scopeOf(call)))?.id;
       if (signal.aborted) return { text: 'Cancelled.', error: true };
     } else {
-      const found = await mcp.current?.laneFor(call.session, call.client, signal);
+      const found = await mcp.current?.laneFor(call.session, call.client, signal, scopeOf(call));
       if (!found || signal.aborted) return { text: SESSION_GONE, error: true };
       if (!found.ok) return { text: found.reason === 'full' ? TOO_MANY_SESSIONS : found.reason === 'cancelled' ? 'Cancelled.' : SESSION_GONE, error: true };
       laneId = found.lane.id;
@@ -403,7 +403,7 @@ export function useBridge(
     if (early) return early;
     // The session's lane: made on its first call, or the one it proved it had before (§3.4).
     // Its proof was waited for before the call joined the queue (see admit).
-    const found = await mcp.current?.laneFor(call.session, call.client, signal);
+    const found = await mcp.current?.laneFor(call.session, call.client, signal, scopeOf(call));
     if (!found || signal.aborted) return { text: SESSION_GONE, error: true };
     if (!found.ok) return { text: found.reason === 'full' ? TOO_MANY_SESSIONS : found.reason === 'cancelled' ? 'Cancelled.' : SESSION_GONE, error: true };
     const lane = found.lane;
@@ -669,12 +669,13 @@ export function useBridge(
       direct: (c) => DIRECT_DELEGATE_TOOLS.has(c.name),
       // A session whose proof is under way waits here, outside the queue, so it holds up only itself.
       admit: async (c, s) => {
-        if (DIRECT_DELEGATE_TOOLS.has(c.name)) await lanes.existingLane(c.session, s);
-        else await lanes.laneFor(c.session, c.client, s);
+        if (DIRECT_DELEGATE_TOOLS.has(c.name)) await lanes.existingLane(c.session, s, scopeOf(c));
+        else await lanes.laneFor(c.session, c.client, s, scopeOf(c));
       },
       onRegister: (session, key) => lanes.register(session, key),
       onAnswer: (session, nonce, signature) => void lanes.answer(session, nonce, signature),
-      proveCall: (call) => terminalSecrets.prove(call),
+      // The lane's signature first (it keeps the claim), then the terminal's, which takes the claim away.
+      proveCall: async (call) => terminalSecrets.prove(await lanes.proveCall(call)),
       // A client that said it is done takes its lane with it at once.
       onSessionEnd: (session) => lanes.end(session),
       // A client whose connection dropped keeps its lane for a while; it gets it back by proving its key.
