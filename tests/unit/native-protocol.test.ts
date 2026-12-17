@@ -198,6 +198,43 @@ describe('parseExtMessage (Extension -> Helper)', () => {
     });
   });
 
+  describe('folder protection fields', () => {
+    const base = { type: 'start', workspace_id: 'w1', agent: 'claude', cols: 80, rows: 24, mcp: { port: 18741, token: 'tok' } };
+    const rights = { folders: [{ path: '/Users/me/storefront', access: 'rw' }, { path: '/Users/me/사진', access: 'off' }], internet: true };
+
+    it('passes validated rights and the one-time confirm through on start', () => {
+      expect(parseExtMessage({ ...base, rights, confirm_unprotected: true })).toEqual({ ...base, rights, confirm_unprotected: true });
+      expect(parseExtMessage({ ...base, confirm_unprotected: false })).toEqual(base);
+    });
+
+    it('rejects start messages with malformed rights', () => {
+      const folder = (path: unknown, access: unknown) => ({ ...base, rights: { folders: [{ path, access }], internet: false } });
+      const bad: unknown[] = [
+        folder('relative/dir', 'rw'),
+        folder('/a\0b', 'rw'),
+        folder('/a', 'write'),
+        folder('/' + 'a'.repeat(1024), 'ro'),
+        { ...base, rights: { folders: [], internet: 'yes' } },
+        { ...base, rights: { folders: Array.from({ length: 65 }, () => ({ path: '/a', access: 'ro' })), internet: false } },
+      ];
+      for (const item of bad) expect(parseExtMessage(item)).toBeNull();
+    });
+
+    it('keeps a valid protection status on started and error, and drops only a bad one', () => {
+      const protection = { status: 'orange', reasons: ['이 CLI의 폴더 보호는 아직 적용되지 않았습니다'], needs_confirm: false };
+      const started = { type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'codex', protection };
+      expect(parseHelperMessage(started)).toEqual(started);
+      const { protection: _dropped, ...bare } = started;
+      expect(parseHelperMessage({ ...started, protection: { ...protection, status: 'blue' } })).toEqual(bare);
+      expect(parseHelperMessage({ ...started, protection: { ...protection, reasons: Array(17).fill('x') } })).toEqual(bare);
+      const red = { status: 'red', reasons: ['‘gone’ 폴더를 찾을 수 없습니다.'], needs_confirm: true };
+      expect(parseHelperMessage({ type: 'error', code: 'protection_failed', message: 'x', protection: red })).toEqual({
+        type: 'error', code: 'protection_failed', message: 'x', protection: red,
+      });
+      expect(parseHelperMessage({ type: 'error', message: 'x', protection: { status: 'red' } })).toEqual({ type: 'error', message: 'x' });
+    });
+  });
+
   it('rejects malformed extension messages and out-of-range dimensions/ports', () => {
     const bad: unknown[] = [
       null,

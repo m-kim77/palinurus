@@ -71,6 +71,34 @@ export interface WorkspaceInfo {
   last_used: string;
 }
 
+/** A folder's right for one CLI session (design/0.1.3-cli-sandbox.ko.md §4.1). */
+export type FolderAccess = 'rw' | 'ro' | 'off';
+
+/** Must match helper/sandbox.MaxFolders and MaxPathBytes. */
+export const MAX_RIGHTS_FOLDERS = 64;
+export const MAX_RIGHTS_PATH_BYTES = 1024;
+
+export interface FolderRight {
+  /** Absolute path chosen through the helper's folder dialog. */
+  path: string;
+  access: FolderAccess;
+}
+
+/** Session rights sent with start. Absent means no folder protection is requested. */
+export interface SessionRights {
+  folders: FolderRight[];
+  internet: boolean;
+}
+
+export type ProtectionLevel = 'none' | 'green' | 'orange' | 'red';
+
+/** The helper's folder protection status for a start (cli-sandbox §3). */
+export interface ProtectionStatus {
+  status: ProtectionLevel;
+  reasons: string[];
+  needs_confirm: boolean;
+}
+
 // ---------- Extension -> Helper (Section 4.1) ----------
 
 export type ExtToHelperMessage =
@@ -91,6 +119,9 @@ export type ExtToHelperMessage =
       cols: number;
       rows: number;
       mcp: { port: number; token: string };
+      rights?: SessionRights;
+      /** The user's "보호 없이 이번만 시작" for this start only; never stored. */
+      confirm_unprotected?: true;
     }
   | { type: 'input'; session_id: string; data: string }
   | { type: 'resize'; session_id: string; cols: number; rows: number }
@@ -119,7 +150,7 @@ export type HelperToExtMessage =
   | HelperHelloMessage
   | { type: 'workspace_add_cancelled' }
   | { type: 'workspaces'; workspaces: WorkspaceInfo[]; workspace_id?: string; seq?: number; done?: boolean }
-  | { type: 'started'; session_id: string; workspace_id: string; agent: string }
+  | { type: 'started'; session_id: string; workspace_id: string; agent: string; protection?: ProtectionStatus }
   | { type: 'event'; session_id: string; event: 'pty_output'; data: string }
   | { type: 'replay'; session_id: string; data: string; seq?: number; done?: boolean }
   | { type: 'activity'; session_id: string; state: ActivityState }
@@ -128,7 +159,14 @@ export type HelperToExtMessage =
   | { type: 'browser_resumed'; session_id?: string; request_id: string; tool?: string }
   | { type: 'exit'; session_id: string; code: number; signal?: string; user_stopped?: boolean }
   /** An absent or empty message arrives as ''; the panel then shows its own generic text. */
-  | { type: 'error'; message: string; code?: string; session_id?: string; setting_key?: string };
+  | {
+      type: 'error';
+      message: string;
+      code?: string;
+      session_id?: string;
+      setting_key?: string;
+      protection?: ProtectionStatus;
+    };
 
 // ---------- Panel <-> Service Worker Port Protocol ----------
 
@@ -172,6 +210,10 @@ const TASK_STATUSES = new Set<string>([
   'completed',
 ]);
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+const FOLDER_ACCESS = new Set<string>(['rw', 'ro', 'off']);
+const PROTECTION_LEVELS = new Set<string>(['none', 'green', 'orange', 'red']);
+const MAX_PROTECTION_REASONS = 16;
+const MAX_REASON_LENGTH = 500;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
@@ -241,6 +283,37 @@ function parseWorkspaceInfo(raw: unknown): WorkspaceInfo | null {
   };
 }
 
+function parseFolderRight(raw: unknown): FolderRight | null {
+  if (!isRecord(raw) || typeof raw.access !== 'string' || !FOLDER_ACCESS.has(raw.access)) return null;
+  const path = raw.path;
+  if (!isNonEmptyString(path) || !path.startsWith('/') || path.includes('\0')) return null;
+  if (new TextEncoder().encode(path).length > MAX_RIGHTS_PATH_BYTES) return null;
+  return { path, access: raw.access as FolderAccess };
+}
+
+function parseSessionRights(raw: unknown): SessionRights | null {
+  if (!isRecord(raw) || !Array.isArray(raw.folders) || raw.folders.length > MAX_RIGHTS_FOLDERS) return null;
+  if (typeof raw.internet !== 'boolean') return null;
+  const folders: FolderRight[] = [];
+  for (const item of raw.folders) {
+    const parsed = parseFolderRight(item);
+    if (!parsed) return null;
+    folders.push(parsed);
+  }
+  return { folders, internet: raw.internet };
+}
+
+function parseProtection(raw: unknown): ProtectionStatus | null {
+  if (!isRecord(raw) || typeof raw.status !== 'string' || !PROTECTION_LEVELS.has(raw.status)) return null;
+  if (typeof raw.needs_confirm !== 'boolean' || !Array.isArray(raw.reasons) || raw.reasons.length > MAX_PROTECTION_REASONS) return null;
+  const reasons: string[] = [];
+  for (const reason of raw.reasons) {
+    if (typeof reason !== 'string' || reason.length > MAX_REASON_LENGTH) return null;
+    reasons.push(reason);
+  }
+  return { status: raw.status as ProtectionLevel, reasons, needs_confirm: raw.needs_confirm };
+}
+
 /** Validates an untrusted message received from the native helper. Returns null if invalid. */
 export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
   if (!isRecord(raw) || typeof raw.type !== 'string') return null;
@@ -290,7 +363,16 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
 
     case 'started': {
       if (!isNonEmptyString(raw.session_id) || !isNonEmptyString(raw.workspace_id) || !isNonEmptyString(raw.agent)) return null;
-      return { type: 'started', session_id: raw.session_id, workspace_id: raw.workspace_id, agent: raw.agent };
+      const out: Extract<HelperToExtMessage, { type: 'started' }> = {
+        type: 'started',
+        session_id: raw.session_id,
+        workspace_id: raw.workspace_id,
+        agent: raw.agent,
+      };
+      // A bad status drops only itself; the session did start.
+      const protection = raw.protection === undefined ? null : parseProtection(raw.protection);
+      if (protection) out.protection = protection;
+      return out;
     }
 
     case 'event': {
@@ -377,6 +459,8 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
       if (raw.code !== undefined) out.code = raw.code;
       if (raw.session_id !== undefined) out.session_id = raw.session_id;
       if (typeof raw.setting_key === 'string' && /^[a-zA-Z.]{1,64}$/.test(raw.setting_key)) out.setting_key = raw.setting_key;
+      const protection = raw.protection === undefined ? undefined : parseProtection(raw.protection);
+      if (protection) out.protection = protection;
       return out;
     }
 
@@ -445,6 +529,12 @@ export function parseExtMessage(raw: unknown): ExtToHelperMessage | null {
       };
       if (raw.task_id !== undefined) out.task_id = raw.task_id;
       if (raw.resume !== undefined) out.resume = raw.resume;
+      if (raw.rights !== undefined) {
+        const rights = parseSessionRights(raw.rights);
+        if (!rights) return null;
+        out.rights = rights;
+      }
+      if (raw.confirm_unprotected === true) out.confirm_unprotected = true;
       return out;
     }
 

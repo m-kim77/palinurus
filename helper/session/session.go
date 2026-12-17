@@ -53,6 +53,10 @@ func (s *Session) launch(spec LaunchSpec) (*exec.Cmd, error) {
 	cmd.Dir = s.Dir
 	cmd.Env = append(cmd.Environ(), "TERM=xterm-256color")
 	cmd.Env = append(cmd.Env, spec.Env...)
+	if dir := s.Plan.TempDir(); dir != "" {
+		// Last, so it wins over the inherited and adapter values.
+		cmd.Env = append(cmd.Env, "TMPDIR="+dir)
+	}
 	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool {
 		// The test-only echo subprocess repeats the host's opt-in check.
 		if s.Agent == "fake-echo" && kv == "PALINURUS_TEST_PRESET=1" {

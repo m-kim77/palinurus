@@ -34,6 +34,9 @@ type LaunchParams struct {
 	MCPEnv          map[string]string
 	Continue        bool
 	ResumeSessionID string
+	// SessionEnvDir is a protected session's own MCP folder. When set,
+	// session-env.json goes there instead of the helper temp root.
+	SessionEnvDir string
 }
 
 // Claude implements session.Adapter for Claude Code.

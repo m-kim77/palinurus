@@ -2,9 +2,11 @@ package session
 
 import (
 	"crypto/rand"
+	"slices"
 	"sync"
 
 	"github.com/m-kim77/palinurus/helper/control"
+	"github.com/m-kim77/palinurus/helper/sandbox"
 )
 
 type EventKind string
@@ -27,6 +29,8 @@ type Event struct {
 	Status      Status
 	Code        int
 	UserStopped bool
+	// Protection is set on Started.
+	Protection sandbox.Status
 }
 
 type StartRequest struct {
@@ -38,6 +42,11 @@ type StartRequest struct {
 	TaskID      string
 	Resume      bool
 	Cols, Rows  uint16
+	// Plan is nil when the panel asked for no folder protection, or when the
+	// user started a failed protection without it. Its temp folder becomes
+	// TMPDIR; its session folder is removed with the session.
+	Plan       *sandbox.Plan
+	Protection sandbox.Status
 }
 
 type AgentManager struct {
@@ -85,6 +94,7 @@ func (m *AgentManager) Start(request StartRequest, adapter Adapter) (*Session, e
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
+		removeTempFiles(sessionTemp(request))
 		return nil, ErrManagerClosed
 	}
 
@@ -99,6 +109,7 @@ func (m *AgentManager) Start(request StartRequest, adapter Adapter) (*Session, e
 	}
 	ctl, err := listenControl()
 	if err != nil {
+		removeTempFiles(sessionTemp(request))
 		return nil, err
 	}
 	s.ctl = ctl
@@ -107,9 +118,10 @@ func (m *AgentManager) Start(request StartRequest, adapter Adapter) (*Session, e
 		launch = func(s *Session) (LaunchSpec, error) { return adapter.Resume(s, "") }
 	}
 	spec, err := launch(s)
+	tempFiles := append(slices.Clone(spec.TempFiles), sessionTemp(request)...)
 	if err != nil {
 		ctl.end()
-		removeTempFiles(spec.TempFiles)
+		removeTempFiles(tempFiles)
 		return nil, err
 	}
 	if m.active != nil {
@@ -119,12 +131,12 @@ func (m *AgentManager) Start(request StartRequest, adapter Adapter) (*Session, e
 	cmd, err := s.launch(spec)
 	if err != nil {
 		ctl.end()
-		removeTempFiles(spec.TempFiles)
+		removeTempFiles(tempFiles)
 		return nil, err
 	}
 	m.active = s
-	m.publish(Event{Kind: Started, SessionID: s.ID, WorkspaceID: s.WorkspaceID, Agent: s.Agent})
-	s.run(cmd, spec.TempFiles, m.publish)
+	m.publish(Event{Kind: Started, SessionID: s.ID, WorkspaceID: s.WorkspaceID, Agent: s.Agent, Protection: s.Protection})
+	s.run(cmd, tempFiles, m.publish)
 	return s, nil
 }
 
@@ -157,4 +169,13 @@ func (m *AgentManager) Close() {
 		m.active.Stop()
 		m.active = nil
 	}
+}
+
+// sessionTemp lists the session folder (TMPDIR and protection settings), if
+// the session has one.
+func sessionTemp(request StartRequest) []string {
+	if dir := request.Plan.SessionDir(); dir != "" {
+		return []string{dir}
+	}
+	return nil
 }

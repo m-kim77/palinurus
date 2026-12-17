@@ -14,6 +14,7 @@ import (
 
 	"github.com/m-kim77/palinurus/helper/adapter"
 	"github.com/m-kim77/palinurus/helper/audit"
+	"github.com/m-kim77/palinurus/helper/sandbox"
 	"github.com/m-kim77/palinurus/helper/session"
 	"github.com/m-kim77/palinurus/helper/transport"
 	"github.com/m-kim77/palinurus/helper/workspace"
@@ -35,6 +36,18 @@ type hostConfig struct {
 	audit      *audit.Log
 	// home locates Palinurus's application-support folder for workspace records.
 	home string
+	// tempRoot is the helper's private temp folder (MCP tokens).
+	tempRoot string
+	// tempParent holds tempRoot and the session folders of protected sessions.
+	tempParent string
+	// prepare and prepareTimeout default to sandbox.Prepare and
+	// prepareTimeout; tests replace them.
+	prepare        prepareFunc
+	prepareTimeout time.Duration
+	// support reports how a CLI applies a plan; nil means not applied yet.
+	support supportFunc
+	// helperExe is the running helper binary; empty means os.Executable().
+	helperExe string
 }
 
 type host struct {
@@ -48,6 +61,8 @@ type host struct {
 	workspaceListMu  sync.Mutex
 	// startInFlight allows one start to be prepared at a time.
 	startInFlight atomic.Bool
+	// preparing stays set while a folder check runs, even past its timeout.
+	preparing atomic.Bool
 	// sessionMu is held from before sessions.Start until `started` is queued,
 	// and while hello snapshots the session and queues its reply, so hello
 	// and started/exit are ordered consistently.
@@ -127,6 +142,11 @@ type request struct {
 	Details     map[string]any      `json:"details"`
 
 	Tools []template.ToolSpec `json:"tools"`
+
+	// Rights is absent from older panels: no folder protection is requested.
+	Rights *sandbox.Rights `json:"rights"`
+	// ConfirmUnprotected is the user's "보호 없이 이번만 시작" for this start only.
+	ConfirmUnprotected bool `json:"confirm_unprotected"`
 }
 
 type detectedAgent struct {
@@ -159,6 +179,16 @@ type errorMessage struct {
 	Message    string `json:"message"`
 	SessionID  string `json:"session_id,omitempty"`
 	SettingKey string `json:"setting_key,omitempty"`
+
+	Protection *sandbox.Status `json:"protection,omitempty"`
+}
+
+type startedMessage struct {
+	Type        string         `json:"type"`
+	SessionID   string         `json:"session_id"`
+	WorkspaceID string         `json:"workspace_id"`
+	Agent       string         `json:"agent"`
+	Protection  sandbox.Status `json:"protection"`
 }
 
 func (h *host) send(message any) { h.enqueue(transport.Outbound{Message: message}) }
@@ -287,10 +317,16 @@ func (h *host) start(req request) {
 		return
 	}
 
+	plan, protection, ok := h.protection(req)
+	if !ok {
+		return
+	}
+
 	h.sessionMu.Lock()
 	active, err := h.sessions.Start(session.StartRequest{
 		MCP: req.MCP, WorkspaceID: record.ID, Mode: record.Mode, Dir: record.Path, Agent: req.Agent,
 		TaskID: req.TaskID, Resume: req.Resume, Cols: req.Cols, Rows: req.Rows,
+		Plan: plan, Protection: protection,
 	}, agent.adapter)
 	h.sessionMu.Unlock()
 	if err != nil {
@@ -388,9 +424,11 @@ func (h *host) onEvent(event session.Event) {
 			h.recordAudit(audit.SourceMCP, e.Action, event.SessionID, event.WorkspaceID, "", details)
 		}
 	case session.Started:
-		h.recordAudit(audit.SourceHost, "session_started", event.SessionID, event.WorkspaceID, "", map[string]any{"agent": event.Agent})
-		h.send(map[string]string{
-			"type": "started", "session_id": event.SessionID, "workspace_id": event.WorkspaceID, "agent": event.Agent,
+		h.recordAudit(audit.SourceHost, "session_started", event.SessionID, event.WorkspaceID, "",
+			map[string]any{"agent": event.Agent, "protection": string(event.Protection.Level)})
+		h.send(startedMessage{
+			Type: "started", SessionID: event.SessionID, WorkspaceID: event.WorkspaceID, Agent: event.Agent,
+			Protection: event.Protection.Wire(),
 		})
 	case session.PTYOutput:
 		h.enqueue(transport.Outbound{SessionID: event.SessionID, Output: event.Data})

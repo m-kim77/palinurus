@@ -83,7 +83,8 @@ func GenericProfiles() []GenericProfile {
 // GenericProfile. Secrets are never written into global config files, argv, or
 // the CLI's environment: they live solely in a 0600 session-env.json file
 // inside TempDir (palinurus-helper-<pid>-*), which `palinurus-helper mcp`
-// discovers by walking its ancestor PIDs.
+// discovers by walking its ancestor PIDs. A protected session writes it to
+// its own read-only MCP folder instead (pal-s-<pid>-*/m, TMPDIR's sibling).
 type GenericCLI struct {
 	session.PTYAdapter
 
@@ -136,10 +137,13 @@ func (g GenericCLI) Resume(s *session.Session, sessionID string) (session.Launch
 
 func (g GenericCLI) paramsFromSession(s *session.Session) LaunchParams {
 	var spec session.LaunchSpec
+	params := LaunchParams{HelperPath: g.HelperPath}
 	if s != nil {
 		s.PrepareMCP(&spec)
+		params.SessionEnvDir = s.Plan.MCPDir()
 	}
-	return LaunchParams{HelperPath: g.HelperPath, MCPEnv: spec.MCPEnv}
+	params.MCPEnv = spec.MCPEnv
+	return params
 }
 
 func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error) {
@@ -183,7 +187,11 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 		}
 	}
 
-	sessionEnvPath, err := writeSessionEnvFile(g.TempDir, env)
+	envDir := g.TempDir
+	if params.SessionEnvDir != "" {
+		envDir = params.SessionEnvDir
+	}
+	sessionEnvPath, err := writeSessionEnvFile(envDir, env)
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}

@@ -55,23 +55,30 @@ func readHelperSessionEnv(tempDir string, helperPID, uid int) map[string]string 
 		if !isPrivateOwnedDir(dir, uid) {
 			continue
 		}
-		file := filepath.Join(dir, sessionEnvFileName)
-		if !isPrivateOwnedFile(file, uid) {
-			continue
-		}
-		raw, err := os.ReadFile(file)
-		if err != nil {
-			continue
-		}
-		var env map[string]string
-		if err := json.Unmarshal(raw, &env); err != nil {
-			continue
-		}
-		if strings.TrimSpace(env["PALINURUS_TOKEN"]) != "" {
+		if env := readEnvFile(filepath.Join(dir, sessionEnvFileName), uid); env != nil {
 			return env
 		}
 	}
 	return nil
+}
+
+// readEnvFile reads a private session-env.json owned by uid that holds a token.
+func readEnvFile(file string, uid int) map[string]string {
+	if !isPrivateOwnedFile(file, uid) {
+		return nil
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return nil
+	}
+	var env map[string]string
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil
+	}
+	if strings.TrimSpace(env["PALINURUS_TOKEN"]) == "" {
+		return nil
+	}
+	return env
 }
 
 func isPrivateOwnedDir(path string, uid int) bool {

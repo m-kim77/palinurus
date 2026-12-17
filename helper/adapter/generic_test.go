@@ -203,3 +203,31 @@ func writeFakeGenericBinary(t *testing.T, name, ver string) string {
 	}
 	return p
 }
+
+func TestGenericCLIProtectedSessionWritesSessionEnvToItsMCPFolder(t *testing.T) {
+	helperRoot, mcpDir := t.TempDir(), t.TempDir()
+	g := GenericCLI{
+		Profile:    OpenCodeProfile,
+		BinaryPath: writeFakeGenericBinary(t, "opencode", "2.5.1"),
+		HelperPath: writeFakeGenericBinary(t, "palinurus-helper", "0.1.3"),
+		Home:       t.TempDir(),
+		TempDir:    helperRoot,
+	}
+	spec, err := g.BuildLaunchSpec(LaunchParams{
+		MCPEnv:        map[string]string{"PALINURUS_TOKEN": "tok", "PALINURUS_PORT": "18741"},
+		SessionEnvDir: mcpDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(mcpDir, sessionEnvFileName)
+	if !slices.Equal(spec.TempFiles, []string{want}) {
+		t.Fatalf("TempFiles = %v; want %s", spec.TempFiles, want)
+	}
+	if info, err := os.Stat(want); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("session-env.json: %v, %v", info, err)
+	}
+	if entries, _ := os.ReadDir(helperRoot); len(entries) != 0 {
+		t.Fatalf("helper root got %v", entries)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/m-kim77/palinurus/helper/sandbox"
 	"github.com/m-kim77/palinurus/helper/session"
 	"github.com/m-kim77/palinurus/helper/transport"
 	"github.com/m-kim77/palinurus/helper/workspace"
@@ -112,6 +113,7 @@ type wireReply struct {
 	Event       string
 	Workspaces  []workspace.Summary
 	Session     *runningSession
+	Protection  *sandbox.Status
 }
 
 func TestCancelledFolderSelectionRepliesWithoutAddingWorkspace(t *testing.T) {

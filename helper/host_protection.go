@@ -1,0 +1,135 @@
+package main
+
+import (
+	"errors"
+	"log"
+	"os"
+	"time"
+
+	"github.com/m-kim77/palinurus/helper/sandbox"
+)
+
+const (
+	msgProtectionFailed = "폴더 보호를 적용하지 못해 CLI를 시작하지 않았습니다. " +
+		"보호 없이 시작하려면 ‘보호 없이 이번만 시작’을 눌러 주세요."
+	msgProtectionConfirm = "이 세션은 폴더 보호가 일부만 적용됩니다. " +
+		"이유를 확인하고, 그래도 시작하려면 확인을 눌러 주세요."
+)
+
+// prepareTimeout bounds folder checks, so a stale network mount cannot hang start.
+const prepareTimeout = 5 * time.Second
+
+var errPrepareTimeout = errors.New("folder protection preparation timed out")
+
+type prepareFunc func(sandbox.Rights, sandbox.Env) (*sandbox.Plan, error)
+
+// supportFunc reports how the selected CLI applies a plan. No CLI builds
+// settings yet, so the default reports nothing applied.
+type supportFunc func(*sandbox.Plan) sandbox.Support
+
+type prepared struct {
+	plan *sandbox.Plan
+	err  error
+}
+
+// protection runs §7 for one start request. It returns the plan (nil when
+// no protection applies) and the status to report. ok is false when the CLI
+// must not start; the panel has then been told why.
+//
+// confirm_unprotected is read from this request only and never stored, so
+// the next start asks again.
+func (h *host) protection(req request) (plan *sandbox.Plan, status sandbox.Status, ok bool) {
+	if req.Rights == nil {
+		return nil, sandbox.None(), true
+	}
+	plan, status = h.decideProtection(*req.Rights)
+	switch {
+	case !status.Blocks():
+		return plan, status, true
+	case status.Level == sandbox.LevelRed:
+		discardPlan(plan)
+		if req.ConfirmUnprotected {
+			// The user chose to run without protection, so it starts as today.
+			return nil, status.StartedUnprotected(), true
+		}
+		h.refuseStart("protection_failed", msgProtectionFailed, status)
+	default:
+		if req.ConfirmUnprotected {
+			// Partial protection the user accepted: the plan still applies.
+			return plan, status.Confirmed(), true
+		}
+		discardPlan(plan)
+		h.refuseStart("protection_needs_confirm", msgProtectionConfirm, status)
+	}
+	return nil, status, false
+}
+
+func (h *host) decideProtection(rights sandbox.Rights) (*sandbox.Plan, sandbox.Status) {
+	plan, err := h.prepareInTime(rights)
+	switch {
+	case errors.Is(err, errPrepareTimeout):
+		log.Printf("folder protection failed: %v", err)
+		return nil, sandbox.Red(sandbox.MsgPrepareTimeout)
+	case err != nil:
+		log.Printf("folder protection failed: %v", err)
+		return nil, sandbox.Red(sandbox.UserMessage(err))
+	}
+	support := sandbox.Support{}
+	if h.support != nil {
+		support = h.support(plan)
+	}
+	return plan, sandbox.Decide(support)
+}
+
+func (h *host) refuseStart(code, message string, status sandbox.Status) {
+	wire := status.Wire()
+	h.send(errorMessage{Type: "error", Code: code, Message: message, Protection: &wire})
+}
+
+// prepareInTime runs Prepare with a deadline. A late result is discarded so
+// its session folder does not stay on disk. While an earlier Prepare is
+// still stuck, no new one is started.
+func (h *host) prepareInTime(rights sandbox.Rights) (*sandbox.Plan, error) {
+	if !h.preparing.CompareAndSwap(false, true) {
+		return nil, errPrepareTimeout
+	}
+	prepare, timeout := h.prepare, h.prepareTimeout
+	if prepare == nil {
+		prepare = sandbox.Prepare
+	}
+	if timeout <= 0 {
+		timeout = prepareTimeout
+	}
+	env := h.sandboxEnv()
+	done := make(chan prepared, 1)
+	go func() {
+		plan, err := prepare(rights, env)
+		h.preparing.Store(false)
+		done <- prepared{plan, err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case result := <-done:
+		return result.plan, result.err
+	case <-timer.C:
+		go func() { discardPlan((<-done).plan) }()
+		return nil, errPrepareTimeout
+	}
+}
+
+func (h *host) sandboxEnv() sandbox.Env {
+	exe := h.helperExe
+	if exe == "" {
+		exe, _ = os.Executable()
+	}
+	return sandbox.Env{Home: h.home, TempParent: h.tempParent, HelperRoot: h.tempRoot, HelperExe: exe, PID: os.Getpid()}
+}
+
+func discardPlan(plan *sandbox.Plan) {
+	if dir := plan.SessionDir(); dir != "" {
+		if err := os.RemoveAll(dir); err != nil {
+			log.Printf("could not remove session folder: %v", err)
+		}
+	}
+}
