@@ -59,6 +59,14 @@ describe('diagnoseChatRun', () => {
   const connection = { kind: 'openai', local: false, model: 'mock-model' };
   const reply = (text: string) => ({ chat: vi.fn(async () => ({ content: text, toolCalls: [] })) });
 
+  it('masks the run secrets out of the question it sends', async () => {
+    const trace = traceOf({ tool: 'type', ok: false, error: 'field rejected hunter2-secret', args: { text: 'hunter2-secret' } });
+    const client = reply('{"kind": "unknown", "needed": "", "needed_text": "", "where": 1, "note": ""}');
+    await diagnoseChatRun({ run: diagRunOfTrace(trace, 'max-steps'), client, signal: new AbortController().signal, version: '1.2.3', connection, scrub: [], mask: (s) => s.split('hunter2-secret').join('[secret]') });
+    const [messages] = client.chat.mock.calls[0] as unknown as [{ role: string; content: string }[]];
+    expect(messages[0].content).not.toContain('hunter2-secret');
+  });
+
   it('asks once with no tools and builds a report from closed values only', async () => {
     const trace = traceOf({ tool: 'click', ok: false, error: 'Element 7 not found on https://secret.example/page', args: { ref: 7 } });
     const client = reply('{"kind": "tool-misuse", "needed": "", "needed_text": "", "where": 1, "note": "picked a wrong ref on https://secret.example"}');

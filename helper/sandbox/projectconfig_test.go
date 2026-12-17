@@ -464,3 +464,29 @@ func TestFindProjectConfigMatchesNamesWithoutCase(t *testing.T) {
 		t.Errorf("found %q", found.paths)
 	}
 }
+
+func TestGlobalGitConfigsIncludeTheRealPlaceBehindALinkedFolder(t *testing.T) {
+	// Arrange: the global config is named through a symlinked folder.
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(real, "gitconfig"), []byte("[user]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(link, "gitconfig"))
+
+	// Act
+	configs := GlobalGitConfigs("")
+
+	// Assert: both the written path and its canonical target are listed.
+	want := resolvedCanonical(filepath.Join(real, "gitconfig"))
+	if !slices.Contains(configs, want) || !slices.Contains(configs, filepath.Join(link, "gitconfig")) {
+		t.Fatalf("configs = %v; want the link path and %s", configs, want)
+	}
+}

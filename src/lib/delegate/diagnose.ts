@@ -281,8 +281,10 @@ export async function diagnose(run: DiagRun, ask: (question: string) => Promise<
     console.warn('[palinurus] the stuck-diagnosis question failed:', e instanceof Error ? e.name : typeof e);
   }
   const parsed = reply && typeof reply.text === 'string' ? parseDiagnosis(reply.text, opts.mask) : null;
+  // The model picks `where`: only a step the record has counts.
+  const where = parsed && parsed.blocked.where !== null && run.steps.some((s) => s.n === parsed.blocked.where) ? parsed.blocked.where : null;
   const blockedBy: BlockedBy = parsed
-    ? { ...parsed.blocked, evidence: evidenceOf(run, parsed.blocked.where, opts) }
+    ? { ...parsed.blocked, where, evidence: evidenceOf(run, where, opts) }
     : { kind: 'unknown', needed: null, where: null, evidence: evidenceOf(run, null, opts) };
   const usage = reply?.usage;
   return {
@@ -295,4 +297,9 @@ export async function diagnose(run: DiagRun, ask: (question: string) => Promise<
 /** What `detail: "answer"` carries of blocked_by (§4.8): the kind and the category. Nothing the model or the page wrote. */
 export function blockedByAnswerView(b: BlockedBy): Pick<BlockedBy, 'kind' | 'needed'> {
   return { kind: b.kind, needed: b.needed };
+}
+
+/** What `blocked_by` carries on a record (§4.8): closed values and step numbers only; the model's `note` stays local. */
+export function blockedByView(b: BlockedBy): BlockedBy {
+  return { kind: b.kind, needed: b.needed, where: b.where, evidence: b.evidence };
 }

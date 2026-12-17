@@ -113,6 +113,8 @@ export interface DelegateRecord {
   /** The run did not stop in time after being told to (the reason above) and was cut off. */
   forcedEnd?: boolean;
   error?: string;
+  /** The stuck-diagnosis (closed values only), once the one question was answered; set when a record is read. */
+  blockedBy?: import('./diagnose').BlockedBy;
   wait?: DelegateWait;
   /** The latest progress line ("Click [12] → ok"). */
   last?: string;

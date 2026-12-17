@@ -69,6 +69,8 @@ export interface ChatDiagnosisInput {
   scrub: readonly string[];
   /** How long the question may take; the default is the delegated runs'. */
   limitMs?: number;
+  /** Masks the run's secrets (typed passwords and the turn's secrets; tool output is already vault-masked) out of the question and the notes. */
+  mask?: (s: string) => string;
 }
 
 /**
@@ -85,7 +87,7 @@ export async function diagnoseChatRun(input: ChatDiagnosisInput): Promise<Report
       const started = Date.now();
       const res = await input.client.chat([{ role: 'user', content: question }], [], ctrl.signal);
       return { text: res.content, usage: { ms: Date.now() - started, promptTokens: res.promptTokens, outputTokens: res.outputTokens } };
-    });
+    }, input.mask ? { mask: input.mask } : {});
     if (!diagnosis || input.signal.aborted) return null;
     return buildReport({ version: input.version, connection: input.connection, run: input.run, blockedBy: diagnosis.blockedBy, scrub: input.scrub.filter((v) => v.length > 0) });
   } finally {

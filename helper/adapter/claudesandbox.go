@@ -637,9 +637,15 @@ func (c Claude) userHome() string {
 	return home
 }
 
-// claudeConfigDir is the user's Claude Code folder: CLAUDE_CONFIG_DIR when
-// set, else ~/.claude.
+// claudeConfigDir is the Claude Code folder the launch uses: the account's
+// (ConfigDir) when set, else the helper's own CLAUDE_CONFIG_DIR, else
+// ~/.claude. The login shell's CLAUDE_CONFIG_DIR is not passed to the CLI
+// (cliEnvironment forwards only a fixed list of keys), so it is not read
+// here either; movedConfigDirs still protects it from other CLIs.
 func (c Claude) claudeConfigDir() string {
+	if filepath.IsAbs(c.ConfigDir) {
+		return filepath.Clean(c.ConfigDir)
+	}
 	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); filepath.IsAbs(dir) && c.Home == "" {
 		return dir
 	}

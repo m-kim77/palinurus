@@ -2,6 +2,7 @@
 import { clip } from './mask';
 import { KEPT_RESULT_CHARS, SUMMARY_RESULT_CHARS, VIEW_MAX_CHARS } from './limits';
 import type { DelegateDetail, DelegateOutcome, DelegateReason, DelegateRecord, DelegateState, DelegateUsage, PlanLine, TimeoutScope, ToolsChange } from './types';
+import { blockedByAnswerView, type BlockedBy } from './diagnose';
 import type { TableData } from '../agent/table';
 
 /** Said first in every record with page text in it (§5). */
@@ -31,6 +32,8 @@ export interface DelegateView {
   outcome?: DelegateOutcome;
   reason?: DelegateReason;
   timeout_scope?: TimeoutScope;
+  /** Why it got stuck (§4.8): closed values only; `detail: "answer"` has the kind and the category. */
+  blocked_by?: Partial<BlockedBy>;
   /** It did not stop in time after being told to, and was cut off. */
   forced_end?: boolean;
   answer?: string;
@@ -67,6 +70,7 @@ function answerView(r: DelegateRecord): DelegateView {
     ...(r.reason ? { reason: r.reason } : {}),
     ...(r.timeoutScope ? { timeout_scope: r.timeoutScope } : {}),
     ...(r.forcedEnd ? { forced_end: true } : {}),
+    ...(r.blockedBy ? { blocked_by: blockedByAnswerView(r.blockedBy) } : {}),
     ...(r.answer ? { notice: PAGE_TEXT_NOTICE, answer: r.answer } : {}),
   };
 }
@@ -91,6 +95,7 @@ function fullView(r: DelegateRecord, resultChars: number): DelegateView {
     ...(r.reason ? { reason: r.reason } : {}),
     ...(r.timeoutScope ? { timeout_scope: r.timeoutScope } : {}),
     ...(r.forcedEnd ? { forced_end: true } : {}),
+    ...(r.blockedBy ? { blocked_by: r.blockedBy } : {}),
     ...(r.answer != null ? { answer: r.answer } : {}),
     ...(r.error ? { error: r.error } : {}),
     steps_done: stepsDone(r),

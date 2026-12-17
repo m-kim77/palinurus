@@ -667,3 +667,23 @@ func sbplAlternatives(names []string) string {
 	}
 	return strings.ReplaceAll(strings.Join(quoted, "|"), `\`, `\\`)
 }
+
+func TestOpenCodeOtherServersReportsAConfigThatCannotBeRead(t *testing.T) {
+	// Arrange: a folder where the settings file should be (a read error that is not "missing").
+	configDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(configDir, openCodeMCPFiles[0]), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Act
+	reasons := openCodeOtherServers(configDir, "")
+
+	// Assert
+	want := msgOpenCodeUnreadConfig + openCodeMCPFiles[0]
+	if len(reasons) != 1 || reasons[0] != want {
+		t.Fatalf("reasons = %v; want [%q]", reasons, want)
+	}
+	if missing := openCodeOtherServers(t.TempDir(), ""); len(missing) != 0 {
+		t.Fatalf("a missing config is not a reason: %v", missing)
+	}
+}

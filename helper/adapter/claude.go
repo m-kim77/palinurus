@@ -66,9 +66,6 @@ type Claude struct {
 // configDirOrDefault is the Claude folder this adapter reads: the account's
 // when set.
 func (c Claude) configDirOrDefault() string {
-	if c.ConfigDir != "" {
-		return c.ConfigDir
-	}
 	return c.claudeConfigDir()
 }
 

@@ -1024,3 +1024,57 @@ func TestClaudeSettingsDenyHooksTargets(t *testing.T) {
 		t.Errorf("hooks target is not denied: %q %q", settings.Sandbox.Filesystem.DenyWrite, settings.Permissions.Deny)
 	}
 }
+
+func TestClaudeConfigDirPrefersTheAccountThenTheLaunchEnvironment(t *testing.T) {
+	// Arrange
+	saved := shellEnvironment
+	t.Cleanup(func() { shellEnvironment = saved })
+	account := filepath.Join(t.TempDir(), "account")
+	fromEnv := filepath.Join(t.TempDir(), "env")
+	fromShell := filepath.Join(t.TempDir(), "shell")
+	home := t.TempDir()
+	shellEnvironment = func() map[string]string { return map[string]string{"CLAUDE_CONFIG_DIR": fromShell} }
+
+	// Act and assert
+	if got := (Claude{Home: home}).claudeConfigDir(); got != filepath.Join(home, ".claude") {
+		t.Errorf("default = %q (the login shell's folder is not passed to the CLI)", got)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", fromEnv)
+	if got := (Claude{}).claudeConfigDir(); got != fromEnv {
+		t.Errorf("helper env = %q; want %q", got, fromEnv)
+	}
+	if got := (Claude{ConfigDir: account}).claudeConfigDir(); got != account {
+		t.Errorf("account = %q; want %q", got, account)
+	}
+	if got := (Claude{Home: home, ConfigDir: account}).claudeConfigDir(); got != account {
+		t.Errorf("account with a test home = %q; want %q", got, account)
+	}
+}
+
+func TestClaudeSettingsTargetsFollowTheAccountFolder(t *testing.T) {
+	// Arrange: the account folder's settings.json links out of it.
+	home := t.TempDir()
+	account := filepath.Join(t.TempDir(), "account")
+	outside := filepath.Join(t.TempDir(), "real-settings.json")
+	for _, dir := range []string{account} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(outside, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(account, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Act
+	paths, names := claudeSettingsTargets((Claude{Home: home, ConfigDir: account}).claudeConfigDir(), home)
+
+	// Assert
+	canonicalAccount, _ := sandbox.CanonicalPath(account)
+	canonicalOutside, _ := sandbox.CanonicalPath(outside)
+	if !slices.Contains(paths, canonicalAccount) || !slices.Contains(paths, canonicalOutside) || !slices.Contains(names, "settings.json") {
+		t.Fatalf("paths = %v, names = %v", paths, names)
+	}
+}

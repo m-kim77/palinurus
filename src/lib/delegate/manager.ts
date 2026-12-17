@@ -12,7 +12,8 @@ import type { Settings } from '../settings-store';
 import { capacityBusy, CAPACITY, type CapacityLimits, type Slot } from './capacity';
 import { realTimers, type TimerHandle, type Timers } from './clock';
 import { buildRunContext, RunSecrets, type DelegateTabs } from './context';
-import { diagnose, diagRunOf, shouldDiagnose, type Diagnosis } from './diagnose';
+import { blockedByView, diagnose, diagRunOf, shouldDiagnose, type Diagnosis } from './diagnose';
+import { recordMask } from './mask';
 import { BRIDGE_GRACE_MS, DIAGNOSE_LIMIT_MS, MAX_RESULT_WAIT_MS, MAX_STEPS_CAP, MAX_WAITS_PER_RUN, MAX_WAITS_PER_SESSION, RUN_LIMIT_MS, STOP_GRACE_MS, WAIT_LIMIT_MS } from './limits';
 import { delegateModels } from './models';
 import { endClient } from '../read/store';
@@ -115,6 +116,8 @@ interface Entry {
   final?: Promise<void>;
   /** The model's client, for the one stuck-diagnosis question. */
   client: LLMClient;
+  /** The run's secrets (its own, the vault's and the parent's), to hide in the stuck question and its answer. */
+  secrets: RunSecrets;
   /** Model calls already written to the usage store: a record is written again only when it grew. */
   usageCalls: number;
   /** The stuck question is being asked. */
@@ -246,7 +249,7 @@ export class DelegateManager {
         ...(req.autoAllowHook ? { autoAllowHook: req.autoAllowHook } : {}),
       });
       const record = run.begin(context.offeredTools);
-      this.entries.set(id, { run, session, connection: provider.id, record, finished: false, finalized: false, bytes: 0, waiters: new Set(), client, usageCalls: 0 });
+      this.entries.set(id, { run, session, connection: provider.id, record, finished: false, finalized: false, bytes: 0, waiters: new Set(), client, secrets, usageCalls: 0 });
       this.reserved.delete(id);
       const started = run;
       void run.run(context).then(
@@ -326,7 +329,7 @@ export class DelegateManager {
     if (!e) return;
     e.orphan = true;
     e.cancelled = true;
-    if (e.finished) this.entries.delete(run);
+    if (e.finished) this.drop(run);
     else e.run.end({ reason: 'aborted' });
   }
 
@@ -416,9 +419,15 @@ export class DelegateManager {
   private read(e: Entry): DelegateRecord {
     if (e.finished && e.viewedAt == null) {
       e.viewedAt = this.timers.now();
-      for (const id of toEvict(this.kept(), e.session, this.limits.retention)) this.entries.delete(id);
+      for (const id of toEvict(this.kept(), e.session, this.limits.retention)) this.drop(id);
     }
-    return e.record;
+    return e.diagnosis ? { ...e.record, blockedBy: blockedByView(e.diagnosis.blockedBy) } : e.record;
+  }
+
+  /** A kept record goes: a stuck question still going for it ends with it. */
+  private drop(id: string): void {
+    this.entries.get(id)?.diagnosisEnd?.();
+    this.entries.delete(id);
   }
 
   /** A run's record changed. A finished record waits for finalize: it is shown only once the tabs are back. */
@@ -486,19 +495,25 @@ export class DelegateManager {
     try {
       const on = (await this.deps.settings().catch(() => undefined))?.diagnoseStuck !== false;
       if (!on || ctrl.signal.aborted) return;
-      const diagnosis = await diagnose(diagRunOf(record), async (question) => {
-        const started = this.timers.now();
-        const res = await e.client.chat([{ role: 'user', content: question }], [], ctrl.signal);
-        return { text: res.content, usage: { ms: this.timers.now() - started, promptTokens: res.promptTokens, outputTokens: res.outputTokens } };
-      });
-      if (!diagnosis) return;
+      const mask = recordMask(() => e.secrets.values()).text;
+      const diagnosis = await diagnose(
+        diagRunOf(record),
+        async (question) => {
+          const started = this.timers.now();
+          const res = await e.client.chat([{ role: 'user', content: question }], [], ctrl.signal);
+          return { text: res.content, usage: { ms: this.timers.now() - started, promptTokens: res.promptTokens, outputTokens: res.outputTokens } };
+        },
+        { mask },
+      );
+      // The entry was evicted or its session ended meanwhile: a late answer writes nothing.
+      if (!diagnosis || this.entries.get(record.run) !== e) return;
       e.diagnosis = diagnosis;
       this.writeUsage(record, diagnosis);
     } finally {
       this.timers.clear(timer);
       e.diagnosing = false;
       e.diagnosisEnd = undefined;
-      this.tell(() => this.deps.onChange?.(record));
+      if (this.entries.get(record.run) === e) this.tell(() => this.deps.onChange?.(record));
     }
   }
 

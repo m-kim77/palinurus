@@ -223,7 +223,14 @@ func agyInstallReads(cliPath, binary string, known []string) []string {
 // agyGitSettings are git's own settings, read-only: without them every git
 // command fails on the settings the fresh home does not have.
 func agyGitSettings(realHome string) []string {
-	return []string{filepath.Join(realHome, ".gitconfig"), filepath.Join(realHome, ".config", "git")}
+	reads := []string{filepath.Join(realHome, ".gitconfig"), filepath.Join(realHome, ".config", "git")}
+	// Only a regular file: a folder value would become a subpath read rule.
+	if file := agyGitConfigFile(realHome); file != "" && !slices.Contains(reads, file) {
+		if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() {
+			reads = append(reads, file)
+		}
+	}
+	return reads
 }
 
 // writeAgyProfile writes the checked profile (0600) into the plan's
@@ -410,12 +417,27 @@ func agySessionEnv(plan *sandbox.Plan, realHome string) []string {
 		"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1",
 		"AGY_CLI_DISABLE_AUTO_UPDATE=1",
 	}
-	if gitconfig := filepath.Join(realHome, ".gitconfig"); realHome != "" {
+	if gitconfig := agyGitConfigFile(realHome); gitconfig != "" {
 		if info, err := os.Stat(gitconfig); err == nil && info.Mode().IsRegular() {
 			env = append(env, "GIT_CONFIG_GLOBAL="+gitconfig)
 		}
 	}
 	return env
+}
+
+// agyGitConfigFile is the user's global git config file: GIT_CONFIG_GLOBAL
+// when the helper's environment or the login shell's sets it to an absolute
+// path, else ~/.gitconfig. Empty when there is neither.
+func agyGitConfigFile(realHome string) string {
+	for _, path := range []string{os.Getenv("GIT_CONFIG_GLOBAL"), shellEnvironment()["GIT_CONFIG_GLOBAL"]} {
+		if filepath.IsAbs(path) {
+			return filepath.Clean(path)
+		}
+	}
+	if realHome == "" {
+		return ""
+	}
+	return filepath.Join(realHome, ".gitconfig")
 }
 
 // errAgyNoLogin means no login of the user's could be found or read.

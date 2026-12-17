@@ -762,3 +762,52 @@ func TestAgyStartCheckLogsOnlyAFixedCategory(t *testing.T) {
 		t.Fatalf("category = %q", got)
 	}
 }
+
+func TestAgySessionEnvPassesTheUsersGlobalGitConfig(t *testing.T) {
+	// Arrange
+	home := t.TempDir()
+	defaultFile := filepath.Join(home, ".gitconfig")
+	fromEnv := filepath.Join(t.TempDir(), "env.gitconfig")
+	fromShell := filepath.Join(t.TempDir(), "shell.gitconfig")
+	for _, file := range []string{defaultFile, fromEnv, fromShell} {
+		if err := os.WriteFile(file, []byte("[user]\n\tname = t\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project := t.TempDir()
+	plan := protectedPlanWithInternet(t, true, sandbox.Folder{Path: project, Access: sandbox.ReadWrite})
+	gitconfig := func() string {
+		for _, kv := range agySessionEnv(plan, home) {
+			if value, ok := strings.CutPrefix(kv, "GIT_CONFIG_GLOBAL="); ok {
+				return value
+			}
+		}
+		return ""
+	}
+	saved := shellEnvironment
+	t.Cleanup(func() { shellEnvironment = saved })
+	shellEnvironment = func() map[string]string { return nil }
+	t.Setenv("GIT_CONFIG_GLOBAL", "")
+
+	// Act and assert: the default, the login shell's, then the helper's own (which wins).
+	if got := gitconfig(); got != defaultFile {
+		t.Fatalf("default = %q; want %q", got, defaultFile)
+	}
+	shellEnvironment = func() map[string]string { return map[string]string{"GIT_CONFIG_GLOBAL": fromShell} }
+	if got := gitconfig(); got != fromShell {
+		t.Fatalf("shell = %q; want %q", got, fromShell)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", fromEnv)
+	if got := gitconfig(); got != fromEnv {
+		t.Fatalf("env = %q; want %q", got, fromEnv)
+	}
+	if !slices.Contains(agyGitSettings(home), fromEnv) {
+		t.Fatalf("the file is not readable in the profile: %v", agyGitSettings(home))
+	}
+	// A relative path is not a file git would be given.
+	t.Setenv("GIT_CONFIG_GLOBAL", "relative.gitconfig")
+	shellEnvironment = func() map[string]string { return nil }
+	if got := gitconfig(); got != defaultFile {
+		t.Fatalf("relative = %q; want %q", got, defaultFile)
+	}
+}

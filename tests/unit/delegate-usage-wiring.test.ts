@@ -250,7 +250,7 @@ describe('the stuck diagnosis', () => {
 
     const withDiagnosis = usage.filter((u) => u.diagnosis);
     expect(withDiagnosis).toHaveLength(1);
-    expect(withDiagnosis[0].record).toBe(done);
+    expect(withDiagnosis[0].record).toMatchObject({ run: done!.run, state: 'done' });
     expect(withDiagnosis[0].diagnosis).toBe(manager.diagnosisOf(rec.run));
     const written = usageRecordOf(done!, withDiagnosis[0].diagnosis);
     expect(written.llmCalls).toBe(done!.usage.modelCalls + 1);

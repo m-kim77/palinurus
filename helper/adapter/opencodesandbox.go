@@ -772,6 +772,11 @@ func openCodeOtherServers(configDir, startDir string) []string {
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
+		if err != nil {
+			// Unreadable (permissions, a folder): its servers are unknown.
+			unread = append(unread, filepath.Base(file))
+			continue
+		}
 		names, err := openCodeServerNames(raw)
 		if err != nil {
 			unread = append(unread, filepath.Base(file))

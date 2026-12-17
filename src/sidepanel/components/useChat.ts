@@ -772,6 +772,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
               version: extensionVersion(),
               connection: { kind: provider.kind, local: provider.kind === 'ollama' || isLocalUrl(provider.baseUrl), model: provider.model || provider.name },
               scrub: [text, ...answers],
+              mask: mask.text,
             }).then(
               (report) => {
                 if (asking.signal.aborted || chatGen.current !== sendGen) return;

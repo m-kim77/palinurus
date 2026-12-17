@@ -33,11 +33,9 @@ func ProfileEnvKeys(agentID string) map[string]bool {
 
 // claudeProtectedConfigDirChecked says whether Claude.Protect resolves the
 // account's folder (Claude.ConfigDir) as well as the helper's own
-// CLAUDE_CONFIG_DIR. Until claudesandbox.go's claudeConfigDir() starts with
-// `if c.ConfigDir != "" { return c.ConfigDir }`, a protected session of a
-// Claude account with a moved folder is refused instead of checking the
-// wrong settings.
-const claudeProtectedConfigDirChecked = false
+// CLAUDE_CONFIG_DIR: claudesandbox.go's claudeConfigDir() starts with the
+// account's folder, so Protect reads and denies that folder's settings.
+const claudeProtectedConfigDirChecked = true
 
 // errClaudeAccountProtected refuses a protected start for a moved config folder.
 var errClaudeAccountProtected = session.NewUserError("account_protection_unsupported",

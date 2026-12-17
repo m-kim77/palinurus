@@ -58,6 +58,11 @@ describe('diagnose', () => {
     expect(ask).toHaveBeenCalledTimes(1);
     expect(d?.usage).toEqual({ modelCalls: 1, modelMs: 50, promptTokens: 10, outputTokens: 3 });
   });
+  it('keeps the model\'s step number only when the record has that step', async () => {
+    const ask = (where: number) => async () => ({ text: answer({ kind: 'tool-misuse', where }) });
+    expect((await diagnose(run(), ask(2)))?.blockedBy.where).toBe(2);
+    expect((await diagnose(run(), ask(99)))?.blockedBy.where).toBeNull();
+  });
   it('does not ask for stopped, declined, complete or waiting runs', async () => {
     const ask = vi.fn(async () => ({ text: '{}' }));
     expect(await diagnose(run({ reason: 'aborted' }), ask)).toBeNull();

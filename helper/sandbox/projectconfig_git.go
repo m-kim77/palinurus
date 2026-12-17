@@ -33,9 +33,16 @@ func GlobalGitConfigs(realHome string, extraEnvs ...map[string]string) []string 
 		lookups = append(lookups, func(key string) string { return env[key] })
 	}
 	var configs []string
+	// Each path as written and where it leads: a config reached through a
+	// symlinked folder is denied at its real place too.
 	add := func(path string) {
-		if path != "" && !slices.Contains(configs, path) {
-			configs = append(configs, path)
+		if path == "" {
+			return
+		}
+		for _, p := range []string{path, resolvedCanonical(path)} {
+			if !slices.Contains(configs, p) {
+				configs = append(configs, p)
+			}
 		}
 	}
 	for _, lookup := range lookups {
