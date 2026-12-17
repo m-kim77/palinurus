@@ -163,3 +163,72 @@ test('a direct chat never shows a protection status', async ({ openPanel }) => {
   await expect(page.getByTestId('rights-sheet')).toBeVisible();
   await expect(page.getByTestId('rights-sheet').locator('[data-testid*="protection"], [data-testid="rights-internet"]')).toHaveCount(0);
 });
+
+/** Makes the project "shop" with one folder at `path` (read and write) in the start form of Codex, as the other tests do. */
+async function applyShop(page: Page, helper: (m: HelperToExtMessage) => Promise<unknown>, sentOf: (t: 'pick_folder') => Promise<Array<{ request_id?: string }>>, path: string) {
+  await page.getByTestId('cli-project-open').click();
+  const sheet = page.getByTestId('cli-rights-sheet');
+  await sheet.getByTestId('rights-new-project-input').fill('shop');
+  await sheet.getByTestId('rights-new-project-submit').click();
+  await sheet.getByTestId('rights-add-folder').click();
+  await expect.poll(async () => (await sentOf('pick_folder')).length).toBe(1);
+  await helper({ type: 'folder_picked', request_id: (await sentOf('pick_folder'))[0]!.request_id, path, name: 'shop' });
+  await sheet.getByTestId('rights-folder').locator('input[type=radio]').nth(2).check();
+  await sheet.getByTestId('rights-apply').click();
+  await expect(page.getByTestId('cli-rights-sheet')).toHaveCount(0);
+}
+
+const remembered = (page: Page) =>
+  page.evaluate(async () => ((await chrome.storage.local.get('projects')).projects as { remembered?: Record<string, Record<string, string>> } | undefined)?.remembered ?? {});
+
+test('what the sheet applied is remembered for the project only once a start succeeds', async ({ openPanel }) => {
+  const { page, helper, sentOf, connect } = await open(openPanel);
+  await connect();
+  await page.getByTestId('new-cli-default:codex').click();
+  await page.getByTestId('terminal-workspace-select').selectOption('w-dev');
+  await applyShop(page, helper, sentOf, '/Users/me/shop');
+  // Applied, not started: nothing remembered.
+  expect(Object.keys(await remembered(page))).toHaveLength(0);
+
+  await page.getByTestId('terminal-start').click();
+  await expect.poll(async () => (await sentOf('start')).length).toBe(1);
+  await helper({ type: 'error', code: 'protection_failed', message: 'x', protection: RED });
+  await expect(page.getByTestId('protection-prompt')).toBeVisible();
+  // A refused start is not a start either.
+  expect(Object.keys(await remembered(page))).toHaveLength(0);
+
+  await page.getByTestId('protection-confirm').click();
+  await helper({ type: 'started', session_id: 's-1', workspace_id: 'w-dev', agent: 'codex', protection: { ...RED, needs_confirm: false } });
+  await expect(page.getByTestId('session-tab-s-1')).toBeVisible();
+  await expect.poll(async () => Object.values(await remembered(page)).map((r) => Object.values(r))).toEqual([['rw']]);
+  // The session's own rights are kept for a panel reload, by its id.
+  const kept = await page.evaluate(async () => Object.keys(await chrome.storage.session.get(null)).filter((k) => k.startsWith('cli-rights:')));
+  expect(kept).toEqual(['cli-rights:s-1']);
+});
+
+test('a folder the helper cannot find is picked again, and the start goes out with the new path', async ({ openPanel }) => {
+  const { page, helper, sentOf, connect } = await open(openPanel);
+  await connect();
+  await page.getByTestId('new-cli-default:codex').click();
+  await page.getByTestId('terminal-workspace-select').selectOption('w-dev');
+  await applyShop(page, helper, sentOf, '/Users/me/shop');
+  await page.getByTestId('terminal-start').click();
+  await expect.poll(async () => (await sentOf('start')).length).toBe(1);
+  expect((await sentOf('start'))[0]).toMatchObject({ rights: { folders: [{ path: '/Users/me/shop', access: 'rw' }] } });
+
+  await helper({ type: 'error', code: 'protection_failed', message: 'x', protection: { status: 'red', reasons: ['‘shop’ 폴더가 옮겨졌거나 지워졌습니다. 다시 골라 주세요.'], needs_confirm: true } });
+  const repick = page.getByTestId('protection-repick');
+  await expect(repick).toContainText('shop');
+  await expect(page.getByTestId('protection-start-again')).toHaveCount(0);
+  await repick.locator('button[data-testid^="protection-repick-"]').click();
+  await expect.poll(async () => (await sentOf('pick_folder')).length).toBe(2);
+  await helper({ type: 'folder_picked', request_id: (await sentOf('pick_folder'))[1]!.request_id, path: '/Users/me/work/shop', name: 'shop' });
+  await page.getByTestId('protection-start-again').click();
+
+  await expect.poll(async () => (await sentOf('start')).length).toBe(2);
+  const second = (await sentOf('start'))[1]!;
+  // The picked-again path, at the level the user had chosen, and no one-time confirmation.
+  expect(second).toMatchObject({ rights: { folders: [{ path: '/Users/me/work/shop', access: 'rw' }] } });
+  expect(second).not.toHaveProperty('confirm_unprotected');
+  await expect(page.getByTestId('protection-prompt')).toHaveCount(0);
+});

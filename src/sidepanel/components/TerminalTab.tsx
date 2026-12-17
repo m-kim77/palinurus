@@ -3,7 +3,7 @@ import { formatAgentTabStatus, MAX_AGENT_TABS } from '../../lib/browser/agent-ta
 import { t } from '../../lib/i18n';
 import { MAX_TABS_PER_ACCOUNT, type AccountCli } from '../../lib/accounts';
 import { AGENT_EFFORT_LEVELS, type AttachMime, type WorkspaceMode } from '../../lib/native/protocol';
-import { loadProjects } from '../../lib/projects/store';
+import { loadProjects, repickFolderPath } from '../../lib/projects/store';
 import { EMPTY_PROJECTS, type ProjectsState } from '../../lib/projects/types';
 import {
   bridgePort,
@@ -39,6 +39,8 @@ import { CliRightsSheet } from '../sessions/CliRightsSheet';
 import { startedRightsFor, type CliRightsChoice } from '../sessions/cli-start-rights';
 import { confirmLabel, ProtectionLine } from '../sessions/ProtectionLine';
 import { useSessionStarts, type StartedRights } from '../sessions/session-starts';
+import { useEffortChoices } from '../sessions/useEffortChoices';
+import { staleFolders } from '../sessions/stale-folders';
 import { allSessions, cliTabs, helperIdOf, tabIdOf, type CliTabInput } from '../sessions/cli-tabs';
 import { NewSessionMenu } from '../sessions/NewSessionMenu';
 import { accountLimitReason, defaultAccountId, totalLimitReason } from '../sessions/newSessionCandidates';
@@ -130,7 +132,7 @@ export function TerminalTab({
   const [rememberStopChoice, setRememberStopChoice] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [selectedAccountId, setSelectedAccountId] = useState('');
-  const [effort, setEffort] = useState('');
+  const efforts = useEffortChoices();
   const [startError, setStartError] = useState<string | undefined>();
   const [menu, setMenu] = useState<'add' | 'all' | 'session' | null>(null);
   const [rightsChoice, setRightsChoice] = useState<CliRightsChoice>({});
@@ -149,7 +151,10 @@ export function TerminalTab({
     if (sessionScreenOn) void refreshProjects();
   }, [sessionScreenOn, refreshProjects]);
   /** The last start sent, to note again when the user confirms a refused one. */
-  const lastStartRef = useRef<{ accountId: string; agentId: string; started?: StartedRights } | null>(null);
+  const lastStartRef = useRef<{ accountId: string; agentId: string; resume: boolean; started?: StartedRights } | null>(null);
+  /** Folders the user picked again after a refused start named them as gone; and why a pick did not work. */
+  const [repicked, setRepicked] = useState<ReadonlySet<string>>(new Set());
+  const [repickError, setRepickError] = useState<string | undefined>();
   const [photosBySession, setPhotosBySession] = useState<Record<string, readonly SessionPhoto[]>>({});
   const [photoError, setPhotoError] = useState<string | undefined>();
   const photosRef = useRef(photosBySession);
@@ -169,10 +174,18 @@ export function TerminalTab({
   const sessions = terminal.sessions;
   const session = sessions.find((s) => s.session_id === terminal.selectedSessionId) ?? null;
   const atSessionCap = sessions.length >= MAX_HELPER_SESSIONS;
-  const { startedOf, expectStarted } = useSessionStarts(sessions, !!terminal.starting);
+  const { startedOf, expectStarted } = useSessionStarts(sessions, !!terminal.starting, connected);
+  // A session on a saved account is named by that account (session-screen §6); the CLI's own login keeps the CLI's name.
+  const accountNameOf = useCallback(
+    (sessionId: string, agent: string) => {
+      const accountId = terminal.endedSessions.find((e) => e.session_id === sessionId)?.account_id ?? sessionAccounts.accountOf.get(sessionId);
+      return accountId ? (settings.accounts ?? []).find((a) => a.id === accountId && a.cli === agent)?.name : undefined;
+    },
+    [terminal.endedSessions, sessionAccounts.accountOf, settings.accounts],
+  );
   const tabs = useMemo(
-    () => cliTabs({ running: sessions, ended: terminal.endedSessions, agents: detectedAgents, waitingIds: terminal.waitingSessionIds, laneOf }),
-    [sessions, terminal.endedSessions, detectedAgents, terminal.waitingSessionIds, laneOf],
+    () => cliTabs({ running: sessions, ended: terminal.endedSessions, agents: detectedAgents, waitingIds: terminal.waitingSessionIds, laneOf, accountNameOf }),
+    [sessions, terminal.endedSessions, detectedAgents, terminal.waitingSessionIds, laneOf, accountNameOf],
   );
   const candidates = useMemo(
     () => candidatesFor(settings, { connectionState: terminal.connectionState, hello: terminal.hello, sessions }, sessionAccounts.accountOf),
@@ -202,6 +215,14 @@ export function TerminalTab({
   useEffect(() => () => {
     for (const list of Object.values(photosRef.current)) for (const photo of list) URL.revokeObjectURL(photo.url);
   }, []);
+  // The picks of a refused start are forgotten with the refusal.
+  const protectionOpen = !!terminal.protectionPrompt;
+  useEffect(() => {
+    if (!protectionOpen) {
+      setRepicked(new Set());
+      setRepickError(undefined);
+    }
+  }, [protectionOpen]);
   // Another session's menu is not this one's.
   useEffect(() => setMenu((m) => (m === 'session' ? null : m)), [terminal.selectedSessionId]);
 
@@ -250,6 +271,7 @@ export function TerminalTab({
     ? selectedAccountId
     : defaultAccountId(effectiveAgentId as AccountCli);
   const effortLevels = AGENT_EFFORT_LEVELS[effectiveAgentId] ?? [];
+  const effort = efforts.get(effectiveAgentId, effectiveAccountId);
 
   const agentNameOf = (id: string): string => detectedAgents.find((a) => a.id === id)?.name ?? id;
   const rightsProject = rightsChoice.applied && projects.projects.find((p) => p.id === rightsChoice.applied?.projectId);
@@ -296,13 +318,42 @@ export function TerminalTab({
     settings.confirmRisky === false && workspaces.find(w => w.workspace_id === id)?.mode !== 'developer';
   const resumeWsId = terminal.exited?.workspace_id || effectiveWsId;
 
+  // A refused start whose reasons name a folder that was moved or deleted since it was picked (the stored path is stale):
+  // the user picks it again in the helper's dialog, and only the helper's canonical answer is stored.
+  const promptPrompt = tabsMode ? terminal.protectionPrompt : undefined;
+  const promptApplied = lastStartRef.current?.started?.applied;
+  const promptProject = promptApplied && projects.projects.find((p) => p.id === promptApplied.projectId);
+  const staleNow = promptPrompt && promptProject ? staleFolders(promptProject.folders, promptPrompt.status.reasons) : [];
+  const staleLeft = staleNow.filter((f) => !repicked.has(f.id));
+  const repickFolder = async (folderId: string) => {
+    if (!promptProject) return;
+    setRepickError(undefined);
+    try {
+      const picked = await terminal.pickFolder('project');
+      if (!picked) return;
+      await refreshProjects(await repickFolderPath(promptProject.id, folderId, picked.path));
+      setRepicked((now) => new Set([...now, folderId]));
+    } catch (e) {
+      setRepickError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  /** The folders are picked again: the refused start is dropped and started anew from the stored projects. */
+  const startAgain = () => {
+    const resume = lastStartRef.current?.resume ?? false;
+    terminal.dismissProtection();
+    void handleStart(resume);
+  };
+
   const handleStart = async (resume = false) => {
     const wsId = resume ? resumeWsId : effectiveWsId;
     const agentId = resume ? (terminal.exited?.agent || effectiveAgentId) : effectiveAgentId;
     if (savingStartRef.current || starting || !wsId || !agentId || requiresConfirmation(wsId)) return;
 
     // A resumed session goes back to the account it ran on; a new one to the account picked in the form.
-    const accountId = resume ? (sessionAccounts.accountOf.get(terminal.exited?.session_id ?? '') ?? defaultAccountId(agentId as AccountCli)) : effectiveAccountId;
+    // The ended session's own record has its account even after the panel was closed; the panel's notes cover the rest.
+    const accountId = resume
+      ? (terminal.exited?.account_id ?? sessionAccounts.accountOf.get(terminal.exited?.session_id ?? '') ?? defaultAccountId(agentId as AccountCli))
+      : effectiveAccountId;
     const account = savedAccounts.find((a) => a.id === accountId && a.cli === agentId);
     terminal.clearError();
     setStartError(undefined);
@@ -317,7 +368,8 @@ export function TerminalTab({
     }
     let extras;
     try {
-      extras = startExtras({ agent: agentId, account, accounts: savedAccounts, effort: resume ? undefined : effort });
+      // A resume takes the depth chosen for its account (the session menu changes it for the next start or resume).
+      extras = startExtras({ agent: agentId, account, accounts: savedAccounts, effort: efforts.get(agentId, accountId) });
     } catch (e) {
       setStartError(e instanceof Error ? e.message : String(e));
       return;
@@ -327,7 +379,7 @@ export function TerminalTab({
     setSavingStartSettings(true);
     try {
       // With the session screen on, every start asks for folder protection: the rights the user chose, or no folders at all.
-      const started = tabsMode ? startedRightsFor(await loadProjects(), rightsChoice.applied, internet) : undefined;
+      const started = tabsMode ? { ...startedRightsFor(await loadProjects(), rightsChoice.applied, internet), ...(extras.effort ? { effort: extras.effort } : {}) } : undefined;
       const port = bridgePort(settings);
       const token = settings.bridge?.token || newBridgeToken();
       const needsBridgeSave = !settings.bridge?.enabled || !settings.bridge?.token || settings.bridge?.port !== port;
@@ -341,7 +393,7 @@ export function TerminalTab({
       }
       const { cols, rows } = termSizeRef.current;
       sessionAccounts.expectStart(accountId, agentId);
-      lastStartRef.current = { accountId, agentId, started };
+      lastStartRef.current = { accountId, agentId, resume, started };
       if (started) expectStarted(agentId, started);
       terminal.startSession({
         workspace_id: wsId,
@@ -443,6 +495,16 @@ export function TerminalTab({
     void terminal.removeImage(sid, photo.path).catch((e: unknown) => setPhotoError(e instanceof Error ? e.message : String(e)));
   };
 
+  const sessionAccountId = session ? (sessionAccounts.accountOf.get(session.session_id) ?? defaultAccountId(session.agent as AccountCli)) : '';
+  const sessionLevels = session ? (AGENT_EFFORT_LEVELS[session.agent] ?? []) : [];
+  const sessionThinking = session && sessionLevels.length > 0
+    ? {
+      levels: sessionLevels,
+      startedWith: startedOf.get(session.session_id)?.effort,
+      next: efforts.get(session.agent, sessionAccountId),
+      onChange: (level: string) => efforts.set(session.agent, sessionAccountId, level),
+    }
+    : undefined;
   const shownPhotos = session ? (photosBySession[session.session_id] ?? []) : [];
   const askAboutTabs = agentTabs.count > 0 && closeTabsPolicy === 'ask';
   const activeAgentObj = detectedAgents.find((a) => a.id === (session?.agent ?? effectiveAgentId));
@@ -496,6 +558,7 @@ export function TerminalTab({
                   setNewOpen(false);
                   terminal.selectSession(helperIdOf(id));
                 }}
+                onOpenStartSetting={() => openSettings('start-with')}
                 onClose={() => setMenu(null)}
               />
             </div>
@@ -543,7 +606,7 @@ export function TerminalTab({
                     <SessionMenu
                       agentName={activeAgentLabel}
                       limitsUnsupported={session.agent === 'opencode'}
-                      noThinkingDepth={session.agent === 'opencode'}
+                      thinking={sessionThinking}
                       history={bridge.records.filter((r) => r.sessionId === session.session_id)}
                       protection={session.protection}
                       rights={startedOf.get(session.session_id)?.rights}
@@ -871,7 +934,7 @@ export function TerminalTab({
                 aria-label={t('생각 깊이', 'Thinking depth')}
                 title={t('시작할 때 정합니다. 다음 시작부터 적용됩니다.', 'Set at start.')}
                 value={effortLevels.some((l) => l === effort) ? effort : ''}
-                onChange={(e) => setEffort(e.target.value)}
+                onChange={(e) => efforts.set(effectiveAgentId, effectiveAccountId, e.target.value)}
               >
                 <option value="">{t('생각 깊이: CLI 기본값', 'Depth: CLI default')}</option>
                 {effortLevels.map((level) => (
@@ -936,6 +999,25 @@ export function TerminalTab({
               ? t('보호를 적용하지 못해 CLI를 시작하지 않았습니다. 보호 없이 시작하는 선택은 이번 한 번만 적용되고 기억하지 않습니다.', 'Protection could not be applied, so the CLI was not started. Starting without it counts for this start only and is never remembered.')
               : t('일부만 보호됩니다. 시작하는 선택은 이번 한 번만 적용되고 기억하지 않습니다.', 'Protection is partial. Starting counts for this start only and is never remembered.')}
           </p>
+          {staleNow.length > 0 && (
+            <div className="ss-stale" data-testid="protection-repick">
+              <p className="hint small">{t('아래 폴더가 저장된 위치에 없습니다. 폴더를 다시 골라야 시작할 수 있습니다.', 'These folders are no longer where they were saved. Pick them again to start.')}</p>
+              {staleNow.map((f) => (
+                <div className="row tight" key={f.id}>
+                  <span className="grow ell">{f.name}</span>
+                  {repicked.has(f.id)
+                    ? <span className="small" data-testid={`protection-repicked-${f.id}`}>{t('다시 골랐습니다', 'Picked again')}</span>
+                    : <button type="button" className="ghost small-btn" data-testid={`protection-repick-${f.id}`} onClick={() => void repickFolder(f.id)}>{t('다시 고르기', 'Pick again')}</button>}
+                </div>
+              ))}
+              {repickError && <p className="hint small" role="alert" data-testid="protection-repick-error">{repickError}</p>}
+              {staleLeft.length === 0 && (
+                <button type="button" className="small-btn" data-testid="protection-start-again" disabled={starting} onClick={startAgain}>
+                  {t('다시 고른 폴더로 시작', 'Start with the folders picked again')}
+                </button>
+              )}
+            </div>
+          )}
           <div className="row tight">
             <button type="button" className="danger small-btn" data-testid="protection-confirm" disabled={starting} onClick={confirmProtection}>
               {confirmLabel(terminal.protectionPrompt.kind)}

@@ -128,7 +128,7 @@ function rowEntries(views: ChatViews, store: PanelLanes['store'], screen: Sessio
 }
 
 /** The session tab row (D1): `■ name ●` per session, ＋ and ▾ on the right, and a close for the shown conversation. */
-function SessionRow({ views, store, screen, canAdd, onAdd, addMenu, onClose }: { views: ChatViews; store: PanelLanes['store']; screen: SessionScreen | undefined; canAdd: boolean; onAdd: () => void; addMenu?: ReactNode; onClose: (view: string) => void }) {
+function SessionRow({ views, store, screen, canAdd, onAdd, addMenu, onClose, onOpenStartSetting }: { views: ChatViews; store: PanelLanes['store']; screen: SessionScreen | undefined; canAdd: boolean; onAdd: () => void; addMenu?: ReactNode; onClose: (view: string) => void; onOpenStartSetting: () => void }) {
   const [allOpen, setAllOpen] = useState(false);
   const entries = rowEntries(views, store, screen);
   const shown = views.shown;
@@ -152,7 +152,7 @@ function SessionRow({ views, store, screen, canAdd, onAdd, addMenu, onClose }: {
       {addMenu && <div className="ss-pop">{addMenu}</div>}
       {allOpen && (
         <div className="ss-pop">
-          <AllSessionsMenu tabs={orderSessions(entries.map((e) => ({ ...e, ...e.facts })))} activeId={activeId} onSelect={select} onClose={() => setAllOpen(false)} />
+          <AllSessionsMenu tabs={orderSessions(entries.map((e) => ({ ...e, ...e.facts })))} activeId={activeId} onSelect={select} onOpenStartSetting={onOpenStartSetting} onClose={() => setAllOpen(false)} />
         </div>
       )}
     </div>
@@ -322,7 +322,7 @@ export function ChatSessionHost(p: ViewProps) {
         />
       ) : (
         <>
-          {(enabled || list.length > 1) && <SessionRow views={views} store={lanes.store} screen={screen} canAdd={enabled} onAdd={onAdd} addMenu={addMenu} onClose={(v) => close(v)} />}
+          {(enabled || list.length > 1) && <SessionRow views={views} store={lanes.store} screen={screen} canAdd={enabled} onAdd={onAdd} addMenu={addMenu} onClose={(v) => close(v)} onOpenStartSetting={() => p.openSettings('start-with')} />}
           {enabled && shownLane && <WorkTargetBar key={shownLane} lanes={lanes} lane={shownLane} />}
           {enabled && screen && <BridgeConfirmBar bridge={screen.bridge} only={screen.cardsFor(shownLane)} />}
           {openLane && screen && <ExternalSessionScreen screen={screen} lane={openLane} folders={p.folders} />}

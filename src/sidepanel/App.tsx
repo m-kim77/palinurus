@@ -73,7 +73,7 @@ export function App() {
   // Kept by the panel, not the service worker (which Chrome stops when idle): runs while the panel is open.
   const terminal = useTerminal(!!settings?.terminal?.enabled);
   // Which account each CLI session runs on, and a CLI picked in the Chat tab's ＋ menu or first-start screen (it opens the Terminal tab's start form).
-  const sessionAccounts = useSessionAccounts(terminal.sessions, !!terminal.starting);
+  const sessionAccounts = useSessionAccounts(terminal.sessions, !!terminal.starting, terminal.reportAccount);
   const [startRequest, setStartRequest] = useState<StartRequest>();
   const startCli = useCallback((cli: AccountCli, accountId: string) => {
     setStartRequest((prev) => ({ cli, accountId, nonce: (prev?.nonce ?? 0) + 1 }));

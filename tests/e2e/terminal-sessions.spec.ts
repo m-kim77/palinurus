@@ -162,7 +162,7 @@ test('the session menu shows this session’s limits (orange and red) and no pho
   await page.getByTestId('session-menu-button').click();
   await expect(page.getByTestId('limit-5시간')).toHaveAttribute('data-level', 'low');
   await expect(page.getByTestId('limit-주간')).toHaveAttribute('data-level', 'out');
-  await expect(page.getByTestId('session-thinking')).toBeDisabled();
+  await expect(page.getByTestId('session-thinking')).toBeEnabled();
   await expect(page.getByTestId('session-photos')).toHaveCount(0);
 
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');

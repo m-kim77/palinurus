@@ -68,7 +68,12 @@ export interface RunningSessionInfo {
   task_status?: TaskStatus;
   /** The session's folder protection status, as reported in hello. */
   protection?: ProtectionStatus;
+  /** The account the panel started this session on. Set only by the service worker, from the panel's `session_account`; never by the helper. */
+  account_id?: string;
 }
+
+/** The ids an account has: a saved account's (letters, digits, `_`, `-`) or a CLI's own login (`default:<cli>`). */
+export const SESSION_ACCOUNT_ID_SHAPE = /^[A-Za-z0-9_:-]{1,64}$/;
 
 /** A sanity bound on hello's sessions[], looser than the helper's own cap; a hello listing more is refused. */
 export const MAX_HELLO_SESSIONS = 32;
@@ -116,7 +121,7 @@ export const AGENT_EFFORT_LEVELS: Readonly<Record<string, readonly EffortLevel[]
 
 /** True when `effort` is a depth the agent's CLI takes. */
 export function effortAllowed(agent: string, effort: string): boolean {
-  return (AGENT_EFFORT_LEVELS[agent] ?? []).includes(effort as EffortLevel);
+  return Object.hasOwn(AGENT_EFFORT_LEVELS, agent) && (AGENT_EFFORT_LEVELS[agent] ?? []).includes(effort as EffortLevel);
 }
 
 /** Must match the helper's maxAccountFolders (host_account.go). */
@@ -278,6 +283,8 @@ export type PanelToSwMessage =
   | { kind: 'disconnect' }
   | { kind: 'status' }
   | { kind: 'helper'; message: ExtToHelperMessage }
+  /** The account a session runs on, so a record of its end (for "Resume") and a reopened panel know it. The helper never sees it. */
+  | { kind: 'session_account'; session_id: string; account_id: string }
   /** An audit event: the service worker queues it in storage and sends it once the helper is connected. */
   | { kind: 'audit'; event: Extract<ExtToHelperMessage, { type: 'audit' }> };
 
@@ -864,6 +871,11 @@ export function parsePanelMessage(raw: unknown): PanelToSwMessage | null {
       const message = parseExtMessage(raw.message);
       return message ? { kind: 'helper', message } : null;
     }
+    case 'session_account':
+      return typeof raw.session_id === 'string' && raw.session_id.length > 0 && raw.session_id.length <= MAX_REQUEST_ID_BYTES &&
+        typeof raw.account_id === 'string' && SESSION_ACCOUNT_ID_SHAPE.test(raw.account_id)
+        ? { kind: 'session_account', session_id: raw.session_id, account_id: raw.account_id }
+        : null;
     case 'audit': {
       const event = parseExtMessage(raw.event);
       return event?.type === 'audit' ? { kind: 'audit', event } : null;

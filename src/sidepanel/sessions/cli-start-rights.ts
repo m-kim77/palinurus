@@ -22,5 +22,6 @@ export function startedRightsFor(state: ProjectsState, applied: AppliedProject |
     projectName: project.name,
     rights: buildSessionRights(project, applied.session.rights, internet),
     grant: laneGrant(project, applied.session),
+    applied,
   };
 }

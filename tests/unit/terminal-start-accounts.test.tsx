@@ -51,7 +51,7 @@ function makeTerminal(sessions: RunningSessionInfo[] = []): TerminalController {
     connect: vi.fn(), disconnect: vi.fn(), listWorkspaces: vi.fn(), refreshAgents: vi.fn(), addWorkspace: vi.fn(), openFolder: vi.fn(),
     renameWorkspace: vi.fn(), removeWorkspace: vi.fn(), startSession: vi.fn(), auditPersonal: vi.fn(), audit: vi.fn(), sendInput: vi.fn(),
     sendResize: vi.fn(), requestReplay: vi.fn(), stopSession: vi.fn(), selectSession: vi.fn(), dismissEnded: vi.fn(),
-    attachImage: vi.fn(async () => ''), removeImage: vi.fn(async () => {}), subscribeOutput: vi.fn((_fn: OutputListener) => () => {}), clearError: vi.fn(), pickFolder: vi.fn(async () => null), confirmProtection: vi.fn(), dismissProtection: vi.fn(),
+    attachImage: vi.fn(async () => ''), removeImage: vi.fn(async () => {}), subscribeOutput: vi.fn((_fn: OutputListener) => () => {}), clearError: vi.fn(), pickFolder: vi.fn(async () => null), confirmProtection: vi.fn(), dismissProtection: vi.fn(), reportAccount: vi.fn(),
   };
 }
 
@@ -97,6 +97,43 @@ describe('TerminalTab start messages', () => {
     expect(sent.account_folders.sort()).toEqual(['/Users/me/.agy-second', '/Users/me/.claude-second', '/Users/me/.codex-second']);
     // The CLI's own login: no environment.
     expect(sent.profile_env).toBeUndefined();
+  });
+
+  it('resumes an ended session on the account it ran on, even when the panel was closed since', async () => {
+    const terminal: TerminalController = {
+      ...makeTerminal(),
+      exited: { session_id: '', workspace_id: 'w-dev', agent: 'codex', account_id: 'codex2', reason: 'helper_disconnected' },
+      endedSessions: [{ session_id: '', workspace_id: 'w-dev', agent: 'codex', account_id: 'codex2' }],
+    };
+    show(terminal, [CODEX2, CLAUDE2]);
+    await act(async () => void q('terminal-resume')!.click());
+    const sent = vi.mocked(terminal.startSession).mock.calls[0]![0];
+    expect(sent).toMatchObject({ agent: 'codex', resume: true, profile_env: { CODEX_HOME: '/Users/me/.codex-second' } });
+    // Every saved account's folder is denied, the resumed account's included.
+    expect(sent.account_folders.sort()).toEqual(['/Users/me/.claude-second', '/Users/me/.codex-second']);
+  });
+
+  it('resumes on the CLI’s own login when the ended session ran on it', async () => {
+    const terminal: TerminalController = {
+      ...makeTerminal(),
+      exited: { session_id: '', workspace_id: 'w-dev', agent: 'codex', account_id: 'default:codex' },
+      endedSessions: [],
+    };
+    show(terminal, [CODEX2]);
+    await act(async () => void q('terminal-resume')!.click());
+    expect(vi.mocked(terminal.startSession).mock.calls[0]![0].profile_env).toBeUndefined();
+  });
+
+  it('does not resume on an account that was deleted since', async () => {
+    const terminal: TerminalController = {
+      ...makeTerminal(),
+      exited: { session_id: '', workspace_id: 'w-dev', agent: 'codex', account_id: 'gone' },
+      endedSessions: [],
+    };
+    show(terminal, [CODEX2]);
+    await act(async () => void q('terminal-resume')!.click());
+    expect(terminal.startSession).not.toHaveBeenCalled();
+    expect(q('terminal-error')!.textContent).toContain('계정');
   });
 
   it('sends an empty folder list when there is no saved account', async () => {

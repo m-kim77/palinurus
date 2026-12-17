@@ -65,6 +65,23 @@ export function laneGrant(project: Project, session: SessionFolderRights): LaneG
 }
 
 let laneGrants: ReadonlyMap<string, LaneGrant> = new Map();
+const grantListeners = new Set<() => void>();
+
+/**
+ * Calls `listener` after any lane's grant changed (the folders the file tools are offered for depend on the grants, so the
+ * tool list an MCP client was given may be out of date). The call is deferred out of whatever set the grant. Returns the unsubscribe.
+ */
+export function subscribeLaneGrants(listener: () => void): () => void {
+  grantListeners.add(listener);
+  return () => void grantListeners.delete(listener);
+}
+
+function grantsChanged(): void {
+  if (grantListeners.size === 0) return;
+  queueMicrotask(() => {
+    for (const listener of [...grantListeners]) listener();
+  });
+}
 
 /** Sets or (undefined) clears a lane's rights. Takes effect at the lane's next file tool call. */
 export function setLaneGrant(laneId: string, grant: LaneGrant | undefined): void {
@@ -72,6 +89,7 @@ export function setLaneGrant(laneId: string, grant: LaneGrant | undefined): void
   if (grant) next.set(laneId, grant);
   else next.delete(laneId);
   laneGrants = next;
+  grantsChanged();
 }
 
 export const laneGrantOf = (laneId: string): LaneGrant | undefined => laneGrants.get(laneId);
@@ -113,6 +131,7 @@ export function noGrantDefaultFor(verifiedSessionId: string | undefined, ownTerm
  */
 export function releaseGrantsOnEnd(store: { onEnd: (fn: (lane: string) => void) => () => void }): () => void {
   laneGrants = new Map();
+  grantsChanged();
   return store.onEnd((lane) => setLaneGrant(lane, undefined));
 }
 

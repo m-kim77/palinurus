@@ -9,11 +9,13 @@ export interface AllSessionsMenuProps {
   tabs: readonly (SessionTabItem & { facts: SessionFacts })[];
   activeId: string | undefined;
   onSelect: (id: string) => void;
+  /** Opens Settings at "시작할 AI". Left out: the row is not shown. */
+  onOpenStartSetting?: () => void;
   onClose: () => void;
 }
 
 /** The ▾ list: every session, those waiting for the user first. Choosing one only changes what the panel shows. */
-export function AllSessionsMenu({ tabs, activeId, onSelect, onClose }: AllSessionsMenuProps) {
+export function AllSessionsMenu({ tabs, activeId, onSelect, onOpenStartSetting, onClose }: AllSessionsMenuProps) {
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
     root.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus();
@@ -41,6 +43,14 @@ export function AllSessionsMenu({ tabs, activeId, onSelect, onClose }: AllSessio
           <span className={needsUser(tab.facts) ? 'ss-reason' : 'ss-sub'}>{tab.status}</span>
         </button>
       ))}
+      {onOpenStartSetting && (
+        <>
+          <div className="ss-sep" role="separator" />
+          <button type="button" role="menuitem" className="ss-item" data-testid="all-sessions-start-setting" onClick={() => { onOpenStartSetting(); onClose(); }}>
+            <span className="ss-grow">{t('시작할 AI 설정', 'Set the AI to start with')}</span>
+          </button>
+        </>
+      )}
     </div>
   );
 }

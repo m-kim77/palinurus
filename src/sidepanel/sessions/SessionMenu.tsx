@@ -11,13 +11,26 @@ import './sessions.css';
 /** The newest browser-history rows shown; the panel keeps more. */
 export const MAX_HISTORY_ROWS = 30;
 
+/**
+ * Thinking depth in the menu: what the session started with, and the depth the next start or resume of its account will use.
+ * Changing it never touches the running session (a CLI takes its depth at start; Claude's own `/effort` is typed in the terminal).
+ */
+export interface SessionThinking {
+  levels: readonly string[];
+  /** What this session started with; '' or absent: the CLI's own default. */
+  startedWith?: string;
+  /** The depth chosen for the next start; '' is the CLI's default. */
+  next: string;
+  onChange: (level: string) => void;
+}
+
 export interface SessionMenuProps {
   /** "Codex": the name of the CLI, for the limits heading. */
   agentName: string;
   /** This CLI reports no remaining limit (OpenCode), and the menu says so. */
   limitsUnsupported?: boolean;
-  /** This CLI has no thinking depth to set (OpenCode): the row is left out. */
-  noThinkingDepth?: boolean;
+  /** The thinking depth row. Left out for a CLI that has none (OpenCode). */
+  thinking?: SessionThinking;
   /** The calls of this session's Palinurus tools, confirmed to be its own (session-screen §3.4). */
   history: readonly BridgeRecord[];
   protection?: ProtectionStatus;
@@ -175,15 +188,30 @@ export function SessionMenu(p: SessionMenuProps) {
         {p.photoError && <p className="ss-note ss-error" role="alert" data-testid="session-photo-error">{p.photoError}</p>}
       </section>
 
-      {!p.noThinkingDepth && (
+      {p.thinking && (
         <section aria-label={t('생각 깊이', 'Thinking depth')}>
           <label className="ss-field">
             <span className="ss-grow">{t('생각 깊이', 'Thinking depth')}</span>
-            <select disabled data-testid="session-thinking" aria-describedby="ss-thinking-note">
-              <option>{t('기본', 'Default')}</option>
+            <select
+              data-testid="session-thinking"
+              aria-describedby="ss-thinking-note"
+              value={p.thinking.levels.includes(p.thinking.next) ? p.thinking.next : ''}
+              onChange={(e) => p.thinking?.onChange(e.target.value)}
+            >
+              <option value="">{t('CLI 기본값', 'CLI default')}</option>
+              {p.thinking.levels.map((level) => (
+                <option key={level} value={level}>
+                  {level}
+                </option>
+              ))}
             </select>
           </label>
-          <p className="ss-note" id="ss-thinking-note">{t('시작할 때 생각 깊이를 정하는 기능이 아직 없어 쓸 수 없습니다.', 'Not available yet: a session cannot be started with a thinking depth.')}</p>
+          <p className="ss-note" id="ss-thinking-note" data-testid="session-thinking-note">
+            {t(
+              `이 세션은 ${p.thinking.startedWith || 'CLI 기본값'}으로 시작했습니다. 여기서 바꾼 값은 이 계정의 다음 시작이나 이어서 하기부터 적용됩니다.`,
+              `This session started with ${p.thinking.startedWith || 'the CLI default'}. A change here applies from this account's next start or resume.`,
+            )}
+          </p>
         </section>
       )}
 

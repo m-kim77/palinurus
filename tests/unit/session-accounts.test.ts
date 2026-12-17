@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RunningSessionInfo } from '../../src/lib/native/protocol';
-import { assignAccounts, openSessionsOf } from '../../src/sidepanel/sessions/session-accounts';
+import { assignAccounts, openSessionsOf, unreportedAccounts } from '../../src/sidepanel/sessions/session-accounts';
 
 const s = (id: string, agent = 'codex'): RunningSessionInfo => ({ session_id: id, workspace_id: 'w', agent });
 
@@ -27,6 +27,14 @@ describe('assignAccounts', () => {
     expect(r.pending).toEqual(pending);
   });
 
+  it('takes the account the service worker already holds for a session, before any pending start', () => {
+    const pending = { accountId: 'codex2', agent: 'codex', known: new Set<string>() };
+    const r = assignAccounts(new Map(), [{ ...s('a'), account_id: 'codex3' }, s('b')], pending);
+    expect(r.map.get('a')).toBe('codex3');
+    // The pending start still waits for its own session: it goes to the next one.
+    expect(r.map.get('b')).toBe('codex2');
+  });
+
   it('returns the same map when nothing is new', () => {
     const map = new Map([['a', 'default:codex']]);
     expect(assignAccounts(map, [s('a')]).map).toBe(map);
@@ -38,6 +46,16 @@ describe('openSessionsOf', () => {
     expect(openSessionsOf([s('a'), s('b')], new Map([['b', 'codex2']]))).toEqual([
       { kind: 'cli', accountId: 'default:codex' },
       { kind: 'cli', accountId: 'codex2' },
+    ]);
+  });
+});
+
+describe('unreportedAccounts', () => {
+  it('lists the sessions whose account the service worker does not hold as the panel has it', () => {
+    const map = new Map([['a', 'default:codex'], ['b', 'codex2'], ['c', 'codex3']]);
+    expect(unreportedAccounts(map, [{ ...s('a'), account_id: 'default:codex' }, s('b'), { ...s('c'), account_id: 'old' }, s('d')])).toEqual([
+      { sessionId: 'b', accountId: 'codex2' },
+      { sessionId: 'c', accountId: 'codex3' },
     ]);
   });
 });

@@ -22,7 +22,7 @@ import { endClient, forgetClient } from '../lib/read/store';
 import { MAX_AGENT_TABS } from '../lib/browser/agent-tabs';
 import { TabScope } from '../lib/browser/tabscope';
 import type { FolderSource } from '../lib/files/store';
-import { laneFolderRights, noGrantDefaultFor, offeredFolderRights } from '../lib/files/rights';
+import { laneFolderRights, noGrantDefaultFor, offeredFolderRights, subscribeLaneGrants } from '../lib/files/rights';
 import { grantProvenTerminalLane, setTerminalGrant } from '../lib/files/terminal-grants';
 import { t } from '../lib/i18n';
 import { rawRequestSites, readerChoice, sitePolicy, type Settings } from '../lib/settings';
@@ -202,6 +202,10 @@ export function useBridge(
   const port = cfg?.port ?? DEFAULT_PORT;
   const token = cfg?.token ?? '';
   const sites = settings ? sitePolicy(settings) : undefined;
+  // A lane's folder grant changed (the user applied rights, or a proven terminal lane took its session's): the folders the file
+  // tools are offered for changed with it, so this renders again and the clients are sent the new list (toolsKey below).
+  const [, setGrantTick] = useState(0);
+  useEffect(() => subscribeLaneGrants(() => setGrantTick((n) => n + 1)), []);
   const tools = settings
     ? bridgeToolDefs({ personal: !!personalIds.length, folderRights: offeredFolderRights(() => folders), sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings), delegate: { models: delegateLabels(settings), kept: delegateKept } })
     : [];

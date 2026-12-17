@@ -46,6 +46,21 @@ export function addFolder(state: ProjectsState, projectId: string, input: Projec
   return { ...next, remembered: withoutRemembered(state, projectId, folder.id) };
 }
 
+/**
+ * Points a folder at the path the user picked again (its old path was moved or deleted, or the helper resolves it elsewhere now).
+ * The folder keeps its id, name and handle, but what was remembered for it is wiped: the new folder may not be the one the user
+ * allowed before, so the next sheet starts it at 'off'. Another folder of the project with the same path is refused.
+ */
+export function repathFolder(state: ProjectsState, projectId: string, folderId: string, path: string): ProjectsState {
+  const project = state.projects.find((p) => p.id === projectId);
+  const folder = project?.folders.find((f) => f.id === folderId);
+  if (!project || !folder) throw new Error('Unknown folder');
+  const checked = checkedFolder({ ...folder, path });
+  if (project.folders.some((f) => f.id !== folderId && f.path === checked.path)) throw new Error('This folder is already in this project');
+  const next = withProject(state, projectId, (p) => ({ ...p, folders: p.folders.map((f) => (f.id === folderId ? checked : f)) }));
+  return { ...next, remembered: withoutRemembered(state, projectId, folderId) };
+}
+
 export function renameFolder(state: ProjectsState, projectId: string, folderId: string, rawName: string): ProjectsState {
   const name = folderName(rawName);
   if (!name) throw new Error('Folder name is empty or too long');

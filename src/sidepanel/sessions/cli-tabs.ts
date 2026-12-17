@@ -28,6 +28,11 @@ export interface CliTabInput {
   waitingIds: readonly string[];
   /** The lane of a session, once it is known (its first confirmed call): the tab group's colour and the number the store gave it. */
   laneOf?: (sessionId: string) => { color: LaneColor; number: number } | undefined;
+  /**
+   * The name of the account a session runs on, only for an account that is not the CLI's own login (that is named by the CLI).
+   * Given the helper's session id, which is '' for the ended session restored from storage.
+   */
+  accountNameOf?: (sessionId: string, agent: string) => string | undefined;
 }
 
 export interface CliTab extends SessionTabItem {
@@ -56,11 +61,13 @@ export function cliTabs(i: CliTabInput): CliTab[] {
   ];
   const seen = new Map<string, number>();
   return items.map((it) => {
-    const place = (seen.get(it.agent) ?? 0) + 1;
-    seen.set(it.agent, place);
+    const accountName = i.accountNameOf?.(it.id, it.agent);
+    const base = accountName ?? i.agents.find((a) => a.id === it.agent)?.name ?? it.agent;
+    // Numbers count the sessions that show the same name; an account's name is its own, so a lane's number (which counts the CLI's sessions) is not used for it.
+    const place = (seen.get(base) ?? 0) + 1;
+    seen.set(base, place);
     const lane = it.id ? i.laneOf?.(it.id) : undefined;
-    const n = lane?.number ?? place;
-    const base = i.agents.find((a) => a.id === it.agent)?.name ?? it.agent;
+    const n = (accountName ? undefined : lane?.number) ?? place;
     const status = statusLabel(sessionStatus(it.facts));
     return {
       id: tabIdOf(it.id),

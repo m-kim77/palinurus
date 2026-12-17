@@ -21,6 +21,7 @@ export interface TerminalController extends TerminalSnapshot {
   sendResize: (cols: number, rows: number) => void;
   requestReplay: (sessionId?: string) => void;
   stopSession: (sessionId?: string) => void;
+  reportAccount: (sessionId: string, accountId: string) => void;
   selectSession: (sessionId: string) => void;
   dismissEnded: (sessionId: string) => void;
   attachImage: (sessionId: string, mime: AttachMime, dataBase64: string) => Promise<string>;
@@ -80,6 +81,7 @@ export function useTerminal(enabled: boolean): TerminalController {
       sendResize: (cols: number, rows: number) => client.sendResize(cols, rows),
       requestReplay: (sessionId?: string) => client.requestReplay(sessionId),
       stopSession: (sessionId?: string) => client.stopSession(sessionId),
+      reportAccount: (sessionId: string, accountId: string) => client.reportAccount(sessionId, accountId),
       selectSession: (sessionId: string) => client.selectSession(sessionId),
       dismissEnded: (sessionId: string) => client.dismissEnded(sessionId),
       attachImage: (sessionId: string, mime: AttachMime, dataBase64: string) => client.attachImage(sessionId, mime, dataBase64),

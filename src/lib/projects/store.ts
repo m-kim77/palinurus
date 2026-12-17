@@ -2,7 +2,7 @@
  * Projects and the rights last applied to their folders. Local storage, written only by the side
  * panel. Absolute paths live here and nowhere else: see backup.ts for what an export may carry.
  */
-import { addFolder, addProject, deleteProject, removeFolder, renameFolder, renameProject } from './registry';
+import { addFolder, addProject, deleteProject, removeFolder, renameFolder, renameProject, repathFolder } from './registry';
 import { forgetLost, nextSessionRights, prefillRights, rememberApplied, sanitizeRights } from './rights';
 import type { FolderConnections, FolderRightLevel, ProjectFolder, ProjectsState, RightsTarget, SessionFolderRights } from './types';
 import { validProjectsState } from './validate';
@@ -43,6 +43,8 @@ export async function registerFolder(projectId: string, folder: Omit<ProjectFold
   return { id, state: await update((s) => addFolder(s, projectId, { ...folder, id })) };
 }
 
+/** The user picked a folder's place again: the folder (kept by id) now has the helper's canonical path. */
+export const repickFolderPath = (projectId: string, folderId: string, path: string) => update((s) => repathFolder(s, projectId, folderId, path));
 export const setFolderName = (projectId: string, folderId: string, name: string) => update((s) => renameFolder(s, projectId, folderId, name));
 export const unregisterFolder = (projectId: string, folderId: string) => update((s) => removeFolder(s, projectId, folderId));
 
@@ -53,6 +55,21 @@ export async function loadPrefill(projectId: string, connections: FolderConnecti
 
 /** Call when folders are found lost, so reconnecting later does not bring back an old allow. */
 export const forgetLostFolders = (projectId: string, lostFolderIds: readonly string[]) => update((s) => forgetLost(s, projectId, lostFolderIds));
+
+export type PrepareRights = Pick<StartWithRights, 'projectId' | 'chosen' | 'connections' | 'prev'>;
+
+/**
+ * The sanitized rights for what the user chose, made into the session's rights, with nothing remembered and nothing started.
+ * A CLI start sheet uses this: the choice is remembered by `rememberStartedRights` once the CLI really started.
+ */
+export async function prepareSessionRights(input: PrepareRights): Promise<SessionFolderRights> {
+  const project = (await loadProjects()).projects.find((p) => p.id === input.projectId);
+  if (!project) throw new Error('Unknown project');
+  return nextSessionRights(input.prev, project.id, sanitizeRights(project, input.chosen, input.connections));
+}
+
+/** A session that was started with these rights: they become the project's prefill for its next session. A project that is gone is ignored. */
+export const rememberStartedRights = (projectId: string, rights: Readonly<Record<string, FolderRightLevel>>) => update((s) => rememberApplied(s, projectId, rights));
 
 export interface StartWithRights {
   projectId: string;

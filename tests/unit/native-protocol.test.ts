@@ -427,6 +427,19 @@ describe('parsePanelMessage (Panel <-> SW port)', () => {
     expect(parsePanelMessage({ kind: 'helper', message: { type: 'bogus' } })).toBeNull();
     expect(parsePanelMessage({ kind: 'other' })).toBeNull();
   });
+
+  it('accepts the account a panel reports for a session, and nothing else shaped like it', () => {
+    expect(parsePanelMessage({ kind: 'session_account', session_id: 's1', account_id: 'default:codex' })).toEqual({ kind: 'session_account', session_id: 's1', account_id: 'default:codex' });
+    expect(parsePanelMessage({ kind: 'session_account', session_id: 's1', account_id: 'codex-2_b' })).not.toBeNull();
+    for (const bad of [
+      { session_id: '', account_id: 'a' },
+      { session_id: 's1', account_id: '' },
+      { session_id: 's1', account_id: 'a b' },
+      { session_id: 's1', account_id: '/etc' },
+      { session_id: 's1', account_id: 'x'.repeat(65) },
+      { session_id: 7, account_id: 'a' },
+    ]) expect(parsePanelMessage({ kind: 'session_account', ...bad })).toBeNull();
+  });
 });
 
 describe('fromExtensionPage', () => {

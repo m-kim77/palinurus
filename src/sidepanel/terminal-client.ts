@@ -83,14 +83,17 @@ export interface ExitedSessionInfo {
   reason?: EndedSessionRecord['reason'];
   signal?: string;
   task_id?: string;
+  /** The account the session ran on, when it is known: "Resume" starts on it again. */
+  account_id?: string;
 }
 
 function restoreExited(record: EndedSessionRecord, sessionId = RESTORED_ENDED_ID): ExitedSessionInfo {
-  const { workspace_id, agent, reason, task_id } = record;
+  const { workspace_id, agent, reason, task_id, account_id } = record;
   return {
     session_id: sessionId, workspace_id, agent,
     ...(reason ? { reason } : {}),
     ...(task_id ? { task_id } : {}),
+    ...(account_id ? { account_id } : {}),
   };
 }
 
@@ -444,6 +447,12 @@ export class TerminalClient {
     this.replayAsked.add(id);
     this.awaitingReplay.add(id);
     this.sendHelper({ type: 'replay', session_id: id });
+  }
+
+  /** Tells the service worker which account a running session is on, so the record of its end keeps it. Nothing goes to the helper. */
+  reportAccount(sessionId: string, accountId: string): void {
+    if (!this.running.has(sessionId)) return;
+    this.post({ kind: 'session_account', session_id: sessionId, account_id: accountId });
   }
 
   stopSession(sessionId = this.shownRunning()?.session_id): void {
@@ -863,6 +872,7 @@ export class TerminalClient {
       ...(msg.user_stopped ? { reason: 'user_stopped' as const } : {}),
       ...(msg.signal ? { signal: msg.signal } : {}),
       ...(taskId ? { task_id: taskId } : {}),
+      ...(prev.account_id ? { account_id: prev.account_id } : {}),
     };
     this.running = new Map([...this.running].filter(([id]) => id !== msg.session_id));
     this.forgetRunning(msg.session_id);

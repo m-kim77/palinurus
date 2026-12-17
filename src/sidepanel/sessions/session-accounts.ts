@@ -25,8 +25,9 @@ export function assignAccounts(map: AccountOf, sessions: readonly RunningSession
   for (const s of sessions) {
     if (map.has(s.session_id)) continue;
     next ??= new Map(map);
-    const takes = left && s.agent === left.agent && !left.known.has(s.session_id);
-    next.set(s.session_id, takes && left ? left.accountId : defaultAccountId(s.agent as AccountCli));
+    // An account the service worker already holds for the session (a panel opened after the start) is the answer.
+    const takes = !s.account_id && left && s.agent === left.agent && !left.known.has(s.session_id);
+    next.set(s.session_id, s.account_id ?? (takes && left ? left.accountId : defaultAccountId(s.agent as AccountCli)));
     if (takes) left = undefined;
   }
   return { map: next ?? map, ...(left ? { pending: left } : {}) };
@@ -43,10 +44,20 @@ export interface SessionAccounts {
   expectStart: (accountId: string, agent: string) => void;
 }
 
-export function useSessionAccounts(sessions: readonly RunningSessionInfo[], starting: boolean): SessionAccounts {
+/** The sessions whose account the service worker does not hold as the panel has it. */
+export function unreportedAccounts(map: AccountOf, sessions: readonly RunningSessionInfo[]): { sessionId: string; accountId: string }[] {
+  return sessions.flatMap((s) => {
+    const accountId = map.get(s.session_id);
+    return accountId && accountId !== s.account_id ? [{ sessionId: s.session_id, accountId }] : [];
+  });
+}
+
+/** `report` tells the service worker an account the panel assigned (so the record of the session's end keeps it); it is called again only if the worker's copy differs. */
+export function useSessionAccounts(sessions: readonly RunningSessionInfo[], starting: boolean, report?: (sessionId: string, accountId: string) => void): SessionAccounts {
   const [accountOf, setAccountOf] = useState<AccountOf>(new Map());
   const mapRef = useRef(accountOf);
   const pending = useRef<PendingStart | undefined>(undefined);
+  const reported = useRef(new Set<string>());
   const latest = useRef(sessions);
   latest.current = sessions;
 
@@ -58,7 +69,16 @@ export function useSessionAccounts(sessions: readonly RunningSessionInfo[], star
       mapRef.current = result.map;
       setAccountOf(result.map);
     }
-  }, [sessions, starting]);
+    // One report per session and account: the worker's copy reaches the panel with its next status.
+    if (report) {
+      for (const { sessionId, accountId } of unreportedAccounts(mapRef.current, sessions)) {
+        const key = `${sessionId}\n${accountId}`;
+        if (reported.current.has(key)) continue;
+        reported.current.add(key);
+        report(sessionId, accountId);
+      }
+    }
+  }, [sessions, starting, report]);
 
   const expectStart = useCallback((accountId: string, agent: string) => {
     pending.current = { accountId, agent, known: new Set(latest.current.map((s) => s.session_id)) };

@@ -146,7 +146,7 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}) {
       outputListeners.add(fn);
       return () => outputListeners.delete(fn);
     }),
-    clearError: vi.fn(), pickFolder: vi.fn(async () => null), confirmProtection: vi.fn(), dismissProtection: vi.fn(),
+    clearError: vi.fn(), pickFolder: vi.fn(async () => null), confirmProtection: vi.fn(), dismissProtection: vi.fn(), reportAccount: vi.fn(),
     ...overrides,
   };
   const emitOutput = (text: string, source: 'event' | 'replay' | 'reset' = 'event') => {

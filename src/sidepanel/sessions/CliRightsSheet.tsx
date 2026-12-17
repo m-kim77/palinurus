@@ -2,14 +2,14 @@
  * The folder-rights sheet of a CLI start (session-screen §6.3; cli-sandbox §4.2, §6): pick the project, add folders with
  * the helper's folder dialog (the CLI needs real paths, which Chrome's picker does not give), choose per folder Not used /
  * Read only / Read and write, and whether the CLI may use the internet. Apply only chooses: nothing starts until the user presses
- * Start, and a cancel stores nothing. The protection status is shown at the top once the helper has reported one.
+ * Start, a cancel stores nothing, and the choice is remembered for the project only once the CLI has started. The protection status is shown at the top once the helper has reported one.
  */
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../../lib/i18n';
 import type { ProtectionStatus } from '../../lib/native/protocol';
 import { cliFolderStatuses, toConnections, type FolderStatus } from '../../lib/projects/folders';
 import { folderLabels } from '../../lib/projects/registry';
-import { createProject, loadPrefill, loadProjects, registerFolder, startWithRights } from '../../lib/projects/store';
+import { createProject, loadPrefill, loadProjects, prepareSessionRights, registerFolder } from '../../lib/projects/store';
 import type { FolderRightLevel, Project, ProjectsState } from '../../lib/projects/types';
 import { own } from '../../lib/projects/validate';
 import { NameForm } from '../components/settings/NameForm';
@@ -126,8 +126,8 @@ export function CliRightsSheet({ projects, applied, internet: internetNow, agent
         latest = next;
         if (next.folders.some((f) => f.id === result.id) && !before.has(result.id)) chosen[result.id] = own(levels, s.key) ?? 'off';
       }
-      // Nothing is running yet, so there is nothing to start here: the sheet only chooses.
-      const session = await startWithRights({ projectId: latest.id, target: 'session', chosen, connections: toConnections(cliFolderStatuses(latest)), prev: applied?.session, start: async () => {} });
+      // The sheet only chooses: nothing is remembered for the project until the CLI has started with these rights.
+      const session = await prepareSessionRights({ projectId: latest.id, chosen, connections: toConnections(cliFolderStatuses(latest)), prev: applied?.session });
       onApplied({ projectId: latest.id, session }, internet);
       await onProjectsChanged(await loadProjects());
       onClose();

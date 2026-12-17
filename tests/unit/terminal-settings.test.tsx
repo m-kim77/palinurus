@@ -57,7 +57,7 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}): Terminal
     requestReplay: vi.fn(),
     stopSession: vi.fn(),
     subscribeOutput: vi.fn(() => () => {}),
-    clearError: vi.fn(), pickFolder: vi.fn(async () => null), confirmProtection: vi.fn(), dismissProtection: vi.fn(),
+    clearError: vi.fn(), pickFolder: vi.fn(async () => null), confirmProtection: vi.fn(), dismissProtection: vi.fn(), reportAccount: vi.fn(),
     ...overrides,
   };
 }

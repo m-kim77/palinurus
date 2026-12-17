@@ -58,7 +58,7 @@ function makeTerminal(over: Partial<TerminalController> = {}): TerminalControlle
     openFolder: vi.fn(), renameWorkspace: vi.fn(), removeWorkspace: vi.fn(), startSession: vi.fn(), auditPersonal: vi.fn(),
     audit: vi.fn(), sendInput: vi.fn(), sendResize: vi.fn(), requestReplay: vi.fn(), stopSession: vi.fn(),
     selectSession: vi.fn(), dismissEnded: vi.fn(), attachImage: vi.fn(async () => '/tmp/s1/p.png'), removeImage: vi.fn(async () => {}),
-    subscribeOutput: vi.fn((_fn: OutputListener) => () => {}), clearError: vi.fn(), pickFolder: vi.fn(async () => null), confirmProtection: vi.fn(), dismissProtection: vi.fn(),
+    subscribeOutput: vi.fn((_fn: OutputListener) => () => {}), clearError: vi.fn(), pickFolder: vi.fn(async () => null), confirmProtection: vi.fn(), dismissProtection: vi.fn(), reportAccount: vi.fn(),
     ...over,
   };
 }
@@ -95,6 +95,45 @@ describe('TerminalTab with the session screen on', () => {
     expect(q('session-tab-s2')!.textContent).toContain('Claude Code ①');
     expect(q('session-tab-s1')!.getAttribute('aria-selected')).toBe('true');
     expect(q('session-tab-s2')!.getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('names a session on a saved account by that account, numbered among the tabs that share the name', () => {
+    const named = { id: 'codex2', cli: 'codex' as const, name: 'codex2', env: { CODEX_HOME: '/Users/me/.codex-second' } };
+    const terminal = makeTerminal({
+      sessions: [S1, { ...S1, session_id: 's3' }, { ...S1, session_id: 's4' }],
+      endedSessions: [{ session_id: '', workspace_id: 'w-dev', agent: 'codex', account_id: 'codex2' }],
+    });
+    act(() =>
+      root.render(
+        <TerminalTab
+          active settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true }, sessionScreen: true, accounts: [named] }} saveSettings={vi.fn(async () => {})}
+          terminal={terminal} bridge={bridge()} agentTabs={agentTabs} openSettings={vi.fn()} isMac terminalFactory={adapter}
+          sessionAccounts={{ accountOf: new Map([['s1', 'default:codex'], ['s3', 'codex2'], ['s4', 'codex2']]), expectStart: vi.fn() }}
+        />,
+      ),
+    );
+    expect(q('session-tab-s1')!.textContent).toContain('Codex ①');
+    expect(q('session-tab-s3')!.textContent).toContain('codex2 ①');
+    expect(q('session-tab-s4')!.textContent).toContain('codex2 ②');
+    // The ended session restored from storage knows its account too.
+    expect(q('session-tab-restored')!.textContent).toContain('codex2 ③');
+  });
+
+  it('offers "시작할 AI 설정" in the ▾ list and opens Settings at that section', () => {
+    const openSettings = vi.fn();
+    act(() =>
+      root.render(
+        <TerminalTab
+          active settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true }, sessionScreen: true }} saveSettings={vi.fn(async () => {})}
+          terminal={makeTerminal()} bridge={bridge()} agentTabs={agentTabs} openSettings={openSettings} isMac terminalFactory={adapter}
+        />,
+      ),
+    );
+    click('session-all');
+    expect(q('all-sessions-menu')!.textContent).toContain('시작할 AI 설정');
+    click('all-sessions-start-setting');
+    expect(openSettings).toHaveBeenCalledWith('start-with');
+    expect(q('all-sessions-menu')).toBeNull();
   });
 
   it('switches the shown session without starting or stopping anything', () => {
@@ -222,15 +261,37 @@ describe('TerminalTab with the session screen on', () => {
     expect(host.querySelectorAll('[data-testid^="limit-"]').length).toBe(2);
   });
 
-  it('leaves the thinking depth disabled with a note, and hides it for OpenCode', () => {
+  it('offers the thinking depths of the shown CLI in the menu, says what the session started with, and hides it for OpenCode', () => {
     show(makeTerminal());
     click('session-menu-button');
-    expect((q('session-thinking') as HTMLSelectElement).disabled).toBe(true);
-    expect(q('session-menu')!.textContent).toContain('아직 없어');
+    const select = q('session-thinking') as HTMLSelectElement;
+    expect(select.disabled).toBe(false);
+    // Codex: no 'max'.
+    expect([...select.options].map((o) => o.value)).toEqual(['', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+    expect(q('session-thinking-note')!.textContent).toContain('CLI 기본값으로 시작');
+    expect(q('session-thinking-note')!.textContent).toContain('다음 시작이나 이어서 하기부터');
 
     show(makeTerminal({ sessions: [{ ...S1, agent: 'opencode' }] }));
     expect(q('session-thinking')).toBeNull();
     expect(q('session-menu')!.textContent).toContain('남은 한도를 알려주지 않음');
+  });
+
+  it('keeps a depth picked in the menu for that CLI and account, and sends it with the next start', async () => {
+    const terminal = makeTerminal({ selectedSessionId: 's2' });
+    show(terminal);
+    click('session-menu-button');
+    const select = q('session-thinking') as HTMLSelectElement;
+    act(() => {
+      select.value = 'high';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect((q('session-thinking') as HTMLSelectElement).value).toBe('high');
+    // The running session is untouched: nothing is sent to it.
+    expect(terminal.sendInput).not.toHaveBeenCalled();
+    // The start form of the same CLI shows the same choice.
+    click('session-add');
+    click('new-cli-default:claude');
+    expect((q('terminal-effort-select') as HTMLSelectElement).value).toBe('high');
   });
 
   it('shows protection when the helper reported it, and no folder list without rights', () => {

@@ -460,6 +460,28 @@ describe('NativeHostManager', () => {
     expect(localStore['terminalEndedSession']).toBeUndefined();
   });
 
+  it('keeps the account a panel reports with its session, through a new hello, into the ended-session record', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    const panelPort = makePort('terminal');
+    host.attachPanelPort(panelPort as unknown as chrome.runtime.Port);
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'codex' });
+    panelPort.emitMessage({ kind: 'session_account', session_id: 's1', account_id: 'codex2' });
+    // An unknown session, and an id that is not an account id, change nothing.
+    panelPort.emitMessage({ kind: 'session_account', session_id: 'nope', account_id: 'codex2' });
+    panelPort.emitMessage({ kind: 'session_account', session_id: 's1', account_id: '../x' });
+    expect(host.getStatus().sessions).toEqual([expect.objectContaining({ session_id: 's1', account_id: 'codex2' })]);
+    // A later hello (the helper does not know accounts) keeps it.
+    const listed = { session_id: 's1', workspace_id: 'w1', agent: 'codex' };
+    native.emitMessage({ type: 'hello', version: '0.1.3', os: 'darwin', agents: [], session: listed, sessions: [listed] });
+    expect(host.getStatus().sessions?.[0]?.account_id).toBe('codex2');
+    native.emitMessage({ type: 'exit', session_id: 's1', code: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(localStore['terminalEndedSession']).toMatchObject({ workspace_id: 'w1', agent: 'codex', account_id: 'codex2' });
+  });
+
   it('validates messages in both directions and drops malformed helper payloads', async () => {
     permissionGranted = true;
     const { host } = setup();

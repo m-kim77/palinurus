@@ -243,6 +243,10 @@ export class NativeHostManager {
         case 'audit':
           void this.recordAudit(msg.event);
           break;
+        case 'session_account':
+          // Only a session this worker knows takes an account; the record of its end then carries it.
+          this.updateSession(msg.session_id, { account_id: msg.account_id });
+          break;
         case 'helper': {
           if (msg.message.type === 'pick_folder') {
             this.sendPick(port, msg.message);
@@ -369,6 +373,7 @@ export class NativeHostManager {
       workspace_id: session.workspace_id, agent: session.agent, ended_at: new Date().toISOString(),
       ...(reason ? { reason } : {}),
       ...(session.task_id ? { task_id: session.task_id } : {}),
+      ...(session.account_id ? { account_id: session.account_id } : {}),
     };
     void chromeEndedSessionStore.save(record).catch(() => {});
     return record;
@@ -401,10 +406,16 @@ export class NativeHostManager {
     switch (msg.type) {
       case 'hello': {
         const before = [...this.sessions.keys()];
+        // The helper does not know accounts: the ones the panel reported stay with their sessions.
+        const accounts = new Map([...this.sessions.values()].flatMap((s) => (s.account_id ? [[s.session_id, s.account_id] as const] : [])));
+        const withAccount = (s: RunningSessionInfo): RunningSessionInfo => {
+          const account_id = accounts.get(s.session_id);
+          return account_id ? { ...s, account_id } : { ...s };
+        };
         this.hello = msg;
-        this.session = msg.session ? { ...msg.session } : null;
+        this.session = msg.session ? withAccount(msg.session) : null;
         // A helper that runs one session at a time sends no list; its one session is the list.
-        this.sessions = new Map((msg.sessions ?? (msg.session ? [msg.session] : [])).map((s) => [s.session_id, { ...s }]));
+        this.sessions = new Map((msg.sessions ?? (msg.session ? [msg.session] : [])).map((s) => [s.session_id, withAccount(s)]));
         if (this.session) this.sessions.set(this.session.session_id, this.session);
         for (const id of [...this.waits.keys()]) if (id && !this.sessions.has(id)) this.endWaits(id);
         for (const id of [...this.limitsBySession.keys()]) if (!this.sessions.has(id)) this.limitsBySession.delete(id);
