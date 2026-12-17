@@ -396,12 +396,19 @@ func (c Codex) ProtectedPaths() []sandbox.OwnedPath {
 	return paths
 }
 
-// ProtectedPaths adds the folder of the CLI's MCP config file.
+// ProtectedPaths adds the folder of the CLI's MCP config file and, for
+// OpenCode, the outside targets of its settings files.
 func (g GenericCLI) ProtectedPaths() []sandbox.OwnedPath {
 	known := g.knownDirs()
 	paths := append(searchDirPaths(known), cliInstallPaths(g.Profile.Binary, g.BinaryPath, known)...)
 	if home, err := g.userHome(); err == nil && g.Profile.ConfigRelPath != "" {
 		paths = append(paths, sandbox.OwnedPath{Path: filepath.Dir(filepath.Join(home, g.Profile.ConfigRelPath)), Owner: g.Profile.ID})
+	}
+	if g.Profile.ID == OpenCodeProfile.ID {
+		if dirs, err := g.openCodePaths(); err == nil {
+			targets, _ := openCodeConfigTargets(dirs.config)
+			paths = append(paths, targets...)
+		}
 	}
 	return paths
 }

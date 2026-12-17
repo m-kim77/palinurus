@@ -141,6 +141,7 @@ func (g GenericCLI) paramsFromSession(s *session.Session) LaunchParams {
 	if s != nil {
 		s.PrepareMCP(&spec)
 		params.SessionEnvDir = s.Plan.MCPDir()
+		params.Plan, params.WorkDir = s.Plan, s.Dir
 	}
 	params.MCPEnv = spec.MCPEnv
 	return params
@@ -159,13 +160,22 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
-	cliEnv, _, err := cliEnvironmentWithKeys(cliPath, g.knownDirs(), g.Profile.Name, shellEnvironment(), g.Profile.ForwardEnv)
+	forward := g.Profile.ForwardEnv
+	if params.Plan != nil && g.Profile.ID == OpenCodeProfile.ID {
+		forward = slices.Concat(forward, openCodeEnvKeys)
+	}
+	cliEnv, _, err := cliEnvironmentWithKeys(cliPath, g.knownDirs(), g.Profile.Name, shellEnvironment(), forward)
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
 	helperPath, err := helperExecutable(g.HelperPath, params.HelperPath)
 	if err != nil {
 		return session.LaunchSpec{}, err
+	}
+	wrap := params.Plan != nil && g.Profile.ID == OpenCodeProfile.ID
+	if exe := params.Plan.HelperExe(); wrap && exe != "" {
+		// The profile re-opens the binary by its canonical path.
+		helperPath = exe
 	}
 	env, err := cleanMCPEnv(params.MCPEnv)
 	if err != nil {
@@ -202,6 +212,22 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 		args = append(slices.Clone(g.Profile.ResumeArgsPrefix), params.ResumeSessionID)
 	case params.Continue && len(g.Profile.ContinueArgs) > 0:
 		args = slices.Clone(g.Profile.ContinueArgs)
+	}
+	if wrap {
+		// OpenCode has no sandbox of its own: the whole process runs under
+		// the session's Seatbelt profile (§5.4).
+		config, _ := openCodeSessionConfig(envValue(g.openCodeEnv(), "OPENCODE_CONFIG_CONTENT"))
+		wrapped, profile, err := g.openCodeLaunch(params.Plan, cliPath, args, env, params.WorkDir)
+		if err != nil {
+			_ = os.Remove(sessionEnvPath)
+			return session.LaunchSpec{}, err
+		}
+		return session.LaunchSpec{
+			Path:      sandboxExecPath,
+			Args:      wrapped,
+			Env:       append(cliEnv, openCodeSessionEnv(params.Plan, config)...),
+			TempFiles: []string{sessionEnvPath, profile},
+		}, nil
 	}
 	return session.LaunchSpec{
 		Path:      cliPath,
