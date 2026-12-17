@@ -612,11 +612,15 @@ async function followingPanel(context: import('@playwright/test').BrowserContext
   return { panel, pages, ids, activate };
 }
 
-const lastUserTurn = () => {
-  const msgs = llm.requests.at(-1).body.messages.filter((m: any) => m.role === 'user');
+const userTurnOf = (request: any) => {
+  const msgs = request.body.messages.filter((m: any) => m.role === 'user');
   const c = msgs.at(-1).content;
   return typeof c === 'string' ? c : c.map((p: any) => p.text ?? '').join('');
 };
+// The stuck-diagnosis question (delegate-task §4.8) follows a run that ended after a failed call; it
+// is not the chat's own turn, so these checks look past it.
+const isDiagnosisQuestion = (request: any) => userTurnOf(request).startsWith('The task stopped before it was verified');
+const lastUserTurn = () => userTurnOf(llm.requests.filter((r) => !isDiagnosisQuestion(r)).at(-1));
 
 test('a chat stays in the tab it started in when the user goes to another tab, until New chat', async ({ context, extensionId }) => {
   const { panel, pages, ids, activate } = await followingPanel(context, extensionId, [site.url + '/', site.url + '/page2.html']);

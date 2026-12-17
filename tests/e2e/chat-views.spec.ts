@@ -4,8 +4,8 @@ import { startMockLLM, startSite } from './servers';
 
 // Several conversation tabs in Chat (session-screen §2, §8; workspaces §3.1), behind the hidden
 // sessionScreen setting. The switcher used here is a stand-in for tests; the session tab row
-// replaces it. Each view keeps its own tabs, tab group, chat and draft; the run lock is still one
-// for the panel, so a second view's send is "busy" while the first runs.
+// replaces it. Each view keeps its own tabs, tab group, chat and draft; the run lock is per
+// workspace, so a second view can send while the first runs.
 
 let site: Awaited<ReturnType<typeof startSite>>;
 let llm: Awaited<ReturnType<typeof startMockLLM>>;
@@ -63,15 +63,16 @@ test('two conversation tabs keep their own tabs, tab group, chat and draft', asy
   // A draft in the second view.
   await two.getByTestId('chat-input').fill('draft two');
 
-  // The run lock is one for the panel: while the first view runs, the second's send is busy.
+  // The run lock is per workspace (workspaces §5.1): the second view has a lane of its own, so
+  // while the first view runs its send stays available and nothing is refused or lost.
   await page.getByTestId('session-tab-v1').click();
   await one.getByTestId('chat-input').fill('scenario:interrupt');
   await one.getByTestId('send').click();
   await expect(one.getByTestId('stop')).toBeVisible();
   await page.getByTestId('session-tab-v2').click();
-  await expect(two.getByTestId('send')).toBeDisabled();
-  await two.getByTestId('chat-input').press('Enter');
-  await expect(two.getByText('다른 세션이 작업 중입니다. 끝난 뒤 보내세요.')).toBeVisible();
+  await expect(two.getByTestId('send')).toBeEnabled();
+  await expect(two.getByTestId('stop')).toHaveCount(0);
+  await expect(two.getByText('다른 세션이 작업 중입니다. 끝난 뒤 보내세요.')).toHaveCount(0);
   await expect(two.getByTestId('chat-input')).toHaveValue('draft two');
   await page.getByTestId('session-tab-v1').click();
   await one.getByTestId('stop').click();
