@@ -34,7 +34,7 @@ function setup(top: 'chat' | 'terminal') {
     show: (v: string) => void calls.show.push(v),
   };
   const lanes = { store, terminal: new Set(['term-lane']) };
-  const bridge = { records: [{ lane: 'term-lane', sessionId: 's-1' }] };
+  const bridge = { records: [{ lane: 'term-lane', sessionId: 's-1' }], delegates: { runs: [] } };
   const terminal = { selectedSessionId: top === 'terminal' ? 's-1' : null, selectSession: (s: string) => void calls.select.push(s) };
   let screen: SessionScreen | undefined;
   const Probe = () => {

@@ -117,7 +117,7 @@ export function App() {
     const lane = lanes.store.get(laneOfTerminalSession(bridge.records, sessionId) ?? '');
     return lane && { color: lane.color, number: lane.number };
   };
-  const screen = useSessionScreen({ enabled: !!settings?.sessionScreen, lanes, views, bridge, terminal, top: chosenTab, showTop: setTab });
+  const screen = useSessionScreen({ enabled: !!settings?.sessionScreen, lanes, views, bridge, terminal, top: chosenTab, showTop: setTab, notify: settings?.notifyWaits !== false });
   useDetachOnClose();
   // The auto-allow rule another panel (or this one, before it was closed) switched on, and its countdown.
   useEffect(() => {

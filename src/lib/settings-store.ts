@@ -199,6 +199,8 @@ export interface Settings {
   startWith?: StartWith;
   /** The session screen (several conversation tabs in Chat). Hidden while it is built: off unless set by hand. */
   sessionScreen?: boolean;
+  /** With the session screen: a Chrome notification when a session waits for the user. On unless set to false. */
+  notifyWaits?: boolean;
 }
 
 const lines = (v: string | undefined) =>
@@ -468,6 +470,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     accounts: normalizeAccounts(v.accounts),
     startWith: normalizeStartWith(v.startWith),
     sessionScreen: bool(v.sessionScreen),
+    notifyWaits: bool(v.notifyWaits),
   });
 }
 

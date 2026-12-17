@@ -142,6 +142,18 @@ describe('sessionFacts', () => {
     expect(sessionFacts(lanes(), 'nope')).toBeUndefined();
     expect(chatPending({})).toEqual([]);
   });
+
+  it('an external session that lost its last tab after having one is blocked; an empty chat lane is not', () => {
+    const blockedStore = new LaneStore();
+    const ext = blockedStore.open({ kind: 'mcp', session: 'q', client: 'Claude Code' });
+    const chat = blockedStore.open({ kind: 'chat', conversation: 'c1', view: 'v1', client: 'Chat' });
+    blockedStore.claim(ext.id, 5);
+    blockedStore.tabClosed(5);
+    const live = blockedStore.list({ live: true });
+
+    expect(sessionFacts(live, ext.id)?.blocked).toBe(true);
+    expect(sessionFacts(live, chat.id)?.blocked).toBeUndefined();
+  });
 });
 
 describe('waitingStrip', () => {

@@ -45,6 +45,8 @@ export function sessionFacts(lanes: readonly Lane[], id: LaneId, extra: readonly
     pending: [...lane.pending, ...runs.flatMap((r) => r.pending), ...extra],
     done: lane.done,
     delegating: runs.length > 0,
+    // An external session that lost its last tab stopped for lack of one (workspaces §4); an empty chat lane is idle, not stuck.
+    ...(lane.kind === 'mcp' && lane.awaitingTab && lane.firstTabAssigned ? { blocked: true } : {}),
   };
 }
 

@@ -20,6 +20,13 @@ export function ChatSection({ settings, save, terminal }: SectionProps) {
       {settings.sessionScreen && (
         <section id="set-start-with">
           <StartWithField settings={settings} save={save} terminal={terminal} />
+          <Check
+            testId="notify-waits"
+            checked={settings.notifyWaits !== false}
+            onChange={(on) => save({ ...settings, notifyWaits: on })}
+            label={t('세션이 기다리면 알림 보내기', 'Notify when a session waits')}
+            desc={t('승인, 도움, 막힘, 끝난 위임이 있으면 Chrome 알림으로 알립니다. 아이콘 배지와 탭 묶음 표시는 항상 켜져 있습니다.', 'A Chrome notification for an approval, a request for help, a stuck run or a finished delegate. The icon badge and the tab group mark are always on.')}
+          />
         </section>
       )}
       <section id="set-agent">

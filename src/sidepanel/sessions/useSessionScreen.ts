@@ -13,6 +13,7 @@ import type { PanelLanes } from '../lanes';
 import type { TerminalController } from '../terminal-hook';
 import type { ChatViews } from './chat-views';
 import { followedSession, sessionStatus, statusLabel, type SessionFacts } from './model';
+import { useWaitNotes } from './useWaitNotes';
 import { cardBelongsTo, chatPending, laneOfTerminalSession, screenLaneId, sessionFacts, terminalSessionOfLane, waitingStrip, type StripItem, type StripSource } from './screen-model';
 
 /** A session as a row of the session tab row. A chat view's id is its view id, an external session's its lane id. */
@@ -51,6 +52,8 @@ interface Args {
   /** The top tab open. */
   top: 'chat' | 'terminal' | 'auto' | 'network' | 'settings';
   showTop: (tab: 'chat' | 'terminal') => void;
+  /** The Chrome notification for a session that waits (the setting). */
+  notify?: boolean;
 }
 
 const rowOf = (lane: Lane, id: string, facts: SessionFacts, kind: ScreenRow['kind']): ScreenRow => ({
@@ -63,7 +66,7 @@ const rowOf = (lane: Lane, id: string, facts: SessionFacts, kind: ScreenRow['kin
   kind,
 });
 
-export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top, showTop }: Args): SessionScreen | undefined {
+export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top, showTop, notify = true }: Args): SessionScreen | undefined {
   const [open, setOpen] = useState<LaneId | undefined>();
   const { store } = lanes;
   const live = store.list({ live: true });
@@ -117,6 +120,8 @@ export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top,
     },
     [views, showTop],
   );
+
+  useWaitNotes({ enabled, notify, store, sources: [...chatRows, ...externalRows, ...terminalSources], current, runs: bridge.delegates.runs, goTo });
 
   // The panel follows the lane of a tab the user switched to; the extension's own switches are not the user's.
   useEffect(() => {

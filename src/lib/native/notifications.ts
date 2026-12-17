@@ -14,6 +14,8 @@ export const OPEN_HINT_NOTE_ID = 'palinurus-open-hint';
 export type WaitingKind = 'browser' | 'approval' | 'input';
 
 const BRIDGE_NOTE_PREFIX = 'bridge-';
+/** The session screen's own notifications (see sessions/wait-notes.ts): the panel goes to the session, the service worker only opens the panel. */
+const LANE_NOTE_PREFIX = 'palinurus-lane:';
 
 export interface NotificationControllerOptions {
   isPanelOpen: () => boolean;
@@ -92,7 +94,7 @@ export class NotificationController {
    * lastWindowId is known to maximize user-gesture preservation; falls back to toolbar guidance.
    */
   handleNotificationClick(notificationId: string): Promise<boolean> {
-    if (!notificationId.startsWith(WAITING_NOTE_PREFIX) && !notificationId.startsWith(BRIDGE_NOTE_PREFIX)) {
+    if (!notificationId.startsWith(WAITING_NOTE_PREFIX) && !notificationId.startsWith(BRIDGE_NOTE_PREFIX) && !notificationId.startsWith(LANE_NOTE_PREFIX)) {
       return Promise.resolve(false);
     }
     this.activeNotes.delete(notificationId);
