@@ -279,6 +279,113 @@ describe('with the session screen on', () => {
     expect(p().views.list()).toEqual(['v1', 'v3']);
   });
 
+  it('a draft typed just before closing is not written back under the closed view’s key', async () => {
+    const p = await mount(ON);
+    await click('chat-view-add');
+    await type('v2', 'typed a moment ago');
+    await click('chat-view-close');
+    await saved();
+    expect(p().views.list()).toEqual(['v1']);
+    expect(session.has(draftKey('v2'))).toBe(false);
+  });
+
+  it('a view the user closes right after a change does not bring its chat back', async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (() => new Promise(() => {})) as typeof fetch;
+    try {
+      const p = await mount(ON);
+      await click('chat-view-add');
+      await run(() => void p().views.get('v2')!.target.setScope([6], 'user'));
+      await run(() => void p().views.get('v2')!.chat.stop());
+      await click('chat-view-close');
+      await saved();
+      expect(p().views.list()).toEqual(['v1']);
+      expect(session.has(chatKey(SURFACE, 'v2'))).toBe(false);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('the first view cannot be closed, so a reopen shows what was left', async () => {
+    const p = await mount(ON);
+    expect(host.querySelector('[data-testid=chat-view-close]')).toBeNull();
+    expect(p().views.remove('v1')).toBe(false);
+    await click('chat-view-add');
+    await click('chat-view-tab-v1');
+    expect(host.querySelector('[data-testid=chat-view-close]')).toBeNull();
+    expect(p().views.list()).toEqual(['v1', 'v2']);
+  });
+
+  it('text typed before the saved draft is back is kept after it', async () => {
+    session.set(draftKey('v1'), { version: 1, draft: 'saved', view: 'chat' });
+    const origGet = chrome.storage.session.get;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    // The draft's load is held back; the saved view list and other reads pass.
+    chrome.storage.session.get = (async (key: string | string[] | null) => {
+      if (typeof key === 'string' && key.startsWith('ui:')) await gate;
+      return origGet(key as never);
+    }) as unknown as typeof origGet;
+    try {
+      await mount(ON);
+      await type('v1', 'early');
+      expect(inputOf('v1').value).toBe('early');
+      release();
+      await run();
+      await run();
+      expect(inputOf('v1').value).toBe('saved\nearly');
+    } finally {
+      chrome.storage.session.get = origGet;
+    }
+  });
+
+  it('turning the screen off keeps a running view reachable and closes it once it has stopped', async () => {
+    const realFetch = globalThis.fetch;
+    // A request that ends only when the run is stopped.
+    globalThis.fetch = ((_url: unknown, init?: RequestInit) =>
+      new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))))) as typeof fetch;
+    try {
+      const p = await mount(ON);
+      await click('chat-view-add');
+      await run(() => void p().views.get('v2')!.target.setScope([6], 'user'));
+      await run(() => void p().views.get('v2')!.chat.send('go', []));
+      expect(p().views.get('v2')!.chat.running).toBe(true);
+      await saved();
+      await rerender(OFF);
+      await run();
+      // Still mounted and reachable through the switcher; no new view can be added.
+      expect(p().views.list()).toEqual(['v1', 'v2']);
+      expect(host.querySelector('[data-testid=chat-view-switcher]')).not.toBeNull();
+      expect(host.querySelector('[data-testid=chat-view-add]')).toBeNull();
+      await click('chat-view-tab-v1');
+      await click('chat-view-tab-v2');
+      expect(p().views.shown).toBe('v2');
+      await run(() => p().views.get('v2')!.chat.stop());
+      await run();
+      await run();
+      expect(p().views.list()).toEqual(['v1']);
+      expect(p().views.shown).toBe('v1');
+      expect(host.querySelector('[data-testid=chat-view-switcher]')).toBeNull();
+      // The end of the chat (the stop notice, written just before the view closed) is kept for when the screen is on again.
+      const items = (session.get(chatKey(SURFACE, 'v2')) as { items: { kind: string }[] }).items;
+      expect(items.at(-1)).toMatchObject({ kind: 'info' });
+      expect(items.some((x) => x.kind === 'user')).toBe(true);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('a hidden view stops listening for tab changes; only the shown one does', async () => {
+    const listeners = () => (events.onCreated as unknown as { fns: Set<unknown> }).fns.size;
+    const p = await mount(ON);
+    const single = listeners();
+    await click('chat-view-add');
+    expect(listeners()).toBe(single);
+    await click('chat-view-tab-v1');
+    expect(listeners()).toBe(single);
+    expect(p().views.list()).toEqual(['v1', 'v2']);
+  });
+
   it('switching the screen off leaves the first view only; its chats stay saved for later', async () => {
     savedChat('v2', 'hello two', [6]);
     session.set(chatViewsKey(SURFACE), ['v1', 'v2']);

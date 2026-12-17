@@ -90,10 +90,10 @@ export class ChatViews {
     this.bump();
   }
 
-  /** Takes a view out of the list; the last one stays. Shows its neighbour when it was shown. */
+  /** Takes a view out of the list; the first one stays (it comes back after a reopen anyway). Shows its neighbour when it was shown. */
   remove(view: string): boolean {
     const at = this.ids.indexOf(view);
-    if (at < 0 || this.ids.length <= 1) return false;
+    if (at < 0 || view === FIRST_VIEW) return false;
     this.ids = this.ids.filter((v) => v !== view);
     if (this.shownId === view) this.shownId = this.ids[Math.min(at, this.ids.length - 1)];
     this.handles.delete(view);

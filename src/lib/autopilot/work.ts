@@ -3,6 +3,7 @@
  * limit and the confirm gate always in force, ended by finish_item.
  */
 import { runAgent } from '../agent/agent';
+import { forgetCaptures } from '../files/captures';
 import { loadStartPage } from '../agent/batch';
 import { collectEvidence } from '../agent/evidence';
 import { buildUserTurn } from '../agent/prompt';
@@ -137,12 +138,17 @@ async function converse(deps: WorkDeps, input: WorkInput, browser: BrowserContro
     return end;
   };
 
-  talk.end = await agent(run.limits.steps);
-  if (!talk.finish && talk.end.reason === 'answer' && !signal.aborted) {
-    // Small models often write the result as text and forget the call: one reminder beats losing the item.
-    history.push({ role: 'user', content: REMINDER });
-    const again = await agent(REMINDER_STEPS);
-    talk.end = { ...again, answer: again.answer || talk.end.answer };
+  try {
+    talk.end = await agent(run.limits.steps);
+    if (!talk.finish && talk.end.reason === 'answer' && !signal.aborted) {
+      // Small models often write the result as text and forget the call: one reminder beats losing the item.
+      history.push({ role: 'user', content: REMINDER });
+      const again = await agent(REMINDER_STEPS);
+      talk.end = { ...again, answer: again.answer || talk.end.answer };
+    }
+  } finally {
+    // The item's captures (the shared no-caller bucket) end with its try, reminder included.
+    forgetCaptures(undefined);
   }
   return talk;
 }

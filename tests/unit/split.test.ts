@@ -6,6 +6,7 @@ vi.stubGlobal('chrome', {
   debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } },
   tabs: { onCreated: { addListener: () => {} } },
 });
+const { hasCaptures, saveCapture, forgetCaptures } = await import('../../src/lib/files/captures');
 const { looksLong, parsePlan, runTask, MAX_PLAN_STEPS, PLAN_SYSTEM } = await import('../../src/lib/agent/split');
 type AgentEvent = import('../../src/lib/agent/agent').AgentEvent;
 type RunOptions = import('../../src/lib/agent/agent').RunOptions;
@@ -207,5 +208,28 @@ describe('running a long request step by step', () => {
     expect(calls.some(isFinal)).toBe(false);
     expect(events.at(-1)).toEqual({ type: 'done', reason: 'aborted' });
     expect(history[0].content).toContain('1. [not done] A');
+  });
+});
+
+describe('captures of a run with no caller of its own', () => {
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+  it('are kept from one step of a plan to the next, and nothing in the run forgets them', async () => {
+    forgetCaptures(undefined);
+    await saveCapture(undefined, 'proof.png', PNG);
+    const seen: boolean[] = [];
+    const { client } = model((c) => {
+      if (isPlanner(c)) return { content: LONG };
+      seen.push(hasCaptures(undefined));
+      return { content: isFinal(c) ? 'all done' : 'step done' };
+    });
+
+    await run(LONG, client);
+
+    expect(seen.length).toBeGreaterThanOrEqual(3);
+    expect(seen.every(Boolean)).toBe(true);
+    // The top-level entry (the automation, the autopilot job) forgets them, not each sub-run.
+    expect(hasCaptures(undefined)).toBe(true);
+    forgetCaptures(undefined);
   });
 });

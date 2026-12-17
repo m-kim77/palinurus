@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { currentSurface, dropClosedChats, FIRST_VIEW, type ChatSurface } from '../../lib/chat-session';
+import { chatKey, currentSurface, dropClosedChats, FIRST_VIEW, type ChatSurface } from '../../lib/chat-session';
 import { t } from '../../lib/i18n';
-import { loadChat, restoreChat, storeChat, type ChatSnapshot, type RestoredChat } from './chatStore';
+import { loadChat, onChatDropped, restoreChat, storeChat, type ChatSnapshot, type RestoredChat } from './chatStore';
 
 /** A change is written at most this long after it happens; changes in between go in the same write. */
 const SAVE_DELAY_MS = 250;
@@ -64,10 +64,19 @@ export function useSavedChat(options: SavedChatOptions, changes: readonly unknow
       if (timer.current !== undefined) save();
     };
     addEventListener('pagehide', flush);
+    // The view was closed by the user: what waits is not written back (dropChat runs before the unmount).
+    const stopListening = onChatDropped((key) => {
+      if (surface.current && key === chatKey(surface.current, viewId)) {
+        clearTimeout(timer.current);
+        timer.current = undefined;
+      }
+    });
     return () => {
       live = false;
       removeEventListener('pagehide', flush);
-      clearTimeout(timer.current);
+      stopListening();
+      // The view went away without being dropped (the screen was switched off): its last changes are kept.
+      flush();
     };
   }, []);
 

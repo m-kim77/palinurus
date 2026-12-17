@@ -1,5 +1,6 @@
 /** The two things the model is asked before a run: a plan draft, and a list of items from the page. */
 import { runAgent } from '../agent/agent';
+import { forgetCaptures } from '../files/captures';
 import { buildUserTurn } from '../agent/prompt';
 import type { SitePolicy } from '../agent/sites';
 import { BrowserController, isControllableUrl } from '../browser/actions';
@@ -43,18 +44,22 @@ export async function listFromPage(provider: ProviderConfig, tab: TabRef, goal: 
   const history: ChatMessage[] = [{ role: 'user', content: turn.content, images: turn.images.length ? turn.images : undefined }];
   let answer = '';
   let error = '';
-  await runAgent({
-    client: createClient(provider),
-    ctx: { browser, folders: [], vision, signal, memo, readOnly: true, sites, toolGroups: { qa: false, dev: false } },
-    history,
-    maxSteps: LIST_STEPS,
-    stream: false,
-    signal,
-    onEvent: (e) => {
-      if (e.type === 'assistant' && e.content) answer = e.content;
-      if (e.type === 'done' && e.reason === 'error') error = e.error ?? t('오류', 'Error');
-    },
-  });
+  try {
+    await runAgent({
+      client: createClient(provider),
+      ctx: { browser, folders: [], vision, signal, memo, readOnly: true, sites, toolGroups: { qa: false, dev: false } },
+      history,
+      maxSteps: LIST_STEPS,
+      stream: false,
+      signal,
+      onEvent: (e) => {
+        if (e.type === 'assistant' && e.content) answer = e.content;
+        if (e.type === 'done' && e.reason === 'error') error = e.error ?? t('오류', 'Error');
+      },
+    });
+  } finally {
+    forgetCaptures(undefined);
+  }
   if (error) throw new Error(error);
   return sameSiteLines(parseListAnswer(answer, tab.url), tab.url);
 }

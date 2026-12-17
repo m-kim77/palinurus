@@ -326,11 +326,12 @@ export function useScopeGroup(
   return { collapseDeferred };
 }
 
-/** All open tabs, the panel's own window first, kept up to date. */
-export function useTabList() {
+/** All open tabs, the panel's own window first, kept up to date while `live` (a hidden view stops listening and catches up when shown). */
+export function useTabList(live = true) {
   const [tabs, setTabs] = useState<chrome.tabs.Tab[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
+    if (!live) return;
     let windowId: number | undefined;
     const load = () => {
       clearTimeout(timer.current);
@@ -352,7 +353,7 @@ export function useTabList() {
       clearTimeout(timer.current);
       for (const e of events) e.removeListener(load as never);
     };
-  }, []);
+  }, [live]);
   return tabs;
 }
 

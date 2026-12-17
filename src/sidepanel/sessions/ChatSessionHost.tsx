@@ -5,8 +5,9 @@
  * another view. With the session screen off there is one view and the panel is as it was.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { currentSurface, loadChatViews, storeChatViews, surfaceId, type ChatSurface } from '../../lib/chat-session';
+import { chatClientId, currentSurface, FIRST_VIEW, loadChatViews, storeChatViews, surfaceId, type ChatSurface } from '../../lib/chat-session';
 import { t } from '../../lib/i18n';
+import { forgetClient } from '../../lib/read/store';
 import { activeProvider, type Settings } from '../../lib/settings';
 import type { FolderSource } from '../../lib/files/store';
 import { otherOwner, useChatLane } from '../chat-lane-tabs';
@@ -37,14 +38,15 @@ const draftRef = (surface: ChatSurface | null, view: string): SessionRef | null 
 
 /**
  * A view's draft: kept in session storage per view while the session screen is on (B1), in memory
- * otherwise. Text typed before the saved draft is back is not lost: an empty saved draft takes it.
+ * otherwise. Text typed before the saved draft is back is not lost: it is put after the saved draft
+ * (on a line of its own when there is one).
  */
 function useViewDraft(ref: SessionRef | null): { value: string; set: (text: string) => void } {
   const ui = useSessionUiState(ref);
   const [early, setEarly] = useState('');
   const { ready, draft, setDraft } = ui;
   useEffect(() => {
-    if (ready && early && !draft) setDraft(early);
+    if (ready && early) setDraft(draft ? `${draft}\n${early}` : early);
     // Only once the saved draft is back.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready]);
@@ -86,7 +88,7 @@ function ChatSessionView({ view, shown, surface, ...p }: ViewProps & { view: str
  * A stand-in row for switching views, only while the session screen is on and only for tests:
  * the session tab row (D1) replaces it.
  */
-function TestViewSwitcher({ views, store, onAdd, onClose }: { views: ChatViews; store: PanelLanes['store']; onAdd: () => void; onClose: (view: string) => void }) {
+function TestViewSwitcher({ views, store, canAdd, onAdd, onClose }: { views: ChatViews; store: PanelLanes['store']; canAdd: boolean; onAdd: () => void; onClose: (view: string) => void }) {
   const shown = views.shown;
   const running = !!views.active()?.chat.running;
   return (
@@ -100,10 +102,12 @@ function TestViewSwitcher({ views, store, onAdd, onClose }: { views: ChatViews; 
           </button>
         );
       })}
-      <button className="ghost" data-testid="chat-view-add" title={t('대화 탭 추가', 'Add a conversation tab')} onClick={onAdd}>
-        ＋
-      </button>
-      {views.list().length > 1 && (
+      {canAdd && (
+        <button className="ghost" data-testid="chat-view-add" title={t('대화 탭 추가', 'Add a conversation tab')} onClick={onAdd}>
+          ＋
+        </button>
+      )}
+      {shown !== FIRST_VIEW && (
         <button className="ghost" data-testid="chat-view-close" title={t('이 대화 탭 닫기', 'Close this conversation tab')} disabled={running} onClick={() => onClose(shown)}>
           ✕
         </button>
@@ -130,30 +134,27 @@ export function ChatSessionHost(p: ViewProps) {
   const close = (view: string, keepSaved = false) => {
     const handle = views.get(view);
     if (handle?.chat.running) return;
+    // The draft's waiting write is cancelled before the view unmounts: its flush must not bring the entry back.
+    const ref = !keepSaved && surface ? draftRef(surface, view) : null;
+    if (ref) void dropUiState(ref).catch(() => {});
     if (!views.remove(view)) return;
+    forgetClient(chatClientId(view));
     if (handle) {
       lanes.store.end(handle.lane.id);
       lanes.store.forget(handle.lane.id);
       lanes.changed();
     }
-    if (!keepSaved && surface) {
-      void dropChat(surface, view).catch(() => {});
-      const ref = draftRef(surface, view);
-      if (ref) void dropUiState(ref).catch(() => {});
-    }
+    if (!keepSaved && surface) void dropChat(surface, view).catch(() => {});
   };
+  const list = views.list();
+  const listKey = list.join(',');
   const closeRef = useRef(close);
   closeRef.current = close;
 
   // The views a panel had come back when it is reopened; with the screen off there is only the first.
   useEffect(() => {
     if (!surface) return;
-    if (!enabled) {
-      // Switched off: the other views go, their chats kept for when it is on again.
-      for (const v of views.list().slice(1)) closeRef.current(v, true);
-      views.show(views.list()[0]);
-      return;
-    }
+    if (!enabled) return;
     let live = true;
     loadChatViews(surface).then(
       (saved) => live && views.restore(saved),
@@ -164,9 +165,16 @@ export function ChatSessionHost(p: ViewProps) {
     };
   }, [surface, enabled, views]);
 
+  // Switched off: the other views go, their chats kept for when it is on again. One that is running
+  // stays (with the switcher, so it can be reached) and goes when it has stopped.
+  const runningKey = list.filter((v) => views.get(v)?.chat.running).join(',');
+  useEffect(() => {
+    if (!surface || enabled) return;
+    for (const v of views.list().slice(1)) closeRef.current(v, true);
+    if (views.list().length === 1) views.show(FIRST_VIEW);
+  }, [surface, enabled, views, listKey, runningKey]);
+
   // The list is kept while the screen is on, so a reopen brings the views back.
-  const list = views.list();
-  const listKey = list.join(',');
   useEffect(() => {
     if (surface && enabled) void storeChatViews(surface, list).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -186,7 +194,7 @@ export function ChatSessionHost(p: ViewProps) {
   const shown = views.shown;
   return (
     <>
-      {enabled && <TestViewSwitcher views={views} store={lanes.store} onAdd={() => void add()} onClose={(v) => close(v)} />}
+      {(enabled || list.length > 1) && <TestViewSwitcher views={views} store={lanes.store} canAdd={enabled} onAdd={() => void add()} onClose={(v) => close(v)} />}
       {list.map((v) => (
         <ChatSessionView key={v} {...p} view={v} shown={v === shown} surface={surface} />
       ))}

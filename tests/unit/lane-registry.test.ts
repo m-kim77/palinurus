@@ -15,13 +15,23 @@ describe('lane registry', () => {
     expect(new Set([chat.id, mcp.id, delegated.id, auto.id]).size).toBe(4);
   });
 
-  it('a chat lane uses up no lane colour: the sessions get the colours they had before the chat was a lane', () => {
+  it('the first view uses up no lane colour: the sessions get the colours they had before the chat was a lane', () => {
     const plain = new LaneStore();
     const before = ['s1', 's2'].map((session) => plain.open({ kind: 'mcp', session, client: 'Claude Code' }).color);
     const store = new LaneStore();
     store.ensureChat('c1', 'v1', 'Sonnet');
     const after = ['s1', 's2'].map((session) => store.open({ kind: 'mcp', session, client: 'Claude Code' }).color);
     expect(after).toEqual(before);
+  });
+
+  it('every other view owns a group, so views and sessions never share a colour', () => {
+    const store = new LaneStore();
+    store.ensureChat('c1', 'v1', 'Sonnet');
+    const v2 = store.ensureChat('c1', 'v2', 'Sonnet');
+    const v3 = store.ensureChat('c1', 'v3', 'Sonnet');
+    const mcp = store.open({ kind: 'mcp', session: 's1', client: 'Claude Code' });
+    const colors = [v2, v3, mcp].map((l) => l.color);
+    expect(new Set(colors).size).toBe(3);
   });
 
   it('keeps one chat lane per conversation tab, all pointing at the same history key', () => {

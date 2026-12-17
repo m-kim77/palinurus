@@ -17,7 +17,8 @@ vi.hoisted(() => {
 
 import { executeTool, type ToolContext } from '../../src/lib/agent/tools';
 import { getToolDefs } from '../../src/lib/agent/tool-defs';
-import { clearAllCaptures, MAX_CAPTURES_PER_CLIENT, MAX_CAPTURE_BYTES, saveCapture, validateCaptureName } from '../../src/lib/files/captures';
+import { chatClientId } from '../../src/lib/chat-session';
+import { clearAllCaptures, forgetCaptures, hasCaptures, MAX_CAPTURES_PER_CLIENT, MAX_CAPTURE_BYTES, saveCapture, validateCaptureName } from '../../src/lib/files/captures';
 import type { FolderSource } from '../../src/lib/files/store';
 import { forgetClient } from '../../src/lib/read/store';
 import type { BrowserController } from '../../src/lib/browser/actions';
@@ -196,6 +197,33 @@ describe('session screenshot captures (@captures/)', () => {
     forgetClient('mcp:client-a');
     const listAAfter = await executeTool('list_files', { path: '@captures' }, ctxA);
     expect(listAAfter.text).toBe('No files.');
+  });
+
+  it('keeps each chat view’s captures to that view and forgets only its own', async () => {
+    const b = fakeBrowser(SAMPLE_PNG);
+    const viewA = makeCtx(b, { clientId: chatClientId('v1') });
+    const viewB = makeCtx(b, { clientId: chatClientId('v2'), confirmUpload: vi.fn(async () => true) });
+
+    await executeTool('screenshot', { save_as: 'a.png' }, viewA);
+    await executeTool('screenshot', { save_as: 'b.png' }, viewB);
+
+    // Neither view lists, reads or uploads the other's capture.
+    expect((await executeTool('list_files', { path: '@captures' }, viewB)).text).toContain('b.png');
+    expect((await executeTool('list_files', { path: '@captures' }, viewB)).text).not.toContain('a.png');
+    expect((await executeTool('read_file', { path: '@captures/a.png' }, viewB)).error).toBe(true);
+    expect((await executeTool('upload_file', { ref: 1, path: '@captures/a.png' }, viewB)).error).toBe(true);
+
+    // New chat in view B forgets B's captures only.
+    forgetCaptures(chatClientId('v2'));
+    expect(hasCaptures(chatClientId('v2'))).toBe(false);
+    expect((await executeTool('list_files', { path: '@captures' }, viewA)).text).toContain('a.png');
+    // The same name can be saved again in each view.
+    expect((await executeTool('screenshot', { save_as: 'a.png' }, viewB)).error).toBeFalsy();
+
+    // Closing a view (forgetClient) takes its captures too, and nobody else's.
+    forgetClient(chatClientId('v2'));
+    expect(hasCaptures(chatClientId('v2'))).toBe(false);
+    expect(hasCaptures(chatClientId('v1'))).toBe(true);
   });
 
   it('exposes screenshot.save_as and file/upload tools when vision is enabled even with no local folders', () => {

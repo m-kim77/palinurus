@@ -164,7 +164,7 @@ export interface ToolContext {
   captchaPollMs?: number;
   /**
    * Who is calling, for state the read tools keep per caller (load_all's collected text, list_images'
-   * ids): "mcp:<session>" for each MCP client; absent for the side panel's chat and automation runs.
+   * ids): "mcp:<session>" for each MCP client, "chat:<view>" for each of the side panel's chat views; absent for automation runs.
    */
   clientId?: string;
   /** ask_page's reader model; present = a model connection exists and ask_page is offered. */

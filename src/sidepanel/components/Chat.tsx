@@ -76,7 +76,7 @@ export function Chat({
   /** The name of the other lane (session) that has this tab, if one has it: the chat cannot add it. */
   ownerOf?: (tabId: number) => string | undefined;
 }) {
-  const tabs = useTabList();
+  const tabs = useTabList(shown);
   const [localInput, setLocalInput] = useState('');
   const input = draft ? draft.value : localInput;
   const inputRef = useRef(input);
@@ -456,7 +456,7 @@ export function Chat({
       )}
 
       {/* Korean verification windows only: not offered in other languages. */}
-      {!chat.running && getLang() === 'ko' && <IdentityChip viewing={target.tab} openSettings={openSettings} />}
+      {!chat.running && getLang() === 'ko' && <IdentityChip viewing={target.tab} openSettings={openSettings} paused={!shown} />}
       <div className="messages" ref={listRef} data-testid="messages">
         {!chat.items.length && (
           <div className="empty">

@@ -219,7 +219,17 @@ export async function storeChat(surface: ChatSurface, chat: ChatSnapshot, view: 
   return 'saved';
 }
 
-/** Forgets a view's saved chat: the view was closed. */
+type DropListener = (key: string) => void;
+const dropListeners = new Set<DropListener>();
+
+/** Calls `listener` with the storage key of every chat dropped by `dropChat`; returns the way to stop. */
+export function onChatDropped(listener: DropListener): () => void {
+  dropListeners.add(listener);
+  return () => void dropListeners.delete(listener);
+}
+
+/** Forgets a view's saved chat: the view was closed. A save still waiting for it is cancelled first. */
 export async function dropChat(surface: ChatSurface, view: string): Promise<void> {
+  dropListeners.forEach((listener) => listener(chatKey(surface, view)));
   await chrome.storage.session.remove(chatKey(surface, view));
 }

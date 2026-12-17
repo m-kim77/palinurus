@@ -11,6 +11,12 @@ export interface ChatSurface {
 /** The panel's first conversation tab: the only one while the session screen is off. */
 export const FIRST_VIEW = 'v1';
 
+/**
+ * Who a view's tool calls are, for what the tools keep per caller (@captures/, the read store): one
+ * per view, so a view's AI never sees another view's captures. Not a storage key.
+ */
+export const chatClientId = (view: string = FIRST_VIEW): string => `chat:${view}`;
+
 const CHAT_PREFIX = 'chat:';
 const VIEWS_PREFIX = 'chatviews:';
 /** The session-screen drafts of a panel's views (sessions/ui-state.ts keys them by surfaceId and view). */

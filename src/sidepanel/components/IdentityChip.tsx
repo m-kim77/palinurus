@@ -62,13 +62,15 @@ interface IdentityChipProps {
   /** The tab the panel acts on: the one the user picked, else the one they are viewing. */
   viewing: chrome.tabs.Tab | null;
   openSettings: (section?: string) => void;
+  /** The chip's conversation tab is hidden: nothing is polled until it is shown again. */
+  paused?: boolean;
 }
 
 /**
  * "Fill my details" for a verification form that is open now, without any model involved.
  * It fills the fields only: consents and the request button stay with the user.
  */
-export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
+export function IdentityChip({ viewing, openSettings, paused = false }: IdentityChipProps) {
   const [form, setForm] = useState<FoundForm | null>(null);
   const [choices, setChoices] = useState<IdentityProfile[] | null>(null);
   const [note, setNote] = useState('');
@@ -81,6 +83,11 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
   const viewingId = viewing?.id;
 
   useEffect(() => {
+    if (paused) {
+      // What was found is old by the time the chip is shown again.
+      setForm(null);
+      return;
+    }
     // Per effect, not a shared ref: a check started for the previous tab must not set this one's form.
     let cancelled = false;
     const check = async () => {
@@ -97,7 +104,7 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [viewingId]);
+  }, [viewingId, paused]);
 
   useEffect(() => {
     setChoices(null);

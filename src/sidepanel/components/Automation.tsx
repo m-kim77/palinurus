@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { runAgent } from '../../lib/agent/agent';
+import { forgetCaptures } from '../../lib/files/captures';
 import { parseCases, runBatch, shownText, statusLabel, substituteVars, summarize, toHTML, toJSON, toMarkdown, type CaseResult } from '../../lib/agent/batch';
 import { findSavedScripts } from '../../lib/agent/replay';
 import { toPlaywright } from '../../lib/agent/steps';
@@ -376,6 +377,7 @@ export function Automation({ tabVisible, settings, target, folders, onViewReques
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      forgetCaptures(undefined);
       runLock.set(false);
       setSuggesting(false);
       abort.current = null;

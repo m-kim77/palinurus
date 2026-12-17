@@ -16,6 +16,7 @@ import { describeCall } from '../../lib/agent/tools';
 import type { SnapshotMemo } from '../../lib/browser/delta';
 import { aliasFor, TabScope } from '../../lib/browser/tabscope';
 import type { UserActionReason, UserActionResult } from '../../lib/agent/tools';
+import { chatClientId } from '../../lib/chat-session';
 import { forgetCaptures } from '../../lib/files/captures';
 import type { FolderSource } from '../../lib/files/store';
 import { createClient, type ChatMessage } from '../../lib/providers';
@@ -191,7 +192,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     aliases.current = new Map();
     closableTabs.current = new Set();
     secrets.current = new Set();
-    forgetCaptures(undefined);
+    forgetCaptures(chatClientId(lane.view));
     attachmentsByItemId.current = new Map();
     allowance.current = newSessionAllowance();
     // A tab the chat took by itself is let go; tabs the user picked stay picked.
@@ -220,7 +221,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     aliases.current = new Map();
     closableTabs.current = new Set();
     secrets.current = new Set();
-    forgetCaptures(undefined);
+    forgetCaptures(chatClientId(lane.view));
     attachmentsByItemId.current = new Map();
     allowance.current = newSessionAllowance();
     if (target.scopeBy === 'chat') target.setScope([], 'chat');
@@ -467,6 +468,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         unlockVault: vaultUnlocker(ctrl.signal, setUnlockPending),
         activeSecrets: secrets.current,
         turnSecrets,
+        clientId: chatClientId(lane.view),
         requestUserAction: (reason, message) => waitForResume('tool', reason, message),
         ask,
         allowance: allowance.current,

@@ -1,4 +1,5 @@
 /** The lane list as immutable state: make, look up, list and end lanes (workspaces §3, §3.1). */
+import { FIRST_VIEW } from '../chat-session';
 import { pickColor } from './colors';
 import { laneName, smallestFree } from './names';
 import type { Lane, LaneActivity, LaneColor, LaneId, LaneOwner, LaneSpec, PendingItem, Step } from './types';
@@ -30,12 +31,20 @@ function ownerOfSpec(spec: LaneSpec): LaneOwner {
   return owner;
 }
 
+/**
+ * Whether the lane's tab group takes a lane colour. The first view's tabs are the chat's own group,
+ * in the model's colour; every other lane (the other views, sessions, runs) has a group of its own.
+ */
+function ownsLaneColor(lane: Lane): boolean {
+  return !(lane.owner.kind === 'chat' && lane.owner.view === FIRST_VIEW);
+}
+
 /** Makes a live lane named and coloured against the live lanes. */
 export function openLane(reg: LaneRegistry, spec: LaneSpec): Step<LaneRegistry, Lane> {
   const live = listLanes(reg, { live: true });
   const number = smallestFree(live.filter((l) => l.client === spec.client).map((l) => l.number));
-  // A chat's tabs show in the chat's own group, in the model's colour: chat lanes use up no lane colour.
-  const color: LaneColor = pickColor(live.filter((l) => l.kind !== 'chat').map((l) => l.color));
+  // The first view's tabs show in the chat's own group, in the model's colour: it uses up no lane colour.
+  const color: LaneColor = pickColor(live.filter(ownsLaneColor).map((l) => l.color));
   const lane: Lane = {
     id: `lane-${reg.next}`,
     kind: spec.kind,

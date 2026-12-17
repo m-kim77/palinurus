@@ -17,6 +17,7 @@ import type { FolderSource } from '../files/store';
 import { createClient, type ChatMessage, type ProviderConfig } from '../providers';
 import { thinkingOf } from '../providers/thinking';
 import { appendUsageRecord, type RunReason } from '../usage/store';
+import { forgetCaptures } from '../files/captures';
 import { buildSystemPrompt, runAgent } from './agent';
 import { maskSecrets, secretRanges, type Step } from './steps';
 import { pruneHistory } from './history';
@@ -295,7 +296,16 @@ export async function loadStartPage(browser: BrowserController, url: string) {
   }
 }
 
+/** Runs the cases. Their captures (the shared no-caller bucket) are kept between the cases and forgotten when the batch ends. */
 export async function runBatch(opts: BatchOptions): Promise<CaseResult[]> {
+  try {
+    return await runCases(opts);
+  } finally {
+    forgetCaptures(undefined);
+  }
+}
+
+async function runCases(opts: BatchOptions): Promise<CaseResult[]> {
   const results: CaseResult[] = opts.cases.map((c) => ({
     id: c.id,
     title: c.title,
