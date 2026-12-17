@@ -29,6 +29,8 @@ const (
 
 type Session struct {
 	ID string
+	// secret is the MCP proof secret (see proof.go): in the private MCP folder and sent to the panel only.
+	secret string
 	StartRequest
 	seq         uint64
 	tempFiles   []string

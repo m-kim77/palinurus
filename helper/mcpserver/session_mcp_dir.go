@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/m-kim77/palinurus/helper/sandbox"
 )
@@ -66,16 +67,26 @@ func protectedSessionRoot(tempDir string) (string, bool) {
 // helper must be an ancestor of this process, and the session folder, the
 // MCP folder and the file must be private and owned by this user.
 func readSessionMCPEnv(root string, ppid int, lookupParent func(int) (int, error)) map[string]string {
+	mcpDir, ok := privateMCPDir(root, ppid, lookupParent)
+	if !ok {
+		return nil
+	}
+	return readEnvFile(filepath.Join(mcpDir, sessionEnvFileName), os.Getuid())
+}
+
+// privateMCPDir is root's MCP folder once root's helper is known to be an
+// ancestor of this process and both folders are private and ours.
+func privateMCPDir(root string, ppid int, lookupParent func(int) (int, error)) (string, bool) {
 	helperPID, _ := sandbox.SessionDirPID(filepath.Base(root))
 	if !isAncestor(helperPID, ppid, lookupParent) {
-		return nil
+		return "", false
 	}
 	uid := os.Getuid()
 	mcpDir := filepath.Join(root, sandbox.SessionMCPName)
 	if !isPrivateOwnedDir(root, uid) || !isPrivateOwnedDir(mcpDir, uid) {
-		return nil
+		return "", false
 	}
-	return readEnvFile(filepath.Join(mcpDir, sessionEnvFileName), uid)
+	return mcpDir, true
 }
 
 // isAncestor reports whether target is startPPID or one of its ancestors.
@@ -96,4 +107,32 @@ func isAncestor(target, startPPID int, lookupParent func(int) (int, error)) bool
 		pid = parent
 	}
 	return false
+}
+
+// findSessionSecret reads this session's proof secret from the same private
+// folder findSessionEnv uses (TMPDIR's sibling for a protected session, else
+// PALINURUS_SESSION_DIR), with the same checks. There is no fallback to the
+// helper root, which could hold another session's file: a session with no
+// folder of its own has no secret and cannot prove its terminal session.
+func findSessionSecret(sessionDir, tempDir string, ppid int, lookupParent func(int) (int, error)) string {
+	root, ok := protectedSessionRoot(tempDir)
+	if !ok && sessionDir != "" {
+		root, ok = sessionEnvRoot(sessionDir)
+	}
+	if !ok {
+		return ""
+	}
+	mcpDir, ok := privateMCPDir(root, ppid, lookupParent)
+	if !ok {
+		return ""
+	}
+	file := filepath.Join(mcpDir, sandbox.SessionSecretFile)
+	if !isPrivateOwnedFile(file, os.Getuid()) {
+		return ""
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
 }

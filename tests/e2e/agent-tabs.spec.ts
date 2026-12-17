@@ -4,6 +4,10 @@ import { expect, test } from './fixtures';
 import { freePort, helperMcpClient, textOf } from './mcp-client';
 import { startSite } from './servers';
 
+// The helper's proof secret of the session "s-bg", and one another session (a sibling) holds.
+const SECRET = randomBytes(32).toString('hex');
+const SIBLING_SECRET = randomBytes(32).toString('hex');
+
 let site: Awaited<ReturnType<typeof startSite>>;
 test.beforeAll(async () => {
   site = await startSite();
@@ -116,7 +120,7 @@ test('background mode collapses Pilot group, updates static labels/colors, suppo
       done: true,
     },
   });
-  await emit({ kind: 'helper', message: { type: 'started', session_id: 's-bg', workspace_id: 'w1', agent: 'claude' } });
+  await emit({ kind: 'helper', message: { type: 'started', session_id: 's-bg', workspace_id: 'w1', agent: 'claude', session_secret: SECRET } });
 
   // Target tab is grouped with static working label "🤖 Pilot ●".
   await expect.poll(() => groupOf(targetTabId)).toBeGreaterThan(0);
@@ -140,7 +144,7 @@ test('background mode collapses Pilot group, updates static labels/colors, suppo
   await expect(panel.getByTestId('terminal-collapse-notice')).toHaveCount(0);
 
   // Connect the terminal CLI's MCP server (its calls carry the terminal session's id) and operate inside the COLLAPSED tab group!
-  const claude = await helperMcpClient('claude-code', port, token, 's-bg');
+  const claude = await helperMcpClient('claude-code', port, token, 's-bg', SECRET);
   let openedTabId = -1;
   try {
     await expect(panel.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 30_000 });
@@ -167,6 +171,19 @@ test('background mode collapses Pilot group, updates static labels/colors, suppo
     const shotRes = await claude.callTool({ name: 'screenshot', arguments: {} });
     const imgPart = (shotRes.content as Array<{ type: string; data?: string }>).find((c) => c.type === 'image');
     expect(imgPart?.data && imgPart.data.length > 100).toBe(true);
+
+    // 2b. A sibling session that names "s-bg" but holds another secret (a prompt-injected CLI) gets nothing of it:
+    // its claim is refused and logged, the call still runs as an outside one.
+    const refusedRecords = panel.locator('[data-testid=bridge-record][data-status=declined]').filter({ hasText: 'Terminal session id refused' });
+    const spoof = await helperMcpClient('spoofer', port, token, 's-bg', SIBLING_SECRET);
+    try {
+      await spoof.callTool({ name: 'list_tabs', arguments: {} });
+      await panel.getByTestId('bridge-indicator').click();
+      await expect(refusedRecords).toHaveCount(1);
+      await panel.getByTestId('tab-terminal').click();
+    } finally {
+      await spoof.close();
+    }
 
     // Switch back to T1 (without fronting it) and click a non-risky button via debugger while collapsed.
     const swRes = textOf(await claude.callTool({ name: 'switch_tab', arguments: { tab: 'T1' } }));

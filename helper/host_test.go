@@ -121,6 +121,8 @@ type wireReply struct {
 	Sessions    []runningSession
 	Protection  *sandbox.Status
 	Done        *bool
+	// SessionSecret is on started: the MCP proof secret.
+	SessionSecret string `json:"session_secret"`
 }
 
 func TestCancelledFolderSelectionRepliesWithoutAddingWorkspace(t *testing.T) {

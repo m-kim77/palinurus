@@ -24,6 +24,10 @@ const (
 	// SessionMCPName is the session's MCP folder; the MCP server finds it
 	// as TMPDIR's sibling.
 	SessionMCPName = "m"
+	// SessionSecretFile is the file in the MCP folder (0600) that holds the
+	// session's proof secret: what the MCP server proves its terminal session
+	// with. It is never in a process argument or environment.
+	SessionSecretFile = "session-secret"
 	// SessionTempName is the session's TMPDIR folder name.
 	SessionTempName = sessionTempName
 	// SessionDirEnv names the variable the helper sets on a session without a

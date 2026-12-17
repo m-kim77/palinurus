@@ -213,6 +213,9 @@ type runningSession struct {
 	Activity    string          `json:"activity"`
 	TaskID      string          `json:"task_id,omitempty"`
 	Protection  *sandbox.Status `json:"protection,omitempty"`
+	// SessionSecret is the MCP proof secret, for a panel that opens after the session started
+	// (the extension keeps it in memory only, like the one in `started`).
+	SessionSecret string `json:"session_secret,omitempty"`
 }
 
 func describeSession(s *session.Session) *runningSession {
@@ -220,6 +223,7 @@ func describeSession(s *session.Session) *runningSession {
 	return &runningSession{
 		SessionID: s.ID, WorkspaceID: s.WorkspaceID, Agent: s.Agent,
 		TaskID: s.TaskID, Activity: activityState(s.Status()), Protection: &protection,
+		SessionSecret: s.ProofSecret(),
 	}
 }
 
@@ -254,6 +258,9 @@ type startedMessage struct {
 	WorkspaceID string         `json:"workspace_id"`
 	Agent       string         `json:"agent"`
 	Protection  sandbox.Status `json:"protection"`
+	// SessionSecret is the session's MCP proof secret, for the panel to hold in memory.
+	// Sent here and written to the session's private folder; nowhere else.
+	SessionSecret string `json:"session_secret,omitempty"`
 }
 
 func (h *host) send(message any) { h.enqueue(transport.Outbound{Message: message}) }
@@ -531,7 +538,7 @@ func (h *host) onEvent(event session.Event) {
 			map[string]any{"agent": event.Agent, "protection": string(event.Protection.Level)})
 		h.send(startedMessage{
 			Type: "started", SessionID: event.SessionID, WorkspaceID: event.WorkspaceID, Agent: event.Agent,
-			Protection: event.Protection.Wire(),
+			Protection: event.Protection.Wire(), SessionSecret: event.ProofSecret,
 		})
 		h.sessionStarted(event.SessionID)
 	case session.PTYOutput:

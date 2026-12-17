@@ -120,8 +120,21 @@ func TestOldStartWithoutRightsKeepsTodaysLaunch(t *testing.T) {
 	if tmp != os.Getenv("TMPDIR") || cwd != f.dir {
 		t.Fatalf("TMPDIR %q, cwd %q changed", tmp, cwd)
 	}
-	if names := sessionFolders(t); len(names) != 0 {
-		t.Fatalf("made a session folder: %v", names)
+	// Only the proof secret needs a folder: it holds nothing else.
+	names := sessionFolders(t)
+	if len(names) != 1 {
+		t.Fatalf("session folders: %v", names)
+	}
+	root := filepath.Join(os.TempDir(), names[0])
+	var files []string
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, strings.TrimPrefix(path, root+"/"))
+		}
+		return nil
+	})
+	if !slices.Equal(files, []string{"m/" + sandbox.SessionSecretFile}) {
+		t.Fatalf("files in the session folder: %v", files)
 	}
 }
 

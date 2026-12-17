@@ -96,23 +96,46 @@ func withSessionEnvDir(cli session.Adapter, dir string) session.Adapter {
 // shared file, shared is true, and only one such session may run at a time
 // (errSharedEnvBusy). Any other failure to make the folder fails the start.
 func (h *host) sessionEnvFolder(cli session.Adapter, plan *sandbox.Plan) (started session.Adapter, root string, shared bool, err error) {
-	if plan.MCPDir() != "" || !writesSessionEnv(cli) {
+	if plan.MCPDir() != "" {
 		return cli, "", false, nil
 	}
+	// Every session gets its private folder: the MCP server's proof secret lives there,
+	// and for a CLI that writes session-env.json so does that file.
+	writes := writesSessionEnv(cli)
 	if h.tempParent == "" {
-		log.Print("session env: no temp parent; using the helper root's shared session-env.json")
-		return h.sharedEnvStart(cli)
+		log.Print("session env: no temp parent")
+		return h.noSessionEnvFolder(cli, writes)
 	}
 	root, err = sandbox.NewSessionEnvDir(h.tempParent, os.Getpid())
 	if errors.Is(err, sandbox.ErrSharedTemp) {
-		log.Printf("session env: %v; using the helper root's shared session-env.json", err)
-		return h.sharedEnvStart(cli)
+		log.Printf("session env: %v", err)
+		return h.noSessionEnvFolder(cli, writes)
 	}
 	if err != nil {
 		log.Printf("session env: could not make the session folder: %v", err)
+		if !writes {
+			// Only the proof secret needed it: the session starts, its MCP server cannot prove itself.
+			return cli, "", false, nil
+		}
 		return nil, "", false, err
 	}
+	if !writes {
+		return cli, root, false, nil
+	}
 	return withSessionEnvDir(cli, filepath.Join(root, sandbox.SessionMCPName)), root, false, nil
+}
+
+// noSessionEnvFolder is a session that cannot have a private folder (no temp
+// parent, or one inside the shared /tmp). One that writes session-env.json
+// keeps writing the helper root's one shared file, so only one such session
+// may run at a time (errSharedEnvBusy); the others start without a proof
+// secret, so their MCP servers cannot prove their session.
+func (h *host) noSessionEnvFolder(cli session.Adapter, writes bool) (session.Adapter, string, bool, error) {
+	if !writes {
+		return cli, "", false, nil
+	}
+	log.Print("session env: using the helper root's shared session-env.json")
+	return h.sharedEnvStart(cli)
 }
 
 func (h *host) sharedEnvStart(cli session.Adapter) (session.Adapter, string, bool, error) {

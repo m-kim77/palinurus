@@ -9,7 +9,7 @@ import { after, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
 import { Bridge } from '../src/bridge.ts';
 import { Hub } from '../src/hub.ts';
-import { makeProof, newSessionKey, randomHex, SESSION_PROOF_CAP, verifySessionAnswer, type PeerRole } from '../src/protocol.ts';
+import { makeProof, makeTerminalProof, newSessionKey, randomHex, SESSION_PROOF_CAP, verifySessionAnswer, verifyTerminalProof, type PeerRole } from '../src/protocol.ts';
 
 const TOKEN = randomHex(32);
 const TOOLS = [{ name: 'get_page', description: 'Get the page', parameters: { type: 'object', properties: {} } }];
@@ -262,5 +262,47 @@ describe('return after a relay change', () => {
     assert.notEqual(fresh.key, kept.key);
     const proof = await challenge(after, fresh.session);
     assert.equal(await verifySessionAnswer(kept.key, proof.nonce, fresh.session, proof.answer.signature), false);
+  });
+});
+
+describe('terminal session proof', () => {
+  const SECRET = '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
+  const NONCE = '0123456789abcdef0123456789abcdef';
+  const TERMINAL = 'T3STSESSIONID234567ABCDEFG';
+
+  it('is the HMAC the Go server computes (fixed vector), bound to nonce, connection, terminal id and secret', async () => {
+    const proof = await makeTerminalProof(SECRET, NONCE, 'ab12cd34ef56', TERMINAL);
+    assert.equal(proof, 'f06b535e00cd1a32aad086159e1a7ec4a23e3eafdec98eab07caa25cab6ecaa8');
+    assert.equal(await verifyTerminalProof(SECRET, NONCE, 'ab12cd34ef56', TERMINAL, proof), true);
+    assert.equal(await verifyTerminalProof(SECRET, `${NONCE}0`, 'ab12cd34ef56', TERMINAL, proof), false);
+    assert.equal(await verifyTerminalProof(SECRET, NONCE, 'ab12cd34ef57', TERMINAL, proof), false);
+    assert.equal(await verifyTerminalProof(SECRET, NONCE, 'ab12cd34ef56', 'OTHER', proof), false);
+    assert.equal(await verifyTerminalProof('ff'.repeat(32), NONCE, 'ab12cd34ef56', TERMINAL, proof), false);
+    assert.equal(await verifyTerminalProof(SECRET, NONCE, 'ab12cd34ef56', TERMINAL, 'nope'), false);
+  });
+
+  it('the hub passes a relay’s well-formed terminal proof on to the panel, and drops a malformed one', async () => {
+    const hub = new Hub({ port: await freePort(), token: TOKEN });
+    await hub.listen();
+    cleanups.push(() => hub.close());
+    const panel = panelOn(hub.port);
+    await until('panel', () => panel.state.ready);
+    const relay = peer(hub.port, 'relay');
+    await until('relay', () => relay.state.ready);
+    const key = await newSessionKey();
+    relay.send({ type: 'register', key: key.publicKey });
+    await until('register', () => panel.of('register').length === 1);
+    const session = panel.of('register')[0].session as string;
+    const proof = await makeTerminalProof(SECRET, NONCE, session, TERMINAL);
+    const signature = await key.sign(NONCE, session);
+    relay.send({ type: 'answer', nonce: NONCE, signature, terminal: TERMINAL, terminal_proof: proof });
+    relay.send({ type: 'answer', nonce: NONCE, signature, terminal: 'bad id!', terminal_proof: 'zz' });
+    await until('answers', () => panel.of('answer').length === 2);
+    const [good, bad] = panel.of('answer');
+    assert.equal(good.terminal, TERMINAL);
+    assert.equal(good.terminal_proof, proof);
+    assert.equal(bad.terminal, undefined);
+    assert.equal(bad.terminal_proof, undefined);
+    assert.equal(bad.signature, signature);
   });
 });

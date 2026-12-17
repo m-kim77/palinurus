@@ -33,6 +33,9 @@ type Event struct {
 	UserStopped bool
 	// Protection is set on Started.
 	Protection sandbox.Status
+	// ProofSecret is set on Started: the session's MCP proof secret, for the
+	// panel only. Never log or audit an Event whole.
+	ProofSecret string
 }
 
 type StartRequest struct {
@@ -50,10 +53,11 @@ type StartRequest struct {
 	Plan       *sandbox.Plan
 	Protection sandbox.Status
 	// EnvRoot is the private folder (pal-s-<pid>-*) of a session without a
-	// protection plan whose adapter writes session-env.json: the file is in
-	// its m folder. The CLI gets the folder in PALINURUS_SESSION_DIR, and it
-	// is removed with the session. Empty for protected sessions (the plan
-	// has their folders) and for CLIs that write no such file.
+	// protection plan: its m folder holds the session's proof secret and, for
+	// an adapter that writes one, session-env.json. The CLI and its MCP server
+	// get the folder in PALINURUS_SESSION_DIR, and it is removed with the
+	// session. Empty for protected sessions (the plan has their folders) and
+	// when no private folder could be made.
 	EnvRoot string
 	// ProfileEnv is the account's environment (CODEX_HOME, CLAUDE_CONFIG_DIR,
 	// HOME, AGY_CLI_FORCE_FILE_TOKEN_STORAGE), already checked by the host.
@@ -143,8 +147,17 @@ func (m *AgentManager) Start(request StartRequest, adapter Adapter) (*Session, e
 	m.nextSeq++
 	seq := m.nextSeq
 	m.mu.Unlock()
+	secret, err := newProofSecret()
+	if err != nil {
+		m.mu.Lock()
+		m.releasePendingLocked(request)
+		m.mu.Unlock()
+		removeTempFiles(sessionTemp(request))
+		return nil, err
+	}
 	s := &Session{
 		ID:           rand.Text(),
+		secret:       secret,
 		StartRequest: request,
 		seq:          seq,
 		adapter:      adapter,
@@ -159,6 +172,9 @@ func (m *AgentManager) Start(request StartRequest, adapter Adapter) (*Session, e
 		m.mu.Unlock()
 		m.removeUnshared(s, files)
 		return nil, err
+	}
+	if err := writeProofSecret(request, secret); err != nil {
+		return fail(sessionTemp(request), err)
 	}
 	ctl, err := listenControl()
 	if err != nil {
@@ -194,7 +210,7 @@ func (m *AgentManager) Start(request StartRequest, adapter Adapter) (*Session, e
 	m.current = s
 	m.mu.Unlock()
 
-	m.publish(Event{Kind: Started, SessionID: s.ID, WorkspaceID: s.WorkspaceID, Agent: s.Agent, Protection: s.Protection})
+	m.publish(Event{Kind: Started, SessionID: s.ID, WorkspaceID: s.WorkspaceID, Agent: s.Agent, Protection: s.Protection, ProofSecret: s.secret})
 	if m.StartedGuard != nil {
 		m.StartedGuard.Unlock()
 	}

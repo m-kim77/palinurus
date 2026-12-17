@@ -8,6 +8,7 @@
 
 import { ACCOUNT_ENV_NAMES, checkEnvOverride, type AccountEnv, type AccountEnvName } from '../accounts';
 import type { EndedSessionRecord } from './ended-session';
+import { validTerminalSecret } from '../../../mcp-bridge/src/protocol';
 
 export const TERMINAL_PORT_NAME = 'terminal';
 
@@ -225,6 +226,11 @@ export type HelperHelloMessage = {
   session?: RunningSessionInfo | null;
   /** Every running session, oldest first. Absent from helpers that run one session at a time. */
   sessions?: RunningSessionInfo[];
+  /**
+   * The proof secrets of the sessions listed above, by session id, for the panel's memory only (see
+   * terminal-secrets.ts). Taken out of the entries so a session's info never holds one.
+   */
+  session_secrets?: Record<string, string>;
 };
 
 export type HelperToExtMessage =
@@ -240,7 +246,8 @@ export type HelperToExtMessage =
   /** The CLI's remaining limits, sent when a value changes. An empty list means none are known to still apply. */
   | { type: 'limits'; session_id: string; windows: LimitWindow[] }
   | { type: 'workspaces'; workspaces: WorkspaceInfo[]; workspace_id?: string; seq?: number; done?: boolean }
-  | { type: 'started'; session_id: string; workspace_id: string; agent: string; protection?: ProtectionStatus }
+  /** `session_secret`: the session's proof secret, for the panel's memory only (see terminal-secrets.ts). */
+  | { type: 'started'; session_id: string; workspace_id: string; agent: string; protection?: ProtectionStatus; session_secret?: string }
   | { type: 'event'; session_id: string; event: 'pty_output'; data: string }
   | { type: 'replay'; session_id: string; data: string; seq?: number; done?: boolean }
   | { type: 'activity'; session_id: string; state: ActivityState }
@@ -407,6 +414,16 @@ function parseRunningSession(raw: unknown): RunningSessionInfo | null {
   return out;
 }
 
+/** The well-formed `session_secret` of each listed session, by its id. Entries that were refused are not read. */
+function sessionSecretsOf(raw: Record<string, unknown>): Record<string, string> | undefined {
+  const entries = [raw.session, ...(Array.isArray(raw.sessions) ? raw.sessions : [])];
+  const out: Record<string, string> = {};
+  for (const e of entries) {
+    if (isRecord(e) && isNonEmptyString(e.session_id) && validTerminalSecret(e.session_secret)) out[e.session_id] = e.session_secret;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /** Every entry must be valid and ids unique; otherwise the whole list is refused. */
 function parseRunningSessions(raw: unknown): RunningSessionInfo[] | null {
   if (!Array.isArray(raw) || raw.length > MAX_HELLO_SESSIONS) return null;
@@ -550,6 +567,8 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
       const out: HelperHelloMessage = { type: 'hello', version: raw.version, os: raw.os, agents };
       if (session !== undefined) out.session = session;
       if (sessions !== undefined) out.sessions = sessions;
+      const secrets = sessionSecretsOf(raw);
+      if (secrets) out.session_secrets = secrets;
       return out;
     }
 
@@ -582,6 +601,7 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
       // A bad status drops only itself; the session did start.
       const protection = raw.protection === undefined ? null : parseProtection(raw.protection);
       if (protection) out.protection = protection;
+      if (validTerminalSecret(raw.session_secret)) out.session_secret = raw.session_secret;
       return out;
     }
 

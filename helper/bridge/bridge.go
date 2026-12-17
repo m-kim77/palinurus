@@ -46,6 +46,9 @@ type Bridge struct {
 	key *sessionKey
 	// The connected panel announced the session-proof capability.
 	panelProves bool
+	// The terminal session this process belongs to, if the helper started it: its id and
+	// the secret only the helper and this process know (see terminal.go). Nil otherwise.
+	terminal *terminalProof
 }
 
 type pending struct {
@@ -63,13 +66,29 @@ func (p pending) deliver(m Message) {
 	}
 }
 
-func Start(port int, token string, log func(string)) *Bridge {
+// Option tunes Start.
+type Option func(*Bridge)
+
+// WithTerminalSession makes the bridge prove that it belongs to the helper-started terminal
+// session `id`, whose secret the helper wrote to its private folder. Empty values change nothing.
+func WithTerminalSession(id, secret string) Option {
+	return func(b *Bridge) {
+		if validTerminalID(id) && validTerminalSecret(secret) {
+			b.terminal = &terminalProof{id: id, secret: secret}
+		}
+	}
+}
+
+func Start(port int, token string, log func(string), opts ...Option) *Bridge {
 	ctx, cancel := context.WithCancel(context.Background())
 	if log == nil {
 		log = func(string) {}
 	}
 	b := &Bridge{addr: "127.0.0.1:" + strconv.Itoa(port), token: token, log: log, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		changed: make(chan struct{}), relays: make(map[*peer]bool), pending: make(map[string]pending), session: randomHex(6)}
+	for _, opt := range opts {
+		opt(b)
+	}
 	if key, err := newSessionKey(); err == nil {
 		b.key = key
 	} else {

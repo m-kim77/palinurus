@@ -11,6 +11,8 @@ import {
   validSessionId,
   validSessionKey,
   validSignature,
+  validTerminalId,
+  validTerminalProof,
   type CallResult,
   type HubMessage,
   type PeerMessage,
@@ -337,7 +339,9 @@ export class Hub implements Route {
     } else if (msg.type === 'answer') {
       const session = this.sessions.get(ws);
       if (this.keys.has(ws) && session && validNonce(msg.nonce) && validSignature(msg.signature) && this.panel && this.panelProves) {
-        send(this.panel, { type: 'answer', session, nonce: msg.nonce, signature: msg.signature });
+        // A relay may carry a terminal proof (the panel checks it); a malformed one is dropped, the lane proof goes on.
+        const terminal = validTerminalId(msg.terminal) && validTerminalProof(msg.terminal_proof) ? { terminal: msg.terminal, terminal_proof: msg.terminal_proof } : {};
+        send(this.panel, { type: 'answer', session, nonce: msg.nonce, signature: msg.signature, ...terminal });
       }
     } else if (msg.type === 'bye') {
       this.leaving.add(ws);

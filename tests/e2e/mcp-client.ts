@@ -1,5 +1,7 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -37,15 +39,37 @@ export async function mcpClient(name: string, port: number, token: string): Prom
 export const logOf = (client: Client): string => (logs.get(client) ?? []).join('');
 
 /**
- * The helper's own MCP server (`palinurus mcp`), as the panel terminal starts it for its CLI: its
- * calls carry the terminal session's id (PALINURUS_SESSION_ID).
+ * What the helper does for a CLI session: a private pal-s-<pid>-* folder (the test process is the
+ * "helper", an ancestor of the MCP server) whose m folder holds the session's proof secret. Returns the
+ * folder, to name in PALINURUS_SESSION_DIR; the secret is never put in the environment.
  */
-export async function helperMcpClient(name: string, port: number, token: string, sessionId: string): Promise<Client> {
+function sessionFolder(secret: string): string {
+  const parent = mkdtempSync(join(tmpdir(), 'pw-session-'));
+  const root = join(parent, `pal-s-${process.pid}-abcdef`);
+  mkdirSync(join(root, 'm'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, 'm', 'session-secret'), secret, { mode: 0o600 });
+  process.once('exit', () => rmSync(parent, { recursive: true, force: true }));
+  return root;
+}
+
+/**
+ * The helper's own MCP server (`palinurus mcp`), as the panel terminal starts it for its CLI: its
+ * calls carry the terminal session's id (PALINURUS_SESSION_ID), and it proves the session with the
+ * secret in its private folder. Without a `secret` it has none (an older MCP server, or a program that
+ * only names the id).
+ */
+export async function helperMcpClient(name: string, port: number, token: string, sessionId: string, secret?: string): Promise<Client> {
   const transport = new StdioClientTransport({
     command: 'go',
     args: ['run', '.', 'mcp'],
     cwd: join(import.meta.dirname, '../../helper'),
-    env: { ...getDefaultEnvironment(), PALINURUS_TOKEN: token, PALINURUS_PORT: String(port), PALINURUS_SESSION_ID: sessionId },
+    env: {
+      ...getDefaultEnvironment(),
+      PALINURUS_TOKEN: token,
+      PALINURUS_PORT: String(port),
+      PALINURUS_SESSION_ID: sessionId,
+      ...(secret ? { PALINURUS_SESSION_DIR: sessionFolder(secret) } : {}),
+    },
     stderr: 'pipe',
   });
   const client = new Client({ name, version: '1.0.0' });

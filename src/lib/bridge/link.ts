@@ -13,6 +13,12 @@ export type LinkStatus =
   /** auth: the bridge has another token · hub-auth: the program on the port could not prove the token · busy: another panel is connected · version: different protocol. */
   | { state: 'refused'; reason: 'auth' | 'hub-auth' | 'busy' | 'version' };
 
+/** A process's claim to a terminal session, with its proof (see makeTerminalProof). */
+export interface TerminalProofClaim {
+  id: string;
+  proof: string;
+}
+
 export interface BridgeCall {
   id: string;
   name: string;
@@ -46,8 +52,11 @@ export interface LinkOptions {
   onSessionDrop?: (session: string) => void;
   /** The process of this session registered its public key. */
   onRegister?: (session: string, key: string) => void;
-  /** The session's answer to the panel's challenge. Never logged or shown. */
-  onAnswer?: (session: string, nonce: string, signature: string) => void;
+  /**
+   * The session's answer to the panel's challenge. Never logged or shown. `terminal` is set when
+   * the process claims a terminal session, with the proof it made for it.
+   */
+  onAnswer?: (session: string, nonce: string, signature: string, terminal?: TerminalProofClaim) => void;
   /** The connection to the bridge closed: every client's session is unreachable until it reconnects. */
   onDisconnect?: () => void;
 }
@@ -180,7 +189,11 @@ export class BridgeLink {
     if (msg.type === 'session-end') this.opts.onSessionEnd?.(session);
     else if (msg.type === 'session-drop') this.opts.onSessionDrop?.(session);
     else if (msg.type === 'register' && typeof msg.key === 'string') this.opts.onRegister?.(session, msg.key);
-    else if (msg.type === 'answer' && typeof msg.nonce === 'string' && typeof msg.signature === 'string') this.opts.onAnswer?.(session, msg.nonce, msg.signature);
+    else if (msg.type === 'answer' && typeof msg.nonce === 'string' && typeof msg.signature === 'string') {
+      // Both or none: a half claim is no claim. The check itself is the lanes' (the panel's secrets).
+      const terminal = typeof msg.terminal === 'string' && typeof msg.terminal_proof === 'string' ? { id: msg.terminal, proof: msg.terminal_proof } : undefined;
+      this.opts.onAnswer?.(session, msg.nonce, msg.signature, terminal);
+    }
   }
 
   /** Browser actions on the same tabs cannot overlap: calls run one after another, once admitted (direct ones beside them). */

@@ -10,11 +10,12 @@
  *
  * Nothing here touches Chrome; the panel wires it to the bridge link and the tab scope.
  */
-import { clientLabel, validSessionId, validSessionKey, verifySessionAnswer } from '../../../mcp-bridge/src/protocol';
+import { clientLabel, validSessionId, validSessionKey, validTerminalId, validTerminalProof, verifySessionAnswer } from '../../../mcp-bridge/src/protocol';
 import { realTimers, type TimerHandle, type Timers } from '../delegate/clock';
 import { BRIDGE_GRACE_MS } from '../delegate/limits';
 import type { Lane, LaneId, LaneStore, TabId } from '../lane';
 import { CHALLENGE_TTL_MS, ChallengeBook } from './challenges';
+import type { TerminalProofClaim } from './link';
 
 /** What a delegate run manager needs to hear (DelegateManager has these). Keyed by lane id. */
 export interface SessionLifecycle {
@@ -25,11 +26,16 @@ export interface SessionLifecycle {
 
 export type Verify = (key: string, nonce: string, session: string, signature: string) => Promise<boolean>;
 
+/** Whether a proof was made with the terminal session's secret for this challenge and hub session. */
+export type VerifyTerminal = (terminalId: string, nonce: string, session: string, proof: string) => Promise<boolean>;
+
 export interface McpLanesDeps {
   store: LaneStore;
   /** Sends a challenge to the session's process (through the hub). */
   challenge: (session: string, nonce: string) => void;
   verify?: Verify;
+  /** Checks a terminal-session proof against the secrets the panel holds; without it no claim is ever proven. */
+  verifyTerminal?: VerifyTerminal;
   timers?: Timers;
   graceMs?: number;
   challengeTtlMs?: number;
@@ -63,11 +69,18 @@ export const TOO_MANY_SESSIONS = `Palinurus already serves ${MAX_MCP_LANES} MCP 
 /** A call's lane, or why it has none: its session went, the call was cancelled, or there are too many sessions. */
 export type LaneResult = { readonly ok: true; readonly lane: Lane } | { readonly ok: false; readonly reason: 'gone' | 'cancelled' | 'full' };
 
+/** The terminal session a connection's process says it belongs to, and what it proved it with. */
+interface TerminalClaim extends TerminalProofClaim {
+  readonly nonce: string;
+  readonly verified: boolean;
+}
+
 /** One hub session, i.e. one connection of one MCP process. */
 interface Conn {
   readonly key?: string;
   readonly proof: Proof;
   readonly lane?: LaneId;
+  readonly terminal?: TerminalClaim;
 }
 
 /** One MCP lane: the key it was proven with (if any) and the session it is reachable on now. */
@@ -112,15 +125,53 @@ export class McpLanes {
     this.deps.challenge(session, this.book.issue(session));
   }
 
-  /** The session's answer. True when it proved its key; a proven return takes its old lane back. */
-  async answer(session: string, nonce: string, signature: string): Promise<boolean> {
+  /**
+   * The session's answer. True when it proved its key; a proven return takes its old lane back.
+   * A terminal claim in the answer counts only with the same one-time challenge answered right.
+   */
+  async answer(session: string, nonce: string, signature: string, terminal?: TerminalProofClaim): Promise<boolean> {
     const conn = this.conns.get(session);
     if (!conn?.key || conn.proof !== 'pending' || !this.book.take(session, nonce)) return false;
     const ok = await this.verify(conn.key, nonce, session, signature).catch(() => false);
     if (this.conns.get(session) !== conn) return false;
+    // Before the session settles, so a call that waited for the proof finds the claim already there.
+    let claim: TerminalClaim | undefined;
+    if (ok && terminal && validTerminalId(terminal.id) && validTerminalProof(terminal.proof)) {
+      claim = { ...terminal, nonce, verified: await this.checkTerminal(terminal.id, nonce, session, terminal.proof) };
+      if (this.conns.get(session) !== conn) return false;
+    }
+    if (claim) this.setConn(session, { ...conn, terminal: claim });
     this.settle(session, ok ? 'proven' : 'failed');
     if (ok) this.reattach(session, conn.key);
     return ok;
+  }
+
+  /**
+   * The terminal session this connection's process proved it belongs to, if any. A proof the
+   * panel could not check yet (it had not learned the session's secret) is checked again here.
+   * Never the id a call merely names.
+   */
+  async provenTerminal(session: string): Promise<string | undefined> {
+    const claim = this.conns.get(session)?.terminal;
+    if (!claim) return undefined;
+    if (claim.verified) return claim.id;
+    if (!(await this.checkTerminal(claim.id, claim.nonce, session, claim.proof))) return undefined;
+    const conn = this.conns.get(session);
+    if (conn?.terminal === claim) this.setConn(session, { ...conn, terminal: { ...claim, verified: true } });
+    return claim.id;
+  }
+
+  /** The terminal session ended: no connection speaks for it any more. */
+  releaseTerminal(terminalId: string): void {
+    const holders = [...this.conns].filter(([, c]) => c.terminal?.id === terminalId);
+    if (holders.length === 0) return;
+    const next = new Map(this.conns);
+    for (const [session, conn] of holders) next.set(session, { ...conn, terminal: undefined });
+    this.conns = next;
+  }
+
+  private async checkTerminal(terminalId: string, nonce: string, session: string, proof: string): Promise<boolean> {
+    return (await this.deps.verifyTerminal?.(terminalId, nonce, session, proof).catch(() => false)) === true;
   }
 
   /**

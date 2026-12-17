@@ -31,7 +31,7 @@ import {
   type LaneGrant,
 } from '../../src/lib/files/rights';
 import { LaneStore } from '../../src/lib/lane';
-import { TerminalIdBindings, verifyTerminalClaim } from '../../src/lib/bridge/terminal-binding';
+import { verifyTerminalClaim } from '../../src/lib/bridge/terminal-binding';
 import type { FolderSource } from '../../src/lib/files/store';
 import type { Project } from '../../src/lib/projects/types';
 
@@ -172,7 +172,7 @@ describe('a lane without a grant, with the session screen on', () => {
   });
 
   it("gives the panel's own CLI session every folder, read only", async () => {
-    const verified = verifyTerminalClaim(new TerminalIdBindings(), 'lane-own', 'term-1', OWN);
+    const verified = verifyTerminalClaim('term-1', 'term-1', OWN);
     expect(verified.refused).toBeUndefined();
     expect(await list(verified.sessionId, 'lane-own')).toContain('private/key.txt');
     const rights = laneFolderRights('lane-own', { enabled: () => true, connected: () => ALL, defaultWhenNoGrant: noGrantDefaultFor(verified.sessionId, OWN) });
@@ -180,9 +180,9 @@ describe('a lane without a grant, with the session screen on', () => {
   });
 
   it('counts a refused (spoofed) terminal claim as external', async () => {
-    const bindings = new TerminalIdBindings();
-    expect(verifyTerminalClaim(bindings, 'lane-real', 'term-1', OWN).refused).toBeUndefined();
-    const spoof = verifyTerminalClaim(bindings, 'lane-spoof', 'term-1', OWN);
+    expect(verifyTerminalClaim('term-1', 'term-1', OWN).refused).toBeUndefined();
+    // The spoofing lane has no proof for the id it names.
+    const spoof = verifyTerminalClaim(undefined, 'term-1', OWN);
     expect(spoof.refused).toBeTruthy();
     expect(spoof.sessionId).toBeUndefined();
     expect(await list(spoof.sessionId, 'lane-spoof')).toEqual([]);

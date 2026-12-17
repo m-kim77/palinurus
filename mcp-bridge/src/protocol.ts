@@ -79,8 +79,11 @@ export type HubMessage =
   | { type: 'register'; session: string; key: string }
   /** To a relay: the panel's challenge for its session, to sign (see signSessionChallenge). */
   | { type: 'challenge'; session: string; nonce: string }
-  /** To the panel: the session's signed answer to its challenge. The hub sets `session`. */
-  | { type: 'answer'; session: string; nonce: string; signature: string }
+  /**
+   * To the panel: the session's signed answer to its challenge. The hub sets `session`. A process the
+   * helper started for a terminal session adds `terminal` and `terminal_proof` (see makeTerminalProof).
+   */
+  | { type: 'answer'; session: string; nonce: string; signature: string; terminal?: string; terminal_proof?: string }
   /**
    * To a panel that announced SESSION_PROOF_CAP: the relay's connection dropped without `bye`. The
    * client may come back on a new session and prove the same key. Older panels get `session-end`.
@@ -100,7 +103,7 @@ export type PeerMessage =
   /** From a relay, first after `ready`: its process's public session key. One per connection. */
   | { type: 'register'; key: string }
   /** From a relay: its signature over the hub's `challenge` (the hub adds the session). */
-  | { type: 'answer'; nonce: string; signature: string }
+  | { type: 'answer'; nonce: string; signature: string; terminal?: string; terminal_proof?: string }
   /** From a relay that exits cleanly: end its session at once instead of keeping it for a return. */
   | { type: 'bye' }
   /** From the panel: a fresh one-time challenge for a registered session. */
@@ -209,6 +212,52 @@ export async function verifySessionAnswer(key: unknown, nonce: unknown, session:
   try {
     const pub = await crypto.subtle.importKey('raw', fromHex(key), ECDSA_KEY, false, ['verify']);
     return await crypto.subtle.verify(ECDSA_SIGN, pub, fromHex(signature), sessionProofData(nonce, session));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Terminal session proof. A CLI the panel started through the helper has a secret that only the
+ * helper, the panel (from `started`) and that CLI's MCP server (from the session's private folder)
+ * know. The server answers the panel's one-time challenge a second time: an HMAC-SHA256 under the
+ * secret over the challenge, the hub's session id (what the panel keeps its lane for) and the
+ * terminal session id it claims, sent as `terminal` and `terminal_proof` in `answer`. The panel
+ * accepts a lane's claimed terminal session id only with such a proof, made for that lane.
+ * Nothing here reaches tool arguments, results or logs.
+ */
+
+/** A helper session id as the panel sees it (the helper makes 26 base32 characters). */
+export function validTerminalId(s: unknown): s is string {
+  return typeof s === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s);
+}
+
+/** The helper's secret for one session: 32 random bytes, hex. */
+export function validTerminalSecret(s: unknown): s is string {
+  return typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
+}
+
+/** A terminal proof as `answer` carries it (HMAC-SHA256, hex). */
+export function validTerminalProof(s: unknown): s is string {
+  return typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
+}
+
+/** What is MACed: the label keeps a terminal proof from meaning anything else. */
+export function terminalProofData(nonce: string, session: string, terminalId: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(`palinurus-terminal/${PROTOCOL_VERSION}\n${nonce}\n${session}\n${terminalId}`);
+}
+
+/** HMAC-SHA256 keyed by the secret's hex text. */
+export async function makeTerminalProof(secret: string, nonce: string, session: string, terminalId: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', key, terminalProofData(nonce, session, terminalId)));
+}
+
+/** Whether `proof` is the MAC of this challenge, connection and terminal session under `secret`. False for anything malformed. */
+export async function verifyTerminalProof(secret: unknown, nonce: unknown, session: unknown, terminalId: unknown, proof: unknown): Promise<boolean> {
+  if (!validTerminalSecret(secret) || !validNonce(nonce) || !validSessionId(session) || !validTerminalId(terminalId) || !validTerminalProof(proof)) return false;
+  try {
+    return sameProof(proof, await makeTerminalProof(secret, nonce, session, terminalId));
   } catch {
     return false;
   }

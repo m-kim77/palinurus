@@ -133,12 +133,19 @@ describe('BridgeLink', () => {
     await ws.deliver({ type: 'register', session: 's1', key: '04ab' });
     await ws.deliver({ type: 'answer', session: 's1', nonce: 'n', signature: 'sig' });
     await ws.deliver({ type: 'answer', session: 's1', nonce: 'n' });
+    // A terminal claim comes with its proof or not at all.
+    await ws.deliver({ type: 'answer', session: 's1', nonce: 'n2', signature: 'sig', terminal: 'T1', terminal_proof: 'mac' });
+    await ws.deliver({ type: 'answer', session: 's1', nonce: 'n3', signature: 'sig', terminal: 'T1' });
+    await ws.deliver({ type: 'answer', session: 's1', nonce: 'n4', signature: 'sig', terminal_proof: 'mac' });
     await ws.deliver({ type: 'session-drop', session: 's1' });
     await ws.deliver({ type: 'session-end', session: 's2' });
     await ws.deliver({ type: 'register', key: '04ab' });
     expect(events).toEqual([
       ['register', 's1', '04ab'],
-      ['answer', 's1', 'n', 'sig'],
+      ['answer', 's1', 'n', 'sig', undefined],
+      ['answer', 's1', 'n2', 'sig', { id: 'T1', proof: 'mac' }],
+      ['answer', 's1', 'n3', 'sig', undefined],
+      ['answer', 's1', 'n4', 'sig', undefined],
       ['drop', 's1'],
       ['end', 's2'],
     ]);

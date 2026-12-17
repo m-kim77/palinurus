@@ -423,6 +423,8 @@ export class NativeHostManager {
       }
 
       case 'started':
+        // A panel that opens later learns this session's proof secret from the cached hello (memory only).
+        if (msg.session_secret && this.hello) this.hello = { ...this.hello, session_secrets: { ...this.hello.session_secrets, [msg.session_id]: msg.session_secret } };
         // With sessions running, only anything left under this id goes; the others keep their values.
         // With none known (the worker restarted), whatever is stored is an orphan.
         void clearSessionValues(this.sessions.size > 0 ? msg.session_id : undefined).catch(() => {});
@@ -479,6 +481,10 @@ export class NativeHostManager {
       }
 
       case 'exit': {
+        if (this.hello?.session_secrets?.[msg.session_id]) {
+          const { [msg.session_id]: _ended, ...rest } = this.hello.session_secrets;
+          this.hello = { ...this.hello, session_secrets: rest };
+        }
         const known = this.sessions.delete(msg.session_id);
         const current = this.session?.session_id === msg.session_id;
         if (!known && !current) return;

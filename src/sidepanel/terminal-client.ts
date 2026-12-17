@@ -26,6 +26,7 @@ import {
   type WorkspaceMode,
 } from '../lib/native/protocol';
 import { WORKSPACE_TOOLS } from '../lib/native/workspace-tools';
+import { terminalSecrets } from '../lib/bridge/terminal-secrets';
 import { SessionBuffers } from './terminal-buffers';
 import { MAX_ERROR_TEXT_LENGTH, describeHelperError } from './terminal-errors';
 import { decodeBase64Bytes } from './terminal-helpers';
@@ -529,7 +530,6 @@ export class TerminalClient {
 
   private handleStatusMessage(msg: Extract<SwToPanelMessage, { kind: 'status' }>): void {
     const prevHello = this.snapshot.hello;
-    const nextHello = msg.state === 'connected' ? (msg.hello ?? prevHello) : undefined;
     const list = msg.sessions ?? (msg.session ? [msg.session] : []);
     const gained = list.some((s) => !this.running.has(s.session_id));
 
@@ -538,6 +538,7 @@ export class TerminalClient {
       this.pendingAddedWorkspaceId = undefined;
     }
     this.reconcile(list, msg.session?.session_id, msg.ended);
+    const nextHello = msg.state === 'connected' ? (msg.hello ? this.takeSecrets(msg.hello) : prevHello) : undefined;
 
     this.update({
       connectionState: msg.state,
@@ -594,6 +595,18 @@ export class TerminalClient {
     }
   }
 
+  /**
+   * Keeps the proof secrets a hello lists (a panel that opened after the sessions started learns them
+   * here) and returns the hello without them, for the snapshot the UI sees.
+   */
+  private takeSecrets(hello: HelperHelloMessage): HelperHelloMessage {
+    const { session_secrets: secrets, ...rest } = hello;
+    for (const [id, secret] of Object.entries(secrets ?? {})) {
+      if (this.running.has(id)) terminalSecrets.set(id, secret);
+    }
+    return rest;
+  }
+
   private isKnown(id: string): boolean {
     return this.running.has(id) || this.ended.some((e) => e.session_id === id);
   }
@@ -632,6 +645,7 @@ export class TerminalClient {
 
   /** Forgets what is kept for a session that is no longer running; its output stays for its ended tab. */
   private forgetRunning(sessionId: string): void {
+    terminalSecrets.forget(sessionId);
     this.tasks.delete(sessionId);
     this.waiting.delete(sessionId);
     this.awaitingReplay.delete(sessionId);
@@ -683,11 +697,12 @@ export class TerminalClient {
   private onHello(msg: Extract<HelperToExtMessage, { type: 'hello' }>): void {
     const list = msg.sessions ?? (msg.session ? [msg.session] : []);
     this.reconcile(list, msg.session?.session_id);
+    const hello = this.takeSecrets(msg);
     this.update({
       connectionState: 'connected',
       connectionError: undefined,
       refreshingAgents: false,
-      hello: msg,
+      hello,
       ...(list.length > 0 ? { starting: false } : {}),
     });
     if (list.length > 0) this.forgetEnded();
@@ -730,6 +745,7 @@ export class TerminalClient {
     const userStarted = !!this.snapshot.starting;
     this.forgetEnded();
     this.forgetRunning(id);
+    terminalSecrets.set(id, msg.session_secret);
     this.buffers.drop(id);
     this.replayAsked.add(id);
     this.running = new Map([...this.running, [id, {

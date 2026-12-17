@@ -140,13 +140,20 @@ func TestUnprotectedStartIsNotBlockedByAnother(t *testing.T) {
 	}
 }
 
-func TestSessionWithoutEnvFileGetsNoFolderOrVariable(t *testing.T) {
+// A CLI that writes no session-env.json still gets a private folder, for the
+// MCP server's proof secret, and nothing else is in it.
+func TestSessionWithoutEnvFileGetsAFolderWithOnlyTheSecret(t *testing.T) {
 	parent := t.TempDir()
 	r, workspaceID := envFileClient(t, parent, t.TempDir())
 	id := startAgent(r, workspaceID, "fixture")
 	r.waitOutput(id, "ready\r\n")
-	if entries, _ := os.ReadDir(parent); len(entries) != 0 {
-		t.Fatalf("a CLI without session-env.json got a folder: %v", entries)
+	entries, _ := os.ReadDir(parent)
+	if len(entries) != 1 {
+		t.Fatalf("session folders: %v", entries)
+	}
+	mcp, err := os.ReadDir(filepath.Join(parent, entries[0].Name(), sandbox.SessionMCPName))
+	if err != nil || len(mcp) != 1 || mcp[0].Name() != sandbox.SessionSecretFile {
+		t.Fatalf("m folder: %v, %v", mcp, err)
 	}
 }
 

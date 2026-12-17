@@ -1,45 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { confirmRiskyInForce, personalSessionIds } from '../../src/lib/bridge/terminal-mode';
-import { TerminalIdBindings, verifyTerminalClaim } from '../../src/lib/bridge/terminal-binding';
-
-describe('TerminalIdBindings', () => {
-  it('lets the first lane keep the id it claims, again and again', () => {
-    const b = new TerminalIdBindings();
-    expect(b.claim('A', 'sB').ok).toBe(true);
-    expect(b.claim('A', 'sB').ok).toBe(true);
-  });
-
-  it('refuses a second lane naming an id another lane claimed first', () => {
-    const b = new TerminalIdBindings();
-    expect(b.claim('B', 'sB').ok).toBe(true);
-    expect(b.claim('A', 'sB').ok).toBe(false);
-    // The refusal changes nothing: B still holds it, and A may claim its own.
-    expect(b.claim('B', 'sB').ok).toBe(true);
-    expect(b.claim('A', 'sA').ok).toBe(true);
-  });
-
-  it('refuses a lane that switches to another id', () => {
-    const b = new TerminalIdBindings();
-    expect(b.claim('A', 'sA').ok).toBe(true);
-    expect(b.claim('A', 'sB').ok).toBe(false);
-  });
-
-  it('frees the id when its lane ends', () => {
-    const b = new TerminalIdBindings();
-    b.claim('B', 'sB');
-    expect(b.claim('A', 'sB').ok).toBe(false);
-    b.releaseLane('B');
-    expect(b.claim('A', 'sB').ok).toBe(true);
-  });
-
-  it('frees the id and the lane when the terminal session ends', () => {
-    const b = new TerminalIdBindings();
-    b.claim('B', 'sB');
-    b.releaseSession('sB');
-    expect(b.claim('A', 'sB').ok).toBe(true);
-    expect(b.claim('B', 'sC').ok).toBe(true);
-  });
-});
+import { REFUSED_SESSION_ID, verifyTerminalClaim } from '../../src/lib/bridge/terminal-binding';
 
 describe('verifyTerminalClaim: a spoofed session id', () => {
   const workspace = (id: string, mode: 'assistant' | 'developer') => ({ id, mode }) as never;
@@ -51,34 +12,32 @@ describe('verifyTerminalClaim: a spoofed session id', () => {
   };
   const own = ['sA', 'sB'];
 
-  it('gives the lane that claimed first its session, and takes personal access and the unforced confirm from a second lane', () => {
-    const b = new TerminalIdBindings();
-    expect(verifyTerminalClaim(b, 'laneB', 'sB', own)).toEqual({ sessionId: 'sB', confirmId: 'sB' });
-    const spoof = verifyTerminalClaim(b, 'laneA', 'sB', own);
+  it('gives a lane the session it proved, and nothing for another own session it only names', () => {
+    expect(verifyTerminalClaim('sB', 'sB', own)).toEqual({ sessionId: 'sB', confirmId: 'sB' });
+    const spoof = verifyTerminalClaim('sA', 'sB', own);
     expect(spoof.sessionId).toBeUndefined();
-    expect(spoof.refused).toBeTruthy();
-    // No session id: personal access is off, and the risky click is asked about.
+    expect(spoof.confirmId).toBe(REFUSED_SESSION_ID);
+    expect(spoof.refused).toMatch(/another terminal session/);
+  });
+
+  it('takes personal access and the unforced confirm from a lane with no proof', () => {
+    const spoof = verifyTerminalClaim(undefined, 'sB', own);
+    expect(spoof.refused).toMatch(/no proof/);
     expect(personalSessionIds(terminal, { enabled: true, personalWorkspaces: ['wB'] }).includes(spoof.sessionId ?? '')).toBe(false);
     expect(confirmRiskyInForce(false, { ...terminal, workspaces: [workspace('wA', 'developer'), workspace('wB', 'developer')] }, spoof.confirmId)).toBe(true);
   });
 
-  it('refuses a lane switching ids, and frees an id when its lane has ended', () => {
-    const b = new TerminalIdBindings();
-    verifyTerminalClaim(b, 'laneA', 'sA', own);
-    expect(verifyTerminalClaim(b, 'laneA', 'sB', own).refused).toBeTruthy();
-    verifyTerminalClaim(b, 'laneB', 'sB', own);
-    expect(verifyTerminalClaim(b, 'laneA', 'sB', own).refused).toBeTruthy();
-    b.releaseLane('laneB');
-    expect(verifyTerminalClaim(b, 'laneC', 'sB', own)).toEqual({ sessionId: 'sB', confirmId: 'sB' });
+  it('lets two lanes with proofs for the same session both speak for it (an MCP server that restarted)', () => {
+    expect(verifyTerminalClaim('sB', 'sB', own).refused).toBeUndefined();
+    expect(verifyTerminalClaim('sB', 'sB', own).refused).toBeUndefined();
   });
 
-  it('leaves a call without a claim, or with an id no terminal session has, as it was', () => {
-    const b = new TerminalIdBindings();
-    expect(verifyTerminalClaim(b, 'laneA', undefined, own)).toEqual({ sessionId: undefined, confirmId: undefined });
-    expect(verifyTerminalClaim(b, 'laneA', 'zzz', own)).toEqual({ sessionId: 'zzz', confirmId: 'zzz' });
-  });
-
-  it('refuses an own-session id from a call with no lane', () => {
-    expect(verifyTerminalClaim(new TerminalIdBindings(), undefined, 'sA', own).refused).toBeTruthy();
+  it('never keeps an unproven id, even one the panel does not know (yet)', () => {
+    expect(verifyTerminalClaim(undefined, undefined, own)).toEqual({});
+    // Not one of ours, or not known yet: no session id for records or audit, only an unknown id to confirm.
+    expect(verifyTerminalClaim(undefined, 'zzz', own)).toEqual({ confirmId: 'zzz' });
+    expect(verifyTerminalClaim(undefined, 'zzz', [])).toEqual({ confirmId: 'zzz' });
+    // A proof for a session the panel no longer runs does not make a claim.
+    expect(verifyTerminalClaim('sGone', undefined, own)).toEqual({});
   });
 });
