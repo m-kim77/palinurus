@@ -12,6 +12,7 @@ import { DEFAULT_PORT, MIN_TOKEN_LENGTH, randomHex } from '../../mcp-bridge/src/
 import { PAGE_DETAILS, type PageDetail } from './read/detail';
 import { clampCap, clampPerSecond } from './recon/limiter';
 import { isPublicSuffixEntry } from './browser/public-suffix';
+import { normalizeAccounts, normalizeStartWith, type Account, type StartWith } from './accounts';
 
 export interface WebSettings {
   /** Give the chat's AI the web_search tool (default on). */
@@ -190,6 +191,10 @@ export interface Settings {
   resendCap?: number;
   /** delegate_task: the ids of the saved model connections MCP clients may hand work to (default none). */
   delegateModels?: string[];
+  /** CLI accounts: a CLI with its own login folder (see accounts.ts). */
+  accounts?: Account[];
+  /** What a new empty panel starts with: a saved connection or an account. Unset: the person chooses. */
+  startWith?: StartWith;
 }
 
 const lines = (v: string | undefined) =>
@@ -275,6 +280,7 @@ export const DEFAULT_SETTINGS: Settings = {
   confirmRisky: true,
   showDevtools: false,
   delegateModels: [],
+  accounts: [],
 };
 
 export const SETTINGS_KEY = 'settings';
@@ -454,6 +460,8 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     pageDetail: oneOf(v.pageDetail, PAGE_DETAILS),
     readerModel: str(v.readerModel),
     delegateModels: normalizeIdList(v.delegateModels),
+    accounts: normalizeAccounts(v.accounts),
+    startWith: normalizeStartWith(v.startWith),
   });
 }
 
