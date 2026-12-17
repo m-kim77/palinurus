@@ -65,6 +65,13 @@ export class NativeHostManager {
   private readonly panelPorts = new Set<chrome.runtime.Port>();
   /** The panel that asked for each session's replay: its chunks go there and nowhere else. */
   private readonly replayRequesters = new Map<string, chrome.runtime.Port>();
+  /**
+   * The panel behind each pending pick_folder, by the request id the helper sees. The answer carries an
+   * absolute path, so it goes to that panel only. `anonymous` marks an id made here for a request that had
+   * none; it is removed again before the answer reaches the panel.
+   */
+  private readonly pickRequests = new Map<string, { port: chrome.runtime.Port; anonymous: boolean }>();
+  private pickSeq = 0;
 
   private state: NativeConnectionState = 'disconnected';
   private lastErrorMessage: string | undefined;
@@ -174,6 +181,7 @@ export class NativeHostManager {
     this.sessions.clear();
     this.waits.clear();
     this.replayRequesters.clear();
+    this.pickRequests.clear();
     this.state = 'disconnected';
     this.lastErrorMessage = undefined;
     this.reconnectAttempt = 0;
@@ -225,6 +233,10 @@ export class NativeHostManager {
           void this.recordAudit(msg.event);
           break;
         case 'helper': {
+          if (msg.message.type === 'pick_folder') {
+            this.sendPick(port, msg.message);
+            break;
+          }
           if (msg.message.type === 'replay') this.replayRequesters.set(msg.message.session_id, port);
           const sent = this.sendToHelper(msg.message);
           if (!sent) {
@@ -246,7 +258,47 @@ export class NativeHostManager {
       // Closing the panel keeps the native helper, CLI session, and session values alive.
       this.panelPorts.delete(port);
       this.dropReplayRequests(port);
+      this.dropPickRequests(port);
     });
+  }
+
+  private dropPickRequests(port: chrome.runtime.Port): void {
+    for (const [id, pending] of this.pickRequests) {
+      if (pending.port === port) this.pickRequests.delete(id);
+    }
+  }
+
+  /** Remembers which panel asked, then sends. A request id that is already pending, from any panel, is refused. */
+  private sendPick(port: chrome.runtime.Port, message: Extract<ExtToHelperMessage, { type: 'pick_folder' }>): void {
+    const asked = message.request_id;
+    const fail = (code: string, text: string): void => {
+      this.postToPanel(port, {
+        kind: 'helper',
+        message: { type: 'error', code, message: text, ...(asked !== undefined ? { request_id: asked } : {}) },
+      });
+    };
+    if (asked !== undefined && this.pickRequests.has(asked)) {
+      fail('pick_request_pending', 'A folder request with this id is already waiting.');
+      return;
+    }
+    let id = asked;
+    while (id === undefined || (asked === undefined && this.pickRequests.has(id))) id = `sw-${++this.pickSeq}`;
+    this.pickRequests.set(id, { port, anonymous: asked === undefined });
+    if (!this.sendToHelper({ ...message, request_id: id })) {
+      this.pickRequests.delete(id);
+      fail('NOT_CONNECTED', 'Native helper is not connected.');
+    }
+  }
+
+  /** An answer to pick_folder goes to the panel that asked and is never broadcast; an unknown id is dropped. */
+  private relayPickAnswer(msg: Extract<HelperToExtMessage, { type: 'folder_picked' | 'folder_pick_cancelled' | 'error' }>): void {
+    const id = msg.request_id;
+    const pending = id === undefined ? undefined : this.pickRequests.get(id);
+    if (id === undefined || !pending) return;
+    this.pickRequests.delete(id);
+    const answer = { ...msg };
+    if (pending.anonymous) delete answer.request_id;
+    if (this.panelPorts.has(pending.port)) this.postToPanel(pending.port, { kind: 'helper', message: answer });
   }
 
   private dropReplayRequests(port: chrome.runtime.Port): void {
@@ -405,9 +457,18 @@ export class NativeHostManager {
         this.relayReplay(msg);
         return;
 
+      case 'folder_picked':
+      case 'folder_pick_cancelled':
+        this.relayPickAnswer(msg);
+        return;
+
+      case 'error':
+        if (msg.request_id !== undefined) this.relayPickAnswer(msg);
+        else this.broadcastHelper(msg);
+        return;
+
       case 'workspaces':
       case 'workspace_add_cancelled':
-      case 'error':
         this.broadcastHelper(msg);
         return;
     }
@@ -470,6 +531,7 @@ export class NativeHostManager {
     this.sessions.clear();
     this.waits.clear();
     this.replayRequesters.clear();
+    this.pickRequests.clear();
     this.badge.clearTerminalState();
     void this.notifications.clearAllWaiting();
 

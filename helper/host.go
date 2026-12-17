@@ -48,6 +48,8 @@ type hostConfig struct {
 	support supportFunc
 	// helperExe is the running helper binary; empty means os.Executable().
 	helperExe string
+	// dialogTimeout bounds one folder dialog; zero means defaultDialogTimeout.
+	dialogTimeout time.Duration
 }
 
 type host struct {
@@ -58,7 +60,10 @@ type host struct {
 
 	// folderDialogOpen allows one native folder dialog at a time.
 	folderDialogOpen atomic.Bool
-	workspaceListMu  sync.Mutex
+	// dialogs counts pick_folder dialogs still open, so exit can wait for
+	// the osascript process to be killed.
+	dialogs         sync.WaitGroup
+	workspaceListMu sync.Mutex
 	// startInFlight allows one start to be prepared at a time.
 	startInFlight atomic.Bool
 	// preparing stays set while a folder check runs, even past its timeout.
@@ -116,6 +121,7 @@ func serve(parent context.Context, input io.ReadCloser, output io.WriteCloser, c
 		}
 	}
 	err := context.Cause(ctx)
+	h.closeDialogs()
 	if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 		return nil
 	}
@@ -132,6 +138,8 @@ type request struct {
 	Mode        string              `json:"mode"`
 	Name        string              `json:"name"`
 	TaskID      string              `json:"task_id"`
+	RequestID   string              `json:"request_id"`
+	Kind        string              `json:"kind"`
 	Resume      bool                `json:"resume"`
 	DeleteData  bool                `json:"delete_data"`
 	Cols        uint16              `json:"cols"`
@@ -195,6 +203,10 @@ type errorMessage struct {
 	Message    string `json:"message"`
 	SessionID  string `json:"session_id,omitempty"`
 	SettingKey string `json:"setting_key,omitempty"`
+	// RequestID and Reason answer pick_folder: the id the panel sent and the
+	// Korean reason a folder was refused.
+	RequestID string `json:"request_id,omitempty"`
+	Reason    string `json:"reason,omitempty"`
 
 	Protection *sandbox.Status `json:"protection,omitempty"`
 }
@@ -253,6 +265,8 @@ func (h *host) handle(frame json.RawMessage) {
 		}
 	case "init_workspace":
 		h.initWorkspace(req)
+	case "pick_folder":
+		h.pickFolder(req)
 	case "start":
 		h.offLoop(func() { h.start(req) })
 	case "input", "resize", "replay", "stop":

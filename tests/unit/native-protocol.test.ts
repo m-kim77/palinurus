@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   fromExtensionPage,
+  isPickedPath,
   MAX_NATIVE_PAYLOAD_BYTES,
   parseExtMessage,
   parseHelperMessage,
@@ -366,5 +367,174 @@ describe('fromExtensionPage', () => {
     expect(fromExtensionPage({ id: 'a'.repeat(32), url: `chrome-extension://${'a'.repeat(32)}/x.html` }, id)).toBe(false);
     expect(fromExtensionPage({ id }, id)).toBe(false);
     expect(fromExtensionPage(undefined, id)).toBe(false);
+  });
+});
+
+describe('pick_folder', () => {
+  describe('outgoing message', () => {
+    it('keeps a request id and a known kind and nothing else', () => {
+      expect(parseExtMessage({ type: 'pick_folder' })).toEqual({ type: 'pick_folder' });
+      expect(parseExtMessage({ type: 'pick_folder', request_id: 'r-1', kind: 'project', prompt: 'x', path: '/etc' })).toEqual({
+        type: 'pick_folder',
+        request_id: 'r-1',
+        kind: 'project',
+      });
+      expect(parseExtMessage({ type: 'pick_folder', kind: 'folder' })).toEqual({ type: 'pick_folder', kind: 'folder' });
+    });
+
+    it('rejects a bad request id or kind', () => {
+      const bad: unknown[] = [
+        { type: 'pick_folder', request_id: '' },
+        { type: 'pick_folder', request_id: 7 },
+        { type: 'pick_folder', request_id: 'has space' },
+        { type: 'pick_folder', request_id: 'new\nline' },
+        { type: 'pick_folder', request_id: 'é' },
+        { type: 'pick_folder', request_id: 'a'.repeat(129) },
+        { type: 'pick_folder', kind: 'Choose a folder' },
+        { type: 'pick_folder', kind: 3 },
+      ];
+      for (const item of bad) expect(parseExtMessage(item)).toBeNull();
+      expect(parseExtMessage({ type: 'pick_folder', request_id: 'a'.repeat(128) })).not.toBeNull();
+    });
+
+    it('passes through a panel message and its relay', () => {
+      expect(parsePanelMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r' } })).toEqual({
+        kind: 'helper',
+        message: { type: 'pick_folder', request_id: 'r' },
+      });
+    });
+  });
+
+  describe('folder_picked', () => {
+    it('accepts a path with its name, with or without a request id, and drops extra fields', () => {
+      expect(parseHelperMessage({ type: 'folder_picked', request_id: 'r1', path: '/Users/me/Work', name: 'Work' })).toEqual({
+        type: 'folder_picked',
+        request_id: 'r1',
+        path: '/Users/me/Work',
+        name: 'Work',
+      });
+      expect(parseHelperMessage({ type: 'folder_picked', path: '/Users/me/내 폴더', name: '내 폴더', extra: 1 })).toEqual({
+        type: 'folder_picked',
+        path: '/Users/me/내 폴더',
+        name: '내 폴더',
+      });
+      expect(parseHelperMessage({ type: 'folder_picked', path: '/tmp', name: 'tmp' })).not.toBeNull();
+    });
+
+    it('accepts a path of exactly 1024 bytes and refuses 1025', () => {
+      const name = 'a'.repeat(1024 - '/x/'.length);
+      expect(parseHelperMessage({ type: 'folder_picked', path: `/x/${name}`, name })).not.toBeNull();
+      const long = `${name}a`;
+      expect(parseHelperMessage({ type: 'folder_picked', path: `/x/${long}`, name: long })).toBeNull();
+    });
+
+    it('counts bytes, not characters, for the cap', () => {
+      const name = '한'.repeat(342); // 1026 bytes, yet only 342 characters
+      expect(parseHelperMessage({ type: 'folder_picked', path: `/${name}`, name })).toBeNull();
+      const fits = '한'.repeat(300);
+      expect(parseHelperMessage({ type: 'folder_picked', path: `/${fits}`, name: fits })).not.toBeNull();
+    });
+
+    it('refuses malformed replies', () => {
+      const ok = { type: 'folder_picked', path: '/Users/me/Work', name: 'Work' };
+      const bad: unknown[] = [
+        { ...ok, path: undefined },
+        { ...ok, name: undefined },
+        { ...ok, path: 7 },
+        { ...ok, path: '' },
+        { ...ok, path: '/', name: '' },
+        { ...ok, path: 'Users/me/Work' },
+        { ...ok, path: './Work', name: 'Work' },
+        { ...ok, path: '~/Work', name: 'Work' },
+        { ...ok, path: '/Users/me/Work/', name: 'Work' },
+        { ...ok, path: '/Users/me/Work/', name: '' },
+        { ...ok, path: '/Users//Work', name: 'Work' },
+        { ...ok, path: '/Users/me/../Work', name: 'Work' },
+        { ...ok, path: '/Users/me/Work/..', name: '..' },
+        { ...ok, path: '/Users/me/./Work', name: 'Work' },
+        { ...ok, path: '/Users/me/Wo\u0000rk', name: 'Wo\u0000rk' },
+        { ...ok, path: '/Users/me/Wo\nrk', name: 'Wo\nrk' },
+        { ...ok, path: '/Users/me/Wo\u001brk', name: 'Wo\u001brk' },
+        { ...ok, path: '/Users/me/Wo\u007frk', name: 'Wo\u007frk' },
+        { ...ok, path: '/Users/me/Wo\u0085rk', name: 'Wo\u0085rk' },
+        { ...ok, path: '/Users/me/gpj\u202Etxt', name: 'gpj\u202Etxt' },
+        { ...ok, path: '/Users/me/a\u200Bb', name: 'a\u200Bb' },
+        { ...ok, path: '/Users/me/a\u200Db', name: 'a\u200Db' },
+        { ...ok, path: '/Users/\uFEFFme/Work', name: 'Work' },
+        { ...ok, path: '/Users/me/a\u00ADb', name: 'a\u00ADb' },
+        { ...ok, path: '/Users/me/a\u2028b', name: 'a\u2028b' },
+        { ...ok, path: '/Users/me/a\u2029b', name: 'a\u2029b' },
+        { ...ok, name: 'Other' },
+        { ...ok, name: 'me/Work' },
+        { ...ok, name: '/Users/me/Work' },
+        { ...ok, name: '' },
+        { ...ok, name: 'work' },
+        { ...ok, request_id: '' },
+        { ...ok, request_id: 'bad id' },
+        { ...ok, request_id: 5 },
+      ];
+      for (const item of bad) expect(parseHelperMessage(item)).toBeNull();
+    });
+
+    it('isPickedPath is the same check for callers that hold a path', () => {
+      expect(isPickedPath('/Users/me')).toBe(true);
+      expect(isPickedPath('/')).toBe(false);
+      expect(isPickedPath('/a/../b')).toBe(false);
+      expect(isPickedPath(undefined)).toBe(false);
+    });
+  });
+
+  describe('folder_pick_cancelled', () => {
+    it('accepts it with or without a request id', () => {
+      expect(parseHelperMessage({ type: 'folder_pick_cancelled' })).toEqual({ type: 'folder_pick_cancelled' });
+      expect(parseHelperMessage({ type: 'folder_pick_cancelled', request_id: 'r1', path: '/x' })).toEqual({
+        type: 'folder_pick_cancelled',
+        request_id: 'r1',
+      });
+    });
+
+    it('refuses a bad request id', () => {
+      expect(parseHelperMessage({ type: 'folder_pick_cancelled', request_id: '' })).toBeNull();
+      expect(parseHelperMessage({ type: 'folder_pick_cancelled', request_id: 1 })).toBeNull();
+      expect(parseHelperMessage({ type: 'folder_pick_cancelled', request_id: 'a'.repeat(129) })).toBeNull();
+    });
+  });
+
+  describe('error answers', () => {
+    it('keeps the request id and the Korean reason', () => {
+      expect(
+        parseHelperMessage({
+          type: 'error',
+          code: 'folder_not_allowed',
+          message: 'This folder cannot be used.',
+          request_id: 'r1',
+          reason: '홈 폴더 전체는 범위가 너무 넓어 고를 수 없습니다.',
+        }),
+      ).toEqual({
+        type: 'error',
+        code: 'folder_not_allowed',
+        message: 'This folder cannot be used.',
+        request_id: 'r1',
+        reason: '홈 폴더 전체는 범위가 너무 넓어 고를 수 없습니다.',
+      });
+      expect(parseHelperMessage({ type: 'error', code: 'pick_in_progress', message: 'x', request_id: 'r2' })).toEqual({
+        type: 'error',
+        code: 'pick_in_progress',
+        message: 'x',
+        request_id: 'r2',
+      });
+    });
+
+    it('refuses a bad request id and drops only a bad reason', () => {
+      expect(parseHelperMessage({ type: 'error', message: 'x', request_id: '' })).toBeNull();
+      expect(parseHelperMessage({ type: 'error', message: 'x', request_id: 'a b' })).toBeNull();
+      for (const reason of ['', 'a'.repeat(501), 'line\nbreak', 'bidi\u202Eflip', 7]) {
+        expect(parseHelperMessage({ type: 'error', code: 'folder_not_allowed', message: 'x', reason })).toEqual({
+          type: 'error',
+          code: 'folder_not_allowed',
+          message: 'x',
+        });
+      }
+    });
   });
 });

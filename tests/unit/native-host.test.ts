@@ -265,6 +265,141 @@ describe('NativeHostManager', () => {
     expect(panelPort.posted).toHaveLength(3);
   });
 
+  describe('pick_folder', () => {
+    async function twoPanels() {
+      permissionGranted = true;
+      const { host } = setup();
+      await host.connect();
+      const native = nativePorts[0];
+      const a = makePort('terminal');
+      const b = makePort('terminal');
+      host.attachPanelPort(a as unknown as chrome.runtime.Port);
+      host.attachPanelPort(b as unknown as chrome.runtime.Port);
+      a.posted.length = 0;
+      b.posted.length = 0;
+      return { host, native, a, b };
+    }
+    const picked = (id: string) => ({ type: 'folder_picked', request_id: id, path: '/Users/me/Work', name: 'Work' });
+
+    it('sends the request on and the answers only to the panel that asked', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1', kind: 'project', extra: 1 } });
+      expect(native.posted.at(-1)).toEqual({ type: 'pick_folder', request_id: 'r1', kind: 'project' });
+
+      native.emitMessage(picked('r1'));
+      expect(a.posted).toEqual([{ kind: 'helper', message: picked('r1') }]);
+      expect(b.posted).toEqual([]);
+    });
+
+    it('routes a cancel and an error with a request id the same way, never to the other panel', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'a1' } });
+      native.emitMessage({ type: 'folder_pick_cancelled', request_id: 'a1' });
+      b.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'b1' } });
+      native.emitMessage({ type: 'error', code: 'folder_not_allowed', message: 'x', request_id: 'b1', reason: '고를 수 없습니다.' });
+      expect(a.posted).toEqual([{ kind: 'helper', message: { type: 'folder_pick_cancelled', request_id: 'a1' } }]);
+      expect(b.posted).toEqual([
+        { kind: 'helper', message: { type: 'error', code: 'folder_not_allowed', message: 'x', request_id: 'b1', reason: '고를 수 없습니다.' } },
+      ]);
+    });
+
+    it('answers a request with no id by an id of its own, which the panel does not see', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder' } });
+      const sent = native.posted.at(-1) as { type: string; request_id?: string };
+      expect(sent.type).toBe('pick_folder');
+      expect(sent.request_id).toMatch(/^sw-\d+$/);
+
+      native.emitMessage(picked(sent.request_id!));
+      expect(a.posted).toEqual([{ kind: 'helper', message: { type: 'folder_picked', path: '/Users/me/Work', name: 'Work' } }]);
+      expect(b.posted).toEqual([]);
+
+      // Its own ids never collide with one a panel chose.
+      b.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'sw-2' } });
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder' } });
+      expect((native.posted.at(-1) as { request_id: string }).request_id).not.toBe('sw-2');
+    });
+
+    it('drops an answer once it was delivered, and an answer nobody asked for', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1' } });
+      native.emitMessage(picked('r1'));
+      native.emitMessage(picked('r1'));
+      native.emitMessage(picked('nobody'));
+      native.emitMessage({ type: 'folder_pick_cancelled' });
+      native.emitMessage({ type: 'error', code: 'pick_failed', message: 'x', request_id: 'nobody' });
+      expect(a.posted).toHaveLength(1);
+      expect(b.posted).toEqual([]);
+    });
+
+    it('refuses a request id that is already pending, from either panel, and keeps the first', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'same' } });
+      const sentBefore = native.posted.length;
+      b.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'same' } });
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'same' } });
+      expect(native.posted).toHaveLength(sentBefore);
+      expect(b.posted).toEqual([
+        { kind: 'helper', message: expect.objectContaining({ type: 'error', code: 'pick_request_pending', request_id: 'same' }) },
+      ]);
+      expect(a.posted).toHaveLength(1);
+      a.posted.length = 0;
+      b.posted.length = 0;
+
+      native.emitMessage(picked('same'));
+      expect(a.posted).toEqual([{ kind: 'helper', message: picked('same') }]);
+      expect(b.posted).toEqual([]);
+      // The id is free again after the answer.
+      b.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'same' } });
+      expect(native.posted.at(-1)).toEqual({ type: 'pick_folder', request_id: 'same' });
+    });
+
+    it('forgets a panel\'s pending requests when it disconnects, and its answer reaches nobody', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1' } });
+      a.emitDisconnect();
+      native.emitMessage(picked('r1'));
+      expect(b.posted).toEqual([]);
+      // The id can be used again.
+      b.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1' } });
+      expect(native.posted.at(-1)).toEqual({ type: 'pick_folder', request_id: 'r1' });
+      native.emitMessage(picked('r1'));
+      expect(b.posted).toEqual([{ kind: 'helper', message: picked('r1') }]);
+    });
+
+    it('forgets pending requests when the helper goes away', async () => {
+      const { native, a } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1' } });
+      native.emitDisconnect();
+      expect(a.posted.some((m) => (m as { kind: string }).kind === 'helper')).toBe(false);
+      await vi.advanceTimersByTimeAsync(1100);
+      nativePorts.at(-1)!.emitMessage(picked('r1'));
+      expect(a.posted.some((m) => (m as { kind: string }).kind === 'helper')).toBe(false);
+    });
+
+    it('tells the panel when the helper is not connected, and does not keep the request', async () => {
+      permissionGranted = true;
+      const { host } = setup();
+      const a = makePort('terminal');
+      host.attachPanelPort(a as unknown as chrome.runtime.Port);
+      a.posted.length = 0;
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1' } });
+      expect(a.posted).toEqual([
+        { kind: 'helper', message: { type: 'error', code: 'NOT_CONNECTED', message: 'Native helper is not connected.', request_id: 'r1' } },
+      ]);
+      await host.connect();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1' } });
+      expect(nativePorts[0].posted.at(-1)).toEqual({ type: 'pick_folder', request_id: 'r1' });
+    });
+
+    it('still broadcasts an error with no request id', async () => {
+      const { native, a, b } = await twoPanels();
+      native.emitMessage({ type: 'error', code: 'unknown_message', message: 'x' });
+      expect(a.posted).toHaveLength(1);
+      expect(b.posted).toHaveLength(1);
+    });
+  });
+
   it('sends replay chunks only to the panel that asked, until the last chunk; live output still goes to every panel', async () => {
     permissionGranted = true;
     const { host } = setup();

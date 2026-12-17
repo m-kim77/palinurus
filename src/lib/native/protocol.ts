@@ -1,7 +1,9 @@
 /**
  * Native Messaging message types (Section 4.1 & 3.1) and strict validators.
  * Helper inputs are treated as untrusted: every field is validated and reconstructed
- * into a clean object so unexpected fields (such as filesystem paths) never pass through.
+ * into a clean object so unexpected fields never pass through. The one filesystem path the
+ * helper may send is the picked folder in `folder_picked`, which is validated by `isPickedPath`
+ * and relayed only to the panel that asked; paths in any other message are dropped.
  */
 
 import type { EndedSessionRecord } from './ended-session';
@@ -95,6 +97,13 @@ export interface SessionRights {
   internet: boolean;
 }
 
+/** Must match the helper's pick_folder limits (host_folders.go). */
+export const MAX_REQUEST_ID_BYTES = 128;
+export const MAX_PICKED_PATH_BYTES = 1024;
+
+/** Which prompt the helper's folder dialog shows; the text itself lives in the helper. */
+export type PickFolderKind = 'folder' | 'project';
+
 export type ProtectionLevel = 'none' | 'green' | 'orange' | 'red';
 
 /** The helper's folder protection status for a start (cli-sandbox §3). */
@@ -114,6 +123,8 @@ export type ExtToHelperMessage =
   | { type: 'rename_workspace'; workspace_id: string; name: string }
   | { type: 'remove_workspace'; workspace_id: string; delete_data?: true }
   | { type: 'open_folder'; workspace_id: string }
+  /** Asks the helper to open the system folder dialog. Answered by folder_picked, folder_pick_cancelled or error. */
+  | { type: 'pick_folder'; request_id?: string; kind?: PickFolderKind }
   | { type: 'init_workspace'; workspace_id: string; tools: ToolSpec[] }
   | {
       type: 'start';
@@ -162,6 +173,9 @@ export type HelperHelloMessage = {
 export type HelperToExtMessage =
   | HelperHelloMessage
   | { type: 'workspace_add_cancelled' }
+  /** The folder the user picked: its canonical absolute path and last path element. */
+  | { type: 'folder_picked'; request_id?: string; path: string; name: string }
+  | { type: 'folder_pick_cancelled'; request_id?: string }
   | { type: 'workspaces'; workspaces: WorkspaceInfo[]; workspace_id?: string; seq?: number; done?: boolean }
   | { type: 'started'; session_id: string; workspace_id: string; agent: string; protection?: ProtectionStatus }
   | { type: 'event'; session_id: string; event: 'pty_output'; data: string }
@@ -179,6 +193,10 @@ export type HelperToExtMessage =
       session_id?: string;
       setting_key?: string;
       protection?: ProtectionStatus;
+      /** Set on an answer to pick_folder: the request it answers. */
+      request_id?: string;
+      /** Set with folder_not_allowed and folder_unavailable: why the folder was refused, in Korean. */
+      reason?: string;
     };
 
 // ---------- Panel <-> Service Worker Port Protocol ----------
@@ -229,6 +247,11 @@ const FOLDER_ACCESS = new Set<string>(['rw', 'ro', 'off']);
 const PROTECTION_LEVELS = new Set<string>(['none', 'green', 'orange', 'red']);
 const MAX_PROTECTION_REASONS = 16;
 const MAX_REASON_LENGTH = 500;
+const PICK_FOLDER_KINDS = new Set<string>(['folder', 'project']);
+/** Controls, format characters (zero width, bidi override, BOM) and line or paragraph separators: they can hide or reorder text. */
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\p{Cf}\u2028\u2029]/u;
+const REQUEST_ID_RE = /^[\x21-\x7e]*$/;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
@@ -241,6 +264,23 @@ function isValidBase64(v: unknown): v is string {
   if (v.length > MAX_NATIVE_PAYLOAD_BYTES) return false;
   if (v.length === 0) return true;
   return v.length % 4 === 0 && BASE64_RE.test(v);
+}
+
+const utf8Length = (v: string): number => new TextEncoder().encode(v).length;
+
+/** A request id is 1 to 128 printable ASCII characters, as the helper checks it. */
+function isRequestId(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0 && v.length <= MAX_REQUEST_ID_BYTES && REQUEST_ID_RE.test(v);
+}
+
+/**
+ * A folder path as the helper sends it: absolute and canonical, so no empty, `.` or `..` part and no
+ * trailing slash, within 1024 bytes and with no control or format characters.
+ */
+export function isPickedPath(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length < 2 || !v.startsWith('/') || utf8Length(v) > MAX_PICKED_PATH_BYTES) return false;
+  if (CONTROL_CHARS_RE.test(v)) return false;
+  return v.slice(1).split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 }
 
 function parseWorkspaceMode(v: unknown): WorkspaceMode | null {
@@ -353,6 +393,21 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
   switch (raw.type) {
     case 'workspace_add_cancelled':
       return { type: 'workspace_add_cancelled' };
+
+    case 'folder_picked': {
+      if (raw.request_id !== undefined && !isRequestId(raw.request_id)) return null;
+      if (!isPickedPath(raw.path) || typeof raw.name !== 'string') return null;
+      // Only the last part of the path; a name that disagrees with it is not trusted.
+      if (raw.name !== raw.path.slice(raw.path.lastIndexOf('/') + 1)) return null;
+      const out: Extract<HelperToExtMessage, { type: 'folder_picked' }> = { type: 'folder_picked', path: raw.path, name: raw.name };
+      if (raw.request_id !== undefined) out.request_id = raw.request_id;
+      return out;
+    }
+
+    case 'folder_pick_cancelled': {
+      if (raw.request_id !== undefined && !isRequestId(raw.request_id)) return null;
+      return raw.request_id === undefined ? { type: 'folder_pick_cancelled' } : { type: 'folder_pick_cancelled', request_id: raw.request_id };
+    }
 
     case 'hello': {
       if (!isNonEmptyString(raw.version) || !isNonEmptyString(raw.os) || !Array.isArray(raw.agents)) return null;
@@ -498,6 +553,14 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
       if (raw.code !== undefined) out.code = raw.code;
       if (raw.session_id !== undefined) out.session_id = raw.session_id;
       if (typeof raw.setting_key === 'string' && /^[a-zA-Z.]{1,64}$/.test(raw.setting_key)) out.setting_key = raw.setting_key;
+      if (raw.request_id !== undefined) {
+        if (!isRequestId(raw.request_id)) return null;
+        out.request_id = raw.request_id;
+      }
+      // A bad reason drops only itself; the message still says the request failed.
+      if (typeof raw.reason === 'string' && raw.reason.length > 0 && raw.reason.length <= MAX_REASON_LENGTH && !CONTROL_CHARS_RE.test(raw.reason)) {
+        out.reason = raw.reason;
+      }
       const protection = raw.protection === undefined ? undefined : parseProtection(raw.protection);
       if (protection) out.protection = protection;
       return out;
@@ -538,6 +601,15 @@ export function parseExtMessage(raw: unknown): ExtToHelperMessage | null {
 
     case 'open_folder':
       return isNonEmptyString(raw.workspace_id) ? { type: 'open_folder', workspace_id: raw.workspace_id } : null;
+
+    case 'pick_folder': {
+      if (raw.request_id !== undefined && !isRequestId(raw.request_id)) return null;
+      if (raw.kind !== undefined && (typeof raw.kind !== 'string' || !PICK_FOLDER_KINDS.has(raw.kind))) return null;
+      const out: Extract<ExtToHelperMessage, { type: 'pick_folder' }> = { type: 'pick_folder' };
+      if (raw.request_id !== undefined) out.request_id = raw.request_id;
+      if (raw.kind !== undefined) out.kind = raw.kind as PickFolderKind;
+      return out;
+    }
 
     case 'init_workspace': {
       if (!isNonEmptyString(raw.workspace_id) || !Array.isArray(raw.tools)) return null;

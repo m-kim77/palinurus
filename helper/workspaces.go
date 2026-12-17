@@ -28,12 +28,12 @@ func (h *host) addWorkspace(req request) {
 	if !h.validWorkspaceNameSize(req.Name) {
 		return
 	}
-	if !h.folderDialogOpen.CompareAndSwap(false, true) {
+	if !h.beginDialog() {
 		h.protocolError("folder_dialog_busy", "A folder dialog is already open. Finish or close it first.", "")
 		return
 	}
 	h.offLoop(func() {
-		defer h.folderDialogOpen.Store(false)
+		defer h.endDialog()
 		h.chooseAndAdd(req)
 	})
 }
@@ -60,9 +60,13 @@ func (h *host) validWorkspaceNameSize(name string) bool {
 
 // chooseAndAdd blocks on the native folder dialog, so it runs off the message loop.
 func (h *host) chooseAndAdd(req request) {
-	path, err := h.folders.Choose(h.ctx)
+	path, err := h.openDialog("")
 	if errors.Is(err, workspace.ErrFolderSelectionCancelled) {
 		h.send(map[string]string{"type": "workspace_add_cancelled"})
+		return
+	}
+	if errors.Is(err, errDialogTimeout) {
+		h.protocolError("folder_dialog_timeout", "The folder dialog was closed after waiting too long.", "")
 		return
 	}
 	if err != nil {
