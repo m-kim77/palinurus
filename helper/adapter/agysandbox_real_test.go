@@ -344,7 +344,7 @@ esac`)
 
 	// The launch profile opens this session's control socket and no other.
 	own, other := listenControlLike(t), listenControlLike(t)
-	runProfile, err := g.agyLaunchProfile(plan, cliPath, own)
+	runProfile, err := g.agyLaunchProfile(plan, cliPath, own, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,6 +353,20 @@ esac`)
 		{"connect to this session's control socket", connect, own, true},
 		{"connect to another control socket", connect, other, false},
 	})
+
+	// Only the helper binary may listen on the bridge port, on any address.
+	bridgePort, freeTCP := freePort(t), freePort(t)
+	bridgeProfile, err := g.agyLaunchProfile(plan, cliPath, own, strconv.Itoa(bridgePort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyTestBinary(t, exe)
+	otherBinary := copyTestBinary(t, filepath.Join(plan.TempDir(), "other-listener"))
+	var bridgeCases []sandboxCase
+	for _, tc := range bridgeProbeCases(bridgePort, freeTCP, exe, otherBinary) {
+		bridgeCases = append(bridgeCases, sandboxCase{tc.name, tc.script, tc.path, tc.works})
+	}
+	run(t, bridgeProfile, bridgeCases)
 
 	if !realAgy {
 		return

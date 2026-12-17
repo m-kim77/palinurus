@@ -3,7 +3,7 @@
  * it has the pairing token and checks that the hub has it too, then runs the hub's tool calls one
  * at a time. The panel does this, not the service worker, which Chrome stops when idle.
  */
-import { CLOSE, makeProof, PROTOCOL_VERSION, randomHex, sameProof, SESSION_PROOF_CAP, validNonce, type CallResult, type WireTool } from '../../../mcp-bridge/src/protocol';
+import { CLOSE, makeProof, PROTOCOL_VERSION, randomHex, sameProof, SESSION_PROOF_CAP, validNonce, validTerminalId, type CallResult, type WireTool } from '../../../mcp-bridge/src/protocol';
 
 export type LinkStatus =
   | { state: 'off' }
@@ -13,10 +13,11 @@ export type LinkStatus =
   /** auth: the bridge has another token · hub-auth: the program on the port could not prove the token · busy: another panel is connected · version: different protocol. */
   | { state: 'refused'; reason: 'auth' | 'hub-auth' | 'busy' | 'version' };
 
-/** A process's claim to a terminal session, with its proof (see makeTerminalProof). */
-export interface TerminalProofClaim {
-  id: string;
-  proof: string;
+/** What a call carries to prove it is for a terminal session (see makeCallProof); not yet checked. */
+export interface CallProofClaim {
+  readonly stamp: string;
+  readonly argsText: string;
+  readonly proof: string;
 }
 
 export interface BridgeCall {
@@ -27,7 +28,12 @@ export interface BridgeCall {
   client?: string;
   /** Which client process: each keeps its own current tab and last snapshot. */
   session: string;
+  /** The terminal session id the call names. Only a claim: `provenSessionId` says whether it holds. */
   sessionId?: string;
+  /** The call proof as received; `proveCall` checks it. */
+  callProof?: CallProofClaim;
+  /** Set by `proveCall` when the proof checked: the call is for this terminal session and `args` are the proven ones. */
+  provenSessionId?: string;
 }
 
 export interface LinkOptions {
@@ -35,6 +41,12 @@ export interface LinkOptions {
   token: string;
   onStatus: (s: LinkStatus) => void;
   run: (call: BridgeCall, signal: AbortSignal) => Promise<CallResult>;
+  /**
+   * Checks a call's proof, if it has one, before anything else: returns the call with `args` taken
+   * from the proven text and `provenSessionId` set, or without the proof when it does not check.
+   * Without it no call is ever proven.
+   */
+  proveCall?: (call: BridgeCall) => Promise<BridgeCall>;
   /**
    * Runs before a call takes its turn in the queue (e.g. waiting for its session's proof), so a
    * call held up there holds up only its own session's calls, not every session's.
@@ -52,11 +64,8 @@ export interface LinkOptions {
   onSessionDrop?: (session: string) => void;
   /** The process of this session registered its public key. */
   onRegister?: (session: string, key: string) => void;
-  /**
-   * The session's answer to the panel's challenge. Never logged or shown. `terminal` is set when
-   * the process claims a terminal session, with the proof it made for it.
-   */
-  onAnswer?: (session: string, nonce: string, signature: string, terminal?: TerminalProofClaim) => void;
+  /** The session's answer to the panel's challenge. Never logged or shown. */
+  onAnswer?: (session: string, nonce: string, signature: string) => void;
   /** The connection to the bridge closed: every client's session is unreachable until it reconnects. */
   onDisconnect?: () => void;
 }
@@ -69,6 +78,8 @@ export class BridgeLink {
   private timer?: ReturnType<typeof setTimeout>;
   private tools: WireTool[] = [];
   private queue: Promise<void> = Promise.resolve();
+  /** Calls are proven one after another, so checking one never lets a later one pass it. */
+  private intake: Promise<void> = Promise.resolve();
   private terminalCalls = new Map<string, string>();
   private running = new Map<string, AbortController>();
   /** The hub session of each running or queued call. */
@@ -168,7 +179,7 @@ export class BridgeLink {
       }
       if (msg.type === 'call' && typeof msg.id === 'string' && typeof msg.name === 'string') {
         const args = msg.args && typeof msg.args === 'object' && !Array.isArray(msg.args) ? (msg.args as Record<string, unknown>) : {};
-        this.enqueue(ws, { id: msg.id, name: msg.name, args, sessionId: typeof msg.session_id === 'string' ? msg.session_id : undefined, client: typeof msg.client === 'string' ? msg.client : undefined, session: typeof msg.session === 'string' ? msg.session : '' });
+        this.receive(ws, { id: msg.id, name: msg.name, args, sessionId: typeof msg.session_id === 'string' ? msg.session_id : undefined, callProof: callProofOf(msg), client: typeof msg.client === 'string' ? msg.client : undefined, session: typeof msg.session === 'string' ? msg.session : '' });
       } else if (msg.type === 'cancel' && typeof msg.id === 'string') {
         this.running.get(msg.id)?.abort();
       } else if (typeof msg.session === 'string') this.sessionMessage(msg.session, msg);
@@ -190,18 +201,30 @@ export class BridgeLink {
     else if (msg.type === 'session-drop') this.opts.onSessionDrop?.(session);
     else if (msg.type === 'register' && typeof msg.key === 'string') this.opts.onRegister?.(session, msg.key);
     else if (msg.type === 'answer' && typeof msg.nonce === 'string' && typeof msg.signature === 'string') {
-      // Both or none: a half claim is no claim. The check itself is the lanes' (the panel's secrets).
-      const terminal = typeof msg.terminal === 'string' && typeof msg.terminal_proof === 'string' ? { id: msg.terminal, proof: msg.terminal_proof } : undefined;
-      this.opts.onAnswer?.(session, msg.nonce, msg.signature, terminal);
+      this.opts.onAnswer?.(session, msg.nonce, msg.signature);
     }
   }
 
-  /** Browser actions on the same tabs cannot overlap: calls run one after another, once admitted (direct ones beside them). */
-  private enqueue(ws: WebSocket, call: BridgeCall) {
+  /**
+   * Registers the call (so a cancel finds it at once), then proves it, if it carries a proof, and
+   * queues it. Without a proof, or when it fails, the call goes on as one that claims nothing.
+   */
+  private receive(ws: WebSocket, call: BridgeCall) {
     const ctrl = new AbortController();
     this.running.set(call.id, ctrl);
     this.callSessions.set(call.id, call.session);
     if (call.sessionId) this.terminalCalls.set(call.id, call.sessionId);
+    const prove = this.opts.proveCall;
+    if (!prove) return this.enqueue(ws, { ...call, callProof: undefined }, ctrl);
+    // Every call takes its turn here, proven or not, so a call that needs checking is never overtaken.
+    this.intake = this.intake
+      .then(() => (call.callProof ? prove(call) : call))
+      .catch(() => ({ ...call, callProof: undefined }) as BridgeCall)
+      .then((checked) => this.enqueue(ws, checked, ctrl));
+  }
+
+  /** Browser actions on the same tabs cannot overlap: calls run one after another, once admitted (direct ones beside them). */
+  private enqueue(ws: WebSocket, call: BridgeCall, ctrl: AbortController) {
     const admit = this.opts.admit;
     if (!admit) return this.take(ws, call, ctrl);
     void admit(call, ctrl.signal)
@@ -233,4 +256,11 @@ export class BridgeLink {
   private abortAll() {
     for (const c of this.running.values()) c.abort();
   }
+}
+
+/** The call proof fields of a `call` message, or none: all three must be there and well-formed enough to check. */
+function callProofOf(msg: Record<string, unknown>): CallProofClaim | undefined {
+  const { tcall, targs, tproof } = msg;
+  if (typeof tcall !== 'string' || typeof targs !== 'string' || typeof tproof !== 'string' || !validTerminalId(msg.session_id)) return undefined;
+  return { stamp: tcall, argsText: targs, proof: tproof };
 }

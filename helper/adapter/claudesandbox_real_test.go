@@ -122,7 +122,10 @@ func TestClaudeSandboxRealCheck(t *testing.T) {
 		works bool
 	}
 	q := claudeShellQuote
+	bridgePort := freePort(t)
 	cases := []shellCase{
+		{"listening on loopback is refused", refusedProbe("127.0.0.1", bridgePort), true},
+		{"listening on every address is refused", refusedProbe("0.0.0.0", bridgePort), true},
 		{"read in a read-write folder", "cat " + q(allowed), true},
 		{"write in a read-write folder", ": > " + q(filepath.Join(project, "new.txt")), true},
 		{"read in a read-only folder", "cat " + q(readOnly), true},

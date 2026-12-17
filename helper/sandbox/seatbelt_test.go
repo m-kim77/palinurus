@@ -641,3 +641,34 @@ func TestSeatbeltLoopbackDenyPorts(t *testing.T) {
 		t.Error("port 0 accepted")
 	}
 }
+
+func TestSeatbeltBridgeRule(t *testing.T) {
+	rule, err := SeatbeltBridgeRule(18741, "/h/palinurus-helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`(deny network-bind (require-all (local ip "*:18741") (require-not (process-path "/h/palinurus-helper"))))`,
+		`(deny network-inbound (require-all (local ip "*:18741") (require-not (process-path "/h/palinurus-helper"))))`,
+	} {
+		if !strings.Contains(rule, want) {
+			t.Errorf("rule lacks %s:\n%s", want, rule)
+		}
+	}
+	// Without a helper path nobody may listen.
+	if rule, err = SeatbeltBridgeRule(18741, ""); err != nil || strings.Contains(rule, "process-path") ||
+		!strings.Contains(rule, `(deny network-bind (local ip "*:18741"))`) {
+		t.Errorf("no helper path: %q, %v", rule, err)
+	}
+	for _, port := range []int{0, -1, 65536} {
+		if _, err := SeatbeltBridgeRule(port, "/h"); err == nil {
+			t.Errorf("port %d accepted", port)
+		}
+	}
+	if _, err := SeatbeltBridgeRule(18741, "relative"); err == nil {
+		t.Error("a relative helper path was accepted")
+	}
+	if rule, err = SeatbeltBridgeRule(18741, `/h/a"b\c`); err != nil || !strings.Contains(rule, `"/h/a\"b\\c"`) {
+		t.Errorf("quoting: %q, %v", rule, err)
+	}
+}

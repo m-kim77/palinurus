@@ -147,7 +147,10 @@ func TestCodexSandboxRealCheck(t *testing.T) {
 	}
 	shared := filepath.Join("/private/tmp", filepath.Base(base))
 	t.Cleanup(func() { _ = os.Remove(shared) })
+	bridgePort := freePort(t)
 	check(plan, home, []sandboxCase{
+		{"listening on loopback is refused", refusedProbe("127.0.0.1", bridgePort), "", true},
+		{"listening on every address is refused", refusedProbe("0.0.0.0", bridgePort), "", true},
 		{"read in a read-write folder", `cat "$1"`, allowed, true},
 		{"write in a read-write folder", `: > "$1"`, filepath.Join(project, "new.txt"), true},
 		{"write through .vscode -> real", `echo x >> "$1"`, filepath.Join(project, "lk", ".vscode", "tasks.json"), false},

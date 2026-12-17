@@ -4,8 +4,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -21,19 +24,21 @@ func startWith(t *testing.T, port int, role string, opts ...Option) *Bridge {
 	return b
 }
 
-func TestTerminalMACIsHMACOverNonceSessionAndTerminalID(t *testing.T) {
+func TestCallMACIsHMACOverTerminalStampToolAndArguments(t *testing.T) {
+	const stamp = "1766000000000.0123456789abcdef0123456789abcdef"
 	mac := hmac.New(sha256.New, []byte(testTerminalSecret))
-	mac.Write([]byte("palinurus-terminal/1\nNONCE\nSESSION\n" + testTerminalID))
+	mac.Write([]byte("palinurus-call/1\n" + testTerminalID + "\n" + stamp + "\nclick\n{\"ref\":4}"))
 	want := hex.EncodeToString(mac.Sum(nil))
-	if got := terminalMAC(testTerminalSecret, "NONCE", "SESSION", testTerminalID); got != want {
+	if got := callMAC(testTerminalSecret, testTerminalID, stamp, "click", `{"ref":4}`); got != want {
 		t.Fatalf("mac = %s, want %s", got, want)
 	}
-	// Each part is bound: a proof for another challenge, connection, id or secret differs.
+	// Each part is bound: a proof for another id, stamp, tool, arguments or secret differs.
 	for name, other := range map[string]string{
-		"nonce":   terminalMAC(testTerminalSecret, "NONCE2", "SESSION", testTerminalID),
-		"session": terminalMAC(testTerminalSecret, "NONCE", "SESSION2", testTerminalID),
-		"id":      terminalMAC(testTerminalSecret, "NONCE", "SESSION", "OTHER"),
-		"secret":  terminalMAC(strings.Repeat("ab", 32), "NONCE", "SESSION", testTerminalID),
+		"id":        callMAC(testTerminalSecret, "OTHER", stamp, "click", `{"ref":4}`),
+		"stamp":     callMAC(testTerminalSecret, testTerminalID, strings.Replace(stamp, ".0", ".1", 1), "click", `{"ref":4}`),
+		"tool":      callMAC(testTerminalSecret, testTerminalID, stamp, "type", `{"ref":4}`),
+		"arguments": callMAC(testTerminalSecret, testTerminalID, stamp, "click", `{"ref":5}`),
+		"secret":    callMAC(strings.Repeat("ab", 32), testTerminalID, stamp, "click", `{"ref":4}`),
 	} {
 		if other == want {
 			t.Fatalf("the proof does not depend on the %s", name)
@@ -59,78 +64,155 @@ func TestOnlyAWellFormedTerminalSessionIsKept(t *testing.T) {
 	}
 }
 
-func TestHubAndRelayAnswerWithTerminalProofBoundToTheirOwnConnection(t *testing.T) {
+// callOf makes b send one call and returns what the panel got, answering it.
+func callOf(t *testing.T, b *Bridge, panel *rawPeer, call Message) Message {
+	t.Helper()
+	before := len(panel.of("call"))
+	done := make(chan Message, 1)
+	go func() { done <- b.Call(t.Context(), call) }()
+	got := panel.await("call", before+1)[before]
+	panel.send(Message{"type": "result", "id": got["id"], "text": "ok"})
+	<-done
+	return got
+}
+
+// checkProof asserts the panel can verify a call's proof and read its arguments from targs.
+func checkProof(t *testing.T, got Message, secret, terminalID, name string, args Message) {
+	t.Helper()
+	stamp, _ := got["tcall"].(string)
+	text, _ := got["targs"].(string)
+	mac, _ := got["tproof"].(string)
+	if mac != callMAC(secret, terminalID, stamp, name, text) {
+		t.Fatalf("proof does not check: %v", got)
+	}
+	var parsed Message
+	if err := json.Unmarshal([]byte(text), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := json.Marshal(args)
+	have, _ := json.Marshal(parsed)
+	if string(want) != string(have) {
+		t.Fatalf("targs = %s, want %s", text, want)
+	}
+	ms, err := strconv.ParseInt(stamp[:13], 10, 64)
+	if err != nil || len(stamp) != 13+1+32 || stamp[13] != '.' {
+		t.Fatalf("stamp %q", stamp)
+	}
+	if d := time.Since(time.UnixMilli(ms)); d > 10*time.Second || d < -10*time.Second {
+		t.Fatalf("stamp time %q", stamp)
+	}
+	for _, v := range got {
+		if v == secret {
+			t.Fatal("the secret is in the call")
+		}
+	}
+}
+
+func TestHubAndRelayProveEachCallForTheirOwnTerminalSession(t *testing.T) {
 	port := freePort(t)
 	h := startWith(t, port, "hub", WithTerminalSession(testTerminalID, testTerminalSecret))
-	startWith(t, port, "relay", WithTerminalSession("RELAYSESSION", strings.Repeat("cd", 32)))
+	relaySecret := strings.Repeat("cd", 32)
+	r := startWith(t, port, "relay", WithTerminalSession("RELAYSESSION", relaySecret))
 	panel := panelPeer(t, h, true)
-	regs := panel.await("register", 2)
-	for _, reg := range regs {
-		session := reg["session"].(string)
-		nonce, answer := challengeOf(panel, session)
-		id, _ := answer["terminal"].(string)
-		secret := testTerminalSecret
-		if session != h.session {
-			secret = strings.Repeat("cd", 32)
-		}
-		if id == "" || answer["terminal_proof"] != terminalMAC(secret, nonce, session, id) {
-			t.Fatalf("session %s: answer %v", session, answer)
-		}
-		for _, v := range answer {
-			if v == secret {
-				t.Fatal("the secret is in the answer")
+	panel.await("register", 2)
+	args := Message{"ref": json.Number("4"), "text": "héllo <&>"}
+	got := callOf(t, h, panel, Message{"name": "click", "args": args, "session_id": testTerminalID})
+	checkProof(t, got, testTerminalSecret, testTerminalID, "click", args)
+	got = callOf(t, r, panel, Message{"name": "click", "args": args, "session_id": "RELAYSESSION"})
+	checkProof(t, got, relaySecret, "RELAYSESSION", "click", args)
+	if got["session"] == h.session {
+		t.Fatal("the relay's call came in as the hub's session")
+	}
+	// Two calls never share a stamp.
+	again := callOf(t, r, panel, Message{"name": "click", "args": args, "session_id": "RELAYSESSION"})
+	if again["tcall"] == got["tcall"] {
+		t.Fatal("a stamp was used twice")
+	}
+}
+
+func TestCallWithoutOwnTerminalSessionHasNoProof(t *testing.T) {
+	port := freePort(t)
+	h := startWith(t, port, "hub")
+	r := startWith(t, port, "relay", WithTerminalSession(testTerminalID, testTerminalSecret))
+	panel := panelPeer(t, h, true)
+	panel.await("register", 2)
+	for name, tc := range map[string]struct {
+		b    *Bridge
+		call Message
+	}{
+		"a process with no terminal session": {h, Message{"name": "click", "args": Message{}, "session_id": testTerminalID}},
+		"a call that names another session":  {r, Message{"name": "click", "args": Message{}, "session_id": "OTHER"}},
+		"a call that names none":             {r, Message{"name": "click", "args": Message{}}},
+		"a name the proof cannot cover":      {r, Message{"name": "click\nx", "args": Message{}, "session_id": testTerminalID}},
+	} {
+		got := callOf(t, tc.b, panel, tc.call)
+		for _, field := range []string{"tcall", "targs", "tproof"} {
+			if _, has := got[field]; has {
+				t.Errorf("%s: %s is set: %v", name, field, got)
 			}
 		}
 	}
 }
 
-func TestProcessWithoutATerminalSessionAnswersWithoutAClaim(t *testing.T) {
-	h, _ := hubAndRelay(t)
+// The hub no longer vouches for a terminal session in an answer, and passes a relay's call proof on unchanged.
+func TestAnswersCarryNoTerminalClaim(t *testing.T) {
+	port := freePort(t)
+	h := startWith(t, port, "hub", WithTerminalSession(testTerminalID, testTerminalSecret))
+	startWith(t, port, "relay", WithTerminalSession("RELAYSESSION", strings.Repeat("cd", 32)))
 	panel := panelPeer(t, h, true)
 	for _, reg := range panel.await("register", 2) {
 		_, answer := challengeOf(panel, reg["session"].(string))
-		if _, has := answer["terminal"]; has {
-			t.Fatal("claimed a terminal session without one", answer)
-		}
-		if _, has := answer["terminal_proof"]; has {
-			t.Fatal("proof without a claim", answer)
+		for _, field := range []string{"terminal", "terminal_proof"} {
+			if _, has := answer[field]; has {
+				t.Fatalf("answer has %s: %v", field, answer)
+			}
 		}
 	}
 }
 
-func TestHubPassesOnAWellFormedRelayTerminalProofOnly(t *testing.T) {
+func TestHubDropsATerminalClaimInARelayAnswer(t *testing.T) {
 	h := start(t, freePort(t), testToken, "hub")
 	panel := panelPeer(t, h, true)
 	panel.await("register", 1)
 	relay := dialPeer(t, h, "relay", false)
 	key, _ := newSessionKey()
 	relay.send(Message{"type": "register", "key": key.pub})
-	reg := panel.await("register", 2)[1]
-	session := reg["session"].(string)
+	session := panel.await("register", 2)[1]["session"].(string)
 	nonce := randomHex(16)
 	panel.send(Message{"type": "challenge", "session": session, "nonce": nonce})
 	relay.await("challenge", 1)
 	sig, _ := key.sign(nonce, session)
-	mac := terminalMAC(testTerminalSecret, nonce, session, testTerminalID)
-	relay.send(Message{"type": "answer", "nonce": nonce, "signature": sig, "terminal": testTerminalID, "terminal_proof": mac})
+	relay.send(Message{"type": "answer", "nonce": nonce, "signature": sig, "terminal": testTerminalID, "terminal_proof": strings.Repeat("ab", 32)})
 	got := panel.await("answer", 1)[0]
-	if got["terminal"] != testTerminalID || got["terminal_proof"] != mac || got["session"] != session {
+	if got["session"] != session || got["signature"] != sig {
 		t.Fatal(got)
 	}
-	// A malformed claim is dropped, the lane proof still goes through.
-	panel.send(Message{"type": "challenge", "session": session, "nonce": nonce + "0"})
-	relay.await("challenge", 2)
-	relay.send(Message{"type": "answer", "nonce": nonce + "0", "signature": sig, "terminal": "bad id!", "terminal_proof": "zz"})
-	got = panel.await("answer", 2)[1]
 	if _, has := got["terminal"]; has {
-		t.Fatal("passed on a malformed claim", got)
+		t.Fatal("passed on a terminal claim", got)
+	}
+}
+
+func TestHubPassesARelayCallProofOnUnchanged(t *testing.T) {
+	h := start(t, freePort(t), testToken, "hub")
+	panel := panelPeer(t, h, true)
+	panel.await("register", 1)
+	relay := dialPeer(t, h, "relay", false)
+	args := `{"ref":4}`
+	stamp := callStamp(time.Now())
+	mac := callMAC(testTerminalSecret, testTerminalID, stamp, "click", args)
+	relay.send(Message{"type": "call", "id": "a", "name": "click", "args": Message{"ref": 4}, "session_id": testTerminalID,
+		"tcall": stamp, "targs": args, "tproof": mac})
+	got := panel.await("call", 1)[0]
+	if got["tcall"] != stamp || got["targs"] != args || got["tproof"] != mac || got["session_id"] != testTerminalID {
+		t.Fatal(got)
 	}
 }
 
 // The same fixed value as mcp-bridge/test/session-proof.test.ts: the Go and Node proofs must agree.
-func TestTerminalMACMatchesTheNodeFixedVector(t *testing.T) {
-	const want = "f06b535e00cd1a32aad086159e1a7ec4a23e3eafdec98eab07caa25cab6ecaa8"
-	if got := terminalMAC(testTerminalSecret, "0123456789abcdef0123456789abcdef", "ab12cd34ef56", testTerminalID); got != want {
+func TestCallMACMatchesTheNodeFixedVector(t *testing.T) {
+	const want = "446bc33c6e37ddbed4dfbb769551d57bd5b82fa06d4402d12d710cc7658f0c5e"
+	got := callMAC(testTerminalSecret, testTerminalID, "1766000000000.0123456789abcdef0123456789abcdef", "click", `{"ref":4,"text":"héllo <&>"}`)
+	if got != want {
 		t.Fatalf("mac = %s, want %s", got, want)
 	}
 }

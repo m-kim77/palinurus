@@ -200,6 +200,8 @@ func (b *Bridge) Call(ctx context.Context, call Message) Message {
 	result := make(chan Message, 1)
 	b.pending[id] = pending{local: result}
 	m := maps.Clone(call)
+	// The proof is made for this call's own name and arguments, whatever route it takes.
+	b.terminal.prove(m, time.Now())
 	m["type"], m["id"] = "call", id
 	delete(m, "session")
 	if b.role == "hub" {

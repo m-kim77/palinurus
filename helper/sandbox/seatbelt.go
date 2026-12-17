@@ -462,6 +462,28 @@ func SeatbeltSocketRule(socket string) (string, error) {
 	return "(allow network-outbound (remote unix-socket (path-literal " + quoted + ")))\n", nil
 }
 
+// SeatbeltBridgeRule keeps every process in the sandbox but the helper binary
+// from listening on the Palinurus bridge port, on any address. The bridge
+// hub is whoever listens there, and a protected CLI reads the bridge token
+// from its own MCP folder; a hostile hub could name any session to the
+// panel's relay. The CLI's own MCP server is the helper binary (exe), so it
+// can still become the hub; a shell, a script or a binary the CLI wrote
+// cannot. exe is the canonical helper path; "" refuses everyone.
+func SeatbeltBridgeRule(port int, exe string) (string, error) {
+	if port < 1 || port > 65535 {
+		return "", fmt.Errorf("seatbelt: bad port")
+	}
+	filter := fmt.Sprintf(`(local ip "*:%d")`, port)
+	if exe != "" {
+		quoted, err := sbplString(exe)
+		if err != nil {
+			return "", err
+		}
+		filter = "(require-all " + filter + " (require-not (process-path " + quoted + ")))"
+	}
+	return "(deny network-bind " + filter + ")\n(deny network-inbound " + filter + ")\n", nil
+}
+
 // ownWriteReopens returns the write denies the CLI's own state re-opens:
 // Owner's own entries at or inside a StateWrite folder. A StateWrite folder
 // inside any other write deny or a mandatory deny is an error.

@@ -9,7 +9,7 @@ import { after, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
 import { Bridge } from '../src/bridge.ts';
 import { Hub } from '../src/hub.ts';
-import { makeProof, makeTerminalProof, newSessionKey, randomHex, SESSION_PROOF_CAP, verifySessionAnswer, verifyTerminalProof, type PeerRole } from '../src/protocol.ts';
+import { makeProof, callStampTime, makeCallProof, newSessionKey, randomHex, SESSION_PROOF_CAP, verifySessionAnswer, verifyCallProof, type PeerRole } from '../src/protocol.ts';
 
 const TOKEN = randomHex(32);
 const TOOLS = [{ name: 'get_page', description: 'Get the page', parameters: { type: 'object', properties: {} } }];
@@ -265,23 +265,45 @@ describe('return after a relay change', () => {
   });
 });
 
-describe('terminal session proof', () => {
+describe('terminal call proof', () => {
   const SECRET = '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
-  const NONCE = '0123456789abcdef0123456789abcdef';
+  const STAMP = '1766000000000.0123456789abcdef0123456789abcdef';
   const TERMINAL = 'T3STSESSIONID234567ABCDEFG';
+  const ARGS = '{"ref":4,"text":"héllo <&>"}';
+  // Go's callMAC computes the same bytes (helper/bridge/terminal_test.go).
+  const VECTOR = '446bc33c6e37ddbed4dfbb769551d57bd5b82fa06d4402d12d710cc7658f0c5e';
 
-  it('is the HMAC the Go server computes (fixed vector), bound to nonce, connection, terminal id and secret', async () => {
-    const proof = await makeTerminalProof(SECRET, NONCE, 'ab12cd34ef56', TERMINAL);
-    assert.equal(proof, 'f06b535e00cd1a32aad086159e1a7ec4a23e3eafdec98eab07caa25cab6ecaa8');
-    assert.equal(await verifyTerminalProof(SECRET, NONCE, 'ab12cd34ef56', TERMINAL, proof), true);
-    assert.equal(await verifyTerminalProof(SECRET, `${NONCE}0`, 'ab12cd34ef56', TERMINAL, proof), false);
-    assert.equal(await verifyTerminalProof(SECRET, NONCE, 'ab12cd34ef57', TERMINAL, proof), false);
-    assert.equal(await verifyTerminalProof(SECRET, NONCE, 'ab12cd34ef56', 'OTHER', proof), false);
-    assert.equal(await verifyTerminalProof('ff'.repeat(32), NONCE, 'ab12cd34ef56', TERMINAL, proof), false);
-    assert.equal(await verifyTerminalProof(SECRET, NONCE, 'ab12cd34ef56', TERMINAL, 'nope'), false);
+  it('is the HMAC the Go server computes (fixed vector), bound to terminal id, stamp, tool, arguments and secret', async () => {
+    const proof = await makeCallProof(SECRET, TERMINAL, STAMP, 'click', ARGS);
+    assert.equal(proof, VECTOR);
+    assert.equal(await verifyCallProof(SECRET, TERMINAL, STAMP, 'click', ARGS, proof), true);
+    assert.equal(await verifyCallProof(SECRET, 'OTHER', STAMP, 'click', ARGS, proof), false);
+    assert.equal(await verifyCallProof(SECRET, TERMINAL, STAMP.replace('.0', '.1'), 'click', ARGS, proof), false);
+    assert.equal(await verifyCallProof(SECRET, TERMINAL, STAMP, 'type', ARGS, proof), false);
+    assert.equal(await verifyCallProof(SECRET, TERMINAL, STAMP, 'click', `${ARGS} `, proof), false);
+    assert.equal(await verifyCallProof('ff'.repeat(32), TERMINAL, STAMP, 'click', ARGS, proof), false);
+    assert.equal(await verifyCallProof(SECRET, TERMINAL, STAMP, 'click', ARGS, 'nope'), false);
+    // A tool name with a newline could shift the fields of the MACed text.
+    assert.equal(await verifyCallProof(SECRET, TERMINAL, STAMP, 'click\n' + ARGS, '', proof), false);
+    assert.equal(callStampTime(STAMP), 1766000000000);
   });
 
-  it('the hub passes a relay’s well-formed terminal proof on to the panel, and drops a malformed one', async () => {
+  it('the hub passes a relay’s call proof to the panel unchanged, and its own session id with it', async () => {
+    const hub = new Hub({ port: await freePort(), token: TOKEN });
+    await hub.listen();
+    cleanups.push(() => hub.close());
+    const panel = panelOn(hub.port);
+    await until('panel', () => panel.state.ready);
+    const relay = peer(hub.port, 'relay');
+    await until('relay', () => relay.state.ready);
+    const proof = await makeCallProof(SECRET, TERMINAL, STAMP, 'click', ARGS);
+    relay.send({ type: 'call', id: 'a', name: 'click', args: { ref: 4 }, session_id: TERMINAL, tcall: STAMP, targs: ARGS, tproof: proof });
+    await until('call', () => panel.of('call').length === 1);
+    const call = panel.of('call')[0];
+    assert.deepEqual([call.session_id, call.tcall, call.targs, call.tproof], [TERMINAL, STAMP, ARGS, proof]);
+  });
+
+  it('the hub no longer vouches for a terminal session in an answer: a relay’s terminal fields are dropped', async () => {
     const hub = new Hub({ port: await freePort(), token: TOKEN });
     await hub.listen();
     cleanups.push(() => hub.close());
@@ -293,16 +315,12 @@ describe('terminal session proof', () => {
     relay.send({ type: 'register', key: key.publicKey });
     await until('register', () => panel.of('register').length === 1);
     const session = panel.of('register')[0].session as string;
-    const proof = await makeTerminalProof(SECRET, NONCE, session, TERMINAL);
-    const signature = await key.sign(NONCE, session);
-    relay.send({ type: 'answer', nonce: NONCE, signature, terminal: TERMINAL, terminal_proof: proof });
-    relay.send({ type: 'answer', nonce: NONCE, signature, terminal: 'bad id!', terminal_proof: 'zz' });
-    await until('answers', () => panel.of('answer').length === 2);
-    const [good, bad] = panel.of('answer');
-    assert.equal(good.terminal, TERMINAL);
-    assert.equal(good.terminal_proof, proof);
-    assert.equal(bad.terminal, undefined);
-    assert.equal(bad.terminal_proof, undefined);
-    assert.equal(bad.signature, signature);
+    const signature = await key.sign(SECRET.slice(0, 32), session);
+    relay.send({ type: 'answer', nonce: SECRET.slice(0, 32), signature, terminal: TERMINAL, terminal_proof: 'a'.repeat(64) });
+    await until('answer', () => panel.of('answer').length === 1);
+    const [answer] = panel.of('answer');
+    assert.equal(answer.terminal, undefined);
+    assert.equal(answer.terminal_proof, undefined);
+    assert.equal(answer.signature, signature);
   });
 });

@@ -483,7 +483,11 @@ func TestOpenCodeProtectedLaunchIsWrapped(t *testing.T) {
 			}
 			profile, _ := os.ReadFile(run)
 			rule := `(allow network-outbound (remote unix-socket (path-literal "/private/tmp/palinurus-abc/ctl")))` + "\n"
-			if string(profile) != string(checked)+"; this session's control socket\n"+rule {
+			bridge, err := sandbox.SeatbeltBridgeRule(18741, plan.HelperExe())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(profile) != string(checked)+"; this session's control socket\n"+rule+"; only the helper binary may listen on the bridge port\n"+bridge {
 				t.Fatalf("run profile is not the checked one plus the socket:\n%s", profile)
 			}
 			if !slices.Contains(spec.TempFiles, filepath.Join(plan.MCPDir(), sessionEnvFileName)) {

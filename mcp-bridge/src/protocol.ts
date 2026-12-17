@@ -59,8 +59,10 @@ export type HubMessage =
   /**
    * To the panel: run a tool. `client` names the MCP client that asked (e.g. "claude-code");
    * `session` tells the clients apart (each keeps its own current tab and last snapshot).
+   * A call of a CLI the helper started also carries `session_id` and its call proof (`tcall`,
+   * `targs`, `tproof`; see makeCallProof), which no hub can make.
    */
-  | { type: 'call'; id: string; name: string; args: Record<string, unknown>; client?: string; session?: string }
+  | { type: 'call'; id: string; name: string; args: Record<string, unknown>; client?: string; session?: string; session_id?: string; tcall?: string; targs?: string; tproof?: string }
   | { type: 'cancel'; id: string }
   /**
    * To the panel: the client of this session ended (its relay said `bye`, or closed when the panel
@@ -80,10 +82,9 @@ export type HubMessage =
   /** To a relay: the panel's challenge for its session, to sign (see signSessionChallenge). */
   | { type: 'challenge'; session: string; nonce: string }
   /**
-   * To the panel: the session's signed answer to its challenge. The hub sets `session`. A process the
-   * helper started for a terminal session adds `terminal` and `terminal_proof` (see makeTerminalProof).
+   * To the panel: the session's signed answer to its challenge. The hub sets `session`.
    */
-  | { type: 'answer'; session: string; nonce: string; signature: string; terminal?: string; terminal_proof?: string }
+  | { type: 'answer'; session: string; nonce: string; signature: string }
   /**
    * To a panel that announced SESSION_PROOF_CAP: the relay's connection dropped without `bye`. The
    * client may come back on a new session and prove the same key. Older panels get `session-end`.
@@ -98,12 +99,12 @@ export type PeerMessage =
   /** From the panel: the answer to a call. */
   | ({ type: 'result'; id: string } & CallResult)
   /** From a relay: a call of its client, to pass on to the panel. */
-  | { type: 'call'; id: string; name: string; args: Record<string, unknown>; client?: string }
+  | { type: 'call'; id: string; name: string; args: Record<string, unknown>; client?: string; session_id?: string; tcall?: string; targs?: string; tproof?: string }
   | { type: 'cancel'; id: string }
   /** From a relay, first after `ready`: its process's public session key. One per connection. */
   | { type: 'register'; key: string }
   /** From a relay: its signature over the hub's `challenge` (the hub adds the session). */
-  | { type: 'answer'; nonce: string; signature: string; terminal?: string; terminal_proof?: string }
+  | { type: 'answer'; nonce: string; signature: string }
   /** From a relay that exits cleanly: end its session at once instead of keeping it for a return. */
   | { type: 'bye' }
   /** From the panel: a fresh one-time challenge for a registered session. */
@@ -218,12 +219,18 @@ export async function verifySessionAnswer(key: unknown, nonce: unknown, session:
 }
 
 /**
- * Terminal session proof. A CLI the panel started through the helper has a secret that only the
+ * Terminal call proof. A CLI the panel started through the helper has a secret that only the
  * helper, the panel (from `started`) and that CLI's MCP server (from the session's private folder)
- * know. The server answers the panel's one-time challenge a second time: an HMAC-SHA256 under the
- * secret over the challenge, the hub's session id (what the panel keeps its lane for) and the
- * terminal session id it claims, sent as `terminal` and `terminal_proof` in `answer`. The panel
- * accepts a lane's claimed terminal session id only with such a proof, made for that lane.
+ * know. Every call the server makes for that terminal session carries an HMAC-SHA256 under the
+ * secret over the terminal session id, a one-time stamp (millisecond time and random hex), the
+ * tool name and the exact text of the arguments (`targs`). The panel runs a call as that terminal
+ * session (personal access, relaxed confirmation, folder rights) only when the proof checks, uses
+ * the arguments from `targs`, and refuses a stamp it has seen or that is not recent.
+ *
+ * The proof is on the call, not on the connection: the hub sits between the panel and every
+ * process and picks the session ids, so a proof tied to a hub-named session could be had by a
+ * hostile hub from any sibling and spent on a session it controls. A call proof cannot be moved
+ * to other arguments, another tool or a later time, and only the holder of the secret can make one.
  * Nothing here reaches tool arguments, results or logs.
  */
 
@@ -237,27 +244,46 @@ export function validTerminalSecret(s: unknown): s is string {
   return typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
 }
 
-/** A terminal proof as `answer` carries it (HMAC-SHA256, hex). */
-export function validTerminalProof(s: unknown): s is string {
+/** A call proof as `tproof` carries it (HMAC-SHA256, hex). */
+export function validCallProof(s: unknown): s is string {
   return typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
 }
 
-/** What is MACed: the label keeps a terminal proof from meaning anything else. */
-export function terminalProofData(nonce: string, session: string, terminalId: string): Uint8Array<ArrayBuffer> {
-  return new TextEncoder().encode(`palinurus-terminal/${PROTOCOL_VERSION}\n${nonce}\n${session}\n${terminalId}`);
+/** A call's one-time stamp: Unix milliseconds (13 digits), a dot, 32 random hex characters. */
+export function validCallStamp(s: unknown): s is string {
+  return typeof s === 'string' && /^\d{13}\.[0-9a-f]{32}$/.test(s);
+}
+
+/** The time a stamp was made. */
+export function callStampTime(stamp: string): number {
+  return Number(stamp.slice(0, 13));
+}
+
+/** A tool name as a proof allows it: no newline, so the fields of the MACed text cannot shift. */
+export function validCallName(s: unknown): s is string {
+  return typeof s === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(s);
+}
+
+/** Longest `targs` a proof covers. */
+export const MAX_PROVEN_ARGS = 16 << 20;
+
+/** What is MACed: the label keeps a call proof from meaning anything else. */
+export function callProofData(terminalId: string, stamp: string, name: string, argsText: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(`palinurus-call/${PROTOCOL_VERSION}\n${terminalId}\n${stamp}\n${name}\n${argsText}`);
 }
 
 /** HMAC-SHA256 keyed by the secret's hex text. */
-export async function makeTerminalProof(secret: string, nonce: string, session: string, terminalId: string): Promise<string> {
+export async function makeCallProof(secret: string, terminalId: string, stamp: string, name: string, argsText: string): Promise<string> {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return hex(await crypto.subtle.sign('HMAC', key, terminalProofData(nonce, session, terminalId)));
+  return hex(await crypto.subtle.sign('HMAC', key, callProofData(terminalId, stamp, name, argsText)));
 }
 
-/** Whether `proof` is the MAC of this challenge, connection and terminal session under `secret`. False for anything malformed. */
-export async function verifyTerminalProof(secret: unknown, nonce: unknown, session: unknown, terminalId: unknown, proof: unknown): Promise<boolean> {
-  if (!validTerminalSecret(secret) || !validNonce(nonce) || !validSessionId(session) || !validTerminalId(terminalId) || !validTerminalProof(proof)) return false;
+/** Whether `proof` is the MAC of exactly this terminal session, stamp, tool and arguments under `secret`. False for anything malformed. */
+export async function verifyCallProof(secret: unknown, terminalId: unknown, stamp: unknown, name: unknown, argsText: unknown, proof: unknown): Promise<boolean> {
+  if (!validTerminalSecret(secret) || !validTerminalId(terminalId) || !validCallStamp(stamp) || !validCallName(name)) return false;
+  if (typeof argsText !== 'string' || argsText.length > MAX_PROVEN_ARGS || !validCallProof(proof)) return false;
   try {
-    return sameProof(proof, await makeTerminalProof(secret, nonce, session, terminalId));
+    return sameProof(proof, await makeCallProof(secret, terminalId, stamp, name, argsText));
   } catch {
     return false;
   }

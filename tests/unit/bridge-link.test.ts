@@ -133,24 +133,90 @@ describe('BridgeLink', () => {
     await ws.deliver({ type: 'register', session: 's1', key: '04ab' });
     await ws.deliver({ type: 'answer', session: 's1', nonce: 'n', signature: 'sig' });
     await ws.deliver({ type: 'answer', session: 's1', nonce: 'n' });
-    // A terminal claim comes with its proof or not at all.
+    // An answer carries no terminal claim any more: whatever an old hub adds is ignored.
     await ws.deliver({ type: 'answer', session: 's1', nonce: 'n2', signature: 'sig', terminal: 'T1', terminal_proof: 'mac' });
-    await ws.deliver({ type: 'answer', session: 's1', nonce: 'n3', signature: 'sig', terminal: 'T1' });
-    await ws.deliver({ type: 'answer', session: 's1', nonce: 'n4', signature: 'sig', terminal_proof: 'mac' });
     await ws.deliver({ type: 'session-drop', session: 's1' });
     await ws.deliver({ type: 'session-end', session: 's2' });
     await ws.deliver({ type: 'register', key: '04ab' });
     expect(events).toEqual([
       ['register', 's1', '04ab'],
-      ['answer', 's1', 'n', 'sig', undefined],
-      ['answer', 's1', 'n2', 'sig', { id: 'T1', proof: 'mac' }],
-      ['answer', 's1', 'n3', 'sig', undefined],
-      ['answer', 's1', 'n4', 'sig', undefined],
+      ['answer', 's1', 'n', 'sig'],
+      ['answer', 's1', 'n2', 'sig'],
       ['drop', 's1'],
       ['end', 's2'],
     ]);
     link.challenge('aaaaaaaaaaaa', 'ff'.repeat(16));
     expect(ws.sent.at(-1)).toEqual({ type: 'challenge', session: 'aaaaaaaaaaaa', nonce: 'ff'.repeat(16) });
+    link.stop();
+  });
+
+  it('proves a call that carries a call proof before it runs, in order, and runs one without or with a failed proof as a plain call', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const token = randomHex(32);
+    const ran: BridgeCall[] = [];
+    const proved: string[] = [];
+    const link = new BridgeLink({
+      port: 18741,
+      token,
+      onStatus: () => {},
+      // The first proof takes longer to check than the second: the calls still run in the order they came.
+      proveCall: async (call) => {
+        proved.push(call.id);
+        await new Promise((r) => setTimeout(r, call.id === 'p1' ? 20 : 0));
+        return call.id === 'p3' ? { ...call, callProof: undefined } : { ...call, args: { proven: true }, provenSessionId: call.sessionId, callProof: undefined };
+      },
+      run: async (call) => {
+        ran.push(call);
+        return { text: call.id };
+      },
+    });
+    link.start();
+    const ws = FakeWebSocket.last!;
+    await authenticate(ws, token);
+    const proof = { tcall: '1766000000000.' + 'a'.repeat(32), targs: '{"proven":true}', tproof: 'b'.repeat(64) };
+    await ws.deliver({ type: 'call', id: 'p1', name: 'click', args: { forged: 1 }, session: 'h', session_id: 'T1', ...proof });
+    await ws.deliver({ type: 'call', id: 'p2', name: 'click', args: {}, session: 'h', session_id: 'T1', ...proof });
+    await ws.deliver({ type: 'call', id: 'p3', name: 'click', args: { forged: 2 }, session: 'h', session_id: 'T1', ...proof });
+    // No proof fields, or a proof without a well-formed session id: not checked, but not first either.
+    await ws.deliver({ type: 'call', id: 'p4', name: 'click', args: {}, session: 'h', session_id: 'T1' });
+    await ws.deliver({ type: 'call', id: 'p5', name: 'click', args: {}, session: 'h', session_id: 'bad id!', ...proof });
+    await vi.waitFor(() => expect(ran).toHaveLength(5));
+    expect(ran.map((c) => c.id)).toEqual(['p1', 'p2', 'p3', 'p4', 'p5']);
+    expect(proved).toEqual(['p1', 'p2', 'p3']);
+    expect(ran[0]).toMatchObject({ args: { proven: true }, provenSessionId: 'T1' });
+    expect(ran[2]).toMatchObject({ args: { forged: 2 }, sessionId: 'T1' });
+    expect(ran[2].provenSessionId).toBeUndefined();
+    expect(ran[3].provenSessionId).toBeUndefined();
+    expect(ran[4].provenSessionId).toBeUndefined();
+    link.stop();
+  });
+
+  it('a cancel that comes while a call’s proof is checked stops it', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const token = randomHex(32);
+    const ran: string[] = [];
+    const link = new BridgeLink({
+      port: 18741,
+      token,
+      onStatus: () => {},
+      proveCall: async (call) => {
+        await new Promise((r) => setTimeout(r, 10));
+        return call;
+      },
+      run: async (call, signal) => {
+        ran.push(call.id);
+        return { text: signal.aborted ? 'aborted' : 'ran' };
+      },
+    });
+    link.start();
+    const ws = FakeWebSocket.last!;
+    await authenticate(ws, token);
+    const proof = { tcall: '1766000000000.' + 'a'.repeat(32), targs: '{}', tproof: 'b'.repeat(64) };
+    await ws.deliver({ type: 'call', id: 'c1', name: 'click', args: {}, session: 'h', session_id: 'T1', ...proof });
+    await ws.deliver({ type: 'cancel', id: 'c1' });
+    await vi.waitFor(() => expect(ws.sent.some((m) => m.type === 'result' && m.id === 'c1')).toBe(true));
+    expect(ws.sent.find((m) => m.type === 'result' && m.id === 'c1')).toMatchObject({ error: true, text: 'Cancelled.' });
+    expect(ran).toEqual([]);
     link.stop();
   });
 

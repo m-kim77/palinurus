@@ -253,7 +253,7 @@ func (g GenericCLI) writeAgyProfile(plan *sandbox.Plan, cliPath, realHome string
 // agyLaunchProfile returns the profile agy runs under: the checked one plus
 // the session's own control socket. A profile Protect did not make (a
 // direct adapter call) is made now.
-func (g GenericCLI) agyLaunchProfile(plan *sandbox.Plan, cliPath, controlSocket string) (string, error) {
+func (g GenericCLI) agyLaunchProfile(plan *sandbox.Plan, cliPath, controlSocket, bridgePort string) (string, error) {
 	base, err := os.ReadFile(filepath.Join(plan.ConfigDir(), agyProfileName))
 	if errors.Is(err, os.ErrNotExist) {
 		realHome, homeErr := g.userHome()
@@ -276,6 +276,11 @@ func (g GenericCLI) agyLaunchProfile(plan *sandbox.Plan, cliPath, controlSocket 
 		}
 		profile += "; this session's control socket\n" + rule
 	}
+	rule, err := bridgeRule(plan, bridgePort)
+	if err != nil {
+		return "", err
+	}
+	profile += rule
 	path := filepath.Join(plan.ConfigDir(), agyRunProfileName)
 	if err := writePrivateFile(path, []byte(profile)); err != nil {
 		return "", err
@@ -293,7 +298,7 @@ func (g GenericCLI) agyLaunch(plan *sandbox.Plan, cliPath string, args []string,
 	if slices.ContainsFunc(args, isAgyResumeArg) {
 		return nil, "", errAgyResumeProtected
 	}
-	profile, err := g.agyLaunchProfile(plan, cliPath, env["PALINURUS_CTL"])
+	profile, err := g.agyLaunchProfile(plan, cliPath, env["PALINURUS_CTL"], env["PALINURUS_PORT"])
 	if err != nil {
 		return nil, "", err
 	}

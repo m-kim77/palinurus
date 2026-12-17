@@ -83,9 +83,7 @@ func (b *Bridge) challengeLocked(m Message) {
 	if session == b.session && b.key != nil {
 		signature, err := b.key.sign(nonce, session)
 		if err == nil {
-			answer := Message{"type": "answer", "session": session, "nonce": nonce, "signature": signature}
-			b.terminal.addTo(answer, nonce, session)
-			b.upstream.send(answer)
+			b.upstream.send(Message{"type": "answer", "session": session, "nonce": nonce, "signature": signature})
 		}
 		return
 	}
@@ -107,12 +105,7 @@ func (b *Bridge) relaySessionLocked(r *peer, m Message) bool {
 		}
 	case "answer":
 		if r.key != "" && validNonce(stringOf(m["nonce"])) && validSignature(m["signature"]) && b.upstream != nil && b.panelProves {
-			answer := Message{"type": "answer", "session": r.session, "nonce": m["nonce"], "signature": m["signature"]}
-			// A relay may carry a terminal proof; the panel is the one that checks it.
-			if id, mac := stringOf(m["terminal"]), stringOf(m["terminal_proof"]); validTerminalID(id) && validTerminalMAC(mac) {
-				answer["terminal"], answer["terminal_proof"] = id, mac
-			}
-			b.upstream.send(answer)
+			b.upstream.send(Message{"type": "answer", "session": r.session, "nonce": m["nonce"], "signature": m["signature"]})
 		}
 	case "bye":
 		r.leaving = true
@@ -148,9 +141,7 @@ func (b *Bridge) answerLocked(m Message) {
 		return
 	}
 	if signature, err := b.key.sign(nonce, session); err == nil {
-		answer := Message{"type": "answer", "nonce": nonce, "signature": signature}
-		b.terminal.addTo(answer, nonce, session)
-		b.upstream.send(answer)
+		b.upstream.send(Message{"type": "answer", "nonce": nonce, "signature": signature})
 	}
 }
 

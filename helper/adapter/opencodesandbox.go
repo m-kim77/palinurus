@@ -484,7 +484,7 @@ func (g GenericCLI) writeOpenCodeProfile(plan *sandbox.Plan, cliPath string) (st
 // openCodeLaunchProfile returns the profile the CLI runs under: the checked
 // one plus the session's own control socket. A profile Protect did not make
 // (a direct adapter call) is made now.
-func (g GenericCLI) openCodeLaunchProfile(plan *sandbox.Plan, cliPath, controlSocket string) (string, error) {
+func (g GenericCLI) openCodeLaunchProfile(plan *sandbox.Plan, cliPath, controlSocket, bridgePort string) (string, error) {
 	base, err := os.ReadFile(filepath.Join(plan.ConfigDir(), openCodeProfileName))
 	if errors.Is(err, os.ErrNotExist) {
 		var path string
@@ -513,11 +513,31 @@ func (g GenericCLI) openCodeLaunchProfile(plan *sandbox.Plan, cliPath, controlSo
 		}
 		profile += "; this session's control socket\n" + rule
 	}
+	rule, err := bridgeRule(plan, bridgePort)
+	if err != nil {
+		return "", err
+	}
+	profile += rule
 	path := filepath.Join(plan.ConfigDir(), openCodeRunProfileName)
 	if err := writePrivateFile(path, []byte(profile)); err != nil {
 		return "", err
 	}
 	return path, nil
+}
+
+// bridgeRule is the profile's rule against a hostile hub: only the helper
+// binary may listen on the bridge port the session's MCP server uses. No
+// port, no rule (a direct adapter call; a real start always has one).
+func bridgeRule(plan *sandbox.Plan, port string) (string, error) {
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		return "", nil
+	}
+	rule, err := sandbox.SeatbeltBridgeRule(n, plan.HelperExe())
+	if err != nil {
+		return "", err
+	}
+	return "; only the helper binary may listen on the bridge port\n" + rule, nil
 }
 
 // writePrivateFile replaces path with a 0600 file.
@@ -549,7 +569,7 @@ func (g GenericCLI) openCodeLaunch(plan *sandbox.Plan, cliPath string, args []st
 	if slices.ContainsFunc(args, func(arg string) bool { return arg == "--server" || strings.HasPrefix(arg, "--server=") }) {
 		return nil, "", errors.New("a protected OpenCode session cannot attach to a server")
 	}
-	profile, err := g.openCodeLaunchProfile(plan, cliPath, env["PALINURUS_CTL"])
+	profile, err := g.openCodeLaunchProfile(plan, cliPath, env["PALINURUS_CTL"], env["PALINURUS_PORT"])
 	if err != nil {
 		return nil, "", err
 	}

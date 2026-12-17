@@ -139,7 +139,6 @@ export function useBridge(
     // Masks follow the terminal session itself, not personal access: switching that off or a workspace list
     // change must not unmask what was already filled. A closing panel keeps the stored references too.
     for (const id of ended) {
-      mcp.current?.releaseTerminal(id);
       link.current?.cancelTerminal(id);
       void endPersonalSessionMasks(id);
     }
@@ -307,11 +306,10 @@ export function useBridge(
    */
   /**
    * The call's terminal session id as it may be used: only with the proof its MCP process made for this
-   * connection (an older MCP server makes none, so counts as no claim). A refused claim is recorded for the user.
+   * very call (an older MCP server makes none, so counts as no claim). A refused claim is recorded for the user.
    */
-  const claimSession = async (call: BridgeCall, lane: LaneId | undefined): Promise<VerifiedSession> => {
-    const proven = lane ? await mcp.current?.provenTerminal(call.session) : undefined;
-    const v = verifyTerminalClaim(proven, call.sessionId, ownTerminalSessions(latest.current.terminal));
+  const claimSession = (call: BridgeCall, lane: LaneId | undefined): VerifiedSession => {
+    const v = verifyTerminalClaim(call.provenSessionId, call.sessionId, ownTerminalSessions(latest.current.terminal));
     if (v.refused) {
       push({ client: clientLabel(call.client), name: call.name, label: `Terminal session id refused: ${v.refused}`, status: 'declined', ...(lane ? { lane } : {}) });
     }
@@ -340,7 +338,7 @@ export function useBridge(
     const release = direct ? () => undefined : runLock.tryTake();
     if (!release) return { text: BUSY, error: true };
     const client = clientLabel(call.client);
-    const claim = await claimSession(call, laneId);
+    const claim = claimSession(call, laneId);
     const id = push({ client, name: call.name, label: describeDelegateCall(call), status: 'running', ...ownerOf(laneId, claim.sessionId, ownTerminalSessions(latest.current.terminal)) });
     const began = Date.now();
     const { manager, naming } = delegatesNow();
@@ -403,7 +401,7 @@ export function useBridge(
     if (!found || signal.aborted) return { text: SESSION_GONE, error: true };
     if (!found.ok) return { text: found.reason === 'full' ? TOO_MANY_SESSIONS : found.reason === 'cancelled' ? 'Cancelled.' : SESSION_GONE, error: true };
     const lane = found.lane;
-    const claim = await claimSession(call, lane.id);
+    const claim = claimSession(call, lane.id);
     const personal = personalFor(claim.sessionId);
     if (personalFor(call.sessionId) && !personal) {
       const refused = unavailable(personal);
@@ -615,7 +613,6 @@ export function useBridge(
     const lanes = new McpLanes({
       store: latest.current.lanes.store,
       challenge: (session, nonce) => link.current?.challenge(session, nonce),
-      verifyTerminal: (terminalId, nonce, session, proof) => terminalSecrets.verify(terminalId, nonce, session, proof),
       // The session's delegated runs go on through a drop, and stop when it ends or does not come back in time (delegate-task §4.6).
       lifecycle: {
         bridgeDropped: (owner) => {
@@ -667,7 +664,8 @@ export function useBridge(
         else await lanes.laneFor(c.session, c.client, s);
       },
       onRegister: (session, key) => lanes.register(session, key),
-      onAnswer: (session, nonce, signature, terminal) => void lanes.answer(session, nonce, signature, terminal),
+      onAnswer: (session, nonce, signature) => void lanes.answer(session, nonce, signature),
+      proveCall: (call) => terminalSecrets.prove(call),
       // A client that said it is done takes its lane with it at once.
       onSessionEnd: (session) => lanes.end(session),
       // A client whose connection dropped keeps its lane for a while; it gets it back by proving its key.

@@ -5,10 +5,25 @@
  * Memory only: never stored, logged, shown or put into a message. A session's secret goes when
  * the session ends, and a panel that closes loses them all.
  */
-import { validTerminalSecret, verifyTerminalProof } from '../../../mcp-bridge/src/protocol';
+import type { BridgeCall } from './link';
+import { callStampTime, validCallStamp, validTerminalSecret, verifyCallProof } from '../../../mcp-bridge/src/protocol';
+
+/** How far a call's stamp may be from now, either way. A stamp is refused outside it, and remembered inside it. */
+export const CALL_PROOF_WINDOW_MS = 2 * 60_000;
+
+/** What a call carries to prove it is for a terminal session (see makeCallProof). */
+export interface CallProof {
+  readonly terminalId: string;
+  readonly stamp: string;
+  readonly name: string;
+  readonly argsText: string;
+  readonly proof: string;
+}
 
 export class TerminalSecrets {
   private secrets: ReadonlyMap<string, string> = new Map();
+  /** Stamps of proven calls still inside the window, with when each was made: a proof is good for one call. */
+  private seen: ReadonlyMap<string, number> = new Map();
 
   /** Keeps the secret of a session the panel learned of. A malformed one is ignored. */
   set(sessionId: string, secret: unknown): void {
@@ -38,14 +53,46 @@ export class TerminalSecrets {
   }
 
   /**
-   * Whether `proof` is made with this session's secret for exactly this challenge, hub session and
-   * terminal session id. False for a session the panel did not start, or has forgotten.
+   * Whether the call is proven to come from the terminal session it names: its proof is made with
+   * that session's secret over exactly this session, stamp, tool and argument text, the stamp is
+   * recent and not used before. False for a session the panel did not start, or has forgotten.
+   * A stamp counts as used only once its proof checked, so a forged one cannot burn a real one.
    */
-  async verify(sessionId: string, nonce: string, hubSession: string, proof: string): Promise<boolean> {
-    const secret = this.secrets.get(sessionId);
-    return secret !== undefined && verifyTerminalProof(secret, nonce, hubSession, sessionId, proof);
+  async verifyCall(call: CallProof, now: number = Date.now()): Promise<boolean> {
+    const secret = this.secrets.get(call.terminalId);
+    if (secret === undefined || !validCallStamp(call.stamp)) return false;
+    if (Math.abs(now - callStampTime(call.stamp)) > CALL_PROOF_WINDOW_MS || this.seen.has(call.stamp)) return false;
+    if (!(await verifyCallProof(secret, call.terminalId, call.stamp, call.name, call.argsText, call.proof))) return false;
+    // Another copy of the same call may have been proven while this one was checked.
+    if (this.seen.has(call.stamp)) return false;
+    const recent = [...this.seen].filter(([, madeAt]) => Math.abs(now - madeAt) <= CALL_PROOF_WINDOW_MS);
+    this.seen = new Map(recent).set(call.stamp, callStampTime(call.stamp));
+    return true;
+  }
+
+  /**
+   * The call with its proof checked: proven, it names its terminal session for sure and its
+   * arguments are the ones the proof covers (what the hub passed as `args` is ignored). Unproven,
+   * or with arguments that are not an object, it is the call without the proof, a call that
+   * claims a session it cannot prove, which the panel treats as no claim.
+   */
+  async prove(call: BridgeCall): Promise<BridgeCall> {
+    const { callProof, ...plain } = call;
+    if (!callProof || !call.sessionId) return plain;
+    const proven = await this.verifyCall({ terminalId: call.sessionId, stamp: callProof.stamp, name: call.name, argsText: callProof.argsText, proof: callProof.proof });
+    const args = proven ? parseArgs(callProof.argsText) : undefined;
+    return args ? { ...plain, args, provenSessionId: call.sessionId } : plain;
   }
 }
 
 /** The panel's secrets: terminal-client.ts fills them, the bridge reads them. */
 export const terminalSecrets = new TerminalSecrets();
+
+function parseArgs(text: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
