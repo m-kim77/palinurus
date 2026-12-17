@@ -481,7 +481,7 @@ export function useBridge(
     if (TABLESS_TOOLS.has(call.name) && laneStore.tabsOf(lane.id).length === 0) return runTabless(call, signal, lane, sessionId, { folderRights: rightsOf(lane.id, sessionId), sites, toolGroups: settings.toolGroups });
     // The lane's own tabs; its first browser call claims the picked tab, else the viewed one, else a new tab.
     // The panel's target is read when the tabs are decided, not as it was when the call came in.
-    const start = await laneRunTabs(latest.current.lanes, lane.id, () => latest.current.target, tabsCtrl?.current).catch((e: Error) => ({ error: `Error: ${e.message}` }));
+    const start = await laneRunTabs(latest.current.lanes, lane.id, () => latest.current.target, tabsCtrl).catch((e: Error) => ({ error: `Error: ${e.message}` }));
     if ('error' in start) return { text: start.error, error: true };
     const ids = [...start.ids];
     const client = clientLabel(call.client);
@@ -493,7 +493,6 @@ export function useBridge(
     const own = session;
     if (start.opened != null) {
       own.closable.add(start.opened);
-      tabsCtrl?.register(start.opened);
     }
     // The user's CAPTCHA answer: hidden for this call only, kept nowhere, gone when it returns.
     const turnSecrets = new Set<string>();

@@ -699,7 +699,7 @@ export function Chat({
               </button>
             </>
           ) : (
-            <button data-testid="send" onClick={submit} disabled={!input.trim() || chat.locked || !chat.ready} title={chat.lockedBy === 'chat' ? t('다른 세션이 작업 중', 'Another session is at work') : chat.locked ? t('자동화 탭에서 실행 중', 'Running in the Automation tab') : ''}>
+            <button data-testid="send" onClick={submit} disabled={!input.trim() || chat.locked || !chat.ready} title={chat.locked ? t('자동화 탭에서 실행 중', 'Running in the Automation tab') : ''}>
               {t('보내기', 'Send')}
             </button>
           )}

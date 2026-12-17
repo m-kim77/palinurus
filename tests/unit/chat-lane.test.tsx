@@ -477,16 +477,23 @@ describe('a chat run, driven through useChat.send', () => {
     expect(p().target.scopeIds).toEqual([]);
   });
 
-  it('a second chat lane at work makes the send "busy": the run lock is still one for the panel', async () => {
+  it('a second chat lane at work does not lock this chat: only the whole panel does', async () => {
     panelSettings = WITH_MODEL;
     const p = await mount();
     const other = store(p()).ensureChat('other-panel', 'v2', 'gemma').id;
     store(p()).setActivity(other, 'running');
-    runLock.set(true);
+    const otherLock = runLock.tryTake(other);
     try {
+      await run(() => void 0);
+      expect(p().chat.locked).toBe(false);
+    } finally {
+      otherLock?.();
+    }
+    await run(() => runLock.set(true));
+    try {
+      expect(p().chat.locked).toBe(true);
       await run(() => void p().chat.send('hello', []));
-      expect(p().chat.items.at(-1)).toMatchObject({ kind: 'error', text: expect.stringMatching(/다른 세션이 작업 중|Another session is at work/) });
-      expect(p().chat.lockedBy).toBe('chat');
+      expect(p().chat.items.at(-1)).toMatchObject({ kind: 'error', text: expect.stringMatching(/자동화 탭|Automation tab/) });
       expect(store(p()).get(p().lane.id)?.activity).toBe('idle');
     } finally {
       runLock.set(false);

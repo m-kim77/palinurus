@@ -14,6 +14,8 @@ export class CommandTimeoutError extends Error {}
 class DebuggerManager {
   private attached = new Set<number>();
   private pending = new Map<number, Promise<void>>();
+  /** How many sessions the tab has had: a command that lost its session reconnects only if nobody else already did. */
+  private sessions = new Map<number, number>();
   private eventListeners = new Set<EventListener>();
   private detachListeners = new Set<DetachListener>();
   private changeListeners = new Set<(tabs: number[]) => void>();
@@ -93,6 +95,7 @@ class DebuggerManager {
         }
       }
       this.attached.add(tabId);
+      this.sessions.set(tabId, (this.sessions.get(tabId) ?? 0) + 1);
       this.changed();
       await chrome.debugger.sendCommand({ tabId }, 'Network.enable', { maxPostDataSize: 65536 }).catch(() => {});
       await chrome.debugger.sendCommand({ tabId }, 'Page.enable').catch(() => {});
@@ -172,14 +175,18 @@ class DebuggerManager {
   async send<T = any>(tabId: number, method: string, params?: object, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
     await this.attach(tabId);
     signal?.throwIfAborted();
+    const session = this.sessions.get(tabId);
     try {
       return await this.command<T>(tabId, method, params, timeoutMs);
     } catch (e) {
       const msg = (e as Error).message || String(e);
       if (!SESSION_GONE.test(msg)) throw e;
       // Our session is gone (e.g. the worker detached it when another panel closed); reconnect once.
-      this.attached.delete(tabId);
-      this.changed();
+      // Two calls on one tab can both find it gone: the one that comes second uses the session the first made.
+      if (this.sessions.get(tabId) === session) {
+        this.attached.delete(tabId);
+        this.changed();
+      }
       await this.attach(tabId);
       signal?.throwIfAborted();
       return await this.command<T>(tabId, method, params, timeoutMs);

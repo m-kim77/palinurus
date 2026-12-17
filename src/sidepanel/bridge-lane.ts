@@ -12,9 +12,33 @@ export const NO_TAB = 'Palinurus has no tab to work in: the user should open a w
 /** The agent-tab limit counts a session's first blank tab like any tab an agent opened. */
 export const tabLimitReached = (max: number) => `Agent tab limit reached (${max} tabs open). Close an unused tab and try again.`;
 
-/** Whether one more agent tab fits under the limit; undefined when nothing tracks agent tabs. */
-export function agentTabRoom(snap: AgentTabSnapshot | undefined): { readonly ok: true } | { readonly ok: false; readonly error: string } {
-  return !snap || snap.count < snap.max ? { ok: true } : { ok: false, error: tabLimitReached(snap.max) };
+/** Slots under the limit promised to tabs still being opened: calls in different workspaces open tabs at once. */
+let reservedSlots = 0;
+
+/**
+ * Takes a slot under the agent-tab limit now, before the tab is opened (which is awaited), so two
+ * calls that start together cannot both see room for the last tab. `release` gives the slot back
+ * once: after the tab is registered with the tracker (it then counts itself), or when opening failed.
+ */
+export function reserveAgentTab(snap: AgentTabSnapshot | undefined): { readonly ok: true; readonly release: () => void } | { readonly ok: false; readonly error: string } {
+  if (snap && snap.count + reservedSlots >= snap.max) return { ok: false, error: tabLimitReached(snap.max) };
+  reservedSlots += 1;
+  let held = true;
+  return {
+    ok: true,
+    release: () => {
+      if (!held) return;
+      held = false;
+      reservedSlots -= 1;
+    },
+  };
+}
+
+/** What a lane's start asks of the agent-tab tracker: its count, and a place to enter a tab it opened. */
+export interface AgentTabRoom {
+  readonly current: () => AgentTabSnapshot;
+  readonly register: (tabId: TabId) => void;
+  readonly unregister: (tabId: TabId) => void;
 }
 
 export type LaneRunTabs =
@@ -49,15 +73,22 @@ async function openBlank(target: TargetTab): Promise<TabId> {
 }
 
 /** Opens the lane's blank tab and makes it the lane's; the agent-tab limit is checked first. */
-async function newLaneTab(lanes: PanelLanes, lane: LaneId, target: () => TargetTab, note: string, agentTabs?: () => AgentTabSnapshot): Promise<LaneRunTabs> {
-  const room = agentTabRoom(agentTabs?.());
-  if (!room.ok) return { error: room.error };
-  const opened = await openBlank(target());
-  const commit = commitNewTab(lanes.store, lane, opened, pickOf(target()));
-  if (commit.kind === 'claimed') return { ids: [opened], note, opened };
-  // Nobody's: the lane ended, or it took a tab that came free meanwhile.
-  await chrome.tabs.remove(opened).catch(() => undefined);
-  return commit.kind === 'gone' ? { error: NO_TAB } : { ids: commit.tabs };
+async function newLaneTab(lanes: PanelLanes, lane: LaneId, target: () => TargetTab, note: string, agentTabs?: AgentTabRoom): Promise<LaneRunTabs> {
+  const slot = reserveAgentTab(agentTabs?.current());
+  if (!slot.ok) return { error: slot.error };
+  try {
+    const opened = await openBlank(target());
+    // Counted by the tracker in the same step the slot is given back: no call can see the gap.
+    agentTabs?.register(opened);
+    const commit = commitNewTab(lanes.store, lane, opened, pickOf(target()));
+    if (commit.kind === 'claimed') return { ids: [opened], note, opened };
+    // Nobody's: the lane ended, or it took a tab that came free meanwhile.
+    agentTabs?.unregister(opened);
+    await chrome.tabs.remove(opened).catch(() => undefined);
+    return commit.kind === 'gone' ? { error: NO_TAB } : { ids: commit.tabs };
+  } finally {
+    slot.release();
+  }
 }
 
 /**
@@ -67,7 +98,7 @@ async function newLaneTab(lanes: PanelLanes, lane: LaneId, target: () => TargetT
  * of the chat's lane in the same step (handOverFromChat), so it leaves the chat's tabs at once.
  * `target` is read each time it is needed: the call may have waited (the new tab) since it began.
  */
-export async function laneRunTabs(lanes: PanelLanes, lane: LaneId, target: () => TargetTab, agentTabs?: () => AgentTabSnapshot): Promise<LaneRunTabs> {
+export async function laneRunTabs(lanes: PanelLanes, lane: LaneId, target: () => TargetTab, agentTabs?: AgentTabRoom): Promise<LaneRunTabs> {
   // Read and decided in one step, on the panel's target as it is now.
   const now = target();
   const start = laneStart(lanes.store, lane, pickOf(now, now.takePicks()));

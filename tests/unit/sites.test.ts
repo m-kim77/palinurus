@@ -155,7 +155,7 @@ describe('tools under a site limit', () => {
     expect(r.error).toBe(true);
     expect(r.text).toMatch(/^Not opened: api\.example\.com:9443 is not one of the allowed sites/);
     expect(calls).toEqual([]);
-    const tabs = { list: async () => [], open: vi.fn() };
+    const tabs = { list: async () => [], open: vi.fn(), all: () => [] };
     const o = await executeTool('open_tab', { url: 'https://admin-panel.example.com/' }, ctxFor(b, { tabs }));
     expect(o.text).toMatch(/^Not opened: admin-panel\.example\.com is excluded/);
     expect(tabs.open).not.toHaveBeenCalled();

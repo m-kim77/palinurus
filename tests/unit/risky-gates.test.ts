@@ -240,6 +240,9 @@ describe('open_tab stays inside the site limit after redirects (T1)', () => {
         this.ids = this.ids.filter((x: number) => x !== id);
         if (this.current === id) this.current = this.ids[0];
       }),
+      all(this: any) {
+        return [...this.ids];
+      },
     };
     const ctx = ctxFor(first.b, { sites: POLICY, tabs: scope });
     const r = await executeTool('open_tab', { url: 'https://example.com/go' }, ctx);

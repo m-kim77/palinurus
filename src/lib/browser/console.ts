@@ -67,7 +67,8 @@ export class ConsoleLog {
   entries: ConsoleEntry[] = [];
   private listeners = new Set<Listener>();
   private nextId = 1;
-  private currentAction: string | undefined;
+  /** The label of the action each tab runs now: calls in different workspaces overlap, so one slot would label one call's entries with another's action. */
+  private actionByTab = new Map<number, string>();
 
   constructor() {
     debuggerManager.onEvent((tabId, method, params) => this.handle(tabId, method, params));
@@ -80,9 +81,10 @@ export class ConsoleLog {
     };
   }
 
-  /** Label of the agent action currently running (attributed to new entries). */
-  setAction(label: string | undefined) {
-    this.currentAction = label;
+  /** Label of the agent action running in `tabId` (attributed to the entries of that tab); undefined when it ended. */
+  setAction(tabId: number, label: string | undefined) {
+    if (label === undefined) this.actionByTab.delete(tabId);
+    else this.actionByTab.set(tabId, label);
   }
 
   clear() {
@@ -152,7 +154,7 @@ export class ConsoleLog {
     const text = e.text.replace(/\s+/g, ' ').trim();
     if (!text) return;
     const cutAtCapture = text.length > MAX_TEXT;
-    this.entries.push({ ...e, text: cutAtCapture ? text.slice(0, MAX_TEXT - 1) : text, ...(cutAtCapture ? { truncated: true } : {}), id: this.nextId++, at: Date.now(), actionLabel: this.currentAction });
+    this.entries.push({ ...e, text: cutAtCapture ? text.slice(0, MAX_TEXT - 1) : text, ...(cutAtCapture ? { truncated: true } : {}), id: this.nextId++, at: Date.now(), actionLabel: this.actionByTab.get(e.tabId) });
     if (this.entries.length > MAX_ENTRIES) this.entries.splice(0, this.entries.length - MAX_ENTRIES);
     this.notify();
   }

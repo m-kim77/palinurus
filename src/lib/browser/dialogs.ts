@@ -25,6 +25,8 @@ interface DialogNote {
 interface RunState {
   acceptNext: boolean;
   notes: DialogNote[];
+  /** Runs watching the tab now: workspaces overlap, and the first to end must not stop the others' answers. */
+  users: number;
 }
 
 const runs = new Map<number, RunState>();
@@ -65,13 +67,18 @@ function noteText(n: DialogNote, policy: MaskPolicy): string {
 }
 
 export const dialogs = {
-  /** Answer dialogs on this tab automatically until end() (one AI run). */
+  /** Answer dialogs on this tab automatically until end() (one AI run). Runs that overlap on a tab share it. */
   begin(tabId: number) {
     listen();
-    runs.set(tabId, { acceptNext: false, notes: [] });
+    const run = runs.get(tabId);
+    if (run) run.users += 1;
+    else runs.set(tabId, { acceptNext: false, notes: [], users: 1 });
   },
   end(tabId: number) {
-    runs.delete(tabId);
+    const run = runs.get(tabId);
+    if (!run) return;
+    run.users -= 1;
+    if (run.users <= 0) runs.delete(tabId);
   },
   /** Whether confirm/prompt dialogs during the next action are accepted. */
   setAccept(tabId: number, accept: boolean) {

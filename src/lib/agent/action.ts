@@ -155,7 +155,7 @@ async function performChecked(name: string, args: Record<string, unknown>, runCt
   const label = describeCall(name, args, labelMask(ctx));
   const actionId = networkLog.beginAction(opts.logLabel ?? label, b.tabId);
   const startedAt = Date.now();
-  consoleLog.setAction(opts.logLabel ?? label);
+  consoleLog.setAction(b.tabId, opts.logLabel ?? label);
   const dialog = parseBool(args.accept_dialog, false);
   dialogs.setAccept(b.tabId, dialog);
   let brief: BriefRaw[] | null = null;
@@ -172,7 +172,7 @@ async function performChecked(name: string, args: Record<string, unknown>, runCt
   } finally {
     if (watching) brief = await stopBrief(b);
     networkLog.endAction(actionId);
-    consoleLog.setAction(undefined);
+    consoleLog.setAction(b.tabId, undefined);
     dialogs.setAccept(b.tabId, false);
   }
   const stop = await siteLimitStop(b, ctx, name === 'go_back');

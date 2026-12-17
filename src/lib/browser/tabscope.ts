@@ -276,7 +276,7 @@ export class TabScope {
     this.guarded.set(id, undefined);
     // Answer page dialogs, and add the tabs and windows the page opens to the scope.
     dialogs.begin(id);
-    newTabs.begin(id, (opened) => this.pageOpened(opened), { ownOpener: this.opts.ownOpenerOnly });
+    newTabs.begin(id, (opened) => this.pageOpened(opened), { ownOpener: this.opts.ownOpenerOnly, owner: this });
     void debuggerManager.setFocusEmulation(id, true);
     // A background tab must not be discarded to save memory halfway through a run.
     const tab = await chrome.tabs.get(id).catch(() => null);
@@ -289,7 +289,7 @@ export class TabScope {
     const was = this.guarded.get(id);
     this.guarded.delete(id);
     dialogs.end(id);
-    newTabs.end(id);
+    newTabs.end(id, this);
     void debuggerManager.setFocusEmulation(id, false);
     if (was !== false) void chrome.tabs.update(id, { autoDiscardable: true }).catch(() => {});
   }

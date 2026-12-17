@@ -278,7 +278,7 @@ describe('an action checks the live policy right before it acts', () => {
   it('refuses open_tab to another site when the site limit was turned on mid-run', async () => {
     const { b } = fakeBrowser();
     const open = vi.fn(async () => 99);
-    const ctx = ctxFor(b, { tabs: { open } as never, livePolicy: liveOf({ sites: POLICY }) });
+    const ctx = ctxFor(b, { tabs: { open, all: () => [] } as never, livePolicy: liveOf({ sites: POLICY }) });
 
     const r = await executeTool('open_tab', { url: 'https://other.test/' }, ctx);
 

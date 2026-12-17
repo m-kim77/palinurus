@@ -19,7 +19,7 @@ import { syncServedModel } from '../lib/providers/served';
 import { loadSettings } from '../lib/settings-store';
 import { attention, bridgeAsk } from './bridge-ask';
 import { watchLaneTabs } from './bridge-call-tabs';
-import { agentTabRoom } from './bridge-lane';
+import { reserveAgentTab } from './bridge-lane';
 import { laneCard } from './bridge-pending';
 import { captchaAsker } from './captcha-ask';
 import { freshCards, type CardKind, type CardKinds, type CardOwner, type CardQueue } from './card-queue';
@@ -65,13 +65,18 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
   let manager: DelegateManager;
 
   const openTab = async (): Promise<TabId> => {
-    const room = agentTabRoom(deps.agentTabs()?.current());
-    if (!room.ok) throw new Error(room.error);
-    const windowId = deps.target().viewing?.windowId;
-    const tab = await chrome.tabs.create({ url: 'about:blank', active: false, ...(windowId != null ? { windowId } : {}) });
-    if (tab.id == null) throw new Error('Chrome did not open the tab.');
-    deps.agentTabs()?.register(tab.id);
-    return tab.id;
+    // The slot is taken before the tab is awaited: a start in another workspace cannot take the same last one.
+    const slot = reserveAgentTab(deps.agentTabs()?.current());
+    if (!slot.ok) throw new Error(slot.error);
+    try {
+      const windowId = deps.target().viewing?.windowId;
+      const tab = await chrome.tabs.create({ url: 'about:blank', active: false, ...(windowId != null ? { windowId } : {}) });
+      if (tab.id == null) throw new Error('Chrome did not open the tab.');
+      deps.agentTabs()?.register(tab.id);
+      return tab.id;
+    } finally {
+      slot.release();
+    }
   };
 
   const makeLease = (grant: LaneGrant): DelegateLease => {
