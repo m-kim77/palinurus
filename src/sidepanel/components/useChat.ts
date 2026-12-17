@@ -9,7 +9,7 @@ import { runTask } from '../../lib/agent/split';
 import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
 import { liveChatToolContext } from '../../lib/agent/chat-tool-context';
 import { newSessionAllowance, type AskKind, type AskOffer, type ConfirmChoice } from '../../lib/agent/allow';
-import { letGoOfTakenTabs, NO_LANES, type ChatLanes } from '../chat-lane-tabs';
+import { freeTabs, NO_LANES, watchChatRun, type ChatLanes } from '../chat-lane-tabs';
 import { runLock } from '../../lib/agent/runlock';
 import { describeCall } from '../../lib/agent/tools';
 import type { SnapshotMemo } from '../../lib/browser/delta';
@@ -35,6 +35,9 @@ import { useSavedChat } from './useSavedChat';
 let uid = 1;
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+/** The chat stopped because a session was given the tab it works in. */
+const tookTab = (lane: string, tab: string) => t(`${lane}이(가) ${tab} 탭을 가져가서 멈췄습니다.`, `${lane} took ${tab}, so the chat stopped.`);
 
 /**
  * `lanes`: the MCP sessions' lanes. The chat never reads or acts on a lane's tab (workspaces §3.1):
@@ -302,6 +305,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       target.setScope(ids, 'chat');
     }
     onAccepted?.();
+    // The chat used the user's picks: a lone MCP session follows only picks made after this.
+    target.takePicks();
     // Truncate only when sending an edit (never when opening the editor, so Cancel keeps everything).
     if (editFromItemId != null) {
       rewindToUserItem(editFromItemId);
@@ -322,6 +327,13 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     runFrom.current = historyIndex;
     const ctrl = new AbortController();
     abort.current = ctrl;
+    // From the moment the run holds the lock: a tab the user drags into a session's group leaves
+    // the run; losing the one it works in stops it (§4).
+    const watch = watchChatRun(lanes, (tab, lane) => {
+      if (chatGen.current !== sendGen) return;
+      push({ kind: 'info', text: tookTab(lane, tab) });
+      ctrl.abort();
+    });
     setPauseRequested(false);
     const waitForResume = (source: 'user' | 'tool', reason?: UserActionReason, message?: string) => {
       if (ctrl.signal.aborted) return Promise.resolve<UserActionResult>({ resumed: false });
@@ -355,6 +367,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     const served = await syncServedModel(saved);
     const provider = served.provider;
     if (chatGen.current !== sendGen) {
+      watch.dispose();
       runLock.set(false);
       setRunning(false);
       if (abort.current === ctrl) abort.current = null;
@@ -370,13 +383,25 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     const vaultLocked = !vault && (await getVaultStatus().catch(() => 'empty')) === 'locked';
     // Labels and sites only: the profile values never enter the run's context.
     const identity = await loadIdentityHints();
-    const scope = new TabScope(ids, startId, aliases.current, {
+    // Read again after those waits: a tab a session was given meanwhile is not the chat's to use.
+    const runIds = freeTabs(lanes, ids);
+    if (!runIds.includes(startId)) {
+      watch.dispose();
+      if (chatGen.current === sendGen) push({ kind: 'info', text: tookTab(lanes.nameOf(startId) ?? '', alias(startId)) });
+      runFrom.current = null;
+      runLock.set(false);
+      setRunning(false);
+      if (abort.current === ctrl) abort.current = null;
+      return;
+    }
+    const scope = new TabScope(runIds, startId, aliases.current, {
       signal: ctrl.signal,
       closable: closableTabs.current,
       // A tab the AI opened joins the chat's tabs (and shows up in the panel).
       onChange: (next, cur) => {
         if (chatGen.current !== sendGen) return;
-        target.setScope(next);
+        // Never a session's tab: one the user dragged into a session's group stays out.
+        target.setScope(freeTabs(lanes, next));
         lastTabId.current = cur;
         setCurrentTab(cur);
       },
@@ -673,12 +698,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     };
     // Exposed for debugging from DevTools / tests: the raw conversation sent to the model.
     (window as unknown as { __bpHistory: ChatMessage[] }).__bpHistory = history.current;
-    // A tab the user drags into a session's group leaves the run; losing the one it works in stops it (§4).
-    const letGo = letGoOfTakenTabs(lanes, scope, (tab, lane) => {
-      if (chatGen.current !== sendGen) return;
-      push({ kind: 'info', text: t(`${lane}이(가) ${tab} 탭을 가져가서 멈췄습니다.`, `${lane} took ${tab}, so the chat stopped.`) });
-      ctrl.abort();
-    });
+    watch.attach(scope);
     try {
       await scope.begin();
       await runTask({
@@ -702,7 +722,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       clearStream(sameChat);
       setPauseRequested(false);
       setPaused(null);
-      letGo();
+      watch.dispose();
       scope.end();
       if (sameChat) {
         lastTabId.current = scope.current;

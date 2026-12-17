@@ -147,7 +147,8 @@ export class LaneStore {
     const step = owners.claimTab(this.table, lane, tab);
     this.table = step.state;
     if (step.result.ok) {
-      this.registry = reg.patchLane(this.registry, lane, { awaitingTab: false });
+      // A lane that is given a tab has had its first one, however it came (§4: once they are all gone it opens a new tab).
+      this.registry = reg.patchLane(this.registry, lane, { awaitingTab: false, firstTabAssigned: true });
       this.taken({ lane, tab });
     }
     return step.result;
@@ -172,7 +173,7 @@ export class LaneStore {
     const step = owners.moveTab(this.table, tab, to);
     this.table = step.state;
     const { from, version, changed } = step.result;
-    this.registry = reg.patchLane(this.registry, to, { awaitingTab: false });
+    this.registry = reg.patchLane(this.registry, to, { awaitingTab: false, firstTabAssigned: true });
     const lastTabGone = changed && from !== undefined && owners.tabsOf(this.table, from).length === 0;
     if (lastTabGone && from && !opts.lent) this.registry = reg.patchLane(this.registry, from, { awaitingTab: true });
     if (changed && from !== undefined && from !== to) this.left({ lane: from, tab, reason: 'moved' });

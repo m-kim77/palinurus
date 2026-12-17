@@ -170,6 +170,25 @@ describe('first tabs', () => {
     expect(store.ownerOf(1)).toBe(a);
   });
 
+  it('a first call that starts in a fresh pick marks the lane assigned: once that tab is closed, it opens a new tab, not the viewed one', () => {
+    const store = new LaneStore();
+    const a = mcpLane(store, 's1');
+    expect(laneStart(store, a, { picked: [1], viewed: 7, fresh: [1] })).toEqual({ kind: 'tabs', tabs: [1], adopted: [1], current: 1 });
+    expect(store.get(a)?.firstTabAssigned).toBe(true);
+    store.tabClosed(1);
+    expect(laneStart(store, a, { picked: [], viewed: 7 })).toEqual({ kind: 'new-tab', note: NOTE_TABS_GONE });
+    expect(store.ownerOf(7)).toBeUndefined();
+  });
+
+  it('a lane given a tab another way (the user dragged one into its group) also opens a new tab once its tabs are gone', () => {
+    const store = new LaneStore();
+    const a = mcpLane(store, 's1');
+    store.move(4, a);
+    expect(store.get(a)?.firstTabAssigned).toBe(true);
+    store.tabClosed(4);
+    expect(laneStart(store, a, { picked: [], viewed: 7 })).toEqual({ kind: 'new-tab', note: NOTE_TABS_GONE });
+  });
+
   it('with no picked and no viewed tab there is nothing to start in', () => {
     const store = new LaneStore();
     expect(laneStart(store, mcpLane(store, 's1'), { picked: [] })).toEqual({ kind: 'no-tab' });

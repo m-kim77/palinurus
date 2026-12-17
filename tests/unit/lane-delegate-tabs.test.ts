@@ -64,7 +64,8 @@ describe('LaneDelegateTabs: lending a parent’s tab', () => {
 
     await expect(tabs.lease('d1', { session: 'sess', tab: 'T9' })).rejects.toThrow(/no tab T9/);
 
-    expect(store.list()).toEqual([parent]);
+    // Only the parent, as it is now (it has had its tabs since setup).
+    expect(store.list()).toEqual([store.get(parent.id)]);
   });
 
   it('refuses a session that has no live lane', async () => {

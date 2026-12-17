@@ -100,6 +100,27 @@ test('a tab the user ungrouped and then picks again goes back into the session�
   }
 });
 
+test('a pick the chat already used is not followed by the session: only picks made after the chat’s message are', async ({ context, openPanel }) => {
+  const { page, claude } = await bridge(openPanel, mockSettings(llm.url));
+  try {
+    await claude.callTool({ name: 'get_page', arguments: {} });
+    const other = await context.newPage();
+    await other.goto(`${site.url}/page2.html`);
+    const otherId = await tabIdOf(page, other.url());
+    // The user picks a tab for the chat and sends a message there.
+    await page.getByTestId('target-select').selectOption(String(otherId));
+    await page.getByTestId('chat-input').fill('hello');
+    await page.getByTestId('send').click();
+    await expect(page.getByTestId('msg-assistant').last()).toHaveText('OK');
+
+    // The session's next call keeps to its own tab; the chat keeps its tab.
+    expect(textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }))).not.toContain('page2.html');
+    await expect(page.getByTestId('scope-tab')).toHaveCount(1);
+  } finally {
+    await claude.close();
+  }
+});
+
 test('dragging the tab a chat works in into a session’s group stops the chat, and the tab is the session’s', async ({ context, openPanel }) => {
   const { page, tabId, claude } = await bridge(openPanel, mockSettings(llm.url));
   try {

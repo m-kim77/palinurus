@@ -70,9 +70,18 @@ function following(store: LaneStore, lane: LaneId, fresh: readonly TabId[]): { a
  * marked yet, so a call refused before the tab exists leaves the lane as it was.
  */
 export function laneStart(store: LaneStore, lane: LaneId, pick: LanePick): LaneStart {
-  const follow = following(store, lane, soleMcpLane(store, lane) ? (pick.fresh ?? []) : []);
-  if (store.tabsOf(lane).length > 0) return tabs(store, lane, follow.adopted, follow.current);
-  if (store.get(lane)?.firstTabAssigned) return follow.adopted.length ? tabs(store, lane, follow.adopted, follow.current) : { kind: 'new-tab', note: NOTE_TABS_GONE };
+  // Following the user's picks is for a lane that has had its first tab: the first one always goes
+  // through assignFirstTab, which marks the lane assigned (§4: a lane whose tabs are all gone later
+  // opens a new tab instead of taking the viewed one).
+  const fresh = soleMcpLane(store, lane) ? (pick.fresh ?? []) : [];
+  if (store.tabsOf(lane).length > 0) {
+    const follow = following(store, lane, fresh);
+    return tabs(store, lane, follow.adopted, follow.current);
+  }
+  if (store.get(lane)?.firstTabAssigned) {
+    const follow = following(store, lane, fresh);
+    return follow.adopted.length ? tabs(store, lane, follow.adopted, follow.current) : { kind: 'new-tab', note: NOTE_TABS_GONE };
+  }
   // Nothing picked or viewed. When other lanes have tabs, the user's pick went to one of them (the
   // chat let go of it): as with a taken pick, the lane starts in a new tab of its own.
   if (pick.picked.length === 0 && pick.viewed === undefined) return otherLaneHasTabs(store, lane) ? { kind: 'new-tab', note: NOTE_NOTHING_PICKED } : { kind: 'no-tab' };

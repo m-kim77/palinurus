@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { LaneStore, type TabTakenEvent } from '../../src/lib/lane';
-import { letGoOfTakenTabs, type ChatLanes } from '../../src/sidepanel/chat-lane-tabs';
+import { freeTabs, watchChatRun, type ChatLanes } from '../../src/sidepanel/chat-lane-tabs';
 
 /** The lanes as the panel gives them to the chat. */
 function chatLanes(store: LaneStore): ChatLanes {
@@ -32,7 +32,8 @@ describe('a running chat and the lanes', () => {
     const lane = store.open({ kind: 'mcp', session: 's1', client: 'Claude Code' }).id;
     const scope = chatScope([1, 2], 1);
     const stop = vi.fn();
-    const off = letGoOfTakenTabs(chatLanes(store), scope, stop);
+    const watch = watchChatRun(chatLanes(store), stop);
+    watch.attach(scope);
     store.claim(lane, 9);
     expect(scope.ids).toEqual([1, 2]);
     store.move(2, lane);
@@ -41,7 +42,7 @@ describe('a running chat and the lanes', () => {
     store.move(1, lane);
     expect(scope.ids).toEqual([]);
     expect(stop).toHaveBeenCalledWith('T1', 'Claude Code ①');
-    off();
+    watch.dispose();
   });
 
   it('after the run, nothing more is done', () => {
@@ -49,10 +50,38 @@ describe('a running chat and the lanes', () => {
     const lane = store.open({ kind: 'mcp', session: 's1', client: 'Claude Code' }).id;
     const scope = chatScope([1], 1);
     const stop = vi.fn();
-    letGoOfTakenTabs(chatLanes(store), scope, stop)();
+    const watch = watchChatRun(chatLanes(store), stop);
+    watch.attach(scope);
+    watch.dispose();
     store.claim(lane, 1);
     expect(scope.ids).toEqual([1]);
     expect(stop).not.toHaveBeenCalled();
+  });
+});
+
+describe('a chat run between taking the lock and building its scope', () => {
+  it('lets go of a tab a session was given while the run was still getting ready, and stops if it was the start tab', () => {
+    const store = new LaneStore();
+    const lane = store.open({ kind: 'mcp', session: 's1', client: 'Claude Code' }).id;
+    const stop = vi.fn();
+    const watch = watchChatRun(chatLanes(store), stop);
+    // While the model and the vault are read, the user drags tabs 2 and then 1 into the session's group.
+    store.move(2, lane);
+    store.move(1, lane);
+    const scope = chatScope([1, 2, 3], 1);
+    watch.attach(scope);
+    expect(scope.ids).toEqual([3]);
+    expect(stop).toHaveBeenCalledWith('T1', 'Claude Code ①');
+    watch.dispose();
+  });
+
+  it('starts only in tabs no session has, read again right before the scope is built', () => {
+    const store = new LaneStore();
+    const lane = store.open({ kind: 'mcp', session: 's1', client: 'Claude Code' }).id;
+    const lanes = chatLanes(store);
+    expect(freeTabs(lanes, [1, 2, 3])).toEqual([1, 2, 3]);
+    store.claim(lane, 2);
+    expect(freeTabs(lanes, [1, 2, 3])).toEqual([1, 3]);
   });
 });
 
