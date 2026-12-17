@@ -340,7 +340,7 @@ describe('a vault locked mid-run', () => {
 
   it('shows the saved-value hints while the vault stays open', async () => {
     const { b } = fakeBrowser();
-    const ctx = ctxFor(b, { vault, livePolicy: liveOf({ vaultLocked: false }) });
+    const ctx = ctxFor(b, { vault, livePolicy: liveOf({ vaultLocked: false, vault }) });
 
     const r = await executeTool('get_page', {}, ctx);
 
@@ -403,5 +403,68 @@ describe('each step of run_steps checks the live policy', () => {
     expect(r.fatal).toBe(true);
     expect(r.text).toMatch(/Stopped: the page went to https:\/\/other\.test\//);
     expect(calls).toEqual(['click 1', 'back']);
+  });
+});
+
+/** A tab whose snapshot shows `text`, hides what the given mask hides, and records the raw sites it was asked with. */
+function pageShowing(text: string) {
+  const { b } = fakeBrowser();
+  const rawSites: (string[] | undefined)[] = [];
+  const snapshotText = vi.fn(async (_detail: unknown, raw?: string[], mask?: (s: string) => string) => {
+    rawSites.push(raw);
+    const snap = `<page_snapshot>\nURL: https://example.com/\n${text}\n</page_snapshot>`;
+    return mask ? mask(snap) : snap;
+  });
+  return { b: { ...b, snapshotText }, rawSites };
+}
+
+describe('raw-request sites follow the live policy', () => {
+  it('masks again on the next tool call once the site was removed from the raw-request sites', async () => {
+    const { b, rawSites } = pageShowing('token');
+    let sites: string[] = ['example.com'];
+    const ctx = ctxFor(b, { rawRequestSites: ['example.com'], livePolicy: vi.fn(async () => ({ rawRequestSites: sites })) });
+    await executeTool('get_page', {}, ctx);
+
+    sites = [];
+    await executeTool('get_page', {}, ctx);
+
+    expect(rawSites).toEqual([['example.com'], []]);
+  });
+});
+
+describe('a failed vault read', () => {
+  const vault = [{ key: 'login', label: 'Example login', value: 'pw-123', kind: 'secret' as const, origins: ['https://example.com'] }];
+
+  it('gives the call no vault entries, not the run\'s old ones', async () => {
+    const { b } = fakeBrowser();
+    const ctx = ctxFor(b, { vault, livePolicy: liveOf({ vault: undefined, vaultLocked: false }) });
+
+    const r = await executeTool('get_page', {}, ctx);
+
+    expect(r.text).not.toMatch(/Saved values available/);
+  });
+});
+
+describe('masking after the vault locks mid-run', () => {
+  const entry = { key: 'login', label: 'Example login', value: 'pw-123', kind: 'secret' as const, origins: ['https://example.com'] };
+
+  it('still masks a vault value on the page in the next snapshot and tool output', async () => {
+    const { liveChatToolContext } = await import('../../src/lib/agent/chat-tool-context');
+    const { DEFAULT_SETTINGS } = await import('../../src/lib/settings-store');
+    const { b } = pageShowing('Password is pw-123');
+    let vaultState: { vault?: (typeof entry)[]; vaultLocked?: boolean } = { vault: [entry] };
+    const { ctx, refresh } = liveChatToolContext(
+      { browser: b as never, folders: [], ask: async () => 'deny', allowance: { allowed: new Set() } as never, provider: { id: 'p', name: 'P', kind: 'ollama', baseUrl: 'http://x', model: 'm' } },
+      { settings: DEFAULT_SETTINGS, vault: [entry] },
+      { settings: async () => DEFAULT_SETTINGS, vault: async () => vaultState },
+    );
+    vaultState = { vaultLocked: true };
+    const afterLock = await refresh(ctx);
+
+    const r = await executeTool('get_page', {}, afterLock);
+
+    expect(afterLock.vault).toBeUndefined();
+    expect(r.text).toContain('Password is');
+    expect(r.text).not.toContain('pw-123');
   });
 });

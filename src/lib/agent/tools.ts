@@ -138,6 +138,11 @@ export interface ToolContext {
   /** Secret values injected in this session; masked out of all subsequent tool outputs and screenshots. */
   activeSecrets?: Set<string>;
   /**
+   * Every vault secret value this run has seen, kept after the vault locks or a refresh drops it. Mask-only:
+   * it only grows, is never offered to the model and never fills anything.
+   */
+  seenSecrets?: Set<string>;
+  /**
    * Values hidden for this turn only (the user's CAPTCHA answer): masked like activeSecrets while the
    * turn runs, never stored with the chat or its session, and cleared when the turn ends.
    */
@@ -186,7 +191,7 @@ export interface ToolContext {
 }
 
 /** The part of the rules the user can change while a run goes on, read again before every action. */
-export type LivePolicy = Pick<ToolContext, 'sites' | 'toolGroups' | 'confirm' | 'vaultLocked'>;
+export type LivePolicy = Pick<ToolContext, 'sites' | 'toolGroups' | 'confirm' | 'vaultLocked' | 'rawRequestSites' | 'vault'>;
 
 export interface ToolOutput {
   text: string;
@@ -222,7 +227,7 @@ export interface ToolOutput {
 const EVAL_RESULT_CHARS = 4000;
 const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console']);
 
-function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'turnSecrets' | 'vault'>): ToolOutput {
+function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'turnSecrets' | 'seenSecrets' | 'vault'>): ToolOutput {
   const variants = collectMaskSecrets(ctx);
   if (!variants.length) return out;
   const maskedText = maskSecrets(out.text, variants);
@@ -303,7 +308,7 @@ export async function executeTool(name: string, args: Record<string, unknown>, c
   await run.activity?.step(name, run.browser.tabId).catch(() => undefined);
   const inner = await executeToolInner(name, args, run);
   keepTabSwitch(ctx, run);
-  // Masked with the run's own vault too: a vault locked mid-call still hides its values.
+  // Masked with the run's own context (its vault and every vault value it has seen): a vault locked mid-run still hides its values.
   const out = applyActiveSecretMask(inner, ctx);
   out.ms = Date.now() - t0;
   return out;

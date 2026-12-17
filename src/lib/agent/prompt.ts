@@ -41,6 +41,8 @@ export async function buildUserTurn(opts: {
   activeSecrets?: Set<string>;
   /** Values hidden for this turn only (see ToolContext.turnSecrets). */
   turnSecrets?: Set<string>;
+  /** Vault values the run has seen, masked only (see ToolContext.seenSecrets). */
+  seenSecrets?: Set<string>;
   /** The page detail setting; absent: standard. */
   detail?: PageDetail;
   /** Sites opened up for raw values (full detail's hidden inputs). */
@@ -50,7 +52,7 @@ export async function buildUserTurn(opts: {
   const images: string[] = [];
   if (missingPersonalIds.size) parts.push(MASKS_UNAVAILABLE);
   else if (opts.tabs && opts.tabs.size > 1) {
-    parts.push(`Your tabs (the only ones you can use; the page below is the current one):\n${TabScope.describe(await opts.tabs.list(), { rawSites: opts.rawSites ?? [], mask: typedSecretMask({ activeSecrets: opts.activeSecrets, turnSecrets: opts.turnSecrets, vault: opts.vault }) })}`);
+    parts.push(`Your tabs (the only ones you can use; the page below is the current one):\n${TabScope.describe(await opts.tabs.list(), { rawSites: opts.rawSites ?? [], mask: typedSecretMask({ activeSecrets: opts.activeSecrets, turnSecrets: opts.turnSecrets, seenSecrets: opts.seenSecrets, vault: opts.vault }) })}`);
   }
   const vaultHint = vaultHintsForUrl(opts.vault, opts.tabUrl);
   if (vaultHint) parts.push(vaultHint);

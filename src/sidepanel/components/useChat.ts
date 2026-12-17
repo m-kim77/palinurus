@@ -434,6 +434,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         ...(await vaultForTurn()),
         activeSecrets: secrets.current,
         turnSecrets,
+        seenSecrets: ctx.seenSecrets,
         detail: now.pageDetail,
         rawSites: rawRequestSites(now),
       });

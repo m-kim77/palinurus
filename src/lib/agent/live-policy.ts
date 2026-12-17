@@ -13,7 +13,7 @@ export async function readLivePolicy(ctx: ToolContext): Promise<LivePolicy | und
 /**
  * The context under the live rules. Risky-action questions turned on since the run began are asked;
  * turned off, the run keeps asking until its rules are read again for the next model call. A vault
- * locked since then gives no entries (no hints, no saved values).
+ * locked since then, or one that could not be read, gives no entries (no hints, no saved values).
  */
 export function underLivePolicy(ctx: ToolContext, live: LivePolicy | undefined): ToolContext {
   if (!live) return ctx;
@@ -22,8 +22,10 @@ export function underLivePolicy(ctx: ToolContext, live: LivePolicy | undefined):
     sites: live.sites,
     toolGroups: live.toolGroups,
     vaultLocked: live.vaultLocked,
+    rawRequestSites: live.rawRequestSites,
     confirm: ctx.confirm ?? live.confirm,
-    ...(live.vaultLocked ? { vault: undefined } : {}),
+    // From the live read only: locked, or a read that could not tell, leaves no entries (never the old ones).
+    vault: live.vaultLocked ? undefined : live.vault,
   };
 }
 

@@ -77,7 +77,14 @@ export interface LiveChatToolContext {
 
 /** The live-policy part of a context. */
 export function policyOf(ctx: ToolContext): LivePolicy {
-  return { sites: ctx.sites, toolGroups: ctx.toolGroups, confirm: ctx.confirm, vaultLocked: ctx.vaultLocked };
+  return {
+    sites: ctx.sites,
+    toolGroups: ctx.toolGroups,
+    confirm: ctx.confirm,
+    vaultLocked: ctx.vaultLocked,
+    rawRequestSites: ctx.rawRequestSites,
+    vault: ctx.vault,
+  };
 }
 
 /**
@@ -90,10 +97,16 @@ export function liveChatToolContext(
   first: { settings: Settings } & VaultState,
   read: { settings: () => Promise<Settings>; vault: () => Promise<VaultState> },
 ): LiveChatToolContext {
-  const build = (settings: Settings, vault: VaultState): ToolContext => ({
-    ...buildChatToolContext({ ...run, ...vault, settings, browser: run.tabs?.browser() ?? run.browser }),
-    livePolicy,
-  });
+  // Every vault value this run has seen: it only grows, so values stay masked after a lock or a failed read.
+  const seenSecrets = new Set<string>();
+  const build = (settings: Settings, vault: VaultState): ToolContext => {
+    for (const e of vault.vault ?? []) if (e.kind === 'secret' && e.value) seenSecrets.add(e.value);
+    return {
+      ...buildChatToolContext({ ...run, ...vault, settings, browser: run.tabs?.browser() ?? run.browser }),
+      seenSecrets,
+      livePolicy,
+    };
+  };
   const latest = async (): Promise<ToolContext> => build(await read.settings(), await read.vault());
   const livePolicy = async (): Promise<LivePolicy> => policyOf(await latest());
   // A step of a planned request starts from the run's first context: a failed read falls back to the last good one, not to that.
