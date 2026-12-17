@@ -505,6 +505,115 @@ describe('NativeHostManager', () => {
     expect(host.getStatus().session?.task_title).toBeUndefined();
   });
 
+  it('tracks every running session and keeps the latest as the current one', async () => {
+    permissionGranted = true;
+    const { badge, host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    native.emitMessage({
+      type: 'hello', version: '0.1.3', os: 'darwin', agents: [],
+      session: { session_id: 's2', workspace_id: 'w1', agent: 'codex', activity: 'busy' },
+      sessions: [
+        { session_id: 's1', workspace_id: 'w1', agent: 'claude', activity: 'idle' },
+        { session_id: 's2', workspace_id: 'w1', agent: 'codex', activity: 'busy' },
+      ],
+    });
+    expect(host.getStatus().session?.session_id).toBe('s2');
+    expect(host.getStatus().sessions.map((s) => s.session_id)).toEqual(['s1', 's2']);
+
+    native.emitMessage({ type: 'started', session_id: 's3', workspace_id: 'w2', agent: 'claude' });
+    native.emitMessage({ type: 'task_changed', session_id: 's1', task_id: 't1', title: 'A', status: 'running' });
+    expect(host.getStatus().session?.session_id).toBe('s3');
+    expect(host.getStatus().sessions.map((s) => s.session_id)).toEqual(['s1', 's2', 's3']);
+    expect(host.getStatus().sessions[0].task_title).toBe('A');
+
+    const panel = makePort('terminal');
+    host.attachPanelPort(panel as unknown as chrome.runtime.Port);
+    expect(panel.posted[0]).toMatchObject({ kind: 'status', session: { session_id: 's3' } });
+    expect((panel.posted[0] as { sessions: unknown[] }).sessions).toHaveLength(3);
+
+    // An older session ends: the current one and the badge stay.
+    panel.posted.length = 0;
+    native.emitMessage({ type: 'exit', session_id: 's1', code: 0 });
+    await badge.flush();
+    expect(host.getStatus().session?.session_id).toBe('s3');
+    expect(host.getStatus().sessions.map((s) => s.session_id)).toEqual(['s2', 's3']);
+    expect(badgeText).toBe(BADGE_TEXT.dot);
+    expect(panel.posted).toContainEqual({ kind: 'helper', message: { type: 'exit', session_id: 's1', code: 0 } });
+
+    // The current one ends: no current session, the other keeps the badge busy.
+    native.emitMessage({ type: 'exit', session_id: 's3', code: 0 });
+    await badge.flush();
+    expect(host.getStatus().session).toBeNull();
+    expect(host.getStatus().sessions.map((s) => s.session_id)).toEqual(['s2']);
+    expect(badgeColor).toBe(BADGE_COLORS.busy);
+
+    native.emitMessage({ type: 'activity', session_id: 's2', state: 'idle' });
+    await badge.flush();
+    expect(badgeColor).toBe(BADGE_COLORS.idle);
+    native.emitMessage({ type: 'exit', session_id: 's2', code: 0 });
+    await badge.flush();
+    expect(badgeText).toBe('');
+    expect(host.getStatus().sessions).toEqual([]);
+  });
+
+  it('keeps waiting state per session: one exit clears only its own waits', async () => {
+    permissionGranted = true;
+    const { badge, host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    native.emitMessage({ type: 'started', session_id: 's2', workspace_id: 'w1', agent: 'codex' });
+    native.emitMessage({ type: 'browser_waiting', session_id: 's1', request_id: 'r1', tool: 'click' });
+    native.emitMessage({ type: 'task_changed', session_id: 's1', task_id: 't1', title: 'A', status: 'waiting_approval' });
+    native.emitMessage({ type: 'browser_waiting', session_id: 's2', request_id: 'r2', tool: 'click' });
+    await vi.runAllTimersAsync();
+    await badge.flush();
+    expect(badgeText).toBe('!');
+    expect(notificationsCreated.size).toBe(3);
+
+    // s2 is the current session; s1 ending clears r1 and t1 only.
+    native.emitMessage({ type: 'exit', session_id: 's1', code: 0 });
+    await vi.runAllTimersAsync();
+    await badge.flush();
+    expect(badge.getState().browserWaitingIds).toEqual(new Set(['r2']));
+    expect(badge.getState().taskWaiting).toBe(false);
+    expect(badgeText).toBe('!');
+    expect([...notificationsCreated.keys()]).toEqual([expect.stringContaining('r2')]);
+
+    native.emitMessage({ type: 'started', session_id: 's3', workspace_id: 'w1', agent: 'claude' });
+    native.emitMessage({ type: 'task_changed', session_id: 's3', task_id: 't3', title: 'C', status: 'waiting_user_input' });
+    // The current session (s3) ends: s2's browser wait stays.
+    native.emitMessage({ type: 'exit', session_id: 's3', code: 0 });
+    await vi.runAllTimersAsync();
+    await badge.flush();
+    expect(badge.getState().browserWaitingIds).toEqual(new Set(['r2']));
+    expect(badge.getState().taskWaiting).toBe(false);
+    expect([...notificationsCreated.keys()]).toEqual([expect.stringContaining('r2')]);
+
+    native.emitMessage({ type: 'browser_resumed', session_id: 's2', request_id: 'r2' });
+    await badge.flush();
+    expect(badgeText).toBe(BADGE_TEXT.dot);
+    expect(badgeColor).toBe(BADGE_COLORS.busy);
+    native.emitMessage({ type: 'exit', session_id: 's2', code: 0 });
+    await badge.flush();
+    expect(badgeText).toBe('');
+  });
+
+  it('treats an older hello without sessions as a list of its one session', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    nativePorts[0].emitMessage({
+      type: 'hello', version: '0.1.3', os: 'darwin', agents: [],
+      session: { session_id: 's1', workspace_id: 'w1', agent: 'claude', activity: 'idle' },
+    });
+    expect(host.getStatus().session?.session_id).toBe('s1');
+    expect(host.getStatus().sessions.map((s) => s.session_id)).toEqual(['s1']);
+    nativePorts[0].emitMessage({ type: 'hello', version: '0.1.3', os: 'darwin', agents: [], session: null });
+    expect(host.getStatus().sessions).toEqual([]);
+  });
+
   it('retains session values across panel close and reopen, then clears them on session exit', async () => {
     permissionGranted = true;
     const { host } = setup();

@@ -28,6 +28,12 @@ import {
 import { chromeEndedSessionStore, type EndedSessionRecord } from './ended-session';
 import { clearSessionValues } from './session-values';
 
+interface SessionWaits {
+  browser: Set<string>;
+  /** task_id -> what the task waits for. */
+  tasks: Map<string, 'approval' | 'input'>;
+}
+
 const NOT_INSTALLED_RE = /not found|forbidden|not allowed|cannot find/i;
 
 export interface NativeHostManagerOptions {
@@ -42,7 +48,10 @@ export interface NativeHostStatus {
   state: NativeConnectionState;
   error?: string;
   hello?: HelperHelloMessage;
+  /** The helper's current session: the latest started, while it runs. */
   session: RunningSessionInfo | null;
+  /** Every running session, oldest first. */
+  sessions: RunningSessionInfo[];
 }
 
 export class NativeHostManager {
@@ -61,6 +70,10 @@ export class NativeHostManager {
   private lastErrorMessage: string | undefined;
   private hello: HelperHelloMessage | undefined;
   private session: RunningSessionInfo | null = null;
+  /** Every running session by id, in start order. `session` is one of them. */
+  private sessions = new Map<string, RunningSessionInfo>();
+  /** What each session waits on, so its exit clears only its own. Unattributed waits go under ''. */
+  private readonly waits = new Map<string, SessionWaits>();
 
   private intentionalDisconnect = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -83,6 +96,7 @@ export class NativeHostManager {
     const out: NativeHostStatus = {
       state: this.state,
       session: this.session ? { ...this.session } : null,
+      sessions: [...this.sessions.values()].map((s) => ({ ...s })),
     };
     if (this.lastErrorMessage) out.error = this.lastErrorMessage;
     if (this.hello) out.hello = this.hello;
@@ -157,6 +171,8 @@ export class NativeHostManager {
     this.nativePort = null;
     this.hello = undefined;
     this.session = null;
+    this.sessions.clear();
+    this.waits.clear();
     this.replayRequesters.clear();
     this.state = 'disconnected';
     this.lastErrorMessage = undefined;
@@ -286,8 +302,14 @@ export class NativeHostManager {
       case 'hello':
         this.hello = msg;
         this.session = msg.session ? { ...msg.session } : null;
-        if (this.session) {
-          this.badge.setTerminalActivity(this.session.activity ?? 'busy');
+        // A helper that runs one session at a time sends no list; its one session is the list.
+        this.sessions = new Map((msg.sessions ?? (msg.session ? [msg.session] : [])).map((s) => [s.session_id, { ...s }]));
+        if (this.session) this.sessions.set(this.session.session_id, this.session);
+        for (const id of [...this.waits.keys()]) if (id && !this.sessions.has(id)) this.endWaits(id);
+        if (this.sessions.size === 0) this.waits.clear();
+        if (this.sessions.size > 0) {
+          if (!this.session) void clearSessionValues().catch(() => {});
+          this.badge.setTerminalActivity(this.combinedActivity());
         } else {
           void clearSessionValues().catch(() => {});
           this.badge.clearTerminalState();
@@ -303,59 +325,75 @@ export class NativeHostManager {
           workspace_id: msg.workspace_id,
           agent: msg.agent,
           activity: 'busy',
+          ...(msg.protection ? { protection: msg.protection } : {}),
         };
+        this.sessions.set(msg.session_id, this.session);
         this.badge.setTerminalActivity('busy');
         this.broadcastHelper(msg);
         return;
 
       case 'activity':
-        if (this.session && this.session.session_id === msg.session_id) {
-          this.session = { ...this.session, activity: msg.state };
-        }
-        this.badge.setTerminalActivity(msg.state);
+        this.updateSession(msg.session_id, { activity: msg.state });
+        this.badge.setTerminalActivity(this.sessions.has(msg.session_id) ? this.combinedActivity() : msg.state);
         this.broadcastHelper(msg);
         return;
 
       case 'browser_waiting':
+        this.waitsOf(msg.session_id).browser.add(msg.request_id);
         this.badge.setBrowserWaiting(msg.request_id, true);
         void this.notifications.notifyWaiting('browser', msg.request_id, { tool: msg.tool });
         this.broadcastHelper(msg);
         return;
 
       case 'browser_resumed':
+        for (const waits of this.waits.values()) waits.browser.delete(msg.request_id);
         this.badge.setBrowserWaiting(msg.request_id, false);
         void this.notifications.clearWaiting('browser', msg.request_id);
         this.broadcastHelper(msg);
         return;
 
-      case 'task_changed':
-        if (this.session && (!msg.session_id || msg.session_id === this.session.session_id)) {
-          this.session = { ...this.session, task_id: msg.task_id, task_title: msg.title, task_status: msg.status };
-        }
+      case 'task_changed': {
+        const id = msg.session_id ?? this.session?.session_id;
+        if (id) this.updateSession(id, { task_id: msg.task_id, task_title: msg.title, task_status: msg.status });
+        const tasks = this.waitsOf(msg.session_id).tasks;
         if (msg.status === 'waiting_approval') {
-          this.badge.setTaskWaiting(true);
+          tasks.set(msg.task_id, 'approval');
           void this.notifications.notifyWaiting('approval', msg.task_id);
         } else if (msg.status === 'waiting_user_input') {
-          this.badge.setTaskWaiting(true);
+          tasks.set(msg.task_id, 'input');
           void this.notifications.notifyWaiting('input', msg.task_id);
         } else {
-          this.badge.setTaskWaiting(false);
+          tasks.delete(msg.task_id);
           void this.notifications.clearWaiting('approval', msg.task_id);
           void this.notifications.clearWaiting('input', msg.task_id);
         }
+        this.badge.setTaskWaiting(this.anyTaskWaiting());
         this.broadcastHelper(msg);
         return;
+      }
 
-      case 'exit':
-        if (this.session?.session_id !== msg.session_id) return;
-        this.rememberEnded(this.session, msg.user_stopped ? 'user_stopped' : undefined);
+      case 'exit': {
+        const known = this.sessions.delete(msg.session_id);
+        const current = this.session?.session_id === msg.session_id;
+        if (!known && !current) return;
         this.replayRequesters.delete(msg.session_id);
-        this.session = null;
-        this.badge.clearTerminalState();
-        void this.notifications.clearAllWaiting();
-        void clearSessionValues().catch(() => {});
+        if (current) {
+          this.rememberEnded(this.session, msg.user_stopped ? 'user_stopped' : undefined);
+          this.session = null;
+          void clearSessionValues().catch(() => {});
+        }
+        // Only this session's waits end; the others keep theirs.
+        this.endWaits(msg.session_id);
+        if (this.sessions.size > 0) {
+          this.badge.setTerminalActivity(this.combinedActivity());
+        } else {
+          this.waits.clear();
+          this.badge.clearTerminalState();
+          void this.notifications.clearAllWaiting();
+        }
         this.broadcastHelper(msg);
         return;
+      }
 
       case 'event':
         // While the panel is closed, drop pty_output. The panel requests `replay` on reopen.
@@ -375,6 +413,50 @@ export class NativeHostManager {
     }
   }
 
+  /** Updates a known session's entry, and the current session when it is that one. */
+  private updateSession(sessionId: string, patch: Partial<RunningSessionInfo>): void {
+    const known = this.sessions.get(sessionId);
+    if (!known) return;
+    const next = { ...known, ...patch };
+    this.sessions.set(sessionId, next);
+    if (this.session?.session_id === sessionId) this.session = next;
+  }
+
+  /** A message without a session id belongs to the current session. */
+  private waitsOf(sessionId: string | undefined): SessionWaits {
+    const key = sessionId ?? this.session?.session_id ?? '';
+    let waits = this.waits.get(key);
+    if (!waits) {
+      waits = { browser: new Set(), tasks: new Map() };
+      this.waits.set(key, waits);
+    }
+    return waits;
+  }
+
+  private anyTaskWaiting(): boolean {
+    for (const waits of this.waits.values()) if (waits.tasks.size > 0) return true;
+    return false;
+  }
+
+  /** Clears one session's waits from the badge and notifications. */
+  private endWaits(sessionId: string): void {
+    const waits = this.waits.get(sessionId);
+    if (!waits) return;
+    this.waits.delete(sessionId);
+    for (const requestId of waits.browser) {
+      this.badge.setBrowserWaiting(requestId, false);
+      void this.notifications.clearWaiting('browser', requestId);
+    }
+    for (const [taskId, kind] of waits.tasks) void this.notifications.clearWaiting(kind, taskId);
+    this.badge.setTaskWaiting(this.anyTaskWaiting());
+  }
+
+  /** Busy while any session is busy. */
+  private combinedActivity(): 'busy' | 'idle' {
+    for (const s of this.sessions.values()) if ((s.activity ?? 'busy') === 'busy') return 'busy';
+    return 'idle';
+  }
+
   private handleNativeDisconnect(port: chrome.runtime.Port): void {
     const err = chrome.runtime.lastError?.message;
     // Ignore stale disconnect events from an already replaced port.
@@ -385,6 +467,8 @@ export class NativeHostManager {
     const ended = this.rememberEnded(this.session, 'helper_disconnected');
     void clearSessionValues().catch(() => {});
     this.session = null;
+    this.sessions.clear();
+    this.waits.clear();
     this.replayRequesters.clear();
     this.badge.clearTerminalState();
     void this.notifications.clearAllWaiting();
@@ -426,6 +510,7 @@ export class NativeHostManager {
       kind: 'status',
       state: status.state,
       session: status.session,
+      sessions: status.sessions,
     };
     if (status.error !== undefined) out.error = status.error;
     if (status.hello !== undefined) out.hello = status.hello;

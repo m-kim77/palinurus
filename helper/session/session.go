@@ -28,6 +28,8 @@ const (
 type Session struct {
 	ID string
 	StartRequest
+	seq         uint64
+	tempFiles   []string
 	ctl         *controlSocket
 	adapter     Adapter
 	terminal    *os.File
@@ -108,7 +110,8 @@ func (s *Session) launch(spec LaunchSpec) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-func (s *Session) run(cmd *exec.Cmd, tempFiles []string, emit func(Event)) {
+// run streams the process; cleanup removes its temp files once it exits.
+func (s *Session) run(cmd *exec.Cmd, cleanup func([]string), emit func(Event)) {
 	output := make(chan []byte)
 	exited := make(chan int, 1)
 	go func() {
@@ -127,7 +130,7 @@ func (s *Session) run(cmd *exec.Cmd, tempFiles []string, emit func(Event)) {
 	go func() {
 		code := waitProcess(cmd, s.stop, s.ctl.end)
 		_ = s.terminal.SetReadDeadline(time.Now().Add(terminalGrace))
-		removeTempFiles(tempFiles)
+		cleanup(s.tempFiles)
 		exited <- code
 	}()
 	go s.stream(output, exited, emit)

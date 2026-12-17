@@ -162,11 +162,20 @@ type detectedAgent struct {
 }
 
 type runningSession struct {
-	SessionID   string `json:"session_id"`
-	WorkspaceID string `json:"workspace_id"`
-	Agent       string `json:"agent"`
-	Activity    string `json:"activity"`
-	TaskID      string `json:"task_id,omitempty"`
+	SessionID   string          `json:"session_id"`
+	WorkspaceID string          `json:"workspace_id"`
+	Agent       string          `json:"agent"`
+	Activity    string          `json:"activity"`
+	TaskID      string          `json:"task_id,omitempty"`
+	Protection  *sandbox.Status `json:"protection,omitempty"`
+}
+
+func describeSession(s *session.Session) *runningSession {
+	protection := s.Protection.Wire()
+	return &runningSession{
+		SessionID: s.ID, WorkspaceID: s.WorkspaceID, Agent: s.Agent,
+		TaskID: s.TaskID, Activity: activityState(s.Status()), Protection: &protection,
+	}
 }
 
 type helloMessage struct {
@@ -174,7 +183,10 @@ type helloMessage struct {
 	Version string          `json:"version"`
 	OS      string          `json:"os"`
 	Agents  []detectedAgent `json:"agents"`
-	Session *runningSession `json:"session"`
+	// Session is the current session (the latest started), kept for older
+	// extensions; Sessions lists every running session, oldest first.
+	Session  *runningSession  `json:"session"`
+	Sessions []runningSession `json:"sessions"`
 }
 
 type errorMessage struct {
@@ -263,11 +275,13 @@ func (h *host) hello(extensionVersion string) {
 		}
 	}
 	h.sessionMu.Lock()
-	if active := h.sessions.Current(); active != nil {
-		hello.Session = &runningSession{
-			SessionID: active.ID, WorkspaceID: active.WorkspaceID, Agent: active.Agent,
-			TaskID: active.TaskID, Activity: activityState(active.Status()),
-		}
+	list, current := h.sessions.Snapshot()
+	if current != nil {
+		hello.Session = describeSession(current)
+	}
+	hello.Sessions = []runningSession{}
+	for _, running := range list {
+		hello.Sessions = append(hello.Sessions, *describeSession(running))
 	}
 	h.send(hello)
 	h.sessionMu.Unlock()
@@ -291,6 +305,12 @@ func (h *host) start(req request) {
 		return
 	}
 	defer h.startInFlight.Store(false)
+	// Checked again by sessions.Start; asking here first spares the user a
+	// protection prompt for a start that cannot happen.
+	if h.sessions.Full() {
+		h.startFailed(session.ErrSessionLimit)
+		return
+	}
 	record, err := h.workspaces.Lookup(req.WorkspaceID)
 	if err != nil {
 		h.workspaceError(err)
@@ -330,7 +350,7 @@ func (h *host) start(req request) {
 	active, err := h.sessions.Start(session.StartRequest{
 		MCP: req.MCP, WorkspaceID: record.ID, Mode: record.Mode, Dir: record.Path, Agent: req.Agent,
 		TaskID: req.TaskID, Resume: req.Resume, Cols: req.Cols, Rows: req.Rows,
-		Plan: plan, Protection: protection,
+		Plan: plan, Protection: protection, Exclusive: sharedSessionEnv(agent.adapter, plan),
 	}, agent.adapter)
 	h.sessionMu.Unlock()
 	if err != nil {
@@ -340,6 +360,28 @@ func (h *host) start(req request) {
 	if err := h.workspaces.MarkUsed(record.ID); err != nil {
 		h.protocolError("workspace_save_failed", "Could not update the workspace registry.", active.ID)
 	}
+}
+
+// sharedEnvKey names the helper root's one session-env.json, which a Generic
+// CLI session without a protection plan writes and mcpserver finds by
+// helper pid. A protected session writes its own copy in its plan's folder.
+const sharedEnvKey = "generic-session-env"
+
+// sharedSessionEnv is the Exclusive key of a start that writes the shared
+// session-env.json, or "". Claude and Codex never write that file.
+func sharedSessionEnv(cli session.Adapter, plan *sandbox.Plan) string {
+	if plan.MCPDir() != "" {
+		return ""
+	}
+	switch a := cli.(type) {
+	case adapter.GenericCLI:
+		return sharedEnvKey
+	case interface{ writesSharedSessionEnv() bool }:
+		if a.writesSharedSessionEnv() {
+			return sharedEnvKey
+		}
+	}
+	return ""
 }
 
 // msgWorkspaceNotProtected names files relative to the workspace only.

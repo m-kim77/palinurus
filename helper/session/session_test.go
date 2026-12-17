@@ -103,40 +103,10 @@ func TestPTYResizeInputAndReplay(t *testing.T) {
 	}
 }
 
-func TestReplacementStopsPreviousProcessGroup(t *testing.T) {
+func TestStopKillsBackgroundChildInProcessGroup(t *testing.T) {
 	manager := &AgentManager{}
 	events := captureEvents(t, manager)
-	first, err := manager.Start(StartRequest{}, shellAdapter{
-		script: "trap 'exit 42' HUP; (trap '' HUP; exec /bin/sleep 30) & printf '%s\n' \"$!\"; wait",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	output := collectOutput(t, events, "\r\n")
-	pid, err := strconv.Atoi(strings.TrimSpace(output))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = unix.Kill(pid, unix.SIGKILL) })
-	second, err := manager.Start(StartRequest{}, shellAdapter{script: "printf 'replacement\n'; exec /bin/sleep 30"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.ID == second.ID || manager.Current() != second || manager.Find(first.ID) != nil {
-		t.Fatal("manager did not replace the session")
-	}
-	if event := nextEvent(t, events); event.Kind != Exited || event.SessionID != first.ID || event.Code != 42 {
-		t.Fatalf("old exit before replacement = %+v", event)
-	}
-	if event := nextEvent(t, events); event.Kind != Started || event.SessionID != second.ID {
-		t.Fatalf("replacement started = %+v", event)
-	}
-}
-
-func TestReplacementKillsBackgroundChildInProcessGroup(t *testing.T) {
-	manager := &AgentManager{}
-	events := captureEvents(t, manager)
-	_, err := manager.Start(StartRequest{}, shellAdapter{
+	s, err := manager.Start(StartRequest{}, shellAdapter{
 		script: "(trap '' HUP; exec /bin/sleep 30) & printf '%s\n' \"$!\"; wait",
 	})
 	if err != nil {
@@ -149,7 +119,7 @@ func TestReplacementKillsBackgroundChildInProcessGroup(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = unix.Kill(pid, unix.SIGKILL) })
 
-	if _, err := manager.Start(StartRequest{}, shellAdapter{script: "printf 'next\n'; exec /bin/sleep 30"}); err != nil {
+	if err := s.RequestStop(); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(time.Second)
@@ -159,7 +129,7 @@ func TestReplacementKillsBackgroundChildInProcessGroup(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("background child %d survived session replacement", pid)
+	t.Fatalf("background child %d survived the session stop", pid)
 }
 
 func TestActivityUsesQuietWindow(t *testing.T) {

@@ -489,6 +489,21 @@ describe('TerminalClient output after reopening the panel', () => {
     client.dispose();
   });
 
+  it('ignores output and replays of another helper session', () => {
+    const port = makeFakePort();
+    const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: makeEndedStore() });
+    client.attach();
+    const seen: string[] = [];
+    client.subscribeOutput((bytes, source) => seen.push(`${source}:${new TextDecoder().decode(bytes)}`));
+    port.emit({ kind: 'helper', message: { type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' } });
+    const b64 = (text: string) => Buffer.from(text).toString('base64');
+    port.emit({ kind: 'helper', message: { type: 'event', session_id: 's2', event: 'pty_output', data: b64('other') } });
+    port.emit({ kind: 'helper', message: { type: 'replay', session_id: 's2', data: b64('other'), seq: 0, done: true } });
+    port.emit({ kind: 'helper', message: { type: 'event', session_id: 's1', event: 'pty_output', data: b64('mine') } });
+    expect(seen).toEqual(['event:mine']);
+    client.dispose();
+  });
+
   it('stops dropping live output if the replay request fails', () => {
     const port = makeFakePort();
     const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: makeEndedStore() });

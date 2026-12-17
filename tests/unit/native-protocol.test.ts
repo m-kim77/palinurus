@@ -126,6 +126,63 @@ describe('parseHelperMessage (Helper -> Extension)', () => {
   });
 });
 
+describe('parseHelperMessage hello sessions[]', () => {
+  const base = { type: 'hello', version: '0.1.3', os: 'darwin', agents: [] };
+  const entry = (id: string, extra: Record<string, unknown> = {}) => ({
+    session_id: id, workspace_id: 'w1', agent: 'codex', activity: 'idle', ...extra,
+  });
+
+  it('accepts sessions[] next to the current session and keeps each entry clean', () => {
+    const protection = { status: 'green', reasons: [], needs_confirm: false };
+    const parsed = parseHelperMessage({
+      ...base,
+      session: entry('s2'),
+      sessions: [entry('s1', { task_id: 't1', protection, path: '/Users/x' }), entry('s2')],
+    });
+    expect(parsed).toEqual({
+      ...base,
+      session: entry('s2'),
+      sessions: [entry('s1', { task_id: 't1', protection }), entry('s2')],
+    });
+  });
+
+  it('accepts a list longer than the helper cap up to the sanity bound', () => {
+    const sessions = Array.from({ length: 32 }, (_, i) => entry(`s${i}`));
+    expect(parseHelperMessage({ ...base, sessions })).toEqual({ ...base, sessions });
+  });
+
+  it('accepts an empty list and drops only a bad protection status', () => {
+    expect(parseHelperMessage({ ...base, session: null, sessions: [] })).toEqual({ ...base, session: null, sessions: [] });
+    const parsed = parseHelperMessage({ ...base, sessions: [entry('s1', { protection: { status: 'purple' } })] });
+    expect(parsed).toEqual({ ...base, sessions: [entry('s1')] });
+  });
+
+  it('still accepts an older hello without sessions', () => {
+    const old = { ...base, session: entry('s1') };
+    const parsed = parseHelperMessage(old);
+    expect(parsed).toEqual(old);
+    expect(parsed && 'sessions' in parsed).toBe(false);
+  });
+
+  it('rejects malformed sessions[]', () => {
+    const bad: unknown[] = [
+      'nope',
+      {},
+      null,
+      [null],
+      [entry('')],
+      [{ session_id: 's1', agent: 'codex' }],
+      [entry('s1', { activity: 'sleeping' })],
+      [entry('s1', { task_id: '' })],
+      [entry('s1'), entry('s1')],
+      Array.from({ length: 33 }, (_, i) => entry(`s${i}`)),
+    ];
+    for (const sessions of bad) {
+      expect(parseHelperMessage({ ...base, sessions }), JSON.stringify(sessions)).toBeNull();
+    }
+  });
+});
+
 describe('parseExtMessage remove_workspace delete_data', () => {
   it('keeps only a real true boolean and omits it otherwise', () => {
     expect(parseExtMessage({ type: 'remove_workspace', workspace_id: 'w1', delete_data: true }))

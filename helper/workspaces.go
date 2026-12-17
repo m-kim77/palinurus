@@ -154,9 +154,11 @@ func (h *host) removeWorkspace(req request) {
 	h.sessionMu.Lock()
 	defer h.sessionMu.Unlock()
 	if req.DeleteData {
-		if active := h.sessions.Current(); active != nil && active.WorkspaceID == req.WorkspaceID {
-			h.protocolError("workspace_in_use", msgWorkspaceInUse, "")
-			return
+		for _, running := range h.sessions.List() {
+			if running.WorkspaceID == req.WorkspaceID {
+				h.protocolError("workspace_in_use", msgWorkspaceInUse, "")
+				return
+			}
 		}
 	}
 	removed, err := h.workspaces.Remove(req.WorkspaceID)

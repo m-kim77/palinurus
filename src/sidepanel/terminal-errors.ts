@@ -70,6 +70,14 @@ const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
     '선택한 에이전트의 MCP 설정 파일이 올바른 JSON 객체가 아닙니다. 파일을 고치거나 지운 뒤 다시 시작하세요.',
     'The selected agent\'s MCP config file is not a valid JSON object. Fix or remove it, then start again.',
   ),
+  session_limit: () => t(
+    'CLI 세션은 한 번에 8개까지 열 수 있습니다. 다른 세션을 종료한 뒤 다시 시작해 주세요.',
+    'Up to 8 CLI sessions can run at once. End another session, then start again.',
+  ),
+  unprotected_session_busy: () => t(
+    '폴더 보호 없이 실행 중인 agy·OpenCode 같은 CLI 세션이 이미 있습니다. 이런 CLI는 보호 없이 한 번에 하나만 열 수 있습니다. 그 세션을 종료하거나 폴더 보호를 켜고 다시 시작해 주세요.',
+    'An agy, OpenCode or similar CLI session is already running without folder protection, and only one such session can run unprotected. End it, or turn on folder protection, then start again.',
+  ),
   folder_dialog_busy: () => t(
     '폴더 선택 창이 이미 열려 있습니다. 먼저 그 창을 마치거나 닫으세요.',
     'A folder dialog is already open. Finish or close it first.',

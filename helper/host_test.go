@@ -118,7 +118,9 @@ type wireReply struct {
 	Event       string
 	Workspaces  []workspace.Summary
 	Session     *runningSession
+	Sessions    []runningSession
 	Protection  *sandbox.Status
+	Done        *bool
 }
 
 func TestCancelledFolderSelectionRepliesWithoutAddingWorkspace(t *testing.T) {
@@ -333,74 +335,6 @@ func TestInitWorkspaceCreatesTemplateOnlyForAssistant(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSecondStartReplacesRunningSessionViaHost(t *testing.T) {
-	home, dir := t.TempDir(), t.TempDir()
-	registry := workspace.NewStore(workspace.DefaultPath(home), home)
-	registered, err := registry.Add(dir, "developer", "Single Session")
-	if err != nil {
-		t.Fatal(err)
-	}
-	launch := make(chan session.LaunchSpec, 2)
-	client := newTestClient(t, hostConfig{
-		workspaces: registry,
-		folders:    testFolders{dir: dir, opened: make(chan string, 1)},
-		presets: []agentPreset{{id: "fixture", adapter: tempFileCapturePreset{
-			testPreset: testPreset{script: "printf 'up\n'; exec /bin/sleep 30"},
-			launch:     launch,
-		}}},
-	})
-	startMsg := map[string]any{
-		"type": "start", "workspace_id": registered.ID, "agent": "fixture",
-		"cols": 80, "rows": 24, "mcp": map[string]any{"port": 18741, "token": "tok"},
-	}
-	client.send(startMsg)
-	first := client.receive("started")
-	client.receive("activity")
-	client.collect("up\r\n")
-	firstSpec := <-launch
-
-	client.send(startMsg)
-	// First session must exit before the replacement session starts.
-	var sawExit, sawSecondStart bool
-	var secondID string
-	for !sawSecondStart {
-		frame, err := transport.Read(client.out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var reply struct {
-			Type      string `json:"type"`
-			SessionID string `json:"session_id"`
-		}
-		if err := json.Unmarshal(frame, &reply); err != nil {
-			t.Fatal(err)
-		}
-		switch reply.Type {
-		case "exit":
-			if reply.SessionID != first.SessionID {
-				t.Fatalf("exit session = %q; want %q", reply.SessionID, first.SessionID)
-			}
-			sawExit = true
-		case "started":
-			if !sawExit {
-				t.Fatal("second session started before first session exited")
-			}
-			secondID = reply.SessionID
-			sawSecondStart = true
-		}
-	}
-	if secondID == "" || secondID == first.SessionID {
-		t.Fatalf("replacement session_id = %q; want distinct from %q", secondID, first.SessionID)
-	}
-	if _, err := os.Stat(filepath.Dir(firstSpec.MCPEnv["PALINURUS_CTL"])); !os.IsNotExist(err) {
-		t.Fatalf("first session control socket dir remained: %v", err)
-	}
-	if _, err := os.Stat(firstSpec.TempFiles[0]); !os.IsNotExist(err) {
-		t.Fatalf("first session temp file remained: %v", err)
-	}
-	client.send(map[string]any{"type": "stop", "session_id": secondID})
 }
 
 func TestUnknownWorkspaceAndSessionRejectedAcrossControlMessages(t *testing.T) {

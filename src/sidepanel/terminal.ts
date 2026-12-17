@@ -606,12 +606,16 @@ export class TerminalClient {
 
   private onEvent(msg: Extract<HelperToExtMessage, { type: 'event' }>): void {
     if (msg.event !== 'pty_output') return;
+    // Output of another helper session never reaches this terminal.
+    if (msg.session_id !== this.snapshot.session?.session_id) return;
     if (msg.session_id === this.awaitingReplaySessionId) return;
     const bytes = decodeBase64Bytes(msg.data);
     this.emitOutput(bytes, 'event');
   }
 
   private onReplay(msg: Extract<HelperToExtMessage, { type: 'replay' }>): void {
+    // Only the replay this terminal asked for, or its own session's.
+    if (msg.session_id !== this.replayedSessionId && msg.session_id !== this.snapshot.session?.session_id) return;
     if (msg.session_id === this.awaitingReplaySessionId) this.awaitingReplaySessionId = null;
     const bytes = decodeBase64Bytes(msg.data);
     this.emitOutput(bytes, 'replay');

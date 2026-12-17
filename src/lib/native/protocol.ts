@@ -62,7 +62,12 @@ export interface RunningSessionInfo {
   /** Set only by the service worker from the last task_changed, so a reopened panel can show the title. */
   task_title?: string;
   task_status?: TaskStatus;
+  /** The session's folder protection status, as reported in hello. */
+  protection?: ProtectionStatus;
 }
+
+/** A sanity bound on hello's sessions[], looser than the helper's own cap; a hello listing more is refused. */
+export const MAX_HELLO_SESSIONS = 32;
 
 export interface WorkspaceInfo {
   workspace_id: string;
@@ -148,7 +153,10 @@ export type HelperHelloMessage = {
   version: string;
   os: string;
   agents: DetectedAgent[];
+  /** The helper's current session (the latest started), kept for older panels. */
   session?: RunningSessionInfo | null;
+  /** Every running session, oldest first. Absent from helpers that run one session at a time. */
+  sessions?: RunningSessionInfo[];
 };
 
 export type HelperToExtMessage =
@@ -193,6 +201,8 @@ export type SwToPanelMessage =
       error?: string;
       hello?: HelperHelloMessage;
       session?: RunningSessionInfo | null;
+      /** Every running session the service worker knows of, oldest first. */
+      sessions?: RunningSessionInfo[];
       ended?: EndedSessionRecord;
     };
 
@@ -271,6 +281,23 @@ function parseRunningSession(raw: unknown): RunningSessionInfo | null {
   };
   if (raw.activity !== undefined) out.activity = raw.activity as ActivityState;
   if (raw.task_id !== undefined) out.task_id = raw.task_id;
+  // A bad status drops only itself, as on started.
+  const protection = raw.protection === undefined ? null : parseProtection(raw.protection);
+  if (protection) out.protection = protection;
+  return out;
+}
+
+/** Every entry must be valid and ids unique; otherwise the whole list is refused. */
+function parseRunningSessions(raw: unknown): RunningSessionInfo[] | null {
+  if (!Array.isArray(raw) || raw.length > MAX_HELLO_SESSIONS) return null;
+  const out: RunningSessionInfo[] = [];
+  const ids = new Set<string>();
+  for (const item of raw) {
+    const parsed = parseRunningSession(item);
+    if (!parsed || ids.has(parsed.session_id)) return null;
+    ids.add(parsed.session_id);
+    out.push(parsed);
+  }
   return out;
 }
 
@@ -343,8 +370,15 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
         if (!parsed) return null;
         session = parsed;
       }
+      let sessions: RunningSessionInfo[] | undefined;
+      if (raw.sessions !== undefined) {
+        const parsed = parseRunningSessions(raw.sessions);
+        if (!parsed) return null;
+        sessions = parsed;
+      }
       const out: HelperHelloMessage = { type: 'hello', version: raw.version, os: raw.os, agents };
       if (session !== undefined) out.session = session;
+      if (sessions !== undefined) out.sessions = sessions;
       return out;
     }
 
