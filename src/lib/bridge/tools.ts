@@ -20,9 +20,9 @@ export const IMAGE_TOOLS = new Set(['screenshot', 'read_file', 'view_images']);
 /**
  * The tools an MCP client gets: the chat's (getToolDefs) under the same site limit, vault and
  * tool-group settings, and the delegation tools while there is a connection to delegate to or a
- * run kept. The list for before a panel connects (tools.json) is made without `delegate`.
+ * run kept. A list for lanes that are all locked for saved info (`savedInfoHidden`) leaves those tools out. The list for before a panel connects (tools.json) is made without `delegate`.
  */
-export function bridgeToolDefs(ctx: Pick<ToolContext, 'folderRights' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'> & { personal?: boolean; delegate?: DelegateOffer }): ToolDef[] {
+export function bridgeToolDefs(ctx: Pick<ToolContext, 'folderRights' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'> & { personal?: boolean; delegate?: DelegateOffer; /** Every live session's lane is locked for saved info: the saved-info tools are left out. */ savedInfoHidden?: boolean }): ToolDef[] {
   const defs = getToolDefs({
     folderRights: ctx.folderRights,
     vision: true,
@@ -35,9 +35,10 @@ export function bridgeToolDefs(ctx: Pick<ToolContext, 'folderRights' | 'sites' |
     vaultLocked: ctx.vaultLocked,
     identity: ctx.identity,
     reader: ctx.reader,
+    ...(ctx.savedInfoHidden ? { savedInfoLocked: () => true } : {}),
   }).filter((d) => !LEFT_OUT.has(d.name));
   const delegated = ctx.delegate ? delegateToolDefs(ctx.delegate) : [];
-  return [...defs, ...(ctx.personal ? PERSONAL_TOOLS : []), ...delegated];
+  return [...defs, ...(ctx.personal && !ctx.savedInfoHidden ? PERSONAL_TOOLS : []), ...delegated];
 }
 
 /** The vault as an MCP call sees it: the open vault's entries, or that one exists but is locked. */

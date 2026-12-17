@@ -21,6 +21,8 @@ import { UsageSection } from './settings/UsageSection';
 import { StorageSection } from './settings/StorageSection';
 import { TerminalSection } from './settings/TerminalSection';
 import { VaultSection } from './settings/VaultSection';
+import { SavedInfoLanes } from './settings/SavedInfoLanes';
+import type { PanelLanes } from '../lanes';
 import { WebSearchSection } from './settings/WebSearchSection';
 import { Info } from './settings/Info';
 
@@ -60,6 +62,8 @@ interface SettingsViewProps {
   terminal?: TerminalController;
   target?: ViewTarget;
   folders?: FolderSource[];
+  /** The panel's lanes: Settings → 비밀번호와 개인정보 lists them for the saved-info lock. */
+  lanes?: PanelLanes;
   reloadFolders?: () => Promise<void>;
   /** A section another screen asked for (e.g. 'mcp', 'translate'). */
   initialSection?: string | null;
@@ -106,7 +110,7 @@ function groupTitle(g: SettingsGroup): string {
   }
 }
 
-export function SettingsView({ settings, save, bridge, terminal, target, folders = [], reloadFolders, initialSection, onSectionScrolled }: SettingsViewProps) {
+export function SettingsView({ settings, save, bridge, terminal, target, folders = [], lanes, reloadFolders, initialSection, onSectionScrolled }: SettingsViewProps) {
   const [screen, setScreen] = useState<Screen>('home');
   const [editing, setEditing] = useState<ProviderConfig | null>(null);
   const [autoDetect, setAutoDetect] = useState(false);
@@ -229,6 +233,7 @@ export function SettingsView({ settings, save, bridge, terminal, target, folders
             <AutonomySection settings={settings} save={save} />
             <SiteLimitSection settings={settings} save={save} />
             <VaultSection />
+            {lanes && <SavedInfoLanes lanes={lanes} />}
           </>
         )}
 

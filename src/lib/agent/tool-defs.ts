@@ -4,6 +4,7 @@ import { WEB_TOOL } from '../web/tool';
 import type { ToolContext } from './tools';
 import { hasFolders } from '../files/rights';
 import { DELEGATE_TOOL_NAMES } from './delegated';
+import { savedInfoLocked } from './saved-info-lock';
 
 export interface ToolGroupFlags {
   /** QA tools: check_links, check_accessibility, get_console. Default off in chat, on in automation. */
@@ -552,8 +553,11 @@ export function finishItemTool(columns: readonly { name: string; required: boole
   };
 }
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folderRights' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'finishItem' | 'reader' | 'delegated'>): ToolDef[] {
-  const all = ctx.finishItem ? [...allToolDefs(ctx), finishItemTool(ctx.finishItem.columns)] : allToolDefs(ctx);
+export function getToolDefs(ctx: Pick<ToolContext, 'savedInfoLocked' | 'folderRights' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'finishItem' | 'reader' | 'delegated'>): ToolDef[] {
+  // A workspace locked for saved info is offered no vault, identity or personal tool, and fill_form does not mention `saved`
+  // (workspaces §3.3). The call-time refusal stays as the backstop.
+  const base = savedInfoLocked(ctx) ? { ...ctx, vault: undefined, hasVault: false, vaultLocked: false, identity: undefined } : ctx;
+  const all = ctx.finishItem ? [...allToolDefs(base), finishItemTool(ctx.finishItem.columns)] : allToolDefs(base);
   const offered = ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
   // A delegated run is never offered the delegation tools, whatever else adds them to the list.
   return ctx.delegated ? offered.filter((d) => !DELEGATE_TOOL_NAMES.has(d.name)) : offered;

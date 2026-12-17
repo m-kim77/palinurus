@@ -303,6 +303,7 @@ export function App() {
             terminal={terminal}
             target={target}
             folders={folders}
+            lanes={lanes}
             reloadFolders={reloadFolders}
             initialSection={settingsSection}
             onSectionScrolled={() => setSettingsSection(null)}

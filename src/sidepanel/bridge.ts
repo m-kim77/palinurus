@@ -216,8 +216,12 @@ export function useBridge(
   // tools are offered for changed with it, so this renders again and the clients are sent the new list (toolsKey below).
   const [, setGrantTick] = useState(0);
   useEffect(() => subscribeLaneGrants(() => setGrantTick((n) => n + 1)), []);
+  // A lane was locked or unlocked for saved info, or opened or ended: the list is one for all sessions, so it leaves the
+  // saved-info tools out only while every live session's lane is locked. A call of one is still refused per lane.
+  useEffect(() => lanes.store.onSavedInfoChange(() => setGrantTick((n) => n + 1)), [lanes.store]);
+  const savedInfoHidden = lanes.store.allMcpLanesLocked();
   const tools = settings
-    ? bridgeToolDefs({ personal: !!personalIds.length, folderRights: offeredFolderRights(() => folders), sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings), delegate: { models: delegateLabels(settings), kept: delegateKept } })
+    ? bridgeToolDefs({ personal: !!personalIds.length, folderRights: offeredFolderRights(() => folders), sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings), savedInfoHidden, delegate: { models: delegateLabels(settings), kept: delegateKept } })
     : [];
   const toolsKey = JSON.stringify(tools);
 

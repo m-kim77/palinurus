@@ -72,6 +72,33 @@ export class LaneStore {
   /** The helper terminal session each terminal lane was proven to belong to (per-call proof), from its first proven call on. */
   private readonly terminalSessions = new Map<LaneId, string>();
 
+  private readonly savedInfoListeners = new Set<() => void>();
+
+  /**
+   * Called (deferred) after a lane opened or ended or a lock changed: what an MCP client is offered depends on which live
+   * lanes are locked for saved info. Returns the unsubscribe.
+   */
+  onSavedInfoChange(fn: () => void): () => void {
+    this.savedInfoListeners.add(fn);
+    return () => void this.savedInfoListeners.delete(fn);
+  }
+
+  private savedInfoChanged(): void {
+    if (this.savedInfoListeners.size === 0) return;
+    queueMicrotask(() => {
+      for (const fn of [...this.savedInfoListeners]) fn();
+    });
+  }
+
+  /**
+   * Every live MCP session's lane is locked for saved info (and there is one): then no client has a use for the saved-info
+   * tools, and the list they are offered leaves them out. One unlocked lane, or none yet, offers them.
+   */
+  allMcpLanesLocked(): boolean {
+    const mcp = this.list({ live: true }).filter((l) => l.owner.kind === 'mcp');
+    return mcp.length > 0 && mcp.every((l) => this.savedInfoLocked(l.id));
+  }
+
   /** Called with the lane's id whenever a live lane ends (what belongs to the lane elsewhere is let go). Returns the unsubscribe. */
   onEnd(fn: (lane: LaneId) => void): () => void {
     this.endListeners.add(fn);
@@ -82,6 +109,7 @@ export class LaneStore {
   open(spec: LaneSpec): Lane {
     const step = reg.openLane(this.registry, spec);
     this.registry = step.state;
+    this.savedInfoChanged();
     return step.result;
   }
 
@@ -130,6 +158,7 @@ export class LaneStore {
     this.terminalSessions.delete(id);
     for (const tab of dropped.result) this.left({ lane: id, tab, reason: 'ended' });
     for (const fn of this.endListeners) fn(id);
+    this.savedInfoChanged();
     return { lane: ended.result.lane, releasedTabs: dropped.result, dropped: ended.result.dropped };
   }
 
@@ -181,6 +210,7 @@ export class LaneStore {
     if (!this.live(id) || this.savedInfoLocks.has(id) === locked) return false;
     if (locked) this.savedInfoLocks.add(id);
     else this.savedInfoLocks.delete(id);
+    this.savedInfoChanged();
     return true;
   }
 
