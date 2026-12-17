@@ -1,0 +1,245 @@
+/**
+ * The lane model in one place: the registry and the tab owner table kept together, so a change
+ * that touches both (ending a lane, handing a tab over) happens in one synchronous step. Every
+ * method runs to the end before anything else can run, which makes assignments atomic: of two
+ * concurrent connects, the one that gets here first gets the tab.
+ */
+import { chooseFirstTab, type FirstTabChoice, type TabOwnerFacts } from './first-tab';
+import * as owners from './owners';
+import * as reg from './registry';
+import type { Lane, LaneActivity, LaneId, LaneSpec, PendingItem, TabId } from './types';
+
+export type StoreClaim = owners.ClaimOutcome | { readonly ok: false; readonly reason: 'no-lane' };
+export type StoreMove =
+  | { readonly ok: true; readonly changed: boolean; readonly from?: LaneId; readonly version: number; readonly lastTabGone: boolean }
+  | { readonly ok: false; readonly reason: 'no-lane' };
+
+export interface EndResult {
+  /** The lane as it is now: done. */
+  readonly lane: Lane;
+  /** Tabs it owned, now unowned and still open. */
+  readonly releasedTabs: readonly TabId[];
+  /** Approvals and requests that were waiting, to cancel. */
+  readonly dropped: readonly PendingItem[];
+}
+
+export type FirstTabResult =
+  | ({ readonly ok: true } & FirstTabAssignment)
+  | { readonly ok: false; readonly reason: 'no-lane' }
+  | { readonly ok: false; readonly reason: 'already-assigned'; readonly tabs: readonly TabId[] };
+
+/** A tab the run's owner had was swapped for another id. */
+export interface ReplaceEvent {
+  readonly oldTab: TabId;
+  readonly newTab: TabId;
+  readonly owner: LaneId;
+  /** The versions of the replacement and of the old tab. */
+  readonly version: number;
+  readonly previousVersion: number;
+}
+
+export interface FirstTabAssignment {
+  readonly choice: FirstTabChoice;
+  /** The previous owner when the tab was taken over; its runs and approvals for the tab must be cancelled. */
+  readonly from?: LaneId;
+  readonly version?: number;
+}
+
+export class LaneStore {
+  private registry: reg.LaneRegistry = reg.emptyRegistry;
+  private table: owners.OwnerTable = owners.emptyTable;
+  private readonly replaceListeners = new Set<(e: ReplaceEvent) => void>();
+
+  /** A new live lane. Chat lanes are one per conversation tab; the conversation id stays the history's key. */
+  open(spec: LaneSpec): Lane {
+    const step = reg.openLane(this.registry, spec);
+    this.registry = step.state;
+    return step.result;
+  }
+
+  /** The live chat lane of a conversation tab (`view`) on a conversation, made if there is none. */
+  ensureChat(conversation: string, view: string, client: string): Lane {
+    const existing = this.chatLanes(conversation).find((l) => l.owner.kind === 'chat' && l.owner.view === view);
+    return existing ?? this.open({ kind: 'chat', conversation, view, client });
+  }
+
+  get(id: LaneId): Lane | undefined {
+    return reg.getLane(this.registry, id);
+  }
+
+  list(opts: { live?: boolean } = {}): Lane[] {
+    return reg.listLanes(this.registry, opts);
+  }
+
+  chatLanes(conversation: string): Lane[] {
+    return this.list({ live: true }).filter((l) => l.owner.kind === 'chat' && l.owner.conversation === conversation);
+  }
+
+  laneOfSession(session: string): Lane | undefined {
+    return this.list({ live: true }).find((l) => l.owner.kind === 'mcp' && l.owner.session === session);
+  }
+
+  laneOfRun(run: string): Lane | undefined {
+    return this.list({ live: true }).find((l) => (l.owner.kind === 'delegate' || l.owner.kind === 'automation') && l.owner.run === run);
+  }
+
+  /** Ends a live lane: its tabs and pending items are released, and it stays listed as done. */
+  end(id: LaneId): EndResult | undefined {
+    const ended = reg.endLane(this.registry, id);
+    if (!ended.result) return undefined;
+    const dropped = owners.dropLane(this.table, id);
+    this.registry = ended.state;
+    this.table = dropped.state;
+    return { lane: ended.result.lane, releasedTabs: dropped.result, dropped: ended.result.dropped };
+  }
+
+  /** Drops an ended lane from the list; the caller does this once the lane's ✓ group is gone. Refuses a live lane. */
+  forget(id: LaneId): boolean {
+    const step = reg.forgetLane(this.registry, id);
+    this.registry = step.state;
+    return step.result;
+  }
+
+  setActivity(id: LaneId, activity: LaneActivity): void {
+    this.registry = reg.patchLane(this.registry, id, { activity });
+  }
+
+  addPending(id: LaneId, item: PendingItem): void {
+    this.registry = reg.addPending(this.registry, id, item);
+  }
+
+  removePending(id: LaneId, itemId: string): void {
+    this.registry = reg.removePending(this.registry, id, itemId);
+  }
+
+  private live(id: LaneId): Lane | undefined {
+    const lane = this.get(id);
+    return lane && !lane.done ? lane : undefined;
+  }
+
+  claim(lane: LaneId, tab: TabId): StoreClaim {
+    if (!this.live(lane)) return { ok: false, reason: 'no-lane' };
+    const step = owners.claimTab(this.table, lane, tab);
+    this.table = step.state;
+    if (step.result.ok) this.registry = reg.patchLane(this.registry, lane, { awaitingTab: false });
+    return step.result;
+  }
+
+  release(lane: LaneId, tab: TabId): boolean {
+    const step = owners.releaseTab(this.table, lane, tab);
+    this.table = step.state;
+    if (step.result) this.awaitTabIfEmpty(lane);
+    return step.result;
+  }
+
+  /**
+   * Gives the tab to `to`. The result names the previous owner so the caller can cancel its runs
+   * and approvals for the tab. A previous owner left with no tab waits for one, unless the tab was lent.
+   */
+  move(tab: TabId, to: LaneId, opts: { lent?: boolean } = {}): StoreMove {
+    if (!this.live(to)) return { ok: false, reason: 'no-lane' };
+    const step = owners.moveTab(this.table, tab, to);
+    this.table = step.state;
+    const { from, version, changed } = step.result;
+    this.registry = reg.patchLane(this.registry, to, { awaitingTab: false });
+    const lastTabGone = changed && from !== undefined && owners.tabsOf(this.table, from).length === 0;
+    if (lastTabGone && from && !opts.lent) this.registry = reg.patchLane(this.registry, from, { awaitingTab: true });
+    return { ok: true, changed, ...(from ? { from } : {}), version, lastTabGone };
+  }
+
+  ownerOf(tab: TabId): LaneId | undefined {
+    return owners.ownerOf(this.table, tab);
+  }
+
+  versionOf(tab: TabId): number {
+    return owners.versionOf(this.table, tab);
+  }
+
+  ownership(tab: TabId): owners.Ownership | undefined {
+    return owners.ownershipOf(this.table, tab);
+  }
+
+  tabsOf(lane: LaneId): TabId[] {
+    return owners.tabsOf(this.table, lane);
+  }
+
+  aliasOf(lane: LaneId, tab: TabId): string | undefined {
+    return owners.aliasOf(this.table, lane, tab);
+  }
+
+  /** "T1" inside this lane only. */
+  resolve(lane: LaneId, alias: string): TabId | undefined {
+    return owners.resolveAlias(this.table, lane, alias);
+  }
+
+  /** The tab was closed. If it was the owner's last, the owner's run stops and waits. */
+  tabClosed(tab: TabId): owners.GoneOutcome {
+    const step = owners.closeTab(this.table, tab);
+    this.table = step.state;
+    this.awaitIfLast(step.result);
+    return step.result;
+  }
+
+  tabReplaced(oldTab: TabId, newTab: TabId): owners.ReplaceOutcome {
+    const step = owners.replaceTab(this.table, oldTab, newTab);
+    this.table = step.state;
+    this.awaitIfLast(step.result);
+    const { owner, replaced, version, previousVersion } = step.result;
+    if (replaced && owner && version != null && previousVersion != null) {
+      for (const f of [...this.replaceListeners]) f({ oldTab, newTab, owner, version, previousVersion });
+    }
+    return step.result;
+  }
+
+  /** Called after a tab of a lane was replaced by another id. Returns the way to stop listening. */
+  onTabReplaced(f: (e: ReplaceEvent) => void): () => void {
+    this.replaceListeners.add(f);
+    return () => void this.replaceListeners.delete(f);
+  }
+
+  /** A tab coming back to the lane under a new id takes the alias it had there under `from`. */
+  inheritAlias(lane: LaneId, from: TabId, to: TabId): void {
+    this.table = owners.inheritAlias(this.table, lane, from, to);
+  }
+
+  /** A lane that has no tab waits for one. Returns whether it does. */
+  awaitTabIfEmpty(id: LaneId): boolean {
+    if (!this.live(id) || this.tabsOf(id).length > 0) return false;
+    this.registry = reg.patchLane(this.registry, id, { awaitingTab: true });
+    return true;
+  }
+
+  private awaitIfLast(gone: owners.GoneOutcome): void {
+    if (gone.owner && gone.lastTabGone) this.registry = reg.patchLane(this.registry, gone.owner, { awaitingTab: true });
+  }
+
+  /** No other live MCP lane exists at all, whether or not it holds a tab. */
+  private isFirstMcp(lane: Lane): boolean {
+    return lane.kind === 'mcp' && !this.list({ live: true }).some((l) => l.kind === 'mcp' && l.id !== lane.id);
+  }
+
+  private ownerFacts(tab: TabId): TabOwnerFacts | undefined {
+    const id = this.ownerOf(tab);
+    const lane = id ? this.get(id) : undefined;
+    return lane ? { lane: lane.id, kind: lane.kind, activity: reg.activityOf(lane) } : undefined;
+  }
+
+  /**
+   * Chooses and claims a new lane's first tab in one step (§3.1). Only a lane with no tab that has
+   * not been through this before may use it; a second call is refused and names the lane's tabs.
+   * When the choice is a new tab, nothing is claimed: the caller opens the tab and claims it. That
+   * call too counts as the lane's assignment.
+   */
+  assignFirstTab(id: LaneId, pick: { picked?: TabId; viewed?: TabId }): FirstTabResult {
+    const lane = this.live(id);
+    if (!lane) return { ok: false, reason: 'no-lane' };
+    const tabs = this.tabsOf(id);
+    if (lane.firstTabAssigned || tabs.length > 0) return { ok: false, reason: 'already-assigned', tabs };
+    this.registry = reg.patchLane(this.registry, id, { firstTabAssigned: true });
+    const choice = chooseFirstTab({ ...pick, lane: id, ownerOf: (t) => this.ownerFacts(t), firstMcp: this.isFirstMcp(lane) });
+    if (choice.action === 'new-tab') return { ok: true, choice };
+    const moved = this.move(choice.tab, id);
+    if (!moved.ok) return { ok: false, reason: 'no-lane' };
+    return { ok: true, choice, ...(choice.handover ? { from: choice.handover } : {}), version: moved.version };
+  }
+}

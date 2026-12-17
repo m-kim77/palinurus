@@ -1,0 +1,14 @@
+export type { Lane, LaneActivity, LaneColor, LaneId, LaneKind, LaneOwner, LaneSpec, PendingItem, PendingKind, TabId } from './types';
+export { APPROVAL_COLOR, LANE_COLORS, pickColor } from './colors';
+export { DONE_MARK, laneName, laneTitle, numberMark, smallestFree } from './names';
+export { aliasText, parseAlias } from './aliases';
+export { activityOf } from './registry';
+export type { ClaimOutcome, GoneOutcome, MoveOutcome, Ownership, ReplaceOutcome } from './owners';
+export { chooseFirstTab, NOTE_HANDOVER, NOTE_NEW_TAB } from './first-tab';
+export type { FirstTabChoice, FirstTabInput, TabOwnerFacts } from './first-tab';
+export { decidePopup } from './popup';
+export type { PopupDecision, PopupFacts, PopupOpener, PopupReason, UnassignedReason } from './popup';
+export { LaneStore } from './store';
+export type { EndResult, FirstTabAssignment, FirstTabResult, ReplaceEvent, StoreClaim, StoreMove } from './store';
+export { LaneDelegateTabs } from './delegate-tabs';
+export type { LaneDelegateTabsDeps, LaneGrant, LentTab } from './delegate-tabs';
