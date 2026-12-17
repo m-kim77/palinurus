@@ -65,6 +65,7 @@ function makeBridgeMock(overrides: Partial<BridgeState> = {}): BridgeState {
     enabled: false,
     status: { state: 'off' },
     records: [],
+    recordsFor: () => [],
     pending: null,
     identityPending: null,
     unlockPending: null,

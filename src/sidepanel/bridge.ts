@@ -10,7 +10,7 @@ import { autoAllow, type PressedAction } from '../lib/autoallow/store';
 import { allowingConfirm, allowingUpload, hostOfUrl, newSessionAllowance, type AskKind, type AskOffer, type RiskyOutcome, type SessionAllowance } from '../lib/agent/allow';
 import { runLock } from '../lib/agent/runlock';
 import { describeCall, executeTool, type ToolContext } from '../lib/agent/tools';
-import { recordFailure, recordOutcome, runRecorded, type CallRecords } from './bridge-record';
+import { ownerOf, recordFailure, recordOutcome, recordsFor, runRecorded, type CallRecords } from './bridge-record';
 import { MASK } from '../lib/agent/steps';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
 import { bridgeToolDefs, bridgeVault, personalSession, IMAGE_TOOLS } from '../lib/bridge/tools';
@@ -55,6 +55,10 @@ export interface BridgeRecord {
   /** T1, T2… of the tab it ran in. */
   tab?: string;
   images?: number;
+  /** The lane of the MCP session that made the call; set only once the session's lane is confirmed. */
+  lane?: LaneId;
+  /** The terminal session (helper session_id) of a call confirmed to be its own. */
+  sessionId?: string;
 }
 
 export type { BridgePending } from './bridge-ask';
@@ -288,7 +292,8 @@ export function useBridge(
     let own = sessions.current.get(lane.id);
     if (!own) sessions.current.set(lane.id, (own = newBridgeSession()));
     const ctx: ToolContext = { ...base, browser: new BrowserController(chrome.tabs.TAB_ID_NONE, signal), vision: IMAGE_TOOLS.has(call.name), signal, clientId: readClient(lane.id), activeSecrets: own.secrets, turnSecrets: new Set<string>() };
-    return runRecorded(callRecords, clientLabel(call.client), call.name, describeCall(call.name, call.args), () => executeTool(call.name, call.args, ctx));
+    const owner = ownerOf(lane.id, call.sessionId, latest.current.terminal?.session?.session_id);
+    return runRecorded(callRecords, clientLabel(call.client), call.name, describeCall(call.name, call.args), () => executeTool(call.name, call.args, ctx), owner);
   };
 
   type RunBase = {
@@ -318,7 +323,7 @@ export function useBridge(
     const client = clientLabel(call.client);
     // A typed value may go into a password field: shown once known not to be one.
     const label = describeCall(call.name, call.name === 'type' ? { ...call.args, text: MASK } : call.args);
-    const id = push({ client, name: call.name, label, status: 'running' });
+    const id = push({ client, name: call.name, label, status: 'running', ...ownerOf(lane.id, sessionId, latest.current.terminal?.session?.session_id) });
     let session = sessions.current.get(lane.id);
     if (!session) sessions.current.set(lane.id, (session = newBridgeSession()));
     const own = session;
@@ -544,7 +549,7 @@ export function useBridge(
     link.current?.setTools(JSON.parse(toolsKey));
   }, [toolsKey]);
 
-  return { enabled, status, records, pending, personalPending, identityPending, unlockPending, captchaPending, port, clear: () => setRecords([]) };
+  return { enabled, status, records, recordsFor: (lane: LaneId) => recordsFor(records, lane), pending, personalPending, identityPending, unlockPending, captchaPending, port, clear: () => setRecords([]) };
 }
 
 export type BridgeState = ReturnType<typeof useBridge>;
