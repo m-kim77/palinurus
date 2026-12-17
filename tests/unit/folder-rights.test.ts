@@ -22,6 +22,7 @@ import {
   laneFolderRights,
   laneGrant,
   laneGrantOf,
+  loadingGrant,
   noGrantDefaultFor,
   releaseGrantsOnEnd,
   listFilesWithRights,
@@ -250,5 +251,23 @@ describe('a new lane store does not inherit grants', () => {
     const lane = second.open({ kind: 'mcp', session: 'a', client: 'X' });
     releaseGrantsOnEnd(second);
     expect(laneGrantOf(lane.id)).toBeUndefined();
+  });
+});
+
+describe('a lane whose saved rights are still being read back', () => {
+  it('sees no folder, also with the old all-read-only default, and a real grant replaces the marker', async () => {
+    setLaneGrant('lane-loading', loadingGrant());
+    const rights = laneFolderRights('lane-loading', { enabled: () => true, connected: () => ALL });
+    expect(rights()).toEqual([]);
+    expect(await listFilesWithRights(rights)).toEqual([]);
+    setLaneGrant('lane-loading', grant({ 'f-docs': 'ro' }));
+    expect(rights().map((r) => r.folder.id)).toEqual(['h-docs']);
+    setLaneGrant('lane-loading', undefined);
+  });
+
+  it('does not change a lane while the setting is off', () => {
+    setLaneGrant('lane-loading', loadingGrant());
+    expect(laneFolderRights('lane-loading', { enabled: () => false, connected: () => ALL })().map((r) => r.folder.id)).toEqual(['h-docs', 'h-docs2', 'h-priv']);
+    setLaneGrant('lane-loading', undefined);
   });
 });

@@ -12,6 +12,8 @@ import { own } from '../../lib/projects/validate';
 import type { Project } from '../../lib/projects/types';
 import { useProjects } from '../components/settings/useProjects';
 import type { AppliedProject } from './applied-project';
+import type { SessionRef } from './ui-state';
+import { useAppliedProject } from './useAppliedProject';
 import { levelName } from './FolderRightRow';
 import { FolderRightsSheet } from './FolderRightsSheet';
 
@@ -20,6 +22,13 @@ interface Props {
   /** A run is in progress in this lane: rights can only be lowered. */
   running: boolean;
   connected: readonly FolderSource[];
+  /**
+   * Where the lane's rights are kept for a panel reload: a chat view's identity (null while it is not known
+   * yet). Absent: not kept (an external MCP session, whose lane ends with the panel).
+   */
+  keepAs?: SessionRef | null;
+  /** An external MCP session: without a project it sees no folder (a chat lane without one sees all read-only). */
+  external?: boolean;
 }
 
 /** What the row says about the folders the session may use: "name · 읽기 전용". */
@@ -31,9 +40,9 @@ function usedFolders(project: Project, applied: AppliedProject): { id: string; l
   });
 }
 
-export function ProjectRow({ laneId, running, connected }: Props) {
+export function ProjectRow({ laneId, running, connected, keepAs, external = false }: Props) {
   const [projects, refreshProjects] = useProjects();
-  const [applied, setApplied] = useState<AppliedProject | undefined>();
+  const { applied, apply } = useAppliedProject(laneId, keepAs);
   const [open, setOpen] = useState(false);
   const [statuses, setStatuses] = useState<Record<string, FolderStatus>>({});
   const runningNow = useRef(running);
@@ -68,6 +77,11 @@ export function ProjectRow({ laneId, running, connected }: Props) {
       <button type="button" className="ss-project-main" data-testid="project-row-open" aria-haspopup="dialog" title={t('폴더 권한 보기와 바꾸기', 'See and change folder rights')} onClick={() => { void refreshProjects(); setOpen(true); }}>
         <span aria-hidden>📁</span>
         <span className="ell" data-testid="project-row-summary">{summary}</span>
+        {external && !project && (
+          <span className="ss-project-detail ell" data-testid="project-row-none">
+            {t('폴더를 볼 수 없음', 'Sees no folder')}
+          </span>
+        )}
         {used.length > 0 && (
           <span className="ss-project-detail ell" data-testid="project-row-rights">
             {used.map((f) => `${f.label} ${f.level}`).join(', ')}
@@ -86,7 +100,7 @@ export function ProjectRow({ laneId, running, connected }: Props) {
           connected={connected}
           applied={applied}
           isRunning={() => runningNow.current}
-          onApplied={setApplied}
+          onApplied={apply}
           onProjectsChanged={refreshProjects}
           onClose={() => setOpen(false)}
         />

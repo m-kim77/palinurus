@@ -68,9 +68,14 @@ export class ChatViews {
     this.bump();
   }
 
-  /** The id the next added view gets. */
+  /**
+   * The id for a view about to be added, reserved at once: a second call before `add` gets another
+   * id (two quick clicks on ＋ make two views, and an id given out is not given again).
+   */
   nextId(): string {
-    return nextViewId(this.ids, this.highest);
+    const id = nextViewId(this.ids, this.highest);
+    this.highest = Number(id.slice(1));
+    return id;
   }
 
   /** Adds view `id` (from nextId) at the end; it is not shown until `show`. */

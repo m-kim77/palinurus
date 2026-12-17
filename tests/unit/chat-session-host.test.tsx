@@ -232,6 +232,42 @@ describe('with the session screen on', () => {
     expect(session.get(chatViewsKey(SURFACE))).toEqual(['v1', 'v2']);
   });
 
+  it('does not overwrite the saved view list before the restore has finished', async () => {
+    session.set(chatViewsKey(SURFACE), ['v1', 'v2']);
+    const store = chrome.storage.session as unknown as { get: (k: string | string[] | null) => Promise<Record<string, unknown>> };
+    const real = store.get;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    store.get = async (k) => {
+      if (k === chatViewsKey(SURFACE)) await gate;
+      return real(k);
+    };
+    try {
+      const p = await mount(ON);
+      await saved();
+      // The first render's ['v1'] was not stored over the saved list.
+      expect(session.get(chatViewsKey(SURFACE))).toEqual(['v1', 'v2']);
+      release();
+      await run();
+      await run();
+      expect(p().views.list()).toEqual(['v1', 'v2']);
+      expect(session.get(chatViewsKey(SURFACE))).toEqual(['v1', 'v2']);
+    } finally {
+      store.get = real;
+    }
+  });
+
+  it('two quick clicks on ＋ make two views, each with its own id', async () => {
+    const p = await mount({ ...ON, providers: [] });
+    await run(() => {
+      const add = host.querySelector<HTMLElement>('[data-testid=session-add]')!;
+      add.click();
+      add.click();
+    });
+    await run();
+    expect(p().views.list()).toEqual(['v1', 'v2', 'v3']);
+  });
+
   it('a hidden view keeps its draft, its chat and its tabs while another is shown, and its draft comes back after a reopen', async () => {
     const p = await mount(ON);
     await click('session-add');

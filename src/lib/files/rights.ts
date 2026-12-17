@@ -45,7 +45,15 @@ export interface LaneGrant {
   projectId: string;
   version: number;
   folders: readonly LaneFolder[];
+  /** The lane's saved rights are still being read back: it sees no folder until they are applied. */
+  loading?: true;
 }
+
+/**
+ * A grant that stands for "the saved rights are not back yet". The lane sees no folder while it
+ * is set, so a tool call that comes before the restore finishes gets none, not every folder.
+ */
+export const loadingGrant = (): LaneGrant => ({ projectId: '', version: 0, folders: [], loading: true });
 
 /** The lane's grant from its project and the session rights the user applied. */
 export function laneGrant(project: Project, session: SessionFolderRights): LaneGrant {
@@ -116,6 +124,7 @@ export function laneFolderRights(laneId: string | undefined, deps: LaneRightsDep
     if (!deps.enabled()) return all();
     const grant = deps.grant ? deps.grant() : laneId ? laneGrants.get(laneId) : undefined;
     if (!grant) return deps.defaultWhenNoGrant === 'none' ? [] : all();
+    if (grant.loading) return [];
     const connected = deps.connected();
     const projectOnly = deps.projectFolder ?? projectFolderOf;
     return grant.folders.flatMap((f) => {

@@ -17,6 +17,11 @@ import type { SnapshotMemo } from '../../lib/browser/delta';
 import { aliasFor, TabScope } from '../../lib/browser/tabscope';
 import type { UserActionReason, UserActionResult } from '../../lib/agent/tools';
 import { chatClientId } from '../../lib/chat-session';
+import { diagnoseChatRun, diagRunOfTrace, startTrace, tracePlanFailed, traceCall, traceOffered, traceResult, wantsChatDiagnosis, type RunTrace } from '../../lib/chat-diagnose';
+import { getToolDefs } from '../../lib/agent/tool-defs';
+import { recordMask } from '../../lib/delegate/mask';
+import { extensionVersion } from './StuckReport';
+import type { StuckState } from './ChatStuckReport';
 import { forgetCaptures } from '../../lib/files/captures';
 import type { FolderSource } from '../../lib/files/store';
 import { laneFolderRights } from '../../lib/files/rights';
@@ -98,6 +103,14 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     setRunningState(v);
   };
   const [thinking, setThinking] = useState(false);
+  /** The stuck report under the last answer: asked once after a run that did not finish, gone with the next request. */
+  const [stuck, setStuck] = useState<StuckState | undefined>();
+  const stuckAbort = useRef<AbortController | null>(null);
+  const dropStuck = () => {
+    stuckAbort.current?.abort();
+    stuckAbort.current = null;
+    setStuck(undefined);
+  };
   const [locked, setLocked] = useState(runLock.busy);
   useEffect(() => runLock.subscribe(setLocked), []);
   // What the lane shows while the chat runs: paused, or waiting for the user's answer.
@@ -181,6 +194,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const ready = useSavedChat({ snapshot, restore, onUnsaved }, [items, running, currentTab, target.scopeIds.join(','), target.scopeBy], lane.view);
 
   const reset = () => {
+    dropStuck();
     chatGen.current += 1;
     abort.current?.abort();
     runFrom.current = null;
@@ -211,6 +225,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     const gen = ++chatGen.current;
     const loaded = await loadChatSession(id).catch(() => null);
     if (!loaded || chatGen.current !== gen || runningRef.current) return;
+    dropStuck();
     runFrom.current = null;
     unsavedWarned.current = false;
     persistWarned.current = false;
@@ -349,6 +364,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     const historyIndex = history.current.length;
     const userItemId = push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: start?.url, tab: alias(startId), historyIndex });
     if (attachments.length) attachmentsByItemId.current.set(userItemId, attachments);
+    dropStuck();
     setRunning(true);
     runLock.set(true);
     runFrom.current = historyIndex;
@@ -482,6 +498,13 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       { settings: loadSettings, vault: vaultForTurn },
     );
 
+    // What the run did, for the stuck report: the record's own facts, with typed values and secrets hidden.
+    let trace: RunTrace = startTrace(getToolDefs(ctx).map((d) => d.name));
+    const traceSteps = new Map<string, number>();
+    const mask = recordMask(() => [...secrets.current, ...turnSecrets]);
+    const answers: string[] = [];
+    const client = createClient(provider);
+
     // The user's own images are reference material and must survive screenshot pruning.
     const keepImages = attachments.some((a) => !!a.image) || undefined;
     const turn = async (request: string): Promise<ChatMessage> => {
@@ -584,6 +607,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           lastLlmMs = e.ms;
           llmTotal += e.ms;
           llmCalls += 1;
+          if (e.content) answers.push(e.content);
           if (e.promptTokens != null) promptTokensTotal += e.promptTokens;
           const genMs = e.evalMs ?? (e.ttftMs != null ? Math.max(1, e.ms - e.ttftMs) : undefined);
           if (e.outputTokens != null) {
@@ -634,6 +658,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           break;
         case 'step':
           planSteps = planSteps.map((s, i) => (i === e.index ? { ...s, status: e.status, note: e.note } : s));
+          if (e.status === 'failed') trace = tracePlanFailed(trace);
           patch(planId, { steps: planSteps });
           if (e.status === 'running') push({ kind: 'info', text: `▶ ${e.index + 1}/${planSteps.length} ${planSteps[e.index].text}` });
           break;
@@ -648,12 +673,21 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
             ),
           });
           break;
-        case 'tool-start':
+        case 'tools-changed':
+          trace = traceOffered(trace, e.added);
+          break;
+        case 'tool-start': {
+          const traced = traceCall(trace, e.call.name, mask.args(e.call.arguments));
+          trace = traced.trace;
+          traceSteps.set(e.call.id, traced.n);
           toolCallsCount += 1;
           toolItems.set(e.call.id, push({ kind: 'tool', label: describeCall(e.call.name, e.call.arguments), status: 'running', llmMs: lastLlmMs }));
           lastLlmMs = 0;
           break;
+        }
         case 'tool-end': {
+          const traced = traceSteps.get(e.call.id);
+          if (traced) trace = traceResult(trace, traced, !e.output.error, e.output.error ? mask.text(e.output.text) : undefined);
           const id = toolItems.get(e.call.id);
           toolTotal += e.output.ms ?? 0;
           for (const v of outputSecrets(e.output)) secrets.current.add(v);
@@ -724,6 +758,31 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           if (e.reason === 'aborted') push({ kind: 'info', text: t('중단했습니다.', 'Stopped.') });
           if (e.reason === 'declined') push({ kind: 'info', text: t('거부하셔서 그 동작을 하지 않고 멈췄습니다.', 'You declined, so that action was not done and the run stopped.') });
           persistCurrent(`${provider.name} · ${provider.model}`, sendGen);
+          // A run that did not finish is asked about once; the report button then sits under its last item.
+          const diagRun = diagRunOfTrace(trace, e.reason);
+          if (wantsChatDiagnosis(settings.diagnoseStuck, diagRun)) {
+            const afterId = itemsRef.current.at(-1)?.id ?? 0;
+            const asking = new AbortController();
+            stuckAbort.current = asking;
+            setStuck({ afterId });
+            void diagnoseChatRun({
+              run: diagRun,
+              client,
+              signal: asking.signal,
+              version: extensionVersion(),
+              connection: { kind: provider.kind, local: provider.kind === 'ollama' || isLocalUrl(provider.baseUrl), model: provider.model || provider.name },
+              scrub: [text, ...answers],
+            }).then(
+              (report) => {
+                if (asking.signal.aborted || chatGen.current !== sendGen) return;
+                setStuck(report ? { afterId, report } : undefined);
+              },
+              (err) => {
+                console.warn('[palinurus] the stuck report could not be made:', err instanceof Error ? err.name : typeof err);
+                if (stuckAbort.current === asking) setStuck(undefined);
+              },
+            );
+          }
           break;
         }
       }
@@ -739,7 +798,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         split: settings.splitTasks !== false,
         stream: settings.stream !== false,
         page: { url: start?.url, title: start?.title },
-        client: createClient(provider),
+        client,
         contextLimit: provider.numCtx || (provider.kind === 'ollama' ? 16384 : undefined),
         ctx,
         history: history.current,
@@ -844,6 +903,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     alias,
     currentTab,
     secrets: secrets.current,
+    stuck,
   };
 }
 

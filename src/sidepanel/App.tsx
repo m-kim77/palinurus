@@ -112,6 +112,11 @@ export function App() {
   }, [notifiedSessionId, settings?.terminal?.enabled, terminal.session?.session_id]);
   const bridge = useBridge(settings, chatTarget, folders, lanes, agentTabs, terminal);
   // The session screen (behind its setting): the session tab row's state, the waiting strip, the cards of each screen, and following the tab the user switches to.
+  // A CLI session's lane (known from its first confirmed call) gives its tab the lane's colour and number.
+  const cliLaneOf = (sessionId: string) => {
+    const lane = lanes.store.get(laneOfTerminalSession(bridge.records, sessionId) ?? '');
+    return lane && { color: lane.color, number: lane.number };
+  };
   const screen = useSessionScreen({ enabled: !!settings?.sessionScreen, lanes, views, bridge, terminal, top: chosenTab, showTop: setTab });
   useDetachOnClose();
   // The auto-allow rule another panel (or this one, before it was closed) switched on, and its countdown.
@@ -280,6 +285,7 @@ export function App() {
                 sessionAccounts={sessionAccounts}
                 startRequest={startRequest}
                 onStartRequestHandled={startHandled}
+                laneOf={cliLaneOf}
               />
             </Suspense>
           </div>

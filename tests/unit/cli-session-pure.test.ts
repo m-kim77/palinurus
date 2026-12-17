@@ -40,6 +40,21 @@ describe('cliTabs', () => {
     });
     expect(tabs.map((t) => t.name)).toEqual(['Codex ①', 'Codex ②', 'agy ①']);
   });
+  it('takes the colour and number of a session\'s lane when it is known, and gives each other session its own colour', () => {
+    const tabs = cliTabs({
+      running: [{ session_id: 'a', workspace_id: 'w', agent: 'codex' }, { session_id: 'b', workspace_id: 'w', agent: 'codex' }, { session_id: 'c', workspace_id: 'w', agent: 'codex' }],
+      ended: [],
+      agents,
+      waitingIds: [],
+      laneOf: (id) => (id === 'b' ? { color: 'pink', number: 3 } : undefined),
+    });
+    expect(tabs.map((t) => t.name)).toEqual(['Codex ①', 'Codex ③', 'Codex ③']);
+    expect(tabs[1].color).toBe('pink');
+    // Two sessions of one workspace no longer share a colour by default.
+    expect(new Set([colorOf('a'), colorOf('c')]).size).toBe(2);
+    expect(tabs[0].color).toBe(colorOf('a'));
+    expect(tabs[2].color).toBe(colorOf('c'));
+  });
   it('gives red to a session waiting for the user, orange when busy, green when quiet, none when ended', () => {
     const tabs = cliTabs({
       running: [

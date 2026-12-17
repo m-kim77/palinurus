@@ -48,6 +48,17 @@ export function sessionFacts(lanes: readonly Lane[], id: LaneId, extra: readonly
   };
 }
 
+/**
+ * Whether a run of an external MCP session is in progress, so its rights may only be lowered: one of its
+ * calls is in flight, it waits for the user, or the work it handed to another model has not ended.
+ * (An external lane has no run lock of its own: the bridge records each call while it runs.)
+ */
+export function externalRunInProgress(records: readonly { status: string }[], facts: SessionFacts | undefined): boolean {
+  if (records.some((r) => r.status === 'running')) return true;
+  const status = facts ? sessionStatus(facts) : 'idle';
+  return status !== 'idle' && status !== 'ended';
+}
+
 // ---- Cards on their own screen --------------------------------------------------------------
 
 /**

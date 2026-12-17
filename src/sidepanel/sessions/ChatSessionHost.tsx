@@ -32,6 +32,7 @@ import { chatPending, sessionFacts } from './screen-model';
 import { SessionTabs, type SessionTabItem } from './SessionTabs';
 import type { SessionScreen } from './useSessionScreen';
 import { WorkTargetBar } from './WorkTargetBar';
+import { dropLaneRights } from './lane-rights-state';
 import { dropUiState, type SessionRef } from './ui-state';
 import { useSessionUiState } from './useSessionUiState';
 
@@ -93,7 +94,7 @@ function ChatSessionView({ view, shown, surface, ...p }: ViewProps & { view: str
   useEffect(() => changed(), [key, changed]);
   return (
     <div className="chat-view" data-testid={`chat-view-${view}`} style={{ display: shown ? 'contents' : 'none' }}>
-      {enabled && <ProjectRow laneId={lane.id} running={chat.running} connected={p.folders} />}
+      {enabled && <ProjectRow laneId={lane.id} running={chat.running} connected={p.folders} keepAs={draftRef(surface, view)} />}
       <Chat
         active={p.active && shown}
         shown={shown}
@@ -179,6 +180,9 @@ export function ChatSessionHost(p: ViewProps) {
     // The draft's waiting write is cancelled before the view unmounts: its flush must not bring the entry back.
     const ref = !keepSaved && surface ? draftRef(surface, view) : null;
     if (ref) void dropUiState(ref).catch(() => {});
+    // The view's lane ends, so its rights go whatever happens to its saved chat.
+    const rightsRef = surface ? draftRef(surface, view) : null;
+    if (rightsRef) void dropLaneRights(rightsRef).catch(() => {});
     if (!views.remove(view)) return;
     forgetClient(chatClientId(view));
     if (handle) {
@@ -194,13 +198,20 @@ export function ChatSessionHost(p: ViewProps) {
   closeRef.current = close;
 
   // The views a panel had come back when it is reopened; with the screen off there is only the first.
+  // The list is stored only after the restore has settled: storing the first render's list earlier would overwrite the saved one.
+  const [restored, setRestored] = useState(false);
   useEffect(() => {
     if (!surface) return;
     if (!enabled) return;
     let live = true;
+    setRestored(false);
     loadChatViews(surface).then(
-      (saved) => live && views.restore(saved),
-      () => undefined,
+      (saved) => {
+        if (!live) return;
+        views.restore(saved);
+        setRestored(true);
+      },
+      () => live && setRestored(true),
     );
     return () => {
       live = false;
@@ -218,16 +229,16 @@ export function ChatSessionHost(p: ViewProps) {
 
   // The list is kept while the screen is on, so a reopen brings the views back.
   useEffect(() => {
-    if (surface && enabled) void storeChatViews(surface, list).catch(() => {});
+    if (surface && enabled && restored) void storeChatViews(surface, list).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [surface, enabled, listKey]);
+  }, [surface, enabled, restored, listKey]);
 
   const add = async () => {
     const id = views.nextId();
     // An id that comes back after a reopen starts empty: nothing of a closed view's is left under it.
     if (surface) {
       const ref = draftRef(surface, id);
-      await Promise.all([dropChat(surface, id), ref ? dropUiState(ref) : undefined]).catch(() => {});
+      await Promise.all([dropChat(surface, id), ref ? dropUiState(ref) : undefined, ref ? dropLaneRights(ref) : undefined]).catch(() => {});
     }
     views.add(id);
     views.show(id);
@@ -308,7 +319,7 @@ export function ChatSessionHost(p: ViewProps) {
           {(enabled || list.length > 1) && <SessionRow views={views} store={lanes.store} screen={screen} canAdd={enabled} onAdd={onAdd} addMenu={addMenu} onClose={(v) => close(v)} />}
           {enabled && shownLane && <WorkTargetBar key={shownLane} lanes={lanes} lane={shownLane} />}
           {enabled && screen && <BridgeConfirmBar bridge={screen.bridge} only={screen.cardsFor(shownLane)} />}
-          {openLane && screen && <ExternalSessionScreen screen={screen} lane={openLane} />}
+          {openLane && screen && <ExternalSessionScreen screen={screen} lane={openLane} folders={p.folders} />}
         </>
       )}
       {list.map((v) => (

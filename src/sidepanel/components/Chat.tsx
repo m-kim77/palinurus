@@ -1,5 +1,5 @@
 import { CaptchaCard } from './CaptchaCard';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import type { Attachment } from '../../lib/agent/prompt';
 import { isControllableUrl } from '../../lib/browser/actions';
 import { fileToDataUrl, formatSize, isImageFile, isProbablyText, foldersToAllow, readTextFile, type FolderSource } from '../../lib/files/store';
@@ -10,6 +10,7 @@ import { activeProvider, effectiveQuickPrompts, sitePolicy, webEnabled, type Set
 import { useTabList, type TargetTab } from '../hooks';
 import { chatToMarkdown, chatToPlaywright, downloadText } from './chatItems';
 import { Item } from './ChatItem';
+import { ChatStuckReport } from './ChatStuckReport';
 import { ConfirmButtons } from './ConfirmButtons';
 import { IdentityConfirm } from './IdentityConfirm';
 import { VaultUnlockCard } from './VaultUnlock';
@@ -478,8 +479,8 @@ export function Chat({
           </div>
         )}
         {chat.items.map((it) => (
+          <Fragment key={it.id}>
           <Item
-            key={it.id}
             item={it}
             showReasoning={settings.showReasoning !== false}
             canEdit={!chat.running && chat.ready && !chat.locked}
@@ -498,6 +499,8 @@ export function Chat({
               }
             }}
           />
+          {chat.stuck?.afterId === it.id && <ChatStuckReport stuck={chat.stuck} />}
+          </Fragment>
         ))}
         {chat.thinking && (
           <div className="msg thinking" data-testid="thinking">

@@ -1,5 +1,7 @@
 import type { Page } from '@playwright/test';
+import { randomBytes } from 'node:crypto';
 import { expect, mockSettings, test } from './fixtures';
+import { freePort, mcpClient, textOf } from './mcp-client';
 import { startMockLLM, startSite } from './servers';
 
 // The project row and the folder-rights sheet of a direct chat (workspaces §3.5, session-screen
@@ -23,6 +25,9 @@ async function seedProject(page: Page): Promise<string> {
   return page.evaluate(async () => {
     const root = await navigator.storage.getDirectory();
     const docs = await root.getDirectoryHandle('docs', { create: true });
+    const writer = await (await docs.getFileHandle('a.txt', { create: true })).createWritable();
+    await writer.write('hello');
+    await writer.close();
     const db: IDBDatabase = await new Promise((resolve, reject) => {
       const req = indexedDB.open('browser-pilot', 1);
       req.onupgradeneeded = () => req.result.createObjectStore('folders', { keyPath: 'id' });
@@ -117,4 +122,67 @@ test('a picked folder is registered only on Apply, and the same folder is refuse
   await page.getByTestId('rights-apply').click();
   await expect(page.getByTestId('project-row-summary').first()).toHaveText('shop · 폴더 1개');
   expect((await projectsInStorage(page)).projects[0].folders.map((f: { name: string }) => f.name)).toEqual(['docs', 'extra']);
+});
+
+const sessionKeys = (page: Page) => page.evaluate(async () => Object.keys(await chrome.storage.session.get(null)).filter((k) => k.startsWith('rights:')));
+
+test('a chat view keeps its project and rights across a panel reload, and a closed view forgets them', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), sessionScreen: true });
+  const folder = await seedProject(page);
+  await openSheetFor(page);
+  await page.getByTestId(`rights-${folder}-ro`).check();
+  await page.getByTestId('rights-apply').click();
+  await expect(page.getByTestId('chat-view-v1').getByTestId('project-row-summary')).toHaveText('shop · 폴더 1개');
+  expect(await sessionKeys(page)).toHaveLength(1);
+
+  await page.reload();
+  const row = page.getByTestId('chat-view-v1').getByTestId('project-row');
+  await expect(row.getByTestId('project-row-summary')).toHaveText('shop · 폴더 1개');
+  await expect(row.getByTestId('project-row-rights')).toContainText('docs 읽기 전용');
+
+  // A second view with its own rights; closing it removes its entry and leaves the first's.
+  await page.getByTestId('session-add').click();
+  await openSheetFor(page, 'chat-view-v2');
+  await page.getByTestId(`rights-${folder}-rw`).check();
+  await page.getByTestId('rights-apply').click();
+  await expect(page.getByTestId('chat-view-v2').getByTestId('project-row-rights')).toContainText('docs 읽기 및 쓰기');
+  expect(await sessionKeys(page)).toHaveLength(2);
+  await page.getByTestId('session-close').click();
+  await expect(page.getByTestId('chat-view-v2')).toHaveCount(0);
+  expect(await sessionKeys(page)).toHaveLength(1);
+});
+
+test('an external MCP session sees no folder until the user gives it one in its rights sheet, and a lowered right works at once', async ({ openPanel }) => {
+  const port = await freePort();
+  const token = randomBytes(32).toString('hex');
+  const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), sessionScreen: true, bridge: { enabled: true, port, token } });
+  const folder = await seedProject(page);
+  const claude = await mcpClient('claude-code', port, token);
+  try {
+    await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
+    await claude.callTool({ name: 'get_page', arguments: {} });
+    expect(textOf(await claude.callTool({ name: 'list_files', arguments: {} }))).not.toContain('a.txt');
+
+    await page.getByRole('tab', { name: /Claude Code ①/ }).click();
+    const external = page.getByTestId('external-session');
+    await expect(external.getByTestId('project-row-none')).toBeVisible();
+    await external.getByTestId('project-row-open').click();
+    await expect(page.getByTestId('rights-project').locator('option[value="shop"]')).toHaveCount(1);
+    await page.getByTestId('rights-project').selectOption('shop');
+    await page.getByTestId(`rights-${folder}-ro`).check();
+    await page.getByTestId('rights-apply').click();
+    await expect(external.getByTestId('project-row-summary')).toHaveText('shop · 폴더 1개');
+    await expect(page.getByTestId('rights-sheet')).toHaveCount(0);
+    expect(textOf(await claude.callTool({ name: 'list_files', arguments: {} }))).toContain('a.txt');
+
+    // Taking the right back works on the session's very next call.
+    await external.getByTestId('project-row-open').click();
+    await expect(page.getByTestId(`rights-${folder}-ro`)).toBeChecked();
+    await page.getByTestId(`rights-${folder}-off`).check();
+    await page.getByTestId('rights-apply').click();
+    await expect(page.getByTestId('rights-sheet')).toHaveCount(0);
+    expect(textOf(await claude.callTool({ name: 'list_files', arguments: {} }))).not.toContain('a.txt');
+  } finally {
+    await claude.close();
+  }
 });

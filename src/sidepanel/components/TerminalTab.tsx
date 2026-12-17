@@ -31,7 +31,7 @@ import { STOP_KEY } from '../terminal-keys';
 import { startExtras } from '../terminal-start';
 import { AllSessionsMenu } from '../sessions/AllSessionsMenu';
 import { candidatesFor } from '../sessions/candidates-input';
-import { allSessions, cliTabs, helperIdOf, tabIdOf } from '../sessions/cli-tabs';
+import { allSessions, cliTabs, helperIdOf, tabIdOf, type CliTabInput } from '../sessions/cli-tabs';
 import { NewSessionMenu } from '../sessions/NewSessionMenu';
 import { accountLimitReason, defaultAccountId, totalLimitReason } from '../sessions/newSessionCandidates';
 import { isPhotoMime, photoRefusal, toBase64, type SessionPhoto } from '../sessions/photos';
@@ -70,6 +70,8 @@ export interface TerminalTabProps {
   /** A CLI picked in the Chat tab's ＋ menu or first-start screen: opens the start form on it. Handled once. */
   startRequest?: StartRequest;
   onStartRequestHandled?: () => void;
+  /** The lane of a CLI session (its colour and number), once known. */
+  laneOf?: CliTabInput['laneOf'];
   /** Optional override for tests; defaults to navigator platform detection. */
   isMac?: boolean;
   /** Optional xterm factory override for unit tests. */
@@ -105,6 +107,7 @@ export function TerminalTab({
   sessionAccounts = NO_ACCOUNTS,
   startRequest,
   onStartRequestHandled,
+  laneOf,
   isMac = isMacPlatform(),
   terminalFactory,
 }: TerminalTabProps) {
@@ -142,8 +145,8 @@ export function TerminalTab({
   const session = sessions.find((s) => s.session_id === terminal.selectedSessionId) ?? null;
   const atSessionCap = sessions.length >= MAX_HELPER_SESSIONS;
   const tabs = useMemo(
-    () => cliTabs({ running: sessions, ended: terminal.endedSessions, agents: detectedAgents, waitingIds: terminal.waitingSessionIds }),
-    [sessions, terminal.endedSessions, detectedAgents, terminal.waitingSessionIds],
+    () => cliTabs({ running: sessions, ended: terminal.endedSessions, agents: detectedAgents, waitingIds: terminal.waitingSessionIds, laneOf }),
+    [sessions, terminal.endedSessions, detectedAgents, terminal.waitingSessionIds, laneOf],
   );
   const candidates = useMemo(
     () => candidatesFor(settings, { connectionState: terminal.connectionState, hello: terminal.hello, sessions }, sessionAccounts.accountOf),

@@ -14,10 +14,10 @@ const COLORS: readonly LaneColor[] = ['blue', 'purple', 'orange', 'green', 'cyan
 export const tabIdOf = (helperId: string): string => helperId || RESTORED_TAB_ID;
 export const helperIdOf = (tabId: string): string => (tabId === RESTORED_TAB_ID ? '' : tabId);
 
-/** A workspace keeps its colour: the same id always gives the same one. */
-export function colorOf(workspaceId: string): LaneColor {
+/** An id keeps its colour: the same id always gives the same one. */
+export function colorOf(id: string): LaneColor {
   let h = 0;
-  for (const ch of workspaceId) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return COLORS[h % COLORS.length]!;
 }
 
@@ -26,6 +26,8 @@ export interface CliTabInput {
   ended: readonly ExitedSessionInfo[];
   agents: readonly DetectedAgent[];
   waitingIds: readonly string[];
+  /** The lane of a session, once it is known (its first confirmed call): the tab group's colour and the number the store gave it. */
+  laneOf?: (sessionId: string) => { color: LaneColor; number: number } | undefined;
 }
 
 export interface CliTab extends SessionTabItem {
@@ -42,7 +44,11 @@ export function cliFacts(s: RunningSessionInfo, waiting: boolean): SessionFacts 
   };
 }
 
-/** Running sessions then ended ones, each named "Codex ①" by its place among the tabs of the same CLI. */
+/**
+ * Running sessions then ended ones, each named "Codex ①". A session whose lane is known takes the lane's colour
+ * (it is the colour of its tab group) and number; one without a lane gets a colour of its own and its place
+ * among the tabs of the same CLI.
+ */
 export function cliTabs(i: CliTabInput): CliTab[] {
   const items = [
     ...i.running.map((s) => ({ id: s.session_id, agent: s.agent, workspace: s.workspace_id, ended: false, facts: cliFacts(s, i.waitingIds.includes(s.session_id)) })),
@@ -50,14 +56,16 @@ export function cliTabs(i: CliTabInput): CliTab[] {
   ];
   const seen = new Map<string, number>();
   return items.map((it) => {
-    const n = (seen.get(it.agent) ?? 0) + 1;
-    seen.set(it.agent, n);
+    const place = (seen.get(it.agent) ?? 0) + 1;
+    seen.set(it.agent, place);
+    const lane = it.id ? i.laneOf?.(it.id) : undefined;
+    const n = lane?.number ?? place;
     const base = i.agents.find((a) => a.id === it.agent)?.name ?? it.agent;
     const status = statusLabel(sessionStatus(it.facts));
     return {
       id: tabIdOf(it.id),
       name: `${base} ${CIRCLED[n - 1] ?? n}`,
-      color: colorOf(it.workspace),
+      color: lane?.color ?? colorOf(it.id || it.workspace),
       dot: sessionDot(it.facts),
       status,
       facts: it.facts,

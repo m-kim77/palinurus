@@ -7,6 +7,7 @@ import {
   addTabSheetText,
   cardBelongsTo,
   chatPending,
+  externalRunInProgress,
   isPuttableUrl,
   laneOfTerminalSession,
   screenLaneId,
@@ -210,5 +211,20 @@ describe('terminal sessions and lanes', () => {
     expect(laneOfTerminalSession(records, 'h-9')).toBeUndefined();
     expect(laneOfTerminalSession(records, null)).toBeUndefined();
     expect(terminalSessionOfLane(records, 'l9')).toBeUndefined();
+  });
+});
+
+describe('externalRunInProgress', () => {
+  it('is true while a call of the session is in flight, it waits for the user, or its delegated work goes on', () => {
+    expect(externalRunInProgress([{ status: 'ok' }], facts())).toBe(false);
+    expect(externalRunInProgress([], undefined)).toBe(false);
+    expect(externalRunInProgress([{ status: 'ok' }, { status: 'running' }], facts())).toBe(true);
+    expect(externalRunInProgress([], facts({ pending: wait('approval') }))).toBe(true);
+    expect(externalRunInProgress([], facts({ delegating: true }))).toBe(true);
+    expect(externalRunInProgress([{ status: 'running' }], facts({ done: true }))).toBe(true);
+  });
+
+  it('is false for a session that ended with no call in flight', () => {
+    expect(externalRunInProgress([{ status: 'error' }, { status: 'declined' }], facts({ done: true }))).toBe(false);
   });
 });
