@@ -30,7 +30,7 @@ export const usageIdOf = (r: Pick<DelegateRecord, 'run' | 'startedAt' | 'request
  * The run as one usage record, with the diagnosis question's cost when there was one (§4.8). A run that
  * is not finished yet is written as `aborted` (left out of the completion rate) and not final: if the
  * browser closes first, that is what stays; the finished record replaces it.
- * `totalMs` is the wall time: the record does not keep how long the waits for a person took.
+ * `totalMs` is the wall time without the waits for a person (`waitedMs`); the diagnosis question's time is added.
  */
 export function usageRecordOf(r: DelegateRecord, diagnosis?: Pick<Diagnosis, 'usage'> | null): RunRecord {
   const { modelCalls, modelMs, promptTokens, outputTokens } = r.usage;
@@ -48,7 +48,7 @@ export function usageRecordOf(r: DelegateRecord, diagnosis?: Pick<Diagnosis, 'us
     toolCalls: stepsDone(r),
     promptTokens: promptTokens + (d?.promptTokens ?? 0),
     outputTokens: outputTokens + (d?.outputTokens ?? 0),
-    totalMs: Math.max(0, (r.endedAt ?? r.updatedAt) - r.startedAt) + (d?.modelMs ?? 0),
+    totalMs: Math.max(0, (r.endedAt ?? r.updatedAt) - r.startedAt - (r.waitedMs ?? 0)) + (d?.modelMs ?? 0),
     reason,
   };
   if (done) out.final = true;

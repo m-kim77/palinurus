@@ -113,8 +113,12 @@ export function shouldDiagnose(run: Pick<DiagRun, 'reason' | 'outcome' | 'timeou
   const { reason, outcome } = run;
   if (reason === 'aborted' || reason === 'declined' || reason === 'needs-user') return false;
   if (reason === 'timeout' && (run.timeoutScope === 'approval' || run.timeoutScope === 'user')) return false;
+  // An answer the harness could not verify is asked about only when something shows it stalled, as in chat:
+  // asking after every unverified answer would cost a call and show a report button on most delegated runs.
+  const answerStalled = run.planFailed === true || run.steps?.at(-1)?.ok === false;
+  if (outcome === 'unverified' && reason === 'answer') return answerStalled;
   if (outcome) return outcome !== 'complete';
-  if (reason === 'answer') return run.planFailed === true || run.steps?.at(-1)?.ok === false;
+  if (reason === 'answer') return answerStalled;
   return reason != null;
 }
 

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Page } from '@playwright/test';
-import { expect, mockSettings, test } from './fixtures';
+import { expect, mockSettings, openSettings, test } from './fixtures';
 import { freePort, mcpClient, textOf } from './mcp-client';
 import { startMockLLM, startSite } from './servers';
 
@@ -232,7 +232,7 @@ async function startDelegateModel() {
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw) as { messages: { role: string; content: unknown }[] };
     const text = body.messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
-    const task = /dlg-(read|hang)/.exec(text)?.[1] ?? '';
+    const task = /dlg-(read|hang|stuck)/.exec(text)?.[1] ?? '';
     if (task === 'hang') {
       hanging.push(task);
       res.on('close', () => {
@@ -241,6 +241,11 @@ async function startDelegateModel() {
       return;
     }
     const toolTurns = body.messages.filter((m) => m.role === 'tool').length;
+    // A run whose last call fails: its answer is not trusted, so it is asked why it stalled.
+    if (task === 'stuck') {
+      if (toolTurns === 0) return json({ choices: [{ message: { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'click', arguments: '{"ref":99999}' } }] } }] });
+      return json({ choices: [{ message: { role: 'assistant', content: 'Could not click.' } }] });
+    }
     if (toolTurns === 0) return json({ choices: [{ message: { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'get_page', arguments: '{}' } }] } }] });
     return json({ choices: [{ message: { role: 'assistant', content: text.includes('Pay now') ? 'Saw the Pay now button.' : 'No button.' } }] });
   });
@@ -308,6 +313,61 @@ test('a session delegates a task to a chosen model, reads the result, and its ru
     await expect.poll(async () => (await claude.listTools()).tools.map((t) => t.name).filter((n) => n.includes('delegate'))).toEqual(['get_delegate_result', 'stop_delegate']);
   } finally {
     await codex.close().catch(() => {});
+    await claude.close();
+    await model.close();
+  }
+});
+
+test('a delegated run shows in the panel, can be stopped there, and a finished one can be reported by the user', async ({ openPanel }) => {
+  const model = await startDelegateModel();
+  const settings = {
+    providers: [{ id: 'fake', name: 'Fake', kind: 'openai', baseUrl: model.url, model: 'gemma' }],
+    activeProviderId: 'fake',
+    delegateModels: ['fake'],
+    stepLimit: 10,
+  };
+  const { page, claude } = await bridge(openPanel, settings);
+  try {
+    await openSettings(page, 'mcp');
+    await expect(page.getByTestId('delegate-runs')).toHaveCount(0);
+
+    // A run in progress is listed as running; its stop button stops the model request.
+    const hanging = JSON.parse(textOf(await claude.callTool({ name: 'delegate_task', arguments: { model: 'Fake · gemma', task: 'dlg-hang Wait' } })));
+    const running = page.getByTestId('delegate-group-running').getByTestId('delegate-row');
+    await expect(running).toHaveCount(1);
+    await expect(running).toContainText('Claude Code');
+    await expect(running).toContainText('Fake · gemma');
+    await expect.poll(() => model.hanging.length).toBe(1);
+    await page.getByTestId('delegate-stop').click();
+    await expect(page.getByTestId('delegate-group-done').getByTestId('delegate-row')).toHaveAttribute('data-state', 'done');
+    await expect(page.getByTestId('delegate-group-running')).toHaveCount(0);
+    await expect.poll(() => model.aborted.length).toBe(1);
+    // The requester sees the same ending.
+    expect(JSON.parse(textOf(await claude.callTool({ name: 'get_delegate_result', arguments: { run: hanging.run, wait_seconds: 0 } })))).toMatchObject({ state: 'done', reason: 'aborted' });
+    // A run the user stopped is not asked why it is stuck.
+    await page.getByTestId('delegate-row-open').click();
+    await expect(page.getByTestId('delegate-report-button')).toHaveCount(0);
+
+    // A finished run whose last call failed: its steps and answer, then the report the user reads before anything leaves the panel.
+    expect(textOf(await claude.callTool({ name: 'get_page', arguments: {} }))).toContain('Pay now');
+    const startedText = textOf(await claude.callTool({ name: 'delegate_task', arguments: { model: 'Fake · gemma', task: 'dlg-stuck Click the button', tab: 'T1' } }));
+    const started = JSON.parse(startedText);
+    expect(started.run, startedText).toBeTruthy();
+    await claude.callTool({ name: 'get_delegate_result', arguments: { run: started.run, wait_seconds: 60 } });
+    const row = page.locator(`[data-run="${started.run}"]`);
+    await row.getByTestId('delegate-row-open').click();
+    await expect(page.getByTestId('delegate-steps').locator('li')).toHaveCount(1);
+    await expect(page.getByTestId('delegate-answer')).toHaveText('Could not click.');
+    const button = page.getByTestId('delegate-report-button');
+    await expect(button).toHaveAttribute('data-state', 'ready');
+    await button.click();
+    const preview = await page.getByTestId('delegate-report-text').inputValue();
+    expect(preview).toContain('Palinurus stuck report. Nothing was sent');
+    expect(preview).not.toContain('Read the page');
+    expect(preview).not.toContain(site.url);
+    const href = await page.getByTestId('delegate-report-open').getAttribute('href');
+    expect(href).toMatch(/^https:\/\/github\.com\/m-kim77\/palinurus\/issues\/new\?template=stuck-report\.yml/);
+  } finally {
     await claude.close();
     await model.close();
   }

@@ -39,7 +39,8 @@ import { laneCard } from './bridge-pending';
 import { freshCards, useCardQueue, type CardKind, type CardKinds } from './card-queue';
 import type { PanelLanes } from './lanes';
 import { DELEGATE_TOOL_NAMES, DIRECT_DELEGATE_TOOLS, delegateAutoAllow, delegateLabels, delegateToolDefs, describeDelegateCall, runDelegateCall } from '../lib/bridge/delegate';
-import { createPanelDelegates, type PanelDelegates } from './bridge-delegate';
+import { createPanelDelegates, delegatePanelState, type PanelDelegates } from './bridge-delegate';
+import type { DelegateRecord } from '../lib/delegate';
 
 /** How long an MCP client's indicators stay after its last call. */
 const MCP_IDLE_MS = 8000;
@@ -114,6 +115,8 @@ export function useBridge(
   const [identity, setIdentity] = useState<IdentityHint[]>([]);
   /** Some delegated run is kept: its result and stop stay offered with no connection chosen (delegate-task §3). */
   const [delegateKept, setDelegateKept] = useState(false);
+  /** The kept runs as the panel's delegate section shows them. */
+  const [delegateRuns, setDelegateRuns] = useState<readonly DelegateRecord[]>([]);
   const latest = useRef({ settings, target, folders, agentTabs, personalId, terminal, lanes, lifecycle });
   latest.current = { settings, target, folders, agentTabs, personalId, terminal, lanes, lifecycle };
   const link = useRef<BridgeLink | null>(null);
@@ -260,7 +263,11 @@ export function useBridge(
 
   /** The panel's delegated runs: made at the first delegation, kept for the panel's life. */
   const delegates = useRef<PanelDelegates | null>(null);
-  const refreshKept = () => setDelegateKept(!!delegates.current?.manager.records().length);
+  const refreshKept = () => {
+    const runs = delegates.current?.manager.records() ?? [];
+    setDelegateKept(!!runs.length);
+    setDelegateRuns(runs);
+  };
   const delegatesNow = (): PanelDelegates =>
     (delegates.current ??= createPanelDelegates({
       lanes: () => latest.current.lanes,
@@ -645,7 +652,7 @@ export function useBridge(
     link.current?.setTools(JSON.parse(toolsKey));
   }, [toolsKey]);
 
-  return { enabled, status, records, recordsFor: (lane: LaneId) => recordsFor(records, lane), cards, port, clear: () => setRecords([]) };
+  return { enabled, status, records, recordsFor: (lane: LaneId) => recordsFor(records, lane), cards, port, clear: () => setRecords([]), delegates: delegatePanelState(delegateRuns, delegates.current?.manager) };
 }
 
 export type BridgeState = ReturnType<typeof useBridge>;

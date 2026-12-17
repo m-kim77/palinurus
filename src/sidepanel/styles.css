@@ -759,3 +759,14 @@ details.fold[open] > summary { border-bottom: 1px solid var(--border); }
 .personal-card { overflow-wrap: anywhere; }
 .personal-value-hidden { -webkit-text-security: disc; }
 .app > .personal-card { max-height: 50vh; overflow-y: auto; flex: none; }
+
+.delegate-runs { margin: 8px 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; }
+.delegate-row { align-items: flex-start; }
+.delegate-row-main { flex: 1; text-align: left; overflow-wrap: anywhere; }
+.delegate-last { display: block; }
+.delegate-steps { list-style: none; padding-left: 0; margin: 2px 0; }
+.delegate-detail { overflow-wrap: anywhere; }
+.delegate-block { margin: 4px 0; }
+.delegate-report-text { width: 100%; font-family: monospace; font-size: 11.5px; }
+a.ghost-link { display: inline-block; padding: 3px 10px; border: 1px solid var(--border-control); border-radius: 6px; color: var(--fg); text-decoration: none; font-size: 12px; }
+a.ghost-link:hover { background: var(--bg2); }

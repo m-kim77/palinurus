@@ -59,3 +59,12 @@ describe('delegate model labels', () => {
     expect(labels).toEqual(['LM Studio · gemma', 'LM Studio · gemma (2)', 'Ollama · qwen3']);
   });
 });
+
+describe('diagnoseStuck setting', () => {
+  it('is on unless it was turned off', () => {
+    expect(normalizeSettings(undefined).diagnoseStuck).toBeUndefined();
+    expect(normalizeSettings({ providers: [], diagnoseStuck: false }).diagnoseStuck).toBe(false);
+    expect(normalizeSettings({ providers: [], diagnoseStuck: true }).diagnoseStuck).toBe(true);
+    expect(normalizeSettings({ providers: [], diagnoseStuck: 'no' }).diagnoseStuck).toBeUndefined();
+  });
+});

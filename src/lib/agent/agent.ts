@@ -85,7 +85,7 @@ export type AgentEvent =
   /** step: set while a long request runs step by step (split.ts); the step's closing reply is its note. */
   | { type: 'assistant'; content: string; reasoning?: string; toolCalls: ToolCall[]; ms: number; promptTokens?: number; outputTokens?: number; ttftMs?: number; evalMs?: number; step?: number }
   /** A long request was planned as these steps (none: it runs as one task). */
-  | { type: 'plan'; steps: string[]; ms: number }
+  | { type: 'plan'; steps: string[]; ms: number; promptTokens?: number; outputTokens?: number }
   | { type: 'step'; index: number; status: StepStatus; note?: string }
   | { type: 'context-full'; used: number; limit: number }
   | { type: 'tool-start'; call: ToolCall }

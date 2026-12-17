@@ -69,6 +69,7 @@ function makeBridgeMock(overrides: Partial<BridgeState> = {}): BridgeState {
     cards: [],
     port: 18741,
     clear: vi.fn(),
+    delegates: { runs: [], diagnosisOf: () => undefined, isDiagnosing: () => false, stop: vi.fn() },
     ...overrides,
   };
 }

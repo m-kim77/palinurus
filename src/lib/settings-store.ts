@@ -191,6 +191,8 @@ export interface Settings {
   resendCap?: number;
   /** delegate_task: the ids of the saved model connections MCP clients may hand work to (default none). */
   delegateModels?: string[];
+  /** Ask the model once, with no tools, why a run got stuck (the report button's diagnosis; costs one call). Default on; only `false` turns it off. */
+  diagnoseStuck?: boolean;
   /** CLI accounts: a CLI with its own login folder (see accounts.ts). */
   accounts?: Account[];
   /** What a new empty panel starts with: a saved connection or an account. Unset: the person chooses. */
@@ -462,6 +464,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     pageDetail: oneOf(v.pageDetail, PAGE_DETAILS),
     readerModel: str(v.readerModel),
     delegateModels: normalizeIdList(v.delegateModels),
+    diagnoseStuck: bool(v.diagnoseStuck),
     accounts: normalizeAccounts(v.accounts),
     startWith: normalizeStartWith(v.startWith),
     sessionScreen: bool(v.sessionScreen),

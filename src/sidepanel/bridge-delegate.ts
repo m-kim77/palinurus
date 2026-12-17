@@ -9,6 +9,7 @@ import { hostOfUrl } from '../lib/agent/allow';
 import { MAX_AGENT_TABS } from '../lib/browser/agent-tabs';
 import { TabScope } from '../lib/browser/tabscope';
 import { DelegateManager, type DelegateLease, type DelegateRecord, type DelegateTabs, type DelegateUser } from '../lib/delegate';
+import type { Diagnosis } from '../lib/delegate/diagnose';
 import { LaneScopeSync } from '../lib/bridge/lane-tabs';
 import { loadIdentityHints } from '../lib/identity/store';
 import { t } from '../lib/i18n';
@@ -49,6 +50,11 @@ export interface PanelDelegates {
 
 let noteSeq = 1;
 
+/** The alias of the tab a run works in now ("T2"), not the lane's first tab; `fallback` when its scope is not known. */
+export function currentTabAlias(scope: Pick<TabScope, 'alias' | 'current'> | undefined, fallback: () => string | undefined): string | undefined {
+  return scope ? scope.alias(scope.current) : fallback();
+}
+
 /** The client name of a run's lane and cards: the model, marked as delegated work. */
 const delegatedName = (model: string) => t(`${model} (위임)`, `${model} (delegated)`);
 
@@ -58,6 +64,10 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
   /** What ends each lease: its tab scope, its watch on the lane's tabs, its browser calls. */
   const leaseEnds = new WeakMap<DelegateLease, () => void>();
   const runEnds = new Map<string, () => void>();
+  /** Each lease's tab setup, settled before its run starts. */
+  const begun = new WeakMap<DelegateLease, Promise<void>>();
+  /** The tab scope each run works in: the tab it works in now is the one its cards name. */
+  const runScopes = new Map<string, TabScope>();
   let manager: DelegateManager;
 
   const openTab = async (): Promise<TabId> => {
@@ -101,8 +111,9 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
         if (owner?.kind === 'delegate') manager.stopByUser(owner.run);
       },
     });
-    void scope.begin();
     const lease: DelegateLease = { browser: scope.browser(), tabs: scope };
+    // Awaited by tabs.lease before the run starts (as the chat and the MCP calls await it).
+    begun.set(lease, scope.begin());
     leaseEnds.set(lease, () => {
       unwatch();
       scope.end();
@@ -134,6 +145,13 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
   const tabs: DelegateTabs = {
     async lease(run, want) {
       const lease = await lanesTabs.lease(run, want);
+      try {
+        await begun.get(lease);
+      } catch (e) {
+        await lanesTabs.release(run);
+        throw e;
+      }
+      if (lease.tabs) runScopes.set(run, lease.tabs);
       if (leaseEnds.has(lease)) runEnds.set(run, () => endLease(lease));
       deps.lanes().changed();
       return lease;
@@ -141,6 +159,7 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
     async release(run) {
       runEnds.get(run)?.();
       runEnds.delete(run);
+      runScopes.delete(run);
       await lanesTabs.release(run);
       deps.lanes().changed();
     },
@@ -170,8 +189,10 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
   };
   const tabAlias = (run: string): string | undefined => {
     const lane = laneOf(run);
-    const tab = lane ? store.tabsOf(lane)[0] : undefined;
-    return lane && tab != null ? store.aliasOf(lane, tab) : undefined;
+    return currentTabAlias(runScopes.get(run), () => {
+      const tab = lane ? store.tabsOf(lane)[0] : undefined;
+      return lane && tab != null ? store.aliasOf(lane, tab) : undefined;
+    });
   };
 
   const user: DelegateUser = {
@@ -221,5 +242,26 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
         pendingName = undefined;
       };
     },
+  };
+}
+
+/**
+ * What the panel's delegate section reads: the kept runs and, per run, the stuck diagnosis. Panel only:
+ * the diagnosis holds the model's own words and is never handed to an MCP client.
+ */
+export interface DelegatePanelState {
+  runs: readonly DelegateRecord[];
+  diagnosisOf: (run: string) => Diagnosis | undefined;
+  isDiagnosing: (run: string) => boolean;
+  /** The user's own stop button. */
+  stop: (run: string) => void;
+}
+
+export function delegatePanelState(runs: readonly DelegateRecord[], manager?: DelegateManager): DelegatePanelState {
+  return {
+    runs,
+    diagnosisOf: (run) => manager?.diagnosisOf(run),
+    isDiagnosing: (run) => manager?.isDiagnosing(run) === true,
+    stop: (run) => void manager?.stopByUser(run),
   };
 }

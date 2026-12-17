@@ -171,7 +171,7 @@ export async function runTask(opts: TaskOptions): Promise<void> {
         signal,
       );
       steps = parsePlan(res.content);
-      onEvent({ type: 'plan', steps, ms: Date.now() - t0 });
+      onEvent({ type: 'plan', steps, ms: Date.now() - t0, promptTokens: res.promptTokens, outputTokens: res.outputTokens });
     } catch {
       // Planning is a convenience: without a plan the request runs as one task.
       if (signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });

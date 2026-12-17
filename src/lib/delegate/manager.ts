@@ -7,15 +7,18 @@ import type { AutoAllowHook } from '../agent/allow';
 import type { VaultState } from '../agent/chat-tool-context';
 import type { IdentityHint } from '../identity/profile';
 import type { LLMClient, ProviderConfig } from '../providers/types';
+import { isLocalUrl } from '../providers/util';
 import type { Settings } from '../settings-store';
 import { capacityBusy, CAPACITY, type CapacityLimits, type Slot } from './capacity';
 import { realTimers, type TimerHandle, type Timers } from './clock';
 import { buildRunContext, RunSecrets, type DelegateTabs } from './context';
-import { BRIDGE_GRACE_MS, MAX_RESULT_WAIT_MS, MAX_STEPS_CAP, MAX_WAITS_PER_RUN, MAX_WAITS_PER_SESSION, RUN_LIMIT_MS, STOP_GRACE_MS, WAIT_LIMIT_MS } from './limits';
+import { diagnose, diagRunOf, shouldDiagnose, type Diagnosis } from './diagnose';
+import { BRIDGE_GRACE_MS, DIAGNOSE_LIMIT_MS, MAX_RESULT_WAIT_MS, MAX_STEPS_CAP, MAX_WAITS_PER_RUN, MAX_WAITS_PER_SESSION, RUN_LIMIT_MS, STOP_GRACE_MS, WAIT_LIMIT_MS } from './limits';
 import { delegateModels } from './models';
 import { endClient } from '../read/store';
 import { recordBytes, RETENTION, toEvict, unviewedFull, type KeptRun, type RetentionLimits } from './retention';
 import { DelegateRun } from './run';
+import { recordDelegateUsage } from './usage';
 import { beyondParent, grantedFolders, toolFolders, type DelegateScope } from './scope';
 import type { DelegateRecord, Requester, WaitEvent } from './types';
 import type { DelegateUser } from './waits';
@@ -28,9 +31,11 @@ export interface ManagerLimits {
   graceMs: number;
   /** How long a run told to stop has to end before it is cut off. */
   stopGraceMs: number;
+  /** How long the stuck-diagnosis question may take. */
+  diagnoseMs: number;
 }
 
-export const MANAGER_LIMITS: ManagerLimits = { capacity: CAPACITY, retention: RETENTION, runMs: RUN_LIMIT_MS, waitMs: WAIT_LIMIT_MS, graceMs: BRIDGE_GRACE_MS, stopGraceMs: STOP_GRACE_MS };
+export const MANAGER_LIMITS: ManagerLimits = { capacity: CAPACITY, retention: RETENTION, runMs: RUN_LIMIT_MS, waitMs: WAIT_LIMIT_MS, graceMs: BRIDGE_GRACE_MS, stopGraceMs: STOP_GRACE_MS, diagnoseMs: DIAGNOSE_LIMIT_MS };
 
 export interface DelegateDeps {
   /** The saved settings as they are now. */
@@ -47,6 +52,8 @@ export interface DelegateDeps {
   limits?: Partial<ManagerLimits>;
   /** A record changed (the panel follows runs through it). */
   onChange?: (r: DelegateRecord) => void;
+  /** Writes the run's usage record (§6.1); default: the usage store. Called after each model step, then at the end, and again with the diagnosis. */
+  usage?: (r: DelegateRecord, diagnosis?: Diagnosis) => Promise<void>;
   onWait?: (e: WaitEvent) => void;
 }
 
@@ -106,6 +113,16 @@ interface Entry {
   cancelled?: boolean;
   /** Settles once the finished record is stored (set when the run's end is being handled). */
   final?: Promise<void>;
+  /** The model's client, for the one stuck-diagnosis question. */
+  client: LLMClient;
+  /** Model calls already written to the usage store: a record is written again only when it grew. */
+  usageCalls: number;
+  /** The stuck question is being asked. */
+  diagnosing?: boolean;
+  /** The stuck-diagnosis, panel only (it holds the model's own words): never read by a requester's call. */
+  diagnosis?: Diagnosis;
+  /** Ends the stuck question (the session ended). */
+  diagnosisEnd?: () => void;
 }
 
 const NO_SCOPE: DelegateScope = { folders: [], parent: async () => [] };
@@ -190,17 +207,18 @@ export class DelegateManager {
       if (this.generationOf(session) !== generation) throw new SessionEnded();
       const secrets = new RunSecrets(req.parentSecrets);
       const maxSteps = clampSteps(req.maxSteps);
+      const client = this.deps.client(provider);
       run = new DelegateRun({
         init: {
           run: id,
           requester: req.requester,
-          model: { connection: provider.id, label: model.label, kind: provider.kind, model: provider.model },
+          model: { connection: provider.id, label: model.label, kind: provider.kind, model: provider.model, local: isLocalUrl(provider.baseUrl) },
           task: req.task,
           ...(maxSteps != null ? { maxSteps } : {}),
         },
         provider,
         settings,
-        client: this.deps.client(provider),
+        client,
         maxSteps: maxSteps ?? settings.stepLimit,
         user: this.deps.user,
         timers: this.timers,
@@ -228,7 +246,7 @@ export class DelegateManager {
         ...(req.autoAllowHook ? { autoAllowHook: req.autoAllowHook } : {}),
       });
       const record = run.begin(context.offeredTools);
-      this.entries.set(id, { run, session, connection: provider.id, record, finished: false, finalized: false, bytes: 0, waiters: new Set() });
+      this.entries.set(id, { run, session, connection: provider.id, record, finished: false, finalized: false, bytes: 0, waiters: new Set(), client, usageCalls: 0 });
       this.reserved.delete(id);
       const started = run;
       void run.run(context).then(
@@ -325,6 +343,19 @@ export class DelegateManager {
     return [...this.entries.values()].map((e) => e.record);
   }
 
+  /**
+   * The stuck-diagnosis of a run, for the panel only: it holds the model's own words, so it is never
+   * handed to a requester (the MCP replies are built from the record alone).
+   */
+  diagnosisOf(run: string): Diagnosis | undefined {
+    return this.entries.get(run)?.diagnosis;
+  }
+
+  /** The stuck question of a finished run is still being asked. */
+  isDiagnosing(run: string): boolean {
+    return this.entries.get(run)?.diagnosing === true;
+  }
+
   /** The session has runs kept (running or finished). */
   hasRuns(session: string): boolean {
     return [...this.entries.values()].some((e) => e.session === session);
@@ -354,10 +385,12 @@ export class DelegateManager {
     for (const [id, e] of this.entries) {
       if (e.session !== session) continue;
       if (e.finished) {
+        e.diagnosisEnd?.();
         this.entries.delete(id);
         continue;
       }
       e.orphan = true;
+      e.diagnosisEnd?.();
       endClient(clientOf(id));
       e.run.end({ reason: 'aborted' });
     }
@@ -395,6 +428,11 @@ export class DelegateManager {
     if (e) {
       if (e.finalized) return;
       e.record = r;
+      // One write per model step (and for the split call): not for every event.
+      if (r.usage.modelCalls > e.usageCalls) {
+        e.usageCalls = r.usage.modelCalls;
+        this.writeUsage(r);
+      }
       for (const w of [...e.waiters]) w();
     }
     this.tell(() => this.deps.onChange?.(r));
@@ -421,9 +459,47 @@ export class DelegateManager {
     e.record = record;
     e.bytes = recordBytes(record);
     e.finished = true;
+    this.writeUsage(record);
     if (e.orphan) this.entries.delete(id);
+    else if (shouldDiagnose(diagRunOf(record))) e.diagnosing = true;
     this.tell(() => this.deps.onChange?.(record));
     for (const w of [...e.waiters]) w();
+    if (e.diagnosing) void this.askWhyStuck(e, record);
+  }
+
+  /** Writes the run's usage; a storage failure never breaks a run. */
+  private writeUsage(r: DelegateRecord, diagnosis?: Diagnosis): void {
+    const write = this.deps.usage ?? recordDelegateUsage;
+    void Promise.resolve()
+      .then(() => write(r, diagnosis))
+      .catch(() => undefined);
+  }
+
+  /**
+   * The one stuck question (§4.8), unless the setting turned it off. Its cost goes into the run's usage
+   * record, and the answer is kept with the run for the panel's report button.
+   */
+  private async askWhyStuck(e: Entry, record: DelegateRecord): Promise<void> {
+    const ctrl = new AbortController();
+    const timer = this.timers.set(() => ctrl.abort(), this.limits.diagnoseMs);
+    e.diagnosisEnd = () => ctrl.abort();
+    try {
+      const on = (await this.deps.settings().catch(() => undefined))?.diagnoseStuck !== false;
+      if (!on || ctrl.signal.aborted) return;
+      const diagnosis = await diagnose(diagRunOf(record), async (question) => {
+        const started = this.timers.now();
+        const res = await e.client.chat([{ role: 'user', content: question }], [], ctrl.signal);
+        return { text: res.content, usage: { ms: this.timers.now() - started, promptTokens: res.promptTokens, outputTokens: res.outputTokens } };
+      });
+      if (!diagnosis) return;
+      e.diagnosis = diagnosis;
+      this.writeUsage(record, diagnosis);
+    } finally {
+      this.timers.clear(timer);
+      e.diagnosing = false;
+      e.diagnosisEnd = undefined;
+      this.tell(() => this.deps.onChange?.(record));
+    }
   }
 
   private async release(id: string): Promise<void> {

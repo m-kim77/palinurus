@@ -31,6 +31,9 @@ export const MAX_VIEWED_BYTES_PER_SESSION = 2_000_000;
 /** Read finished records kept per session (§10: the latest 20). */
 export const MAX_VIEWED_PER_SESSION = 20;
 
+/** How long the one stuck-diagnosis question may take (§4.8); after it the run is shown without a diagnosis answer (kind unknown). */
+export const DIAGNOSE_LIMIT_MS = 120_000;
+
 // What one record keeps (§5).
 /** A tool result as kept, and as "full" returns it. */
 export const KEPT_RESULT_CHARS = 2000;

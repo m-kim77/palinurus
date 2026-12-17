@@ -9,6 +9,8 @@ export const baseSettings = (over: Partial<Settings> = {}): Settings => ({
   ...DEFAULT_SETTINGS,
   providers: [provider('p1'), provider('p2'), provider('p3')],
   delegateModels: ['p1', 'p2', 'p3'],
+  // The stuck question is one more model call: tests that count calls turn it on themselves.
+  diagnoseStuck: false,
   splitTasks: false,
   stream: false,
   ...over,

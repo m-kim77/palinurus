@@ -124,7 +124,14 @@ function applyKind(r: DelegateRecord, e: AgentEvent, mask: RecordMask, now: numb
     case 'plan':
       return {
         ...r,
-        usage: { ...r.usage, modelCalls: r.usage.modelCalls + 1, modelMs: r.usage.modelMs + e.ms },
+        // The split call counts as one of the run's model calls (§6.1).
+        usage: {
+          ...r.usage,
+          modelCalls: r.usage.modelCalls + 1,
+          modelMs: r.usage.modelMs + e.ms,
+          promptTokens: r.usage.promptTokens + (e.promptTokens ?? 0),
+          outputTokens: r.usage.outputTokens + (e.outputTokens ?? 0),
+        },
         ...(e.steps.length ? { plan: e.steps.map((s) => ({ text: mask.text(s), status: 'pending' as const })) } : {}),
       };
     case 'step':
@@ -145,6 +152,11 @@ export function withState(r: DelegateRecord, state: Exclude<DelegateState, 'done
   if (r.state === 'done') return r;
   const { wait: _old, ...rest } = r;
   return { ...rest, state, updatedAt: now, ...(wait ? { wait, last: wait.message } : {}) };
+}
+
+/** The record with `ms` more of waiting for a person counted (none: the same record). */
+export function addWaited(r: DelegateRecord, ms: number): DelegateRecord {
+  return ms > 0 ? { ...r, waitedMs: (r.waitedMs ?? 0) + ms } : r;
 }
 
 /**

@@ -20,9 +20,16 @@ afterEach(() => vi.restoreAllMocks());
 describe('shouldDiagnose', () => {
   it('asks about runs that ended without a verified result', () => {
     for (const reason of ['max-steps', 'repeating', 'error'] as const) expect(shouldDiagnose({ reason })).toBe(true);
-    for (const outcome of ['partial', 'failed', 'unverified'] as const) expect(shouldDiagnose({ reason: 'answer', outcome })).toBe(true);
+    for (const outcome of ['partial', 'failed'] as const) expect(shouldDiagnose({ reason: 'answer', outcome })).toBe(true);
+    expect(shouldDiagnose({ reason: 'max-steps', outcome: 'unverified' })).toBe(true);
     expect(shouldDiagnose({ reason: 'timeout', timeoutScope: 'execution' })).toBe(true);
     expect(shouldDiagnose({ reason: 'timeout' })).toBe(true);
+  });
+  it('asks about an unverified answer only when a planned step or the last call failed', () => {
+    expect(shouldDiagnose({ reason: 'answer', outcome: 'unverified' })).toBe(false);
+    expect(shouldDiagnose({ reason: 'answer', outcome: 'unverified', steps: [{ ok: true }] })).toBe(false);
+    expect(shouldDiagnose({ reason: 'answer', outcome: 'unverified', steps: [{ ok: true }, { ok: false }] })).toBe(true);
+    expect(shouldDiagnose({ reason: 'answer', outcome: 'unverified', planFailed: true })).toBe(true);
   });
   it('does not ask about a stopped or declined run, or a complete one', () => {
     expect(shouldDiagnose({ reason: 'aborted', outcome: 'partial' })).toBe(false);

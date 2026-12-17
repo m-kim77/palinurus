@@ -32,6 +32,8 @@ export interface RunModel {
   kind: string;
   /** The model the server had loaded when the run started. */
   model: string;
+  /** The connection is on this computer or network (not an API provider); a yes/no only, never the address. */
+  local?: boolean;
 }
 
 /** One tool call of the run, masked and trimmed. */
@@ -115,6 +117,8 @@ export interface DelegateRecord {
   /** The latest progress line ("Click [12] → ok"). */
   last?: string;
   usage: DelegateUsage;
+  /** How long the run waited for a person (approvals, help) in all, so the usage record's time leaves it out. Never shown to an MCP client. */
+  waitedMs?: number;
   startedAt: number;
   updatedAt: number;
   endedAt?: number;

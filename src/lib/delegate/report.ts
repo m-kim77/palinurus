@@ -8,10 +8,10 @@
  * the wording of `needed` and the names of unoffered tools are not inputs at all (they stay in
  * LocalOnlyNotes, for the panel), and an error line is a fixed code or is left out and counted.
  */
-import { BLOCKED_KINDS, NEEDED_CATEGORIES, categoryLabel, type BlockedBy, type BlockedKind, type DiagRun, type DiagStep, type Evidence, type NeededCategory } from './diagnose';
+import { BLOCKED_KINDS, NEEDED_CATEGORIES, categoryLabel, diagRunOf, type BlockedBy, type Diagnosis, type BlockedKind, type DiagRun, type DiagStep, type Evidence, type NeededCategory } from './diagnose';
 import { errorLine } from './errors';
 import { cut, offeredSet, safeLabel, safeToolName, safeVersion, scrubValues, wellFormed } from './sanitize';
-import type { DelegateOutcome, DelegateReason } from './types';
+import type { DelegateOutcome, DelegateReason, DelegateRecord } from './types';
 
 export const ISSUE_NEW_URL = 'https://github.com/m-kim77/palinurus/issues/new';
 export const ISSUE_TEMPLATE = 'stuck-report.yml';
@@ -206,4 +206,18 @@ export function buildIssueLink(report: Report, maxChars: number = ISSUE_URL_MAX_
   if (url.length <= maxChars) return { url, fullText, summarised: true };
   const minimal = issueUrl(`[${report.kind}] stuck run`, report.kind, [HEADER, '', PASTE_NOTICE].join('\n'));
   return { url: minimal, fullText, summarised: true };
+}
+
+/**
+ * The report of a finished delegated run. Only the diagnosis's `blockedBy` goes in (never its `local` notes);
+ * the run's task and answer are given as values the report must never show, as a last guard.
+ */
+export function reportOfRun(r: DelegateRecord, diagnosis: Pick<Diagnosis, 'blockedBy'>, version: string): Report {
+  return buildReport({
+    version,
+    connection: { kind: r.model.kind, local: r.model.local === true, model: r.model.model },
+    run: diagRunOf(r),
+    blockedBy: diagnosis.blockedBy,
+    scrub: [r.task, ...(r.answer ? [r.answer] : [])].filter((v) => v.length > 0),
+  });
 }

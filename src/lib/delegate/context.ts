@@ -5,6 +5,7 @@
  * run's waits, it is never unattended, and delegating again is refused.
  */
 import { newSessionAllowance, type AutoAllowHook } from '../agent/allow';
+import { readerUsageRecorder } from '../agent/ask-tool';
 import { liveChatToolContext, type VaultState } from '../agent/chat-tool-context';
 import { buildUserTurn } from '../agent/prompt';
 import { getToolDefs, type LivePolicy, type ToolContext } from '../agent/tools';
@@ -169,6 +170,8 @@ export function buildRunContext(input: RunContextInput): RunContext {
     identity: vault.vault ? input.identity : undefined,
     unlockVault: undefined,
     delegated: true,
+    // The reader's calls inside a delegated run are the run's usage, not the chat's.
+    ...(ctx.reader ? { reader: { ...ctx.reader, recordUsage: readerUsageRecorder('delegate') } } : {}),
     livePolicy: policy,
   });
   const refresh = async (cur: ToolContext): Promise<ToolContext> => {

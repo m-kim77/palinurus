@@ -3,6 +3,7 @@ import { t } from '../../../lib/i18n';
 import { bridgePort, newBridgeToken, type BridgeSettings, type Settings } from '../../../lib/settings';
 import type { BridgeState } from '../../bridge';
 import { BridgeView, claudeAddCommand, codexToml, CopyBlock, hideToken, mcpJson, statusText } from '../Bridge';
+import { DelegateRuns } from '../DelegateRuns';
 import { DelegateModelsField } from './DelegateModelsField';
 import { Check, NumberField } from './fields';
 import { Info } from './Info';
@@ -41,7 +42,15 @@ export function BridgeSection({ settings, save, bridge }: { settings: Settings; 
           <div className={st.ok ? 'status ok' : 'status'} data-testid="bridge-status">
             {st.text}
           </div>
+          {bridge && <DelegateRuns delegates={bridge.delegates} />}
           <DelegateModelsField settings={settings} save={save} />
+          <Check
+            testId="delegate-diagnose"
+            checked={settings.diagnoseStuck !== false}
+            onChange={(on) => save({ ...settings, diagnoseStuck: on })}
+            label={t('막힌 실행의 이유를 모델에게 한 번 묻기', 'Ask the model once why a run got stuck')}
+            desc={t('작업이 끝나지 않은 채 멈추면 같은 모델에게 도구 없이 질문 하나를 합니다(토큰이 조금 듭니다). 답은 이 컴퓨터에서 오류 보고를 만들 때만 쓰이고, 아무것도 자동으로 보내지 않습니다.', 'When a run stops unfinished, the same model gets one question with no tools (it costs a few tokens). The answer is used only to prepare a problem report on this computer; nothing is sent automatically.')}
+          />
           <label className="field">
             <span>{t('포트 (PALINURUS_PORT)', 'Port (PALINURUS_PORT)')}</span>
             <NumberField min={1024} max={65535} value={port} onCommit={(n) => set({ port: n })} data-testid="bridge-port" />

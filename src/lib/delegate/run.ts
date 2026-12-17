@@ -10,7 +10,7 @@ import type { Settings } from '../settings-store';
 import { RunClock, type TimerHandle, type Timers } from './clock';
 import type { RunContext, RunSecrets } from './context';
 import { recordMask, type RecordMask } from './mask';
-import { applyEvent, finishRecord, newRecord, withState, type RecordInit, type RunEnd } from './record';
+import { addWaited, applyEvent, finishRecord, newRecord, withState, type RecordInit, type RunEnd } from './record';
 import type { DelegateRecord, DelegateWait, WaitEvent } from './types';
 import { runWaits, type DelegateUser, type RunWaits } from './waits';
 
@@ -54,6 +54,8 @@ export class DelegateRun {
   /** The run has its final record (it ended, or was cut off): what a late event or result says is ignored. */
   private settled = false;
   private cutOffTimer: TimerHandle | undefined;
+  /** When the wait for a person that is open began; its length goes into the record's waitedMs when it closes. */
+  private waitSince: number | undefined;
   private readonly cutOff: Promise<DelegateRecord>;
   private giveUp: (r: DelegateRecord) => void = () => undefined;
 
@@ -125,7 +127,7 @@ export class DelegateRun {
     this.settled = true;
     this.stopTimers();
     this.ctrl.abort();
-    const base = this.record ?? this.begin([]);
+    const base = addWaited(this.record ?? this.begin([]), this.closeWait(this.setup.timers.now()));
     const finished = this.finished(base, end);
     this.record = finished;
     this.setup.secrets.clear();
@@ -197,12 +199,25 @@ export class DelegateRun {
     if (this.record) this.update(applyEvent(this.record, e, this.mask, this.setup.timers.now()));
   }
 
+  /** Ends the open wait, if any: how long it lasted. */
+  private closeWait(now: number): number {
+    const ms = this.waitSince == null ? 0 : Math.max(0, now - this.waitSince);
+    this.waitSince = undefined;
+    return ms;
+  }
+
   private onWait(type: WaitEvent['type'], wait: DelegateWait): void {
     if (this.settled) return;
     const now = this.setup.timers.now();
-    if (this.record && this.record.state !== 'stopping') {
-      const next = type === 'start' ? withState(this.record, wait.kind === 'approval' ? 'waiting_approval' : 'waiting_user', now, wait) : withState(this.record, 'running', now);
-      this.update(next);
+    if (type === 'start') this.waitSince ??= now;
+    if (this.record) {
+      const stopping = this.record.state === 'stopping';
+      if (type === 'start') {
+        if (!stopping) this.update(withState(this.record, wait.kind === 'approval' ? 'waiting_approval' : 'waiting_user', now, wait));
+      } else {
+        const waited = addWaited(this.record, this.closeWait(now));
+        this.update(stopping ? waited : withState(waited, 'running', now));
+      }
     }
     this.setup.hooks.wait({ type, run: this.id, wait });
   }
