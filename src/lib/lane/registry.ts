@@ -34,7 +34,8 @@ function ownerOfSpec(spec: LaneSpec): LaneOwner {
 export function openLane(reg: LaneRegistry, spec: LaneSpec): Step<LaneRegistry, Lane> {
   const live = listLanes(reg, { live: true });
   const number = smallestFree(live.filter((l) => l.client === spec.client).map((l) => l.number));
-  const color: LaneColor = pickColor(live.map((l) => l.color));
+  // A chat's tabs show in the chat's own group, in the model's colour: chat lanes use up no lane colour.
+  const color: LaneColor = pickColor(live.filter((l) => l.kind !== 'chat').map((l) => l.color));
   const lane: Lane = {
     id: `lane-${reg.next}`,
     kind: spec.kind,

@@ -7,6 +7,8 @@ import type { LaneId, LaneStore, TabId } from '../lib/lane';
 export interface ScopeChange {
   /** The tabs of `next` the lane owns now, in `next`'s order, each once. */
   readonly kept: TabId[];
+  /** The tabs of `next` it could not take: another lane owns them (or the lane ended). */
+  readonly refused: TabId[];
   /** Whether the lane's tabs are different from before. */
   readonly changed: boolean;
 }
@@ -18,7 +20,13 @@ export function setLaneScope(store: LaneStore, lane: LaneId, next: readonly TabI
   const kept = unique.filter((tab) => store.claim(lane, tab).ok);
   for (const tab of before) if (!kept.includes(tab)) store.release(lane, tab);
   const after = store.tabsOf(lane);
-  return { kept, changed: before.length !== after.length || before.some((tab) => !after.includes(tab)) };
+  return { kept, refused: unique.filter((tab) => !kept.includes(tab)), changed: before.length !== after.length || before.some((tab) => !after.includes(tab)) };
+}
+
+/** The tabs of `ids` that are still open, in order: a saved or pinned tab id may name a tab closed since. */
+export async function openTabs(ids: readonly TabId[]): Promise<TabId[]> {
+  const found = await Promise.all(ids.map((id) => chrome.tabs.get(id).then((t) => !!t, () => false)));
+  return ids.filter((_, i) => found[i]);
 }
 
 /** The lane lets go of these tabs, those it has. True when it let go of any. */

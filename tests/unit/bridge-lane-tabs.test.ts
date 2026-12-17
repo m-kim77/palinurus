@@ -134,10 +134,35 @@ describe('first tabs', () => {
 
   it('a pick of a tab another lane has is not taken, and does not move the call', () => {
     const store = new LaneStore();
+    // The chat holds tab 4 and is running: no session takes it.
     const chat = store.open({ kind: 'chat', conversation: 'c', view: 'v', client: 'Sonnet' }).id;
     store.claim(chat, 4);
+    store.setActivity(chat, 'running');
     const a = mcpLane(store, 's1');
     laneStart(store, a, { picked: [1] });
+    expect(laneStart(store, a, { picked: [4], fresh: [4] })).toEqual({ kind: 'tabs', tabs: [1], adopted: [] });
+    expect(store.ownerOf(4)).toBe(chat);
+  });
+
+  it('the only session takes the user’s new pick from the idle chat that holds it: the tab moves between the lanes (§3.1)', () => {
+    const store = new LaneStore();
+    const chat = store.ensureChat('c', 'v1', 'Sonnet').id;
+    const a = mcpLane(store, 's1');
+    laneStart(store, a, { picked: [1] });
+    // The user picks tab 4 in the panel: it is the chat's until the session follows the pick.
+    store.claim(chat, 4);
+    expect(laneStart(store, a, { picked: [4], fresh: [4] })).toEqual({ kind: 'tabs', tabs: [1, 4], adopted: [4], current: 4 });
+    expect(store.ownerOf(4)).toBe(a);
+    expect(store.tabsOf(chat)).toEqual([]);
+  });
+
+  it('with a second session alive, the chat keeps its tab: the handover is the first session’s only', () => {
+    const store = new LaneStore();
+    const chat = store.ensureChat('c', 'v1', 'Sonnet').id;
+    const [a, b] = [mcpLane(store, 's1'), mcpLane(store, 's2', 'Codex')];
+    laneStart(store, a, { picked: [1] });
+    laneStart(store, b, { picked: [], viewed: 2 });
+    store.claim(chat, 4);
     expect(laneStart(store, a, { picked: [4], fresh: [4] })).toEqual({ kind: 'tabs', tabs: [1], adopted: [] });
     expect(store.ownerOf(4)).toBe(chat);
   });

@@ -24,7 +24,7 @@ export interface PanelLanes {
   /** The lane belongs to the panel terminal's CLI. */
   markTerminal: (lane: LaneId) => void;
   /**
-   * Applies a change of the combined tab list (the chat's and the lanes') to the lanes: a tab
+   * Applies a change of the list of every live lane's tabs (the chat's lane too) to the lanes: a tab
    * missing from `after` is released, a tab swapped for a new id keeps its owner and alias.
    */
   edit: (before: readonly TabId[], after: readonly TabId[]) => void;
@@ -35,11 +35,13 @@ export function usePanelLanes(): PanelLanes {
   const store = useRef<LaneStore | null>(null);
   store.current ??= new LaneStore();
   const lanes = store.current;
-  const [view, setView] = useState<{ tabs: readonly TabId[]; groups: readonly LaneGroupBase[]; key: string }>({ tabs: [], groups: [], key: '[]' });
+  const [view, setView] = useState<{ tabs: readonly TabId[]; groups: readonly LaneGroupBase[]; key: string }>({ tabs: [], groups: [], key: '[[],[]]' });
   const changed = useCallback(() => {
     const groups = laneGroupBases(lanes);
-    const key = JSON.stringify(groups);
-    setView((prev) => (prev.key === key ? prev : { tabs: liveLaneTabs(lanes), groups, key }));
+    // The chat's lane has no group here (its tabs keep the chat's own group), so its tabs count apart.
+    const tabs = liveLaneTabs(lanes);
+    const key = JSON.stringify([groups, tabs]);
+    setView((prev) => (prev.key === key ? prev : { tabs, groups, key }));
   }, [lanes]);
 
   useEffect(() => {

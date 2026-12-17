@@ -15,6 +15,15 @@ describe('lane registry', () => {
     expect(new Set([chat.id, mcp.id, delegated.id, auto.id]).size).toBe(4);
   });
 
+  it('a chat lane uses up no lane colour: the sessions get the colours they had before the chat was a lane', () => {
+    const plain = new LaneStore();
+    const before = ['s1', 's2'].map((session) => plain.open({ kind: 'mcp', session, client: 'Claude Code' }).color);
+    const store = new LaneStore();
+    store.ensureChat('c1', 'v1', 'Sonnet');
+    const after = ['s1', 's2'].map((session) => store.open({ kind: 'mcp', session, client: 'Claude Code' }).color);
+    expect(after).toEqual(before);
+  });
+
   it('keeps one chat lane per conversation tab, all pointing at the same history key', () => {
     const store = new LaneStore();
 

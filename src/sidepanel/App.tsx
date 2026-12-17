@@ -1,10 +1,10 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import type { ChatLanes } from './chat-lane-tabs';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { useChatLane } from './chat-lane-tabs';
 import { getLang, setLang, t } from '../lib/i18n';
 import { syncAllServed } from '../lib/providers/served';
 import { loadSavedRequests, type SavedRequests } from '../lib/netruns/store';
 import { backgroundGroupLabel, isBackgroundTabMode, resolveBackgroundGroupStatus } from '../lib/browser/agent-tabs';
-import { terminalViewMode, useSettings } from '../lib/settings';
+import { activeProvider, terminalViewMode, useSettings } from '../lib/settings';
 import { AutomationTab } from './components/AutomationTab';
 import { AutoAllowBar } from './components/autoallow/AutoAllow';
 import { autoAllow } from '../lib/autoallow/store';
@@ -23,9 +23,11 @@ import {
   useFolders,
   useScopeGroup,
   useTargetTab,
+  type TargetTab,
 } from './hooks';
 import { useTerminal } from './terminal';
 import { usePanelLanes } from './lanes';
+import { useLaneTarget } from './lane-target';
 import { terminalNotificationKey } from '../lib/native/notifications';
 
 const LazyTerminalTab = lazy(() => import('./components/TerminalTab'));
@@ -49,23 +51,18 @@ export function App() {
   /** Requests kept from an automation case, opened from its result row ('missing' once they were deleted). */
   const [savedRequests, setSavedRequests] = useState<SavedRequests | 'missing' | null>(null);
   const [settings, saveSettings] = useSettings();
-  const target = useTargetTab();
-  // The panel's lanes (workspaces §3): one store while the panel is open; MCP sessions work in theirs.
+  // The viewed tab, for the other top tabs (automation, developer tools, translate).
+  const viewTarget = useTargetTab();
+  // The panel's lanes (workspaces §3): one store while the panel is open. The chat works in its
+  // own lane, each MCP session in its own.
   const lanes = usePanelLanes();
-  const agentTabs = useAgentTabs(target, lanes);
+  const chatLane = useChatLane(lanes, settings ? activeProvider(settings)?.name : undefined);
+  const chatTarget = useLaneTarget(lanes, chatLane.id, { pinned: chatLane.pinned });
+  // The other top tabs act on the chat's first picked tab, else the viewed one, as before lanes.
+  const target: TargetTab = { ...viewTarget, tab: chatTarget.tab };
+  const agentTabs = useAgentTabs(lanes);
   const [folders, reloadFolders] = useFolders();
-  // The chat never works in a tab an MCP session's lane has (§3.1 handover).
-  const chatLanes = useMemo<ChatLanes>(
-    () => ({
-      nameOf: (tab) => {
-        const owner = lanes.store.ownerOf(tab);
-        return owner ? lanes.store.get(owner)?.name : undefined;
-      },
-      onTabTaken: (f) => lanes.store.onTabTaken((e) => f(e.tab, lanes.store.get(e.lane)?.name ?? e.lane)),
-    }),
-    [lanes.store],
-  );
-  const chat = useChat(settings, target, folders, chatLanes);
+  const chat = useChat(settings, chatTarget, folders, chatLane);
   // Kept by the panel, not the service worker (which Chrome stops when idle): runs while the panel is open.
   const terminal = useTerminal(!!settings?.terminal?.enabled);
   useEffect(() => {
@@ -98,7 +95,7 @@ export function App() {
       setNotifiedSessionId(undefined);
     }
   }, [notifiedSessionId, settings?.terminal?.enabled, terminal.session?.session_id]);
-  const bridge = useBridge(settings, target, folders, lanes, agentTabs, terminal);
+  const bridge = useBridge(settings, chatTarget, folders, lanes, agentTabs, terminal);
   useDetachOnClose();
   // The auto-allow rule another panel (or this one, before it was closed) switched on, and its countdown.
   useEffect(() => {
@@ -113,7 +110,7 @@ export function App() {
     terminalEnabled: !!settings?.terminal?.enabled,
     viewMode: settings ? terminalViewMode(settings) : 'background',
     hasTerminalSession: !!terminal.session,
-    hasTerminalExited: !!terminal.exited && (agentTabs.count > 0 || target.scopeIds.length > 0 || lanes.tabs.length > 0),
+    hasTerminalExited: !!terminal.exited && (agentTabs.count > 0 || lanes.tabs.length > 0),
     terminalTabActive: chosenTab === 'terminal',
     chatActive,
   });
@@ -129,7 +126,7 @@ export function App() {
       })
     : null;
   const { collapseDeferred } = useScopeGroup(
-    target,
+    chatTarget,
     !!settings && settings.groupTabs !== false,
     bgModeActive,
     // Taken out of a group by the user: the group's lane has let go of it already (useScopeGroup).
@@ -137,6 +134,7 @@ export function App() {
     lanes,
     work,
     backgroundStatus ? backgroundGroupLabel(backgroundStatus) : null,
+    chatLane.id,
   );
   useActivityDisplay(settings, work, backgroundStatus);
   // Local servers serve what is loaded in their own app (Unsloth Studio, LM Studio, Ollama):
@@ -221,7 +219,7 @@ export function App() {
       </div>
       {tab !== 'terminal' && <BridgeConfirmBar bridge={bridge} />}
       {tab !== 'chat' && <ChatApproval chat={chat} />}
-      <ActivityBar work={work} tabs={[...target.scope, ...(target.viewing ? [target.viewing] : [])]} />
+      <ActivityBar work={work} tabs={[...chatTarget.scope, ...(chatTarget.viewing ? [chatTarget.viewing] : [])]} />
       <InterceptBar
         onOpen={() => {
           setSavedRequests(null);
@@ -238,7 +236,7 @@ export function App() {
             chat={chat}
             settings={settings}
             saveSettings={saveSettings}
-            target={target}
+            target={chatTarget}
             folders={folders}
             reloadFolders={reloadFolders}
             openSettings={openSettingsAt}

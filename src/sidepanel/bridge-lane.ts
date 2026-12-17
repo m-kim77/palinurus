@@ -4,6 +4,9 @@ import type { AgentTabSnapshot } from '../lib/browser/agent-tabs';
 import type { TargetTab } from './hooks';
 import type { PanelLanes } from './lanes';
 
+/** The §3.1 handover moves a tab from the idle chat's lane to the first MCP session's (see lane-tabs). */
+export { handOverFromChat } from '../lib/bridge/lane-tabs';
+
 export const NO_TAB = 'Palinurus has no tab to work in: the user should open a web page in this Chrome window.';
 
 /** The agent-tab limit counts a session's first blank tab like any tab an agent opened. */
@@ -37,15 +40,6 @@ export function pickOf(target: TargetTab, fresh: readonly TabId[] = []): LanePic
   return { picked: target.currentIds(), viewed: viewedTab(target), fresh };
 }
 
-/**
- * A tab a lane took leaves the chat's tabs at once (§3.1 handover): the chat can no longer read
- * or act on it between the session's calls.
- */
-export function handOverFromChat(lanes: PanelLanes, target: TargetTab): void {
-  const owned = target.currentIds().filter((tab) => lanes.store.ownerOf(tab) !== undefined);
-  if (owned.length) target.dropFromScope(owned);
-}
-
 /** A blank background tab in the viewed tab's window, for a lane that has none to start in. */
 async function openBlank(target: TargetTab): Promise<TabId> {
   const windowId = target.viewing?.windowId;
@@ -69,7 +63,8 @@ async function newLaneTab(lanes: PanelLanes, lane: LaneId, target: () => TargetT
 /**
  * The tabs a lane's browser call works in. On the lane's first call its first tab is chosen and
  * claimed (§3.1); when the picked and the viewed tab belong to other lanes, or the lane's tabs were
- * all closed, a new tab is opened and the result says so. Tabs the lane takes leave the chat's.
+ * all closed, a new tab is opened and the result says so. A tab taken from the idle chat moves out
+ * of the chat's lane in the same step (handOverFromChat), so it leaves the chat's tabs at once.
  * `target` is read each time it is needed: the call may have waited (the new tab) since it began.
  */
 export async function laneRunTabs(lanes: PanelLanes, lane: LaneId, target: () => TargetTab, agentTabs?: () => AgentTabSnapshot): Promise<LaneRunTabs> {
@@ -78,8 +73,6 @@ export async function laneRunTabs(lanes: PanelLanes, lane: LaneId, target: () =>
   const start = laneStart(lanes.store, lane, pickOf(now, now.takePicks()));
   if (start.kind === 'no-tab') return { error: NO_TAB };
   const run = start.kind === 'tabs' ? { ids: start.tabs, current: start.current } : await newLaneTab(lanes, lane, target, start.note, agentTabs);
-  // After the new tab's wait too: only the tabs lanes have leave the chat's scope as it is then.
-  handOverFromChat(lanes, target());
   lanes.changed();
   return run;
 }

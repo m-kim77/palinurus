@@ -108,13 +108,17 @@ describe('first tab assigned in the store', () => {
 
   it('moves the idle chat’s tab to the first MCP session and tells the chat it lost it', () => {
     const { store, chat, session } = chatWithTab();
+    const left: string[] = [];
+    store.onTabLeft((e) => left.push(`${e.lane}:${e.tab}:${e.reason}`));
 
     const assigned = store.assignFirstTab(session.id, { picked: 5 });
 
     expect(assigned).toMatchObject({ choice: { action: 'claim', tab: 5, handover: chat.id }, from: chat.id });
     expect(store.ownerOf(5)).toBe(session.id);
     expect(store.tabsOf(chat.id)).toEqual([]);
-    expect(store.get(chat.id)?.awaitingTab).toBe(true);
+    expect(left).toEqual([`${chat.id}:5:moved`]);
+    // An idle chat with no tab waits for nothing: it takes the viewed tab when the user sends.
+    expect(store.get(chat.id)?.awaitingTab).toBe(false);
   });
 
   it('refuses the tab when the chat is running and opens a new tab instead', () => {

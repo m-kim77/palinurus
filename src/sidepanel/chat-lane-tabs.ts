@@ -1,62 +1,94 @@
 /**
- * The chat and the MCP sessions' lanes (workspaces §3.1, §4): the chat never works in a lane's tab,
- * and a running chat lets go of a tab the moment a lane is given it (the user dragged it into the
- * lane's group). If the chat was working in that tab, its run stops: moving a tab cancels the run
- * that had it.
+ * The direct chat runs in a lane of its own (workspaces §3.1, §4): its tabs are its lane's in the
+ * panel's lane store, like an MCP session's. A tab is in one lane at most, so the chat never
+ * works in a session's tab. A tab the chat loses while it runs (another lane took it, the user
+ * took it out of the chat's group) leaves the run; losing the one it works in stops the run.
  */
-export interface ChatLanes {
-  /** The name of the lane a tab belongs to, if any. */
-  nameOf: (tab: number) => string | undefined;
-  /** Calls `f` with each tab a lane is given and the lane's name; returns how to stop. */
-  onTabTaken: (f: (tab: number, lane: string) => void) => () => void;
+import { useRef } from 'react';
+import type { LaneScope, LaneScopeSync } from '../lib/bridge/lane-tabs';
+import type { LaneId, LaneStore, TabId, TabLeftEvent } from '../lib/lane';
+import { pinnedTabFromSearch } from './lane-scope';
+import type { PanelLanes } from './lanes';
+
+/** The panel's one conversation tab. Several come with workspaces step 4 (A3). */
+export const CHAT_VIEW = 'v1';
+
+/** The chat's lane, as the chat uses it. */
+export interface ChatLane {
+  readonly store: LaneStore;
+  readonly id: LaneId;
+  /** The tab the panel was opened on (`?tabId=`): it wins over a restored conversation's tabs. */
+  readonly pinned?: TabId;
 }
 
-export const NO_LANES: ChatLanes = { nameOf: () => undefined, onTabTaken: () => () => undefined };
+/**
+ * Makes the panel's chat lane once, for the panel's lifetime: New chat and opening a saved chat
+ * go on in the same lane (as they kept the same tab scope before lanes). The conversation key
+ * is the panel's own; the saved history keeps its own id. `client` names the lane when it is known
+ * (the settings load after the first render, so the panel's first lane is usually "Chat").
+ */
+export function useChatLane(lanes: PanelLanes, client: string | undefined): ChatLane {
+  const lane = useRef<ChatLane | null>(null);
+  lane.current ??= {
+    store: lanes.store,
+    id: lanes.store.ensureChat(`panel-${crypto.randomUUID()}`, CHAT_VIEW, client || 'Chat').id,
+    pinned: pinnedTabFromSearch(location.search),
+  };
+  return lane.current;
+}
+
+/** The name of the lane other than `lane` that has the tab, if one has it. */
+export function otherOwner(store: LaneStore, lane: LaneId, tab: TabId): string | undefined {
+  const owner = store.ownerOf(tab);
+  return owner === undefined || owner === lane ? undefined : (store.get(owner)?.name ?? owner);
+}
+
+/** The tabs of `ids` the lane has: the only ones the chat may start a run in. */
+export function ownTabs(store: LaneStore, lane: LaneId, ids: readonly TabId[]): TabId[] {
+  return ids.filter((id) => store.ownerOf(id) === lane);
+}
 
 /** What of a running chat's tab scope this needs. */
-export interface ChatScope {
+export interface ChatScope extends LaneScope {
   readonly current: number;
   has(tab: number): boolean;
   alias(tab: number): string;
-  remove(tab: number): void;
-}
-
-/** The tabs of `ids` no lane has: the only ones the chat may work in or keep in its scope. */
-export function freeTabs(lanes: ChatLanes, ids: readonly number[]): number[] {
-  return ids.filter((id) => lanes.nameOf(id) === undefined);
-}
-
-function letGo(scope: ChatScope, tab: number, lane: string, stop: (tab: string, lane: string) => void): void {
-  if (!scope.has(tab)) return;
-  const working = scope.current === tab;
-  const alias = scope.alias(tab);
-  scope.remove(tab);
-  if (working) stop(alias, lane);
 }
 
 export interface ChatRunWatch {
-  /** The run's scope is built: tabs given to lanes since the watch began leave it now, later ones at once. */
-  attach(scope: ChatScope): void;
+  /** The run's scope is built: tabs lost since the watch began leave it now, later ones at once. */
+  attach(scope: ChatScope, sync: LaneScopeSync): void;
   /** The run ended. */
   dispose(): void;
 }
 
 /**
- * Watches the lanes for a chat run from the moment it takes the run lock: a tab a lane is given
- * leaves the run's scope; losing the one it works in calls `stop`. Tabs given before the scope is
- * built are let go of when it is attached.
+ * Watches the chat's lane for a run from the moment it takes the run lock. A tab the lane loses
+ * (moved to another lane, or let go of by the user) leaves the run's scope; losing the one it
+ * works in calls `stop` with that tab's alias and the lane that took it (none when the user let
+ * go of it). A closed tab is the scope's own business, as it was before lanes.
  */
-export function watchChatRun(lanes: ChatLanes, stop: (tab: string, lane: string) => void): ChatRunWatch {
-  let scope: ChatScope | undefined;
-  let early: readonly (readonly [number, string])[] = [];
-  const off = lanes.onTabTaken((tab, lane) => {
-    if (scope) letGo(scope, tab, lane, stop);
-    else early = [...early, [tab, lane]];
+export function watchChatRun(store: LaneStore, lane: LaneId, stop: (tab: string, lane?: string) => void): ChatRunWatch {
+  let run: { scope: ChatScope; sync: LaneScopeSync } | undefined;
+  let early: TabLeftEvent[] = [];
+  const letGo = (e: TabLeftEvent) => {
+    if (!run || e.reason === 'closed' || store.ownerOf(e.tab) === lane) return;
+    const { scope, sync } = run;
+    const working = scope.current === e.tab && scope.has(e.tab);
+    const alias = scope.has(e.tab) ? scope.alias(e.tab) : '';
+    if (!sync.revoke(e.tab, scope) || !working) return;
+    const to = store.ownerOf(e.tab);
+    stop(alias, to === undefined ? undefined : (store.get(to)?.name ?? to));
+  };
+  const off = store.onTabLeft((e) => {
+    if (e.lane !== lane) return;
+    if (run) letGo(e);
+    else early = [...early, e];
   });
   return {
-    attach(s) {
-      scope = s;
-      for (const [tab, lane] of early) letGo(s, tab, lane, stop);
+    attach(scope, sync) {
+      run = { scope, sync };
+      for (const e of early) letGo(e);
       early = [];
     },
     dispose: off,

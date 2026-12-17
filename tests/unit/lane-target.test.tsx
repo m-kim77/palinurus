@@ -361,7 +361,8 @@ describe('the lane-backed target and the lane store', () => {
     await run(() => r.target().setScope([6]));
     expect(store.ownerOf(5)).toBeUndefined();
     await run(() => r.target().setScope([]));
-    expect(store.get(lane)?.awaitingTab).toBe(true);
+    // An idle chat that let go of its tabs waits for nothing (no "waiting" dot).
+    expect(store.get(lane)?.awaitingTab).toBe(false);
   });
 
   it('follows the store when a tab is claimed or released from outside', async () => {
@@ -373,17 +374,30 @@ describe('the lane-backed target and the lane store', () => {
     expect(r.target().lockLost).toBe(false);
   });
 
-  it('does not take a tab another lane owns: setScope leaves it out, a pick does nothing', async () => {
+  it('does not take a tab another lane owns, and says so: setScope returns it, a pick returns false', async () => {
     const { r, store, lane, other } = await withOther();
     store.claim(other, 5);
-    await run(() => r.target().setScope([5, 6], 'user'));
+    let refused: number[] = [];
+    await run(() => void (refused = r.target().setScope([5, 6], 'user')));
+    expect(refused).toEqual([5]);
     expect(r.target().scopeIds).toEqual([6]);
     expect(store.ownerOf(5)).toBe(other);
-    await run(() => r.target().pickTab(5));
+    let taken = true;
+    await run(() => void (taken = r.target().pickTab(5)));
+    expect(taken).toBe(false);
     expect(r.target().scopeIds).toEqual([6]);
-    expect(r.target().takePicks()).toEqual([]);
     expect(store.tabsOf(other)).toEqual([5]);
     expect(store.tabsOf(lane)).toEqual([6]);
+  });
+
+  it('a pick of another lane’s tab still counts as a pick (the only MCP session moves there); one let go of does not', async () => {
+    const { r, store, other } = await withOther();
+    store.claim(other, 5);
+    await run(() => void r.target().pickTab(5));
+    expect(r.target().takePicks()).toEqual([5]);
+    await run(() => void r.target().pickTab(5));
+    store.release(other, 5);
+    expect(r.target().takePicks()).toEqual([]);
   });
 
   it('a tab another lane takes leaves the scope at once, without the lost-lock notice', async () => {

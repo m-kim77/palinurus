@@ -158,7 +158,8 @@ export class LaneStore {
     const step = owners.releaseTab(this.table, lane, tab);
     this.table = step.state;
     if (step.result) {
-      this.awaitTabIfEmpty(lane);
+      // A chat lets go of its own tabs (New chat, the user's choice); only a tab closed or taken is lost.
+      if (this.get(lane)?.kind !== 'chat') this.awaitTabIfEmpty(lane);
       this.left({ lane, tab, reason: 'released' });
     }
     return step.result;
@@ -175,7 +176,7 @@ export class LaneStore {
     const { from, version, changed } = step.result;
     this.registry = reg.patchLane(this.registry, to, { awaitingTab: false, firstTabAssigned: true });
     const lastTabGone = changed && from !== undefined && owners.tabsOf(this.table, from).length === 0;
-    if (lastTabGone && from && !opts.lent) this.registry = reg.patchLane(this.registry, from, { awaitingTab: true });
+    if (lastTabGone && from && !opts.lent && this.mayAwait(from)) this.registry = reg.patchLane(this.registry, from, { awaitingTab: true });
     if (changed && from !== undefined && from !== to) this.left({ lane: from, tab, reason: 'moved' });
     if (changed) this.taken({ lane: to, tab });
     return { ok: true, changed, ...(from ? { from } : {}), version, lastTabGone };
@@ -264,13 +265,27 @@ export class LaneStore {
 
   /** A lane that has no tab waits for one. Returns whether it does. */
   awaitTabIfEmpty(id: LaneId): boolean {
-    if (!this.live(id) || this.tabsOf(id).length > 0) return false;
+    if (!this.live(id) || this.tabsOf(id).length > 0 || !this.mayAwait(id)) return false;
     this.registry = reg.patchLane(this.registry, id, { awaitingTab: true });
     return true;
   }
 
+  /** The lane no longer waits for a tab (a chat that starts over). */
+  stopAwaitingTab(id: LaneId): void {
+    if (this.get(id)?.awaitingTab) this.registry = reg.patchLane(this.registry, id, { awaitingTab: false });
+  }
+
+  /**
+   * Whether losing its last tab makes the lane wait for one. An idle chat with no tab waits for
+   * nothing: it takes the viewed tab when the user sends. Only a chat at work waits (§4).
+   */
+  private mayAwait(id: LaneId): boolean {
+    const lane = this.live(id);
+    return !!lane && (lane.kind !== 'chat' || lane.activity !== 'idle');
+  }
+
   private awaitIfLast(gone: owners.GoneOutcome): void {
-    if (gone.owner && gone.lastTabGone) this.registry = reg.patchLane(this.registry, gone.owner, { awaitingTab: true });
+    if (gone.owner && gone.lastTabGone && this.mayAwait(gone.owner)) this.registry = reg.patchLane(this.registry, gone.owner, { awaitingTab: true });
   }
 
   /** No other live MCP lane exists at all, whether or not it holds a tab. */

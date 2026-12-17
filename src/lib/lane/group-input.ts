@@ -27,7 +27,7 @@ export interface LaneGroupInput extends LaneGroupBase {
   readonly label?: { readonly title: string; readonly color: GroupColor };
 }
 
-/** The lane's group inputs. The chat is not a lane yet, so it is left out; its tabs keep their own group. */
+/** The lane's group inputs. Chat lanes are left out: a chat's tabs are the chat's own group, under the chat's label (LaneGroups' chat group). */
 export function laneGroupBases(store: LaneStore): LaneGroupBase[] {
   return store
     .list()

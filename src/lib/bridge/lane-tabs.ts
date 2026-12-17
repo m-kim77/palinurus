@@ -5,7 +5,7 @@
  * (open_tab, a tab a page opened, close_tab) go back to the lane; a tab the lane loses meanwhile
  * (the user ungrouped it, another lane took it) leaves the call at once.
  */
-import { NOTE_NEW_TAB, NOTE_VIEWED_TAKEN, type LaneId, type LaneStore, type TabId } from '../lane';
+import { activityOf, NOTE_NEW_TAB, NOTE_VIEWED_TAKEN, type LaneId, type LaneStore, type TabId } from '../lane';
 
 export { NOTE_NEW_TAB, NOTE_VIEWED_TAKEN };
 export const NOTE_NOTHING_PICKED = 'No tab was picked or viewed, so this session started in a new tab.';
@@ -40,9 +40,21 @@ export function soleMcpLane(store: LaneStore, lane: LaneId): boolean {
   return live.length === 1 && live[0].id === lane;
 }
 
-/** Claims the picked tabs no lane has; returns those it took. */
+/**
+ * The §3.1 handover: the first MCP session (no other live one) takes the tab from the direct chat
+ * that has it, only while that chat is idle (not running, paused or waiting for the user). The tab
+ * moves between the lanes in one step. True when it is the session's now.
+ */
+export function handOverFromChat(store: LaneStore, lane: LaneId, tab: TabId): boolean {
+  const owner = store.ownerOf(tab);
+  const from = owner === undefined ? undefined : store.get(owner);
+  if (!from || from.kind !== 'chat' || activityOf(from) !== 'idle' || !soleMcpLane(store, lane)) return false;
+  return store.move(tab, lane).ok;
+}
+
+/** Takes the picked tabs no lane has, and those the handover rule lets it take from the chat; returns those it took. */
 function adoptPicked(store: LaneStore, lane: LaneId, picked: readonly TabId[]): TabId[] {
-  return picked.filter((tab) => store.ownerOf(tab) === undefined && store.claim(lane, tab).ok);
+  return picked.filter((tab) => (store.ownerOf(tab) === undefined ? store.claim(lane, tab).ok : handOverFromChat(store, lane, tab)));
 }
 
 function otherLaneHasTabs(store: LaneStore, lane: LaneId): boolean {

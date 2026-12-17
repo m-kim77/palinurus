@@ -9,7 +9,8 @@ import { runTask } from '../../lib/agent/split';
 import { buildUserTurn, type Attachment } from '../../lib/agent/prompt';
 import { liveChatToolContext } from '../../lib/agent/chat-tool-context';
 import { newSessionAllowance, type AskKind, type AskOffer, type ConfirmChoice } from '../../lib/agent/allow';
-import { freeTabs, NO_LANES, watchChatRun, type ChatLanes } from '../chat-lane-tabs';
+import { otherOwner, ownTabs, watchChatRun, type ChatLane } from '../chat-lane-tabs';
+import { LaneScopeSync } from '../../lib/bridge/lane-tabs';
 import { runLock } from '../../lib/agent/runlock';
 import { describeCall } from '../../lib/agent/tools';
 import type { SnapshotMemo } from '../../lib/browser/delta';
@@ -38,13 +39,15 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 
 /** The chat stopped because a session was given the tab it works in. */
 const tookTab = (lane: string, tab: string) => t(`${lane}이(가) ${tab} 탭을 가져가서 멈췄습니다.`, `${lane} took ${tab}, so the chat stopped.`);
+/** The chat stopped because the user took the tab it works in out of its tabs. */
+const leftChat = (tab: string) => t(`${tab} 탭이 채팅의 탭에서 빠져서 멈췄습니다.`, `${tab} left the chat's tabs, so the chat stopped.`);
 
 /**
- * `lanes`: the MCP sessions' lanes. The chat never reads or acts on a lane's tab (workspaces §3.1):
- * it was handed over when the session took it, and a running chat lets go of it (see chat-lane-tabs).
+ * The chat runs in its own lane (`lane`; workspaces §3.1): `target` is that lane's tabs. The chat
+ * never reads or acts on another lane's tab, and a tab it loses while it runs leaves the run (see
+ * chat-lane-tabs). While it runs no MCP session may take its tabs; when idle, only the first may.
  */
-export function useChat(settings: Settings | null, target: TargetTab, folders: FolderSource[], lanes: ChatLanes = NO_LANES) {
-  const laneOf = lanes.nameOf;
+export function useChat(settings: Settings | null, target: TargetTab, folders: FolderSource[], lane: ChatLane) {
   const [items, setItemsState] = useState<UIItem[]>([]);
   const itemsRef = useRef<UIItem[]>([]);
   const setItems = (next: UIItem[] | ((prev: UIItem[]) => UIItem[])) => {
@@ -78,11 +81,18 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const runningRef = useRef(false);
   const setRunning = (v: boolean) => {
     runningRef.current = v;
+    // At once, not after a render: from here no session may take the chat's tabs (§3.1).
+    lane.store.setActivity(lane.id, v ? 'running' : 'idle');
     setRunningState(v);
   };
   const [thinking, setThinking] = useState(false);
   const [locked, setLocked] = useState(runLock.busy);
   useEffect(() => runLock.subscribe(setLocked), []);
+  // What the lane shows while the chat runs: paused, or waiting for the user's answer.
+  const waitingForUser = !!(pending || identityPending || captchaPending || unlockPending);
+  useEffect(() => {
+    if (runningRef.current) lane.store.setActivity(lane.id, paused ? 'paused' : waitingForUser ? 'waiting' : 'running');
+  }, [lane, running, paused, waitingForUser]);
   useEffect(() => {
     listChatSessions()
       .then(setSessions)
@@ -144,8 +154,9 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     sessionCreatedAt.current = chat.sessionCreatedAt ?? 0;
     uid = Math.max(uid, ...chat.items.map((x) => x.id + 1));
     setItems(chat.items);
-    // A tab picked as the panel opened (?tabId=) wins over the saved ones.
-    if (!target.scopeIds.length && chat.scope.ids.length) target.setScope(chat.scope.ids, chat.scope.by);
+    // A tab picked as the panel opened (?tabId=) wins over the saved ones, even one closed since.
+    // loadChat has left out the saved tabs closed since: those are not claimed.
+    if (lane.pinned == null && !target.currentIds().length && chat.scope.ids.length) target.setScope(chat.scope.ids, chat.scope.by);
   };
 
   const onUnsaved = (reason: string) => {
@@ -178,6 +189,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     allowance.current = newSessionAllowance();
     // A tab the chat took by itself is let go; tabs the user picked stay picked.
     if (target.scopeBy === 'chat') target.setScope([], 'chat');
+    // A new chat waits for no tab, even if the last one lost its tab while working.
+    lane.store.stopAwaitingTab(lane.id);
     setItems([]);
   };
 
@@ -204,6 +217,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     attachmentsByItemId.current = new Map();
     allowance.current = newSessionAllowance();
     if (target.scopeBy === 'chat') target.setScope([], 'chat');
+    lane.store.stopAwaitingTab(lane.id);
     uid = Math.max(uid, ...loaded.items.map((x) => x.id + 1));
     setItems(loaded.items);
   };
@@ -288,21 +302,22 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     }
     // The chat keeps working in its own tabs whichever tab the user looks at. With none picked,
     // it takes the tab being viewed now and keeps it until New chat.
+    const { store, id: laneId } = lane;
     const now = target.currentIds();
-    let ids = now.filter((id) => laneOf(id) === undefined);
-    if (ids.length !== now.length) target.dropFromScope(now.filter((id) => !ids.includes(id)));
+    // A tab owned by another lane is not the chat's to use.
+    let ids = now.filter((id) => otherOwner(store, laneId, id) === undefined);
     if (!ids.length) {
-      if (!target.viewing?.id) {
+      const viewed = target.viewing?.id;
+      if (viewed == null) {
         push({ kind: 'error', text: t('대상 탭을 찾을 수 없습니다.', 'The target tab could not be found.') });
         return;
       }
-      const owner = laneOf(target.viewing.id);
-      if (owner) {
+      if (target.setScope([viewed], 'chat').length) {
+        const owner = otherOwner(store, laneId, viewed) ?? t('다른 세션', 'Another session');
         push({ kind: 'error', text: t(`이 탭은 ${owner}이(가) 쓰고 있습니다. 다른 탭을 보거나 고른 뒤 보내세요.`, `${owner} works in this tab. View or pick another tab, then send again.`) });
         return;
       }
-      ids = [target.viewing.id];
-      target.setScope(ids, 'chat');
+      ids = [viewed];
     }
     onAccepted?.();
     // The chat used the user's picks: a lone MCP session follows only picks made after this.
@@ -329,9 +344,9 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     abort.current = ctrl;
     // From the moment the run holds the lock: a tab the user drags into a session's group leaves
     // the run; losing the one it works in stops it (§4).
-    const watch = watchChatRun(lanes, (tab, lane) => {
+    const watch = watchChatRun(store, laneId, (tab, to) => {
       if (chatGen.current !== sendGen) return;
-      push({ kind: 'info', text: tookTab(lane, tab) });
+      push({ kind: 'info', text: to ? tookTab(to, tab) : leftChat(tab) });
       ctrl.abort();
     });
     setPauseRequested(false);
@@ -383,28 +398,32 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     const vaultLocked = !vault && (await getVaultStatus().catch(() => 'empty')) === 'locked';
     // Labels and sites only: the profile values never enter the run's context.
     const identity = await loadIdentityHints();
-    // Read again after those waits: a tab a session was given meanwhile is not the chat's to use.
-    const runIds = freeTabs(lanes, ids);
+    // Read again after those waits: a tab the chat lost meanwhile is not the chat's to use.
+    const runIds = ownTabs(store, laneId, ids);
     if (!runIds.includes(startId)) {
       watch.dispose();
-      if (chatGen.current === sendGen) push({ kind: 'info', text: tookTab(lanes.nameOf(startId) ?? '', alias(startId)) });
+      const to = otherOwner(store, laneId, startId);
+      if (chatGen.current === sendGen) push({ kind: 'info', text: to ? tookTab(to, alias(startId)) : leftChat(alias(startId)) });
       runFrom.current = null;
       runLock.set(false);
       setRunning(false);
       if (abort.current === ctrl) abort.current = null;
       return;
     }
-    const scope = new TabScope(runIds, startId, aliases.current, {
+    // The run's tabs and the chat's lane kept in step: what the run gains is claimed, what it closes is let go of.
+    const sync = new LaneScopeSync(store, laneId, runIds);
+    const scope: TabScope = new TabScope(runIds, startId, aliases.current, {
       signal: ctrl.signal,
       closable: closableTabs.current,
-      // A tab the AI opened joins the chat's tabs (and shows up in the panel).
-      onChange: (next, cur) => {
+      // A tab the AI opened joins the chat's lane (and shows up in the panel). One another lane
+      // took meanwhile is refused: it leaves the run again (that change reports itself).
+      onChange: (_next, cur) => {
         if (chatGen.current !== sendGen) return;
-        // Never a session's tab: one the user dragged into a session's group stays out.
-        target.setScope(freeTabs(lanes, next));
+        if (sync.apply(scope)) return;
         lastTabId.current = cur;
         setCurrentTab(cur);
       },
+      onTabReplaced: (oldId, newId) => void store.tabReplaced(oldId, newId),
     });
     /** Shows the confirm bar and waits for the user's answer; stopping the run denies. */
     const ask = (what: string, kind: AskKind, _host?: string, offer?: AskOffer) =>
@@ -698,7 +717,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     };
     // Exposed for debugging from DevTools / tests: the raw conversation sent to the model.
     (window as unknown as { __bpHistory: ChatMessage[] }).__bpHistory = history.current;
-    watch.attach(scope);
+    watch.attach(scope, sync);
     try {
       await scope.begin();
       await runTask({

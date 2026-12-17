@@ -16,23 +16,11 @@ import {
 import { GROUP_TITLE } from '../lib/browser/tabgroup';
 import type { GroupColor } from '../lib/activity/brand';
 import { LaneGroups } from '../lib/browser/lane-groups';
-import { liveLaneTabs, scopeEdit } from '../lib/bridge/lane-tabs';
-import { withActivity, withTerminalLabel } from '../lib/lane';
+import { liveLaneTabs } from '../lib/bridge/lane-tabs';
+import { withActivity, withTerminalLabel, type LaneId } from '../lib/lane';
 import { PickLog } from './pick-log';
 import type { PanelLanes } from './lanes';
-
-/** The chat's tabs and every live lane's, once each. */
-function combinedTabs(chat: readonly number[], lanes: readonly number[]): number[] {
-  return [...new Set([...chat, ...lanes])];
-}
-
-/** A new combined list for the chat and the lanes: each keeps what is still there, swapped tabs under their new id. */
-function applyCombined(target: TargetTab, lanes: PanelLanes | undefined, before: readonly number[], after: number[]) {
-  const { removed, replaced } = scopeEdit(before, after);
-  const swap = new Map(replaced);
-  target.setScope(target.scopeIds.filter((id) => !removed.includes(id)).map((id) => swap.get(id) ?? id));
-  lanes?.edit(before, after);
-}
+import { useTabInfo, useViewedTab } from './tab-info';
 
 export interface TargetTab {
   /** The tab the other panels (translate, network, automation) act on: the first tab the user picked, else the one they are viewing. */
@@ -44,14 +32,14 @@ export interface TargetTab {
   scopeIds: number[];
   /** Who chose the scope: the user, or a chat that started on the viewed tab and keeps it (New chat lets go). */
   scopeBy: 'user' | 'chat';
-  /** Replace the scope; `by` defaults to who chose it so far. */
-  setScope: (ids: number[], by?: 'user' | 'chat') => void;
+  /** Replace the scope; `by` defaults to who chose it so far. Returns the tabs it could not take (another lane has them). */
+  setScope: (ids: number[], by?: 'user' | 'chat') => number[];
   /** The scope as it is now, not as of the last render: read it where a decision is made. */
   currentIds: () => number[];
   /** Takes these tabs out of the scope as it is now; the rest, and who chose it, stay. */
   dropFromScope: (ids: readonly number[]) => void;
-  /** The user picked this tab in the panel's picker: it joins the scope, chosen by the user, and counts as a pick. */
-  pickTab: (id: number) => void;
+  /** The user picked this tab in the panel's picker: it joins the scope, chosen by the user, and counts as a pick. False when it could not join (another lane has it). */
+  pickTab: (id: number) => boolean;
   /** The tabs the user picked since the last call of this, still in the scope (see PickLog). */
   takePicks: () => number[];
   /** Every tab of the scope was closed, so the chat follows the viewed tab again. */
@@ -63,6 +51,8 @@ export interface TargetTab {
  * is viewing when it starts and keeps it for the whole conversation, while the user goes on to
  * other tabs. The user can instead pick one or more tabs; the AI then only ever sees those.
  * `?tabId=N` starts with that tab picked (tests, panel opened as a page).
+ * The chat's own tabs are its lane's (useLaneTarget); this one serves the viewed tab and the
+ * other top tabs (automation, developer tools, translate), and is in no lane.
  */
 export function useTargetTab(): TargetTab {
   const [ids, setIds] = useState<number[]>(() => {
@@ -70,52 +60,15 @@ export function useTargetTab(): TargetTab {
     return pinned ? [Number(pinned)] : [];
   });
   const [by, setBy] = useState<'user' | 'chat'>('user');
-  const [viewing, setViewing] = useState<chrome.tabs.Tab | null>(null);
-  const [tabs, setTabs] = useState<Map<number, chrome.tabs.Tab>>(new Map());
   const [lockLost, setLockLost] = useState(false);
   const idsRef = useRef(ids);
   idsRef.current = ids;
   const key = ids.join(',');
+  const viewing = useViewedTab();
+  const tabs = useTabInfo(ids);
 
-  // The viewed tab.
+  // Closed tabs leave the scope, replaced tabs keep their place.
   useEffect(() => {
-    let windowId: number | undefined;
-    let live = true;
-    let seq = 0;
-    const refresh = async () => {
-      const my = ++seq;
-      if (windowId == null) windowId = (await chrome.windows.getCurrent()).id;
-      const [t] = await chrome.tabs.query({ active: true, windowId });
-      // A slower, older lookup must not overwrite a newer one.
-      if (live && my === seq) setViewing(t ?? null);
-    };
-    refresh();
-    const onUpdated = (_id: number, info: { status?: string; title?: string; url?: string }) => {
-      if (info.status || info.title || info.url) refresh();
-    };
-    chrome.tabs.onActivated.addListener(refresh);
-    chrome.tabs.onUpdated.addListener(onUpdated);
-    return () => {
-      live = false;
-      chrome.tabs.onActivated.removeListener(refresh);
-      chrome.tabs.onUpdated.removeListener(onUpdated);
-    };
-  }, []);
-
-  // The scope's tabs, kept up to date; closed tabs leave it, replaced tabs keep their place.
-  useEffect(() => {
-    let live = true;
-    let seq = 0;
-    const refresh = async () => {
-      const my = ++seq;
-      const found = await Promise.all(idsRef.current.map((id) => chrome.tabs.get(id).catch(() => undefined)));
-      if (!live || my !== seq) return;
-      setTabs(new Map(found.filter((t): t is chrome.tabs.Tab => !!t?.id).map((t) => [t.id!, t])));
-    };
-    refresh();
-    const onUpdated = (id: number, info: { status?: string; title?: string; url?: string }) => {
-      if ((info.status || info.title || info.url) && idsRef.current.includes(id)) refresh();
-    };
     const onRemoved = (id: number) => {
       if (!idsRef.current.includes(id)) return;
       const rest = idsRef.current.filter((x) => x !== id);
@@ -125,12 +78,9 @@ export function useTargetTab(): TargetTab {
     const onReplaced = (added: number, removed: number) => {
       if (idsRef.current.includes(removed)) setIds(idsRef.current.map((x) => (x === removed ? added : x)));
     };
-    chrome.tabs.onUpdated.addListener(onUpdated);
     chrome.tabs.onRemoved.addListener(onRemoved);
     chrome.tabs.onReplaced.addListener(onReplaced);
     return () => {
-      live = false;
-      chrome.tabs.onUpdated.removeListener(onUpdated);
       chrome.tabs.onRemoved.removeListener(onRemoved);
       chrome.tabs.onReplaced.removeListener(onReplaced);
     };
@@ -142,6 +92,7 @@ export function useTargetTab(): TargetTab {
     idsRef.current = unique;
     setIds(unique);
     if (who) setBy(who);
+    return [];
   }, []);
 
   const picks = useRef(new PickLog());
@@ -157,6 +108,7 @@ export function useTargetTab(): TargetTab {
     (id: number) => {
       picks.current.record(id);
       setScope([...idsRef.current, id], 'user');
+      return true;
     },
     [setScope],
   );
@@ -188,20 +140,18 @@ export interface AgentTabsController extends AgentTabSnapshot {
  * Tracks agent-opened (closable) tabs in the current session, discards idle ones after 5 minutes
  * while not running, and provides batch cleanup (never closing the last remaining tab).
  */
-export function useAgentTabs(target: TargetTab, lanes?: PanelLanes): AgentTabsController {
-  const targetRef = useRef(target);
-  targetRef.current = target;
+export function useAgentTabs(lanes: PanelLanes): AgentTabsController {
   const lanesRef = useRef(lanes);
   lanesRef.current = lanes;
-  // The tabs the agents work in: the chat's and the MCP sessions' lanes'.
-  const scopeIds = () => combinedTabs(targetRef.current.scopeIds, lanesRef.current ? liveLaneTabs(lanesRef.current.store) : []);
+  // The tabs the agents work in: every live lane's, the chat's included.
+  const scopeIds = () => liveLaneTabs(lanesRef.current.store);
   const removedListeners = useRef(new Set<(tabId: number) => void>());
   const replacedListeners = useRef(new Set<(oldId: number, newId: number) => void>());
   const trackerRef = useRef<AgentTabTracker | null>(null);
   if (!trackerRef.current) {
     trackerRef.current = new AgentTabTracker({
       getScopeIds: scopeIds,
-      setScopeIds: (ids) => applyCombined(targetRef.current, lanesRef.current, scopeIds(), ids),
+      setScopeIds: (ids) => lanesRef.current.edit(scopeIds(), ids),
       onBeforeDiscard: (id) => debuggerManager.detach(id),
       onTabRemoved: (id) => {
         for (const fn of removedListeners.current) fn(id);
@@ -273,7 +223,8 @@ export function useAgentTabs(target: TargetTab, lanes?: PanelLanes): AgentTabsCo
 /**
  * Shows the chat's tabs as a "🤖 Pilot" tab group and each MCP lane's tabs as a group of its own
  * (its name, colour and what it does), and takes tabs the user drags in or out of a group into or
- * out of that group's tabs (Settings → agent, on by default).
+ * out of that group's tabs (Settings → agent, on by default). `target` is the chat's lane-backed
+ * target and `chatLane` its lane: the chat's group is that lane's, under the chat's own label.
  */
 export function useScopeGroup(
   target: TargetTab,
@@ -284,11 +235,14 @@ export function useScopeGroup(
   work: readonly ActivityEntry[] = [],
   /** Terminal background mode's label ("🤖 Pilot ●/!/✓"): the terminal CLI's lane groups show it. */
   terminalLabel?: { title: string; color: GroupColor } | null,
+  chatLane?: LaneId,
 ): { collapseDeferred: boolean } {
   const targetRef = useRef(target);
   targetRef.current = target;
   const lanesRef = useRef(lanes);
   lanesRef.current = lanes;
+  const chatLaneRef = useRef(chatLane);
+  chatLaneRef.current = chatLane;
   const onLeaveRef = useRef(onTabLeftScope);
   onLeaveRef.current = onTabLeftScope;
   const group = useRef<LaneGroups | null>(null);
@@ -296,16 +250,20 @@ export function useScopeGroup(
     group.current = new LaneGroups({
       onJoin: (lane, id) => {
         const t = targetRef.current;
-        // Into a lane's group: the lane's now, and no longer the chat's (§3.1 handover).
-        if (lane) {
-          lanesRef.current?.join(lane, id);
-          t.dropFromScope([id]);
-        } else if (!t.scopeIds.includes(id)) t.setScope([...t.scopeIds, id], 'user');
+        // Dragged into a group: the tab moves to that group's lane, whichever lane had it (the
+        // chat's included: a running chat that had it stops, §4).
+        const to = lane ?? chatLaneRef.current;
+        if (to) lanesRef.current?.join(to, id);
+        // The chat's group: chosen by the user.
+        if (!lane) {
+          const ids = t.currentIds();
+          t.setScope(ids.includes(id) ? ids : [...ids, id], 'user');
+        }
       },
       onLeave: (lane, id) => {
         const t = targetRef.current;
-        if (t.scopeIds.includes(id)) t.setScope(t.scopeIds.filter((x) => x !== id), 'user');
         if (lane) lanesRef.current?.leaveFrom(lane, id);
+        else if (t.currentIds().includes(id)) t.setScope(t.currentIds().filter((x) => x !== id), 'user');
         onLeaveRef.current?.(id);
       },
       onDoneGone: (lane) => lanesRef.current?.forget(lane),

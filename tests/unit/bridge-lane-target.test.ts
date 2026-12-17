@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { LaneStore } from '../../src/lib/lane';
 import { PickLog } from '../../src/sidepanel/pick-log';
+import { liveLaneTabs } from '../../src/lib/bridge/lane-tabs';
+import { dropLaneTabs, setLaneScope } from '../../src/sidepanel/lane-scope';
 import type { TargetTab } from '../../src/sidepanel/hooks';
 import type { PanelLanes } from '../../src/sidepanel/lanes';
 
@@ -15,24 +17,25 @@ vi.stubGlobal('chrome', {
 });
 const { laneRunTabs } = await import('../../src/sidepanel/bridge-lane');
 
-/** The panel's target as useTargetTab keeps it: one live scope, read and changed in place. */
-function liveTarget(ids: number[], viewing?: number) {
-  let scope = [...ids];
+/** The chat's target as useLaneTarget keeps it: the chat lane's tabs, read and changed in place. */
+function liveTarget(store: LaneStore, ids: number[], viewing?: number) {
+  const chat = store.ensureChat('conv', 'v1', 'Sonnet').id;
+  setLaneScope(store, chat, ids);
   const picks = new PickLog();
   const target = {
     viewing: viewing === undefined ? null : ({ id: viewing, url: 'https://shop.test/' } as chrome.tabs.Tab),
     scopeBy: 'user' as const,
     get scopeIds() {
-      return [...scope];
+      return store.tabsOf(chat);
     },
-    setScope: (next: number[]) => void (scope = [...next]),
-    currentIds: () => [...scope],
-    dropFromScope: (drop: readonly number[]) => void (scope = scope.filter((t) => !drop.includes(t))),
+    setScope: (next: number[]) => setLaneScope(store, chat, next).refused,
+    currentIds: () => store.tabsOf(chat),
+    dropFromScope: (drop: readonly number[]) => void dropLaneTabs(store, chat, drop),
     pickTab: (id: number) => {
       picks.record(id);
-      scope = [...scope, id];
+      return store.claim(chat, id).ok;
     },
-    takePicks: () => picks.take(scope),
+    takePicks: () => picks.take(liveLaneTabs(store)),
   } as unknown as TargetTab;
   return target;
 }
@@ -48,7 +51,7 @@ describe('a lane’s call reads the panel’s target when it decides, not when t
     const store = new LaneStore();
     const [a, b] = [mcp(store, 's1'), mcp(store, 's2')];
     store.claim(a, 1);
-    const target = liveTarget([1]);
+    const target = liveTarget(store, [1]);
     const running = laneRunTabs(panelLanes(store), b, () => target);
     // While Chrome opens b's tab, the user picks tab 7 for the chat.
     target.pickTab(7);
@@ -61,7 +64,7 @@ describe('a lane’s call reads the panel’s target when it decides, not when t
     const store = new LaneStore();
     const a = mcp(store, 's1');
     store.claim(a, 1);
-    const target = liveTarget([1]);
+    const target = liveTarget(store, [1]);
     target.pickTab(2);
     // The user changes their mind before the call (still waiting for its proof) gets to decide.
     target.dropFromScope([2]);
@@ -74,7 +77,7 @@ describe('a lane’s call reads the panel’s target when it decides, not when t
     const store = new LaneStore();
     const a = mcp(store, 's1');
     store.claim(a, 1);
-    const target = liveTarget([5]);
+    const target = liveTarget(store, [5]);
     target.pickTab(2);
     const run = await laneRunTabs(panelLanes(store), a, () => target);
     expect(run).toEqual({ ids: [1, 2], current: 2 });
