@@ -86,3 +86,41 @@ func TestSessionDirPID(t *testing.T) {
 		}
 	}
 }
+
+func TestNewSessionEnvDirMakesOnlyAPrivateMCPFolder(t *testing.T) {
+	parent := t.TempDir()
+	first, err := NewSessionEnvDir(parent, 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewSessionEnvDir(parent, 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("two sessions got the same folder")
+	}
+	for _, root := range []string{first, second} {
+		if pid, ok := SessionDirPID(filepath.Base(root)); !ok || pid != 4321 {
+			t.Fatalf("name %q: pid %d ok %v", root, pid, ok)
+		}
+		for _, dir := range []string{root, filepath.Join(root, SessionMCPName)} {
+			info, err := os.Stat(dir)
+			if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Fatalf("%s: %v %v", dir, info, err)
+			}
+		}
+		entries, _ := os.ReadDir(root)
+		if len(entries) != 1 {
+			t.Fatalf("%s holds %d entries; want only m", root, len(entries))
+		}
+	}
+}
+
+func TestNewSessionEnvDirRefusesTheSharedTempAndNoParent(t *testing.T) {
+	for _, parent := range []string{"", "relative", "/tmp", "/private/tmp"} {
+		if _, err := NewSessionEnvDir(parent, 1); err == nil {
+			t.Errorf("parent %q accepted", parent)
+		}
+	}
+}

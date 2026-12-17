@@ -258,48 +258,6 @@ func TestCloseEndsEverySessionAndRemovesTheirFolders(t *testing.T) {
 	}
 }
 
-func TestExclusiveResourceAllowsOneLiveSession(t *testing.T) {
-	manager := &AgentManager{}
-	log := newEventLog(t, manager)
-	first, err := manager.Start(StartRequest{Exclusive: "env"}, namedShell{name: "one"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan := planWithTemp(t)
-	_, err = manager.Start(StartRequest{Exclusive: "env", Plan: plan}, namedShell{name: "two"})
-	userErr, ok := AsUserError(err)
-	if !errors.Is(err, ErrExclusiveBusy) || !ok || userErr.Code != "unprotected_session_busy" {
-		t.Fatalf("second exclusive start = %v", err)
-	}
-	if _, err := os.Stat(plan.SessionDir()); !os.IsNotExist(err) {
-		t.Fatalf("refused start kept its session folder: %v", err)
-	}
-	for _, key := range []string{"", "other"} {
-		if _, err := manager.Start(StartRequest{Exclusive: key}, namedShell{name: "free"}); err != nil {
-			t.Fatalf("start with key %q: %v", key, err)
-		}
-	}
-	if err := first.RequestStop(); err != nil {
-		t.Fatal(err)
-	}
-	log.waitExit(first.ID)
-	if _, err := manager.Start(StartRequest{Exclusive: "env"}, namedShell{name: "three"}); err != nil {
-		t.Fatalf("exclusive start after the holder ended: %v", err)
-	}
-}
-
-func TestFailedStartReleasesItsExclusiveResource(t *testing.T) {
-	manager := &AgentManager{}
-	captureEvents(t, manager)
-	if _, err := manager.Start(StartRequest{Exclusive: "env"}, failingStart{}); err == nil {
-		t.Fatal("failing adapter started")
-	}
-	if _, err := manager.Start(StartRequest{Exclusive: "env"}, namedShell{name: "one"}); err != nil {
-		t.Fatalf("start after a failed one: %v", err)
-	}
-}
-
-// fixedFile writes one file at a fixed path, like an adapter that shares a
 // session file between sessions.
 type fixedFile struct {
 	namedShell

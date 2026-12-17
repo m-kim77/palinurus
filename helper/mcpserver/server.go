@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/m-kim77/palinurus/helper/bridge"
+	"github.com/m-kim77/palinurus/helper/sandbox"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -53,7 +54,7 @@ func log(msg string) { fmt.Fprintln(os.Stderr, "[palinurus-mcp]", msg) }
 func environment() config {
 	var sessionEnv map[string]string
 	if strings.TrimSpace(os.Getenv("PALINURUS_TOKEN")) == "" || os.Getenv("PALINURUS_CTL") == "" {
-		sessionEnv = findSessionEnv(os.TempDir(), os.Getppid(), lookupParentPID)
+		sessionEnv = findSessionEnv(os.Getenv(sandbox.SessionDirEnv), os.TempDir(), os.Getppid(), lookupParentPID)
 	}
 	return configFromLookup(func(key string) string {
 		if v := sessionEnv[key]; v != "" {

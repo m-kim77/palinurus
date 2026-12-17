@@ -7,18 +7,45 @@ import (
 	"github.com/m-kim77/palinurus/helper/sandbox"
 )
 
-// findSessionEnv looks for the helper's session-env.json.
+// findSessionEnv looks for this session's session-env.json.
 //
 // A protected session's CLI gets TMPDIR set to pal-s-<helper pid>-*/t. Its
 // session-env.json is then only in the sibling MCP folder (…/m), which the
 // CLI may read but not write; the CLI-writable TMPDIR is never searched.
-// Any other TMPDIR is a session without folder protection, which keeps the
-// old lookup in the helper's temp root.
-func findSessionEnv(tempDir string, ppid int, lookupParent func(int) (int, error)) map[string]string {
+//
+// A session without protection has no plan, but the helper gives it its own
+// pal-s-<helper pid>-* folder (the same layout, with only m) and sets its path
+// in PALINURUS_SESSION_DIR, which the MCP server inherits. TMPDIR is not
+// used: such a CLI may change it. The folder gets the same checks as a
+// protected one. If the variable is set, only that folder is read: a failed
+// check never falls through to the helper root, which could hold another
+// session's file.
+//
+// Only a session with no folder at all (an older helper, or one with no
+// private temp parent) uses the old lookup of the single session-env.json in
+// the helper's temp root.
+func findSessionEnv(sessionDir, tempDir string, ppid int, lookupParent func(int) (int, error)) map[string]string {
 	if root, ok := protectedSessionRoot(tempDir); ok {
 		return readSessionMCPEnv(root, ppid, lookupParent)
 	}
+	if sessionDir != "" {
+		root, ok := sessionEnvRoot(sessionDir)
+		if !ok {
+			return nil
+		}
+		return readSessionMCPEnv(root, ppid, lookupParent)
+	}
 	return loadAncestorSessionEnv(tempDir, ppid, lookupParent)
+}
+
+// sessionEnvRoot accepts only an absolute path named pal-s-<pid>-<6 letters>.
+func sessionEnvRoot(path string) (string, bool) {
+	clean := filepath.Clean(path)
+	if !filepath.IsAbs(clean) {
+		return "", false
+	}
+	_, ok := sandbox.SessionDirPID(filepath.Base(clean))
+	return clean, ok
 }
 
 // protectedSessionRoot returns pal-s-<pid>-* when tempDir is its TMPDIR folder.

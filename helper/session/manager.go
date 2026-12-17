@@ -49,10 +49,12 @@ type StartRequest struct {
 	// TMPDIR; its session folder is removed with the session.
 	Plan       *sandbox.Plan
 	Protection sandbox.Status
-	// Exclusive names a resource only one live session may hold, such as a
-	// file the adapter writes at a fixed path. Empty means none. A start
-	// whose resource is held fails with ErrExclusiveBusy.
-	Exclusive string
+	// EnvRoot is the private folder (pal-s-<pid>-*) of a session without a
+	// protection plan whose adapter writes session-env.json: the file is in
+	// its m folder. The CLI gets the folder in PALINURUS_SESSION_DIR, and it
+	// is removed with the session. Empty for protected sessions (the plan
+	// has their folders) and for CLIs that write no such file.
+	EnvRoot string
 }
 
 // MaxSessions caps the CLI sessions one helper runs at once, over all
@@ -62,12 +64,6 @@ const MaxSessions = 8
 // ErrSessionLimit is returned by Start when MaxSessions sessions are running.
 var ErrSessionLimit = NewUserError("session_limit",
 	"CLI 세션은 한 번에 "+strconv.Itoa(MaxSessions)+"개까지 열 수 있습니다. 다른 세션을 종료한 뒤 다시 시작해 주세요.")
-
-// ErrExclusiveBusy is returned by Start when another live session holds the
-// request's Exclusive resource.
-var ErrExclusiveBusy = NewUserError("unprotected_session_busy",
-	"폴더 보호 없이 실행 중인 agy·OpenCode 같은 CLI 세션이 이미 있습니다. 이런 CLI는 보호 없이 한 번에 하나만 열 수 있습니다. "+
-		"그 세션을 종료하거나 폴더 보호를 켜고 다시 시작해 주세요.")
 
 // AgentManager runs several sessions at once; messages address a session by
 // id. The current session is the latest started, while it runs.
@@ -80,9 +76,13 @@ type AgentManager struct {
 	// pending counts starts that hold a slot but are not in sessions yet.
 	pending  int
 	starting sync.WaitGroup
-	// exclusive maps a held resource to its session; nil while that session
-	// is still starting.
-	exclusive map[string]*Session
+	// pendingWorkspaces counts the starts that hold a slot, by workspace.
+	pendingWorkspaces map[string]int
+	// StartedGuard, if set, is held while a new session enters the manager
+	// and its Started event is published, and not while its adapter and
+	// process start. A caller that snapshots the sessions under the same
+	// lock never sees a session whose Started it has not yet been sent.
+	StartedGuard sync.Locker
 
 	subsMu      sync.Mutex
 	subscribers map[uint64]func(Event)
@@ -146,10 +146,7 @@ func (m *AgentManager) Start(request StartRequest, adapter Adapter) (*Session, e
 	}
 	fail := func(files []string, err error) (*Session, error) {
 		m.mu.Lock()
-		m.pending--
-		if request.Exclusive != "" {
-			delete(m.exclusive, request.Exclusive)
-		}
+		m.releasePendingLocked(request)
 		m.mu.Unlock()
 		m.removeUnshared(s, files)
 		return nil, err
@@ -176,25 +173,28 @@ func (m *AgentManager) Start(request StartRequest, adapter Adapter) (*Session, e
 	}
 	s.tempFiles = tempFiles
 
+	if m.StartedGuard != nil {
+		m.StartedGuard.Lock()
+	}
 	m.mu.Lock()
-	m.pending--
+	m.releasePendingLocked(request)
 	if m.sessions == nil {
 		m.sessions = make(map[string]*Session)
 	}
 	m.sessions[s.ID] = s
-	if request.Exclusive != "" {
-		m.exclusive[request.Exclusive] = s
-	}
 	m.current = s
 	m.mu.Unlock()
 
 	m.publish(Event{Kind: Started, SessionID: s.ID, WorkspaceID: s.WorkspaceID, Agent: s.Agent, Protection: s.Protection})
+	if m.StartedGuard != nil {
+		m.StartedGuard.Unlock()
+	}
 	s.run(cmd, func(files []string) { m.removeUnshared(s, files) }, m.publish)
 	go m.forget(s)
 	return s, nil
 }
 
-// reserve takes a slot, and the request's exclusive resource, for a start.
+// reserve takes a slot for a start.
 func (m *AgentManager) reserve(request StartRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -204,18 +204,38 @@ func (m *AgentManager) reserve(request StartRequest) error {
 	if m.runningLocked()+m.pending >= MaxSessions {
 		return ErrSessionLimit
 	}
-	if key := request.Exclusive; key != "" {
-		if holder, held := m.exclusive[key]; held && (holder == nil || !ended(holder)) {
-			return ErrExclusiveBusy
-		}
-		if m.exclusive == nil {
-			m.exclusive = make(map[string]*Session)
-		}
-		m.exclusive[key] = nil
+	if m.pendingWorkspaces == nil {
+		m.pendingWorkspaces = make(map[string]int)
 	}
+	m.pendingWorkspaces[request.WorkspaceID]++
 	m.pending++
 	m.starting.Add(1)
 	return nil
+}
+
+// releasePendingLocked gives back the slot reserve took.
+func (m *AgentManager) releasePendingLocked(request StartRequest) {
+	m.pending--
+	m.pendingWorkspaces[request.WorkspaceID]--
+	if m.pendingWorkspaces[request.WorkspaceID] <= 0 {
+		delete(m.pendingWorkspaces, request.WorkspaceID)
+	}
+}
+
+// UsesWorkspace reports whether a running session, or a start that has
+// reserved its slot, belongs to the workspace.
+func (m *AgentManager) UsesWorkspace(workspaceID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pendingWorkspaces[workspaceID] > 0 {
+		return true
+	}
+	for _, s := range m.sessions {
+		if s.WorkspaceID == workspaceID && !ended(s) {
+			return true
+		}
+	}
+	return false
 }
 
 // removeUnshared removes a session's files, except any that another live
@@ -245,9 +265,6 @@ func (m *AgentManager) forget(s *Session) {
 	}
 	if m.current == s {
 		m.current = nil
-	}
-	if key := s.Exclusive; key != "" && m.exclusive[key] == s {
-		delete(m.exclusive, key)
 	}
 }
 
@@ -347,11 +364,15 @@ func (m *AgentManager) Close() {
 	wg.Wait()
 }
 
-// sessionTemp lists the session folder (TMPDIR and protection settings), if
-// the session has one.
+// sessionTemp lists the session's own folders: the protection plan's (TMPDIR
+// and settings) and the MCP env folder of an unprotected session.
 func sessionTemp(request StartRequest) []string {
+	var dirs []string
 	if dir := request.Plan.SessionDir(); dir != "" {
-		return []string{dir}
+		dirs = append(dirs, dir)
 	}
-	return nil
+	if request.EnvRoot != "" {
+		dirs = append(dirs, request.EnvRoot)
+	}
+	return dirs
 }

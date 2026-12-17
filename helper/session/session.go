@@ -15,6 +15,7 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/m-kim77/palinurus/helper/control"
+	"github.com/m-kim77/palinurus/helper/sandbox"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -66,6 +67,11 @@ func (s *Session) launch(spec LaunchSpec) (*exec.Cmd, error) {
 		}
 		return strings.HasPrefix(kv, "PALINURUS_")
 	})
+	if s.EnvRoot != "" {
+		// After the filter: it names a folder, not a secret, and the MCP
+		// server the CLI starts inherits it to find this session's file.
+		cmd.Env = append(cmd.Env, sandbox.SessionDirEnv+"="+s.EnvRoot)
+	}
 
 	master, slave, err := pty.Open()
 	if err != nil {

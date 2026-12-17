@@ -8,9 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/m-kim77/palinurus/helper/adapter"
 	"github.com/m-kim77/palinurus/helper/audit"
-	"github.com/m-kim77/palinurus/helper/sandbox"
 	"github.com/m-kim77/palinurus/helper/session"
 	"github.com/m-kim77/palinurus/helper/transport"
 	"github.com/m-kim77/palinurus/helper/workspace"
@@ -331,66 +329,5 @@ func TestAuditLinesNameTheirOwnSession(t *testing.T) {
 	}
 	if got := strings.Join(actions[second], ","); got != "session_started" {
 		t.Fatalf("second session audit = %q", got)
-	}
-}
-
-type sharedEnvPreset struct{ testPreset }
-
-func (sharedEnvPreset) writesSharedSessionEnv() bool { return true }
-
-func TestOnlyOneUnprotectedSharedEnvSessionAtATime(t *testing.T) {
-	home, dir := t.TempDir(), t.TempDir()
-	registry := workspace.NewStore(workspace.DefaultPath(home), home)
-	registered, err := registry.Add(dir, "developer", "Shared")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := newTestClient(t, hostConfig{workspaces: registry, presets: []agentPreset{
-		{id: "agy", adapter: sharedEnvPreset{testPreset{script: multiScript}}},
-		{id: "fixture", adapter: testPreset{script: multiScript}},
-	}})
-	r := newSessionReader(c)
-	start := func(agent string) {
-		msg := startMessage(registered.ID)
-		msg["agent"] = agent
-		r.send(msg)
-	}
-	start("agy")
-	first := r.expect("started").SessionID
-	start("agy")
-	refused := r.expect("error")
-	if refused.Code != "unprotected_session_busy" || !strings.Contains(refused.Message, "한 번에 하나만") {
-		t.Fatalf("second unprotected shared-env start = %+v", refused)
-	}
-	start("fixture")
-	r.expect("started")
-	r.send(map[string]any{"type": "stop", "session_id": first})
-	r.waitExit(first)
-	start("agy")
-	r.expect("started")
-}
-
-func TestSharedSessionEnvIsOnlyForUnprotectedGenericSessions(t *testing.T) {
-	root := t.TempDir()
-	withMCP := sandbox.Build(nil, false, sandbox.SessionDirs{
-		Root: root, Temp: filepath.Join(root, "t"), Config: filepath.Join(root, "c"), MCP: filepath.Join(root, "m"),
-	}, sandbox.Denies{})
-	withoutMCP := sandbox.Build(nil, false, sandbox.SessionDirs{Root: root, Temp: filepath.Join(root, "t")}, sandbox.Denies{})
-	for _, tc := range []struct {
-		name string
-		cli  session.Adapter
-		plan *sandbox.Plan
-		want string
-	}{
-		{"generic without plan", adapter.GenericCLI{}, nil, sharedEnvKey},
-		{"generic plan without MCP folder", adapter.GenericCLI{}, withoutMCP, sharedEnvKey},
-		{"generic protected", adapter.GenericCLI{}, withMCP, ""},
-		{"claude", adapter.Claude{}, nil, ""},
-		{"codex", adapter.Codex{}, nil, ""},
-		{"other", testPreset{}, nil, ""},
-	} {
-		if got := sharedSessionEnv(tc.cli, tc.plan); got != tc.want {
-			t.Errorf("%s: %q; want %q", tc.name, got, tc.want)
-		}
 	}
 }

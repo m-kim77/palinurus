@@ -68,11 +68,17 @@ type host struct {
 	workspaceListMu sync.Mutex
 	// startInFlight allows one start to be prepared at a time.
 	startInFlight atomic.Bool
+	// startingWorkspace is the workspace of the start in flight, and
+	// sharedEnvHolder the session writing the helper root's one
+	// session-env.json. Both are guarded by sessionMu.
+	startingWorkspace string
+	sharedEnvHolder   string
 	// preparing stays set while a folder check runs, even past its timeout.
 	preparing atomic.Bool
-	// sessionMu is held from before sessions.Start until `started` is queued,
-	// and while hello snapshots the session and queues its reply, so hello
-	// and started/exit are ordered consistently.
+	// sessionMu is the sessions' StartedGuard: held while a new session
+	// enters the manager and its `started` is queued, and while hello
+	// snapshots the sessions and queues its reply, so hello and started are
+	// ordered consistently. A start's slow work runs outside it.
 	sessionMu sync.Mutex
 	// photos holds the photos attached to sessions; limits follows their CLI limits.
 	photos *photoBook
@@ -109,6 +115,7 @@ func serve(parent context.Context, input io.ReadCloser, output io.WriteCloser, c
 
 	h := host{hostConfig: config, ctx: ctx, out: make(chan transport.Outbound, 64), photos: newPhotoBook()}
 	h.limits = newLimitsMonitor(&h)
+	h.sessions.StartedGuard = &h.sessionMu
 	unsubscribe := h.sessions.Subscribe(h.onEvent)
 	defer unsubscribe()
 	// Runs after sessions.Close, so every photo is gone when the helper exits.
@@ -343,11 +350,11 @@ func (h *host) start(req request) {
 		h.startFailed(session.ErrSessionLimit)
 		return
 	}
-	record, err := h.workspaces.Lookup(req.WorkspaceID)
-	if err != nil {
-		h.workspaceError(err)
+	record, ok := h.lookupStartingWorkspace(req.WorkspaceID)
+	if !ok {
 		return
 	}
+	defer h.endStartingWorkspace()
 	agent, ok := h.preset(req.Agent)
 	if !ok {
 		h.protocolError("unknown_agent", "Unknown agent preset.", "")
@@ -378,42 +385,26 @@ func (h *host) start(req request) {
 		return
 	}
 
-	h.sessionMu.Lock()
-	active, err := h.sessions.Start(session.StartRequest{
-		MCP: req.MCP, WorkspaceID: record.ID, Mode: record.Mode, Dir: record.Path, Agent: req.Agent,
-		TaskID: req.TaskID, Resume: req.Resume, Cols: req.Cols, Rows: req.Rows,
-		Plan: plan, Protection: protection, Exclusive: sharedSessionEnv(agent.adapter, plan),
-	}, agent.adapter)
-	h.sessionMu.Unlock()
+	cli, envRoot, sharedEnv, err := h.sessionEnvFolder(agent.adapter, plan)
 	if err != nil {
 		h.startFailed(err)
 		return
 	}
+	active, err := h.sessions.Start(session.StartRequest{
+		MCP: req.MCP, WorkspaceID: record.ID, Mode: record.Mode, Dir: record.Path, Agent: req.Agent,
+		TaskID: req.TaskID, Resume: req.Resume, Cols: req.Cols, Rows: req.Rows,
+		Plan: plan, Protection: protection, EnvRoot: envRoot,
+	}, cli)
+	if err != nil {
+		h.startFailed(err)
+		return
+	}
+	if sharedEnv {
+		h.holdSharedEnv(active.ID)
+	}
 	if err := h.workspaces.MarkUsed(record.ID); err != nil {
 		h.protocolError("workspace_save_failed", "Could not update the workspace registry.", active.ID)
 	}
-}
-
-// sharedEnvKey names the helper root's one session-env.json, which a Generic
-// CLI session without a protection plan writes and mcpserver finds by
-// helper pid. A protected session writes its own copy in its plan's folder.
-const sharedEnvKey = "generic-session-env"
-
-// sharedSessionEnv is the Exclusive key of a start that writes the shared
-// session-env.json, or "". Claude and Codex never write that file.
-func sharedSessionEnv(cli session.Adapter, plan *sandbox.Plan) string {
-	if plan.MCPDir() != "" {
-		return ""
-	}
-	switch a := cli.(type) {
-	case adapter.GenericCLI:
-		return sharedEnvKey
-	case interface{ writesSharedSessionEnv() bool }:
-		if a.writesSharedSessionEnv() {
-			return sharedEnvKey
-		}
-	}
-	return ""
 }
 
 // msgWorkspaceNotProtected names files relative to the workspace only.

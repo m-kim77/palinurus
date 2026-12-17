@@ -26,13 +26,20 @@ const (
 	SessionMCPName = "m"
 	// SessionTempName is the session's TMPDIR folder name.
 	SessionTempName = sessionTempName
-	randomNameLen   = 6
-	createAttempts  = 8
+	// SessionDirEnv names the variable the helper sets on a session without a
+	// protection plan: the path of its pal-s-<pid>-* folder.
+	SessionDirEnv  = "PALINURUS_SESSION_DIR"
+	randomNameLen  = 6
+	createAttempts = 8
 )
 
 // sharedTemp lists folders every session and user can see; §10 closes them,
 // so a session folder must never be inside one.
 var sharedTemp = []string{"/tmp", "/private/tmp"}
+
+// ErrSharedTemp is the cause of a temp-folder error when the helper's temp
+// parent is inside the shared /tmp, where no private session folder is allowed.
+var ErrSharedTemp = errors.New("temp folder is inside the shared /tmp")
 
 var lowerBase32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
@@ -76,6 +83,27 @@ func NewSessionDirs(parent string, pid int) (SessionDirs, error) {
 	return dirs, nil
 }
 
+// NewSessionEnvDir makes the private folder of a session without a
+// protection plan: pal-s-<helper pid>-<6 letters> (0700) holding only the MCP
+// folder m (0700). It is the same layout the MCP server reads for a protected
+// session, and the start-up sweep removes it the same way. It returns the
+// folder's path; the caller removes it when the session ends.
+func NewSessionEnvDir(parent string, pid int) (string, error) {
+	canonicalParent, err := safeTempParent(parent)
+	if err != nil {
+		return "", tempError(err)
+	}
+	root, err := makeSessionRoot(canonicalParent, pid)
+	if err != nil {
+		return "", tempError(err)
+	}
+	if err := makePrivateDirs(filepath.Join(root, SessionMCPName)); err != nil {
+		_ = os.RemoveAll(root)
+		return "", tempError(err)
+	}
+	return root, nil
+}
+
 func safeTempParent(parent string) (string, error) {
 	if parent == "" || !filepath.IsAbs(parent) {
 		return "", errors.New("no helper temp folder")
@@ -85,7 +113,7 @@ func safeTempParent(parent string) (string, error) {
 		return "", err
 	}
 	if inSharedTemp(canonical) {
-		return "", errors.New("temp folder is inside the shared /tmp")
+		return "", ErrSharedTemp
 	}
 	return canonical, nil
 }

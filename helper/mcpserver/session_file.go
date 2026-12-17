@@ -15,11 +15,13 @@ const (
 	maxAncestorDepth     = 16
 )
 
-// loadAncestorSessionEnv walks up the process tree from startPPID looking for
-// a private palinurus-helper-<pid>-* temp root owned by the current user that
-// contains a 0600 session-env.json file. CLIs without per-run MCP env
-// injection (such as agy) use this so secrets stay out of global config files
-// and the CLI's own environment.
+// loadAncestorSessionEnv is the old lookup. It walks up the process tree from
+// startPPID looking for a private palinurus-helper-<pid>-* temp root owned by
+// the current user that holds a 0600 session-env.json. It is used only when
+// the CLI was started without PALINURUS_SESSION_DIR: by a helper that could not
+// make the session its own folder (a temp parent inside the shared /tmp, or
+// none), or by an older helper. That one shared file belongs to one session at
+// a time.
 func loadAncestorSessionEnv(tempDir string, startPPID int, lookupParent func(int) (int, error)) map[string]string {
 	if tempDir == "" || startPPID <= 1 || lookupParent == nil {
 		return nil
