@@ -80,6 +80,13 @@ export class LaneStore {
     return existing ?? this.open({ kind: 'chat', conversation, view, client });
   }
 
+  /** A chat lane follows its model's name (see renameChatLane). True when the name changed. */
+  renameChat(id: LaneId, client: string): boolean {
+    const step = reg.renameChatLane(this.registry, id, client);
+    this.registry = step.state;
+    return step.result;
+  }
+
   get(id: LaneId): Lane | undefined {
     return reg.getLane(this.registry, id);
   }

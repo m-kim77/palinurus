@@ -224,4 +224,22 @@ describe('ending a lane', () => {
     expect(waiting).toBe('waiting');
     expect(after).toBe('idle');
   });
+
+  it('a chat lane follows its model’s name with the smallest number free for it; other lanes keep theirs', () => {
+    const store = new LaneStore();
+    const a = store.ensureChat('p', 'v1', 'Chat');
+    const b = store.ensureChat('p', 'v2', 'Chat');
+    const mcp = store.open({ kind: 'mcp', session: 's1', client: 'Claude Code' });
+    expect([a.name, b.name]).toEqual(['Chat ①', 'Chat ②']);
+    expect(store.renameChat(b.id, 'gemma')).toBe(true);
+    expect(store.renameChat(a.id, 'gemma')).toBe(true);
+    expect([store.get(a.id)?.name, store.get(b.id)?.name]).toEqual(['gemma ②', 'gemma ①']);
+    expect(store.renameChat(a.id, 'gemma')).toBe(false);
+    expect(store.renameChat(a.id, '')).toBe(false);
+    expect(store.renameChat(mcp.id, 'gemma')).toBe(false);
+    expect(store.get(mcp.id)?.name).toBe('Claude Code ①');
+    store.end(b.id);
+    expect(store.renameChat(b.id, 'qwen')).toBe(false);
+    expect(store.get(a.id)?.color).toBe(a.color);
+  });
 });

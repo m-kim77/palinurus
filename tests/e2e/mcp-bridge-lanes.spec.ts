@@ -54,7 +54,7 @@ test('the only session follows the user’s new pick, and a tab it takes leaves 
   }
 });
 
-test('re-picking a tab the only session already has moves its calls there, as before lanes', async ({ context, openPanel }) => {
+test('a tab a session has is shown as that session’s in the chat’s picker and cannot be picked', async ({ context, openPanel }) => {
   const { page, claude } = await bridge(openPanel);
   try {
     await claude.callTool({ name: 'get_page', arguments: {} });
@@ -63,11 +63,12 @@ test('re-picking a tab the only session already has moves its calls there, as be
     const otherId = await tabIdOf(page, other.url());
     await page.getByTestId('target-select').selectOption(String(otherId));
     expect(textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }))).toMatch(/T2 "Search" .*\(current\)/);
+    // The session has T2 now: the chat's picker names it and does not offer it (no pick for the session to follow).
+    const option = page.getByTestId('target-select').locator(`option[value="${otherId}"]`);
+    await expect(option).toBeDisabled();
+    await expect(option).toContainText('Claude Code ① 사용 중');
     await claude.callTool({ name: 'switch_tab', arguments: { tab: 'T1' } });
     expect(textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }))).toMatch(/T1 "Test Shop Login" .*\(current\)/);
-    // The user picks T2 again: the session moves there, as it did before lanes.
-    await page.getByTestId('target-select').selectOption(String(otherId));
-    expect(textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }))).toMatch(/T2 "Search" .*\(current\)/);
   } finally {
     await claude.close();
   }

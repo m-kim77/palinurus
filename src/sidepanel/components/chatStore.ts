@@ -7,7 +7,8 @@ import { personalTextSecrets } from '../../lib/vault/personal';
 import { expandSecretVariants } from '../../lib/vault/store';
 import { pruneHistory } from '../../lib/agent/history';
 import { interruptedTurn, type PlanStep } from '../../lib/agent/split';
-import { chatKey, type ChatSurface } from '../../lib/chat-session';
+import { chatKey, FIRST_VIEW, type ChatSurface } from '../../lib/chat-session';
+import { openTabs } from '../lane-scope';
 import { t } from '../../lib/i18n';
 import type { ChatMessage, ToolCall } from '../../lib/providers/types';
 import type { UIItem } from './chatItems';
@@ -184,17 +185,12 @@ export function restoreChat(saved: SavedChat): RestoredChat {
   };
 }
 
-async function openTabs(ids: number[]): Promise<Set<number>> {
-  const found = await Promise.all(ids.map((id) => chrome.tabs.get(id).then(() => id, () => null)));
-  return new Set(found.filter((id): id is number => id != null));
-}
-
-/** The panel's saved chat, without the tabs closed since. */
-export async function loadChat(surface: ChatSurface): Promise<SavedChat | null> {
-  const key = chatKey(surface);
+/** A view's saved chat, without the tabs closed since. */
+export async function loadChat(surface: ChatSurface, view: string = FIRST_VIEW): Promise<SavedChat | null> {
+  const key = chatKey(surface, view);
   const saved = parseSavedChat((await chrome.storage.session.get(key))[key]);
   if (!saved) return null;
-  const open = await openTabs(saved.lastTabId == null ? saved.scope.ids : [...new Set([...saved.scope.ids, saved.lastTabId])]);
+  const open = new Set(await openTabs(saved.lastTabId == null ? saved.scope.ids : [...new Set([...saved.scope.ids, saved.lastTabId])]));
   return {
     ...saved,
     scope: { ...saved.scope, ids: saved.scope.ids.filter((id) => open.has(id)) },
@@ -204,9 +200,9 @@ export async function loadChat(surface: ChatSurface): Promise<SavedChat | null> 
 
 export type StoreResult = 'saved' | 'cleared' | 'too-big';
 
-/** Saves the panel's chat; an empty chat, or one too big to keep, removes the saved one. */
-export async function storeChat(surface: ChatSurface, chat: ChatSnapshot): Promise<StoreResult> {
-  const key = chatKey(surface);
+/** Saves a view's chat; an empty chat, or one too big to keep, removes the saved one. */
+export async function storeChat(surface: ChatSurface, chat: ChatSnapshot, view: string = FIRST_VIEW): Promise<StoreResult> {
+  const key = chatKey(surface, view);
   const saved = chat.items.length ? packChat(chat) : null;
   if (!saved) {
     await chrome.storage.session.remove(key);
@@ -221,4 +217,9 @@ export async function storeChat(surface: ChatSurface, chat: ChatSnapshot): Promi
     throw e;
   }
   return 'saved';
+}
+
+/** Forgets a view's saved chat: the view was closed. */
+export async function dropChat(surface: ChatSurface, view: string): Promise<void> {
+  await chrome.storage.session.remove(chatKey(surface, view));
 }

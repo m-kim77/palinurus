@@ -85,7 +85,10 @@ export function IdentityChip({ viewing, openSettings }: IdentityChipProps) {
     let cancelled = false;
     const check = async () => {
       const found = await findForm(viewingId);
-      if (!cancelled) setForm((cur) => (cur?.tabId === found?.tabId && cur?.origin === found?.origin ? cur : found));
+      // Same form, same answer: the state stays (and the note with it). Whether it is in another tab is
+      // part of the answer: the tab the panel acts on may only be known after the first check.
+      const same = (cur: FoundForm | null) => cur?.tabId === found?.tabId && cur?.origin === found?.origin && cur?.elsewhere === found?.elsewhere && cur?.unverified === found?.unverified;
+      if (!cancelled) setForm((cur) => (same(cur) ? cur : found));
     };
     void check();
     // Verification windows open at any time, render late, and go away without the address changing.

@@ -39,7 +39,7 @@ export interface Lane {
   readonly client: string;
   /** The smallest number free among the live lanes of the same client when the lane was made. */
   readonly number: number;
-  /** "Claude Code ①"; never changes while the lane lives. */
+  /** "Claude Code ①"; never changes while the lane lives, except a chat lane's, which follows its model (renameChatLane). */
   readonly name: string;
   readonly color: LaneColor;
   readonly activity: LaneActivity;

@@ -41,6 +41,13 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 const tookTab = (lane: string, tab: string) => t(`${lane}이(가) ${tab} 탭을 가져가서 멈췄습니다.`, `${lane} took ${tab}, so the chat stopped.`);
 /** The chat stopped because the user took the tab it works in out of its tabs. */
 const leftChat = (tab: string) => t(`${tab} 탭이 채팅의 탭에서 빠져서 멈췄습니다.`, `${tab} left the chat's tabs, so the chat stopped.`);
+/** The run lock is still one for the panel (workspaces step 5): another conversation tab holds it. */
+export const otherChatBusy = () => t('다른 세션이 작업 중입니다. 끝난 뒤 보내세요.', 'Another session is at work. Send again when it has finished.');
+
+/** Whether a chat lane other than `lane` is at work (running, paused or waiting for the user). */
+function otherChatAtWork(lane: ChatLane): boolean {
+  return lane.store.list({ live: true }).some((l) => l.kind === 'chat' && l.id !== lane.id && l.activity !== 'idle');
+}
 
 /**
  * The chat runs in its own lane (`lane`; workspaces §3.1): `target` is that lane's tabs. The chat
@@ -166,7 +173,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   };
 
   /** The saved chat is back (or there was none); sending waits for it. */
-  const ready = useSavedChat({ snapshot, restore, onUnsaved }, [items, running, currentTab, target.scopeIds.join(','), target.scopeBy]);
+  const ready = useSavedChat({ snapshot, restore, onUnsaved }, [items, running, currentTab, target.scopeIds.join(','), target.scopeBy], lane.view);
 
   const reset = () => {
     chatGen.current += 1;
@@ -292,7 +299,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     // Before the saved chat is back, a request would start from an empty history and the wrong tab.
     if (!settings || running || !ready) return;
     if (runLock.busy) {
-      push({ kind: 'error', text: t('자동화 탭에서 테스트가 실행 중입니다. 끝난 뒤 보내세요.', 'A test run is in progress in the Automation tab. Send again when it has finished.') });
+      push({ kind: 'error', text: otherChatAtWork(lane) ? otherChatBusy() : t('자동화 탭에서 테스트가 실행 중입니다. 끝난 뒤 보내세요.', 'A test run is in progress in the Automation tab. Send again when it has finished.') });
       return;
     }
     const saved = activeProvider(settings);
@@ -810,6 +817,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     running,
     thinking,
     locked,
+    /** Who holds the run lock when it is not this chat: another conversation tab, or the Automation tab. */
+    lockedBy: locked && !running ? (otherChatAtWork(lane) ? ('chat' as const) : ('automation' as const)) : null,
     ready,
     send,
     stop,

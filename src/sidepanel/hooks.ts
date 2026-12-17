@@ -17,10 +17,13 @@ import { GROUP_TITLE } from '../lib/browser/tabgroup';
 import type { GroupColor } from '../lib/activity/brand';
 import { LaneGroups } from '../lib/browser/lane-groups';
 import { liveLaneTabs } from '../lib/bridge/lane-tabs';
-import { withActivity, withTerminalLabel, type LaneId } from '../lib/lane';
+import { withActivity, withTerminalLabel, type LaneGroupBase, type LaneId } from '../lib/lane';
 import { PickLog } from './pick-log';
 import type { PanelLanes } from './lanes';
 import { useTabInfo, useViewedTab } from './tab-info';
+
+/** What the other top tabs (automation, developer tools, translate) use of the chat's target: its tab only. */
+export type ViewTarget = Pick<TargetTab, 'tab'>;
 
 export interface TargetTab {
   /** The tab the other panels (translate, network, automation) act on: the first tab the user picked, else the one they are viewing. */
@@ -51,8 +54,9 @@ export interface TargetTab {
  * is viewing when it starts and keeps it for the whole conversation, while the user goes on to
  * other tabs. The user can instead pick one or more tabs; the AI then only ever sees those.
  * `?tabId=N` starts with that tab picked (tests, panel opened as a page).
- * The chat's own tabs are its lane's (useLaneTarget); this one serves the viewed tab and the
- * other top tabs (automation, developer tools, translate), and is in no lane.
+ * The panel no longer uses it: the chat's tabs are its lane's (useLaneTarget), and the other top
+ * tabs get the shown conversation's tab (ViewTarget). It stays as the reference useLaneTarget is
+ * tested against.
  */
 export function useTargetTab(): TargetTab {
   const [ids, setIds] = useState<number[]>(() => {
@@ -236,6 +240,8 @@ export function useScopeGroup(
   /** Terminal background mode's label ("🤖 Pilot ●/!/✓"): the terminal CLI's lane groups show it. */
   terminalLabel?: { title: string; color: GroupColor } | null,
   chatLane?: LaneId,
+  /** The panel's other conversation tabs' lanes (chatViewGroupBases): a group each, as a session's. */
+  otherChats: readonly LaneGroupBase[] = [],
 ): { collapseDeferred: boolean } {
   const targetRef = useRef(target);
   targetRef.current = target;
@@ -296,7 +302,7 @@ export function useScopeGroup(
   }, []);
 
   // The chat's tabs in one group, each lane's in its own; a lane's activity is in its title.
-  const laneGroups = withTerminalLabel(withActivity(lanes?.groups ?? [], work), lanes?.terminal ?? new Set(), terminalLabel);
+  const laneGroups = withTerminalLabel(withActivity([...(lanes?.groups ?? []), ...otherChats], work), lanes?.terminal ?? new Set(), terminalLabel);
   const key = JSON.stringify([target.scopeIds, laneGroups]);
   useEffect(() => {
     const live = lanesRef.current;

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { dropClosedChats, type ChatSurface } from '../../lib/chat-session';
+import { currentSurface, dropClosedChats, FIRST_VIEW, type ChatSurface } from '../../lib/chat-session';
 import { t } from '../../lib/i18n';
 import { loadChat, restoreChat, storeChat, type ChatSnapshot, type RestoredChat } from './chatStore';
 
@@ -17,21 +17,14 @@ export interface SavedChatOptions {
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** The side panel is not in a tab; sidepanel.html opened as a page (?tabId=, tests) is, and keeps its own chat. */
-async function currentSurface(): Promise<ChatSurface> {
-  const tab = await chrome.tabs.getCurrent();
-  if (tab?.id != null) return { kind: 'tab', id: tab.id };
-  const { id } = await chrome.windows.getCurrent();
-  if (id == null) throw new Error(t('창을 찾을 수 없습니다', 'no window found'));
-  return { kind: 'window', id };
-}
-
 /**
- * Keeps this panel's chat across closing and reopening it (see chatStore.ts). `changes` are the
- * values whose change means the chat changed. Returns false until the saved chat, if any, is
- * back; nothing may be sent before then, since a request goes on from the restored chat.
+ * Keeps this panel's chat in conversation tab `view` across closing and reopening it (see
+ * chatStore.ts). `changes` are the values whose change means the chat changed. Returns false until
+ * the saved chat, if any, is back; nothing may be sent before then, since a request goes on from
+ * the restored chat. The view is fixed for the hook's lifetime.
  */
-export function useSavedChat(options: SavedChatOptions, changes: readonly unknown[]): boolean {
+export function useSavedChat(options: SavedChatOptions, changes: readonly unknown[], view: string = FIRST_VIEW): boolean {
+  const viewId = useRef(view).current;
   const latest = useRef(options);
   latest.current = options;
   const surface = useRef<ChatSurface | null>(null);
@@ -42,7 +35,7 @@ export function useSavedChat(options: SavedChatOptions, changes: readonly unknow
     clearTimeout(timer.current);
     timer.current = undefined;
     if (!surface.current) return;
-    storeChat(surface.current, latest.current.snapshot()).then(
+    storeChat(surface.current, latest.current.snapshot(), viewId).then(
       (result) => {
         if (result === 'too-big') latest.current.onUnsaved(t('너무 깁니다', 'it is too long'));
       },
@@ -56,7 +49,7 @@ export function useSavedChat(options: SavedChatOptions, changes: readonly unknow
       try {
         const here = await currentSurface();
         await dropClosedChats();
-        const saved = await loadChat(here);
+        const saved = await loadChat(here, viewId);
         if (!live) return;
         surface.current = here;
         if (saved) latest.current.restore(restoreChat(saved));

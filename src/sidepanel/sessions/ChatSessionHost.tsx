@@ -1,0 +1,195 @@
+/**
+ * The Chat top tab's conversation tabs (session-screen §2, §8; workspaces §3.1): one useChat and
+ * one Chat per view, each in a lane of its own, with its own saved chat and its own draft. Views
+ * that are not shown stay mounted, so a run, its results and an unsent draft survive a look at
+ * another view. With the session screen off there is one view and the panel is as it was.
+ */
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { currentSurface, loadChatViews, storeChatViews, surfaceId, type ChatSurface } from '../../lib/chat-session';
+import { t } from '../../lib/i18n';
+import { activeProvider, type Settings } from '../../lib/settings';
+import type { FolderSource } from '../../lib/files/store';
+import { otherOwner, useChatLane } from '../chat-lane-tabs';
+import { Chat } from '../components/Chat';
+import { dropChat } from '../components/chatStore';
+import { useChat } from '../components/useChat';
+import { useLaneTarget } from '../lane-target';
+import type { PanelLanes } from '../lanes';
+import type { ChatViews } from './chat-views';
+import { dropUiState, type SessionRef } from './ui-state';
+import { useSessionUiState } from './useSessionUiState';
+
+interface ViewProps {
+  views: ChatViews;
+  lanes: PanelLanes;
+  settings: Settings;
+  saveSettings: (s: Settings) => Promise<void>;
+  folders: FolderSource[];
+  reloadFolders: () => Promise<void>;
+  openSettings: (section?: string) => void;
+  /** The Chat top tab is open. */
+  active: boolean;
+  /** The session screen is on: drafts are kept per view across a reopen. */
+  enabled: boolean;
+}
+
+const draftRef = (surface: ChatSurface | null, view: string): SessionRef | null => (surface ? { kind: 'chat', conversationId: surfaceId(surface), viewId: view } : null);
+
+/**
+ * A view's draft: kept in session storage per view while the session screen is on (B1), in memory
+ * otherwise. Text typed before the saved draft is back is not lost: an empty saved draft takes it.
+ */
+function useViewDraft(ref: SessionRef | null): { value: string; set: (text: string) => void } {
+  const ui = useSessionUiState(ref);
+  const [early, setEarly] = useState('');
+  const { ready, draft, setDraft } = ui;
+  useEffect(() => {
+    if (ready && early && !draft) setDraft(early);
+    // Only once the saved draft is back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
+  return ready ? { value: draft, set: setDraft } : { value: early, set: setEarly };
+}
+
+function ChatSessionView({ view, shown, surface, ...p }: ViewProps & { view: string; shown: boolean; surface: ChatSurface | null }) {
+  const { views, lanes, settings, enabled } = p;
+  const lane = useChatLane(lanes, activeProvider(settings)?.name, view);
+  const target = useLaneTarget(lanes, lane.id, { pinned: lane.pinned });
+  const chat = useChat(settings, target, p.folders, lane);
+  const draft = useViewDraft(enabled ? draftRef(surface, view) : null);
+  // The panel outside the views (tab groups, bridge, approval bar) reads the view's latest hooks.
+  useLayoutEffect(() => views.publish({ view, lane, target, chat }));
+  // The tab groups follow the lanes' tabs: tell the panel when this view's change.
+  const { changed } = lanes;
+  const key = target.scopeIds.join(',');
+  useEffect(() => changed(), [key, changed]);
+  return (
+    <div className="chat-view" data-testid={`chat-view-${view}`} style={{ display: shown ? 'contents' : 'none' }}>
+      <Chat
+        active={p.active && shown}
+        shown={shown}
+        chat={chat}
+        settings={settings}
+        saveSettings={p.saveSettings}
+        target={target}
+        folders={p.folders}
+        reloadFolders={p.reloadFolders}
+        openSettings={p.openSettings}
+        draft={enabled ? draft : undefined}
+        ownerOf={(tab) => otherOwner(lanes.store, lane.id, tab)}
+      />
+    </div>
+  );
+}
+
+/**
+ * A stand-in row for switching views, only while the session screen is on and only for tests:
+ * the session tab row (D1) replaces it.
+ */
+function TestViewSwitcher({ views, store, onAdd, onClose }: { views: ChatViews; store: PanelLanes['store']; onAdd: () => void; onClose: (view: string) => void }) {
+  const shown = views.shown;
+  const running = !!views.active()?.chat.running;
+  return (
+    <div className="row tight" data-testid="chat-view-switcher">
+      {views.list().map((v) => {
+        const lane = views.get(v)?.lane;
+        const name = (lane && store.get(lane.id)?.name) ?? v;
+        return (
+          <button key={v} className={v === shown ? '' : 'ghost'} data-testid={`chat-view-tab-${v}`} aria-selected={v === shown} onClick={() => views.show(v)}>
+            {name}
+          </button>
+        );
+      })}
+      <button className="ghost" data-testid="chat-view-add" title={t('대화 탭 추가', 'Add a conversation tab')} onClick={onAdd}>
+        ＋
+      </button>
+      {views.list().length > 1 && (
+        <button className="ghost" data-testid="chat-view-close" title={t('이 대화 탭 닫기', 'Close this conversation tab')} disabled={running} onClick={() => onClose(shown)}>
+          ✕
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function ChatSessionHost(p: ViewProps) {
+  const { views, lanes, enabled } = p;
+  const [surface, setSurface] = useState<ChatSurface | null>(null);
+  useEffect(() => {
+    let live = true;
+    currentSurface().then(
+      (s) => live && setSurface(s),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  /** Ends the view's lane (its tabs are let go of) and takes it off the list; its saved chat and draft go too unless kept. */
+  const close = (view: string, keepSaved = false) => {
+    const handle = views.get(view);
+    if (handle?.chat.running) return;
+    if (!views.remove(view)) return;
+    if (handle) {
+      lanes.store.end(handle.lane.id);
+      lanes.store.forget(handle.lane.id);
+      lanes.changed();
+    }
+    if (!keepSaved && surface) {
+      void dropChat(surface, view).catch(() => {});
+      const ref = draftRef(surface, view);
+      if (ref) void dropUiState(ref).catch(() => {});
+    }
+  };
+  const closeRef = useRef(close);
+  closeRef.current = close;
+
+  // The views a panel had come back when it is reopened; with the screen off there is only the first.
+  useEffect(() => {
+    if (!surface) return;
+    if (!enabled) {
+      // Switched off: the other views go, their chats kept for when it is on again.
+      for (const v of views.list().slice(1)) closeRef.current(v, true);
+      views.show(views.list()[0]);
+      return;
+    }
+    let live = true;
+    loadChatViews(surface).then(
+      (saved) => live && views.restore(saved),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [surface, enabled, views]);
+
+  // The list is kept while the screen is on, so a reopen brings the views back.
+  const list = views.list();
+  const listKey = list.join(',');
+  useEffect(() => {
+    if (surface && enabled) void storeChatViews(surface, list).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [surface, enabled, listKey]);
+
+  const add = async () => {
+    const id = views.nextId();
+    // An id that comes back after a reopen starts empty: nothing of a closed view's is left under it.
+    if (surface) {
+      const ref = draftRef(surface, id);
+      await Promise.all([dropChat(surface, id), ref ? dropUiState(ref) : undefined]).catch(() => {});
+    }
+    views.add(id);
+    views.show(id);
+  };
+
+  const shown = views.shown;
+  return (
+    <>
+      {enabled && <TestViewSwitcher views={views} store={lanes.store} onAdd={() => void add()} onClose={(v) => close(v)} />}
+      {list.map((v) => (
+        <ChatSessionView key={v} {...p} view={v} shown={v === shown} surface={surface} />
+      ))}
+    </>
+  );
+}

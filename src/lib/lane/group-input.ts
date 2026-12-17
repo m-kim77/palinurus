@@ -42,6 +42,18 @@ export function laneGroupBases(store: LaneStore): LaneGroupBase[] {
     }));
 }
 
+/**
+ * The groups of the panel's other conversation tabs (session-screen §2): the first chat lane's tabs
+ * are the chat's own group; each other live chat lane's are a group of their own, under the lane's
+ * name, like a session's.
+ */
+export function chatViewGroupBases(store: LaneStore, first: LaneId | undefined): LaneGroupBase[] {
+  return store
+    .list({ live: true })
+    .filter((l) => l.kind === 'chat' && l.id !== first)
+    .map((l) => ({ id: l.id, name: l.name, color: l.color, tabIds: store.tabsOf(l.id), waiting: activityOf(l) === 'waiting', done: false }));
+}
+
 /** What a lane is doing now: the verb of its latest tool call ("클릭 중"). */
 export interface LaneWork {
   readonly lane?: LaneId;

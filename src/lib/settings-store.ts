@@ -195,6 +195,8 @@ export interface Settings {
   accounts?: Account[];
   /** What a new empty panel starts with: a saved connection or an account. Unset: the person chooses. */
   startWith?: StartWith;
+  /** The session screen (several conversation tabs in Chat). Hidden while it is built: off unless set by hand. */
+  sessionScreen?: boolean;
 }
 
 const lines = (v: string | undefined) =>
@@ -462,6 +464,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     delegateModels: normalizeIdList(v.delegateModels),
     accounts: normalizeAccounts(v.accounts),
     startWith: normalizeStartWith(v.startWith),
+    sessionScreen: bool(v.sessionScreen),
   });
 }
 

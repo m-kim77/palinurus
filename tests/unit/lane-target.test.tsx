@@ -390,13 +390,19 @@ describe('the lane-backed target and the lane store', () => {
     expect(store.tabsOf(lane)).toEqual([6]);
   });
 
-  it('a pick of another lane’s tab still counts as a pick (the only MCP session moves there); one let go of does not', async () => {
-    const { r, store, other } = await withOther();
+  it('a refused pick of another lane’s tab is no pick; a pick another lane took since still is; one let go of is not', async () => {
+    const { r, store, lane, other } = await withOther();
     store.claim(other, 5);
-    await run(() => void r.target().pickTab(5));
-    expect(r.target().takePicks()).toEqual([5]);
-    await run(() => void r.target().pickTab(5));
+    let taken = true;
+    await run(() => void (taken = r.target().pickTab(5)));
+    expect(taken).toBe(false);
+    expect(r.target().takePicks()).toEqual([]);
     store.release(other, 5);
+    await run(() => void r.target().pickTab(5));
+    await run(() => void store.move(5, other));
+    expect(r.target().takePicks()).toEqual([5]);
+    await run(() => void r.target().pickTab(6));
+    store.release(lane, 6);
     expect(r.target().takePicks()).toEqual([]);
   });
 

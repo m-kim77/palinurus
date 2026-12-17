@@ -36,7 +36,7 @@ import { syncServedModel } from '../../lib/providers/served';
 import { loadVaultEntries } from '../../lib/vault/store';
 import { identityHints } from '../../lib/identity/profile';
 import { loadIdentityProfiles } from '../../lib/identity/store';
-import type { TargetTab } from '../hooks';
+import type { ViewTarget } from '../hooks';
 import { onRunEdit } from '../../lib/agent/run-edits';
 import { DEFAULT_SAVE_REQUESTS } from '../../lib/netruns/store';
 import { AutoResults } from './AutoResults';
@@ -80,7 +80,7 @@ interface AutomationProps {
   /** Whether the automation tab is the one shown. */
   tabVisible: boolean;
   settings: Settings;
-  target: TargetTab;
+  target: ViewTarget;
   folders: FolderSource[];
   /** Opens the saved requests of a case in the developer tools view. */
   onViewRequests: (id: string) => void;

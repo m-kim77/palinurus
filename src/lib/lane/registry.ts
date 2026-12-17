@@ -57,11 +57,24 @@ function replaceLane(reg: LaneRegistry, lane: Lane): LaneRegistry {
   return { ...reg, lanes: reg.lanes.map((l) => (l.id === lane.id ? lane : l)) };
 }
 
-/** Changes a live lane's mutable parts; the name, number and colour are not among them. */
+/** Changes a live lane's mutable parts; the name, number and colour are not among them (a chat lane's name: renameChatLane). */
 export function patchLane(reg: LaneRegistry, id: LaneId, patch: LanePatch): LaneRegistry {
   const lane = getLane(reg, id);
   if (!lane || lane.done) return reg;
   return replaceLane(reg, { ...lane, ...patch });
+}
+
+/**
+ * A live chat lane takes a new client name (the chat's model changed, or the settings loaded after
+ * the lane was made): its number is the smallest free among that client's other live lanes. Other
+ * kinds of lane keep their name for life. The result is whether the name changed.
+ */
+export function renameChatLane(reg: LaneRegistry, id: LaneId, client: string): Step<LaneRegistry, boolean> {
+  const lane = getLane(reg, id);
+  if (!lane || lane.done || lane.kind !== 'chat' || lane.client === client || !client) return { state: reg, result: false };
+  const others = listLanes(reg, { live: true }).filter((l) => l.id !== id && l.client === client);
+  const number = smallestFree(others.map((l) => l.number));
+  return { state: replaceLane(reg, { ...lane, client, number, name: laneName(client, number) }), result: true };
 }
 
 /** Ends a live lane: pending items go, the lane stays listed as done. The result is the pending items dropped; undefined if there was no live lane. */

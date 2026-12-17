@@ -21,7 +21,7 @@ const sameIds = (a: readonly TabId[], b: readonly TabId[]) => a.length === b.len
  * Differences, all because a lane's tabs are the store's: a tab another lane owns is not added
  * (setScope returns it as refused, pickTab returns false), and a tab another lane takes leaves the
  * scope without the lost-lock notice, which only a closed tab brings. A pick of another lane's tab
- * still counts as a pick: the only MCP session follows it (re-picking a tab it has moves it there).
+ * is refused and is no pick (the panel does not offer those tabs; see Chat's picker).
  * When `laneId` changes, the target starts over on the new lane: its tabs, chosen by the user, no
  * notice and no picks.
  */
@@ -107,8 +107,9 @@ export function useLaneTarget(lanes: PanelLanes, laneId: LaneId, opts: LaneTarge
   );
   const pickTab = useCallback(
     (id: number) => {
-      picks.current.record(id);
+      // A refused pick is no pick: no session follows a tab the chat could not take.
       if (!addLaneTab(store, laneId, id)) return false;
+      picks.current.record(id);
       setLockLost(false);
       setBy('user');
       changed();
@@ -116,7 +117,7 @@ export function useLaneTarget(lanes: PanelLanes, laneId: LaneId, opts: LaneTarge
     },
     [store, laneId, changed],
   );
-  // Picks still held by a lane: this one's, or another's the user re-picked. A tab let go of or closed is no pick.
+  // Picks still held by a lane: this one's, or a session's that took it since. A tab let go of or closed is no pick.
   const takePicks = useCallback(() => picks.current.take(liveLaneTabs(store)), [store]);
 
   const scope = ids.map((id) => tabs.get(id)).filter((t): t is chrome.tabs.Tab => !!t);

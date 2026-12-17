@@ -13,6 +13,21 @@ import type { PanelLanes } from '../../src/sidepanel/lanes';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+/** What the model's run does while a test drives useChat.send: the run itself is the test's. */
+interface RunOpts {
+  ctx: { tabs?: { add(id: number): void } };
+  waitIfPaused?: () => Promise<unknown>;
+}
+const runHooks: { during: (o: RunOpts) => Promise<void> } = { during: async () => {} };
+vi.mock('../../src/lib/agent/split', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/lib/agent/split')>()),
+  runTask: (o: RunOpts) => runHooks.during(o),
+}));
+vi.mock('../../src/lib/providers/served', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/lib/providers/served')>()),
+  syncServedModel: async (provider: unknown) => ({ provider }),
+}));
+
 class Ev<A extends unknown[]> {
   private fns = new Set<(...a: A) => void>();
   addListener = (f: (...a: A) => void) => void this.fns.add(f);
@@ -61,6 +76,7 @@ vi.stubGlobal('chrome', {
       return { id };
     },
     remove: async () => undefined,
+    update: async (id: number) => open.get(id),
     ...events,
   },
 });
@@ -73,6 +89,17 @@ const { laneRunTabs } = await import('../../src/sidepanel/bridge-lane');
 const { laneGroupBases } = await import('../../src/lib/lane');
 const { chatKey } = await import('../../src/lib/chat-session');
 const { CHAT_VERSION } = await import('../../src/sidepanel/components/chatStore');
+const { DEFAULT_SETTINGS } = await import('../../src/lib/settings');
+const { runLock } = await import('../../src/lib/agent/runlock');
+type Settings = import('../../src/lib/settings').Settings;
+
+/** A panel with a model connected: useChat.send runs (the run itself is runHooks'). */
+const WITH_MODEL: Settings = {
+  ...DEFAULT_SETTINGS,
+  providers: [{ id: 'p1', name: 'gemma', kind: 'openai', baseUrl: 'https://llm.test/v1', model: 'gemma-3' }],
+  activeProviderId: 'p1',
+};
+let panelSettings: Settings | null = null;
 
 interface Panel {
   lanes: PanelLanes;
@@ -86,7 +113,7 @@ function ChatPanel() {
   const lanes = usePanelLanes();
   const lane = useChatLane(lanes, 'gemma');
   const target = useLaneTarget(lanes, lane.id, { pinned: lane.pinned });
-  const chat = useChat(null, target, [], lane);
+  const chat = useChat(panelSettings, target, [], lane);
   latest = { lanes, lane, target, chat };
   return null;
 }
@@ -137,6 +164,8 @@ beforeEach(() => {
   active = 1;
 });
 afterEach(() => {
+  panelSettings = null;
+  runHooks.during = async () => {};
   act(() => root.unmount());
   host.remove();
   latest = undefined;
@@ -354,7 +383,7 @@ describe('a new lane id', () => {
     const p = () => probe!;
     const other = p().lanes.store.ensureChat('b', 'v2', 'gemma').id;
     p().lanes.store.claim(other, 3);
-    // A pick of the other lane's tab counts as a pick here; then the chat's last tab closes.
+    // A pick of the other lane's tab is refused (no pick); then the chat's last tab closes.
     await run(() => void p().target.pickTab(3));
     await run(() => void p().target.setScope([5], 'chat'));
     await run(() => {
@@ -373,5 +402,94 @@ describe('a new lane id', () => {
     expect(p().lanes.store.tabsOf(other)).toEqual([3, 2]);
     expect(p().lanes.store.tabsOf(p().first)).toEqual([]);
     expect(p().target.takePicks()).toEqual([2]);
+  });
+});
+
+/** A promise and the way to settle it, for a step the test lets go of. */
+function gate() {
+  let open!: () => void;
+  const done = new Promise<void>((r) => (open = r));
+  return { done, open };
+}
+
+describe('a chat run, driven through useChat.send', () => {
+  it('puts the lane to work and back to idle; its new tab joins the lane; a session gets a new tab meanwhile and the idle chat’s tab after', async () => {
+    panelSettings = WITH_MODEL;
+    active = 5;
+    open.set(60, tab(60));
+    const p = await mount();
+    await run(() => void p().target.pickTab(5));
+    const lane = p().lane.id;
+    const activity = () => store(p()).get(lane)?.activity;
+
+    const pausedHere = gate();
+    const finish = gate();
+    const seen: { atStart?: string; session?: string; during?: Awaited<ReturnType<typeof laneRunTabs>> } = {};
+    runHooks.during = async (o) => {
+      seen.atStart = activity();
+      // A tab the AI opened joins the run's scope: the chat's lane claims it.
+      o.ctx.tabs!.add(60);
+      // A session's first call while the chat runs: the chat's tabs are not free, so it starts in a new one.
+      seen.session = mcp(p());
+      seen.during = await laneRunTabs(p().lanes, seen.session, () => p().target);
+      await pausedHere.done;
+      await o.waitIfPaused!();
+      await finish.done;
+    };
+
+    let sending: Promise<void> = Promise.resolve();
+    await run(() => void (sending = p().chat.send('hello', [])));
+    expect(seen.atStart).toBe('running');
+    expect(activity()).toBe('running');
+    expect(p().chat.running).toBe(true);
+    expect(runLock.busy).toBe(true);
+    expect(store(p()).ownerOf(60)).toBe(lane);
+    expect(p().target.scopeIds).toEqual([5, 60]);
+    expect(seen.during).toMatchObject({ opened: expect.any(Number) });
+    const opened = (seen.during as { opened: number }).opened;
+    expect(store(p()).ownerOf(opened)).toBe(seen.session);
+    expect(store(p()).ownerOf(5)).toBe(lane);
+
+    // Paused at the next step: the lane says so, and still keeps its tabs.
+    await run(() => p().chat.pause());
+    await run(() => pausedHere.open());
+    expect(p().chat.paused).not.toBeNull();
+    expect(activity()).toBe('paused');
+    await run(() => p().chat.paused!.resume());
+    expect(activity()).toBe('running');
+
+    await run(() => finish.open());
+    await run(async () => void (await sending));
+    expect(p().chat.running).toBe(false);
+    expect(activity()).toBe('idle');
+    expect(runLock.busy).toBe(false);
+    expect(p().target.scopeIds).toEqual([5, 60]);
+
+    // Idle now: the first session (the only live one) takes the viewed tab over from the chat (§3.1).
+    store(p()).end(seen.session!);
+    const next = mcp(p(), 's2');
+    let after: Awaited<ReturnType<typeof laneRunTabs>> | undefined;
+    await run(async () => void (after = await laneRunTabs(p().lanes, next, () => p().target)));
+    expect(after).toMatchObject({ ids: [5, 60], current: 5 });
+    expect(store(p()).ownerOf(5)).toBe(next);
+    // The chat's tabs go with it, as the handover of an idle chat's tab does.
+    expect(store(p()).tabsOf(next)).toEqual([5, 60]);
+    expect(p().target.scopeIds).toEqual([]);
+  });
+
+  it('a second chat lane at work makes the send "busy": the run lock is still one for the panel', async () => {
+    panelSettings = WITH_MODEL;
+    const p = await mount();
+    const other = store(p()).ensureChat('other-panel', 'v2', 'gemma').id;
+    store(p()).setActivity(other, 'running');
+    runLock.set(true);
+    try {
+      await run(() => void p().chat.send('hello', []));
+      expect(p().chat.items.at(-1)).toMatchObject({ kind: 'error', text: expect.stringMatching(/다른 세션이 작업 중|Another session is at work/) });
+      expect(p().chat.lockedBy).toBe('chat');
+      expect(store(p()).get(p().lane.id)?.activity).toBe('idle');
+    } finally {
+      runLock.set(false);
+    }
   });
 });

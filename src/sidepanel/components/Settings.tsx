@@ -5,7 +5,7 @@ import { t, type LangSetting } from '../../lib/i18n';
 import { levelText } from '../../lib/autoallow/rules';
 import { activeProvider, effectiveQuickPrompts, sitePolicy, webEnabled, type Settings } from '../../lib/settings';
 import type { BridgeState } from '../bridge';
-import type { TargetTab } from '../hooks';
+import type { ViewTarget } from '../hooks';
 import type { TerminalController } from '../terminal';
 import { Translate } from './Translate';
 import { AutonomySection, useAutoAllow } from './autoallow/AutoAllow';
@@ -57,7 +57,7 @@ interface SettingsViewProps {
   save: (s: Settings) => Promise<void>;
   bridge?: BridgeState;
   terminal?: TerminalController;
-  target?: TargetTab;
+  target?: ViewTarget;
   folders?: FolderSource[];
   reloadFolders?: () => Promise<void>;
   /** A section another screen asked for (e.g. 'mcp', 'translate'). */

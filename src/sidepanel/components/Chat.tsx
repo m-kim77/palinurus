@@ -57,6 +57,9 @@ export function Chat({
   folders = [],
   reloadFolders,
   openSettings,
+  shown = true,
+  draft,
+  ownerOf,
 }: {
   active?: boolean;
   chat: ChatState;
@@ -66,9 +69,25 @@ export function Chat({
   folders?: FolderSource[];
   reloadFolders?: () => Promise<void>;
   openSettings: (section?: string) => void;
+  /** This conversation tab is the one on screen (several stay mounted; only the shown one takes the context menu's text). */
+  shown?: boolean;
+  /** The composer's text kept outside (the session screen keeps a draft per view); local state otherwise. */
+  draft?: { value: string; set: (text: string) => void };
+  /** The name of the other lane (session) that has this tab, if one has it: the chat cannot add it. */
+  ownerOf?: (tabId: number) => string | undefined;
 }) {
   const tabs = useTabList();
-  const [input, setInput] = useState('');
+  const [localInput, setLocalInput] = useState('');
+  const input = draft ? draft.value : localInput;
+  const inputRef = useRef(input);
+  inputRef.current = input;
+  const setInput = (next: string | ((cur: string) => string)) => {
+    const value = typeof next === 'function' ? next(inputRef.current) : next;
+    inputRef.current = value;
+    if (draft) draft.set(value);
+    else setLocalInput(value);
+  };
+  const [pickNote, setPickNote] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [attachError, setAttachError] = useState('');
@@ -83,6 +102,7 @@ export function Chat({
   const [pauseNote, setPauseNote] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const inputEl = useRef<HTMLTextAreaElement>(null);
   const provider = activeProvider(settings);
   const quickPrompts = effectiveQuickPrompts(settings);
   // The site limit turns web search off (it would read other sites); the button shows that.
@@ -105,8 +125,9 @@ export function Chat({
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [chat.items, chat.thinking]);
 
-  // Text handed over by the context menu ("Palinurus에 … 묻기") lands in the composer.
+  // Text handed over by the context menu ("Palinurus에 … 묻기") lands in the composer of the conversation tab on screen.
   useEffect(() => {
+    if (!shown) return;
     const take = async () => {
       const { pendingPrompt } = await chrome.storage.session.get('pendingPrompt').catch(() => ({ pendingPrompt: '' }));
       if (typeof pendingPrompt === 'string' && pendingPrompt) {
@@ -120,7 +141,7 @@ export function Chat({
     };
     chrome.storage.onChanged.addListener(onChange);
     return () => chrome.storage.onChanged.removeListener(onChange);
-  }, []);
+  }, [shown]);
 
   const addFiles = async (files: FileList | File[]) => {
     setAttachError('');
@@ -191,10 +212,15 @@ export function Chat({
   };
   const addable = tabs.filter((x) => x.id != null && !target.scopeIds.includes(x.id));
   const pick = (value: string) => {
+    setPickNote('');
     if (!value) return;
     if (value === 'follow') return target.setScope([], 'user');
     // Picking a tab is the user's choice from then on, also for a tab the chat took by itself.
-    target.pickTab(Number(value));
+    const id = Number(value);
+    if (target.pickTab(id)) return;
+    // Another session took it meanwhile (the list offers none of theirs): say so, nothing was picked.
+    const owner = ownerOf?.(id) ?? t('다른 세션', 'Another session');
+    setPickNote(t(`이 탭은 ${owner}이(가) 쓰고 있어 넣지 않았습니다.`, `${owner} works in this tab, so it was not added.`));
   };
 
   return (
@@ -395,15 +421,25 @@ export function Chat({
           <option value="">{scope.length ? t('+ 탭 추가', '+ Add tab') : t('탭 고르기', 'Pick tabs')}</option>
           {scope.length > 0 && <option value="follow">{t('고정 해제 (보고 있는 탭 쓰기)', 'Unpin (use the tab I am viewing)')}</option>}
           <optgroup label={t('이 탭도 보기 (고정)', 'Also use this tab (pin)')}>
-            {addable.map((x) => (
-              <option key={x.id} value={x.id}>
-                📌 {tabLabel(x)}
-                {x.id === target.viewing?.id ? ` ${t('(보는 중)', '(viewing)')}` : ''}
-              </option>
-            ))}
+            {addable.map((x) => {
+              // A session's tab is shown, but cannot be picked: it is that session's (§4).
+              const owner = ownerOf?.(x.id!);
+              return (
+                <option key={x.id} value={x.id} disabled={owner !== undefined} data-owner={owner}>
+                  📌 {tabLabel(x)}
+                  {x.id === target.viewing?.id ? ` ${t('(보는 중)', '(viewing)')}` : ''}
+                  {owner !== undefined ? ` · ${t(`${owner} 사용 중`, `in ${owner}`)}` : ''}
+                </option>
+              );
+            })}
           </optgroup>
         </select>
       </div>
+      {pickNote && (
+        <div className="target-note warn" data-testid="pick-note">
+          {pickNote}
+        </div>
+      )}
       {target.lockLost && (
         <div className="target-note warn" data-testid="target-note">
           {t('AI가 쓰던 탭이 닫혀서, 다음 요청은 지금 보고 있는 탭에서 합니다.', 'The tab the AI used was closed, so the next request uses the tab you are viewing.')}
@@ -458,7 +494,7 @@ export function Chat({
                 setInput(prev.text);
                 setAttachments(prev.attachments);
                 setEditingItemId(id);
-                (document.querySelector('[data-testid=chat-input]') as HTMLTextAreaElement | null)?.focus();
+                inputEl.current?.focus();
               }
             }}
           />
@@ -494,7 +530,7 @@ export function Chat({
               data-testid="quick-prompt"
               onClick={() => {
                 setInput(p);
-                (document.querySelector('[data-testid=chat-input]') as HTMLTextAreaElement | null)?.focus();
+                inputEl.current?.focus();
               }}
             >
               {p.length > 26 ? p.slice(0, 25) + '…' : p}
@@ -588,6 +624,7 @@ export function Chat({
       {chat.identityPending && <IdentityConfirm key={`${chat.identityPending.request.origin} ${chat.identityPending.request.suggestedId}`} pending={chat.identityPending} testPrefix="identity-confirm" />}
       <div className="composer">
         <textarea
+          ref={inputEl}
           data-testid="chat-input"
           value={input}
           placeholder={t('무엇을 할까요?', 'What should I do?')}
@@ -659,7 +696,7 @@ export function Chat({
               </button>
             </>
           ) : (
-            <button data-testid="send" onClick={submit} disabled={!input.trim() || chat.locked || !chat.ready} title={chat.locked ? t('자동화 탭에서 실행 중', 'Running in the Automation tab') : ''}>
+            <button data-testid="send" onClick={submit} disabled={!input.trim() || chat.locked || !chat.ready} title={chat.lockedBy === 'chat' ? t('다른 세션이 작업 중', 'Another session is at work') : chat.locked ? t('자동화 탭에서 실행 중', 'Running in the Automation tab') : ''}>
               {t('보내기', 'Send')}
             </button>
           )}

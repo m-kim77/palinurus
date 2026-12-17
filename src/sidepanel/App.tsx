@@ -1,16 +1,16 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { useChatLane } from './chat-lane-tabs';
 import { getLang, setLang, t } from '../lib/i18n';
 import { syncAllServed } from '../lib/providers/served';
 import { loadSavedRequests, type SavedRequests } from '../lib/netruns/store';
 import { backgroundGroupLabel, isBackgroundTabMode, resolveBackgroundGroupStatus } from '../lib/browser/agent-tabs';
-import { activeProvider, terminalViewMode, useSettings } from '../lib/settings';
+import { terminalViewMode, useSettings } from '../lib/settings';
+import { chatViewGroupBases } from '../lib/lane';
 import { AutomationTab } from './components/AutomationTab';
 import { AutoAllowBar } from './components/autoallow/AutoAllow';
 import { autoAllow } from '../lib/autoallow/store';
 import { BridgeConfirmBar, hasBridgeWaitingCard } from './components/Bridge';
 import { useBridge } from './bridge';
-import { Chat, ChatApproval, useChat } from './components/Chat';
+import { ChatApproval } from './components/Chat';
 import { DevTools, type DevView } from './components/DevTools';
 import { InterceptBar, useInterceptGuard } from './components/devtools/InterceptView';
 import { SettingsView } from './components/Settings';
@@ -22,12 +22,12 @@ import {
   useDetachOnClose,
   useFolders,
   useScopeGroup,
-  useTargetTab,
-  type TargetTab,
+  type ViewTarget,
 } from './hooks';
 import { useTerminal } from './terminal';
 import { usePanelLanes } from './lanes';
-import { useLaneTarget } from './lane-target';
+import { ChatSessionHost } from './sessions/ChatSessionHost';
+import { useChatViews, useViewTargets } from './sessions/chat-views';
 import { terminalNotificationKey } from '../lib/native/notifications';
 
 const LazyTerminalTab = lazy(() => import('./components/TerminalTab'));
@@ -51,18 +51,19 @@ export function App() {
   /** Requests kept from an automation case, opened from its result row ('missing' once they were deleted). */
   const [savedRequests, setSavedRequests] = useState<SavedRequests | 'missing' | null>(null);
   const [settings, saveSettings] = useSettings();
-  // The viewed tab, for the other top tabs (automation, developer tools, translate).
-  const viewTarget = useTargetTab();
-  // The panel's lanes (workspaces §3): one store while the panel is open. The chat works in its
-  // own lane, each MCP session in its own.
+  // The panel's lanes (workspaces §3): one store while the panel is open. Each conversation tab
+  // (view) of the chat works in its own lane, each MCP session in its own.
   const lanes = usePanelLanes();
-  const chatLane = useChatLane(lanes, settings ? activeProvider(settings)?.name : undefined);
-  const chatTarget = useLaneTarget(lanes, chatLane.id, { pinned: chatLane.pinned });
-  // The other top tabs act on the chat's first picked tab, else the viewed one, as before lanes.
-  const target: TargetTab = { ...viewTarget, tab: chatTarget.tab };
+  // The views' chats live in ChatSessionHost; the rest of the panel reads them from here.
+  const views = useChatViews();
+  // The shown view's target (the bridge's picks and viewed tab) and the first view's (the chat's group).
+  const { shown: chatTarget, first: firstTarget } = useViewTargets(views);
+  const firstLane = views.primary()?.lane.id;
+  // The other top tabs act on the shown chat's first picked tab, else the viewed one, as before lanes.
+  const target: ViewTarget = { tab: chatTarget.tab };
   const agentTabs = useAgentTabs(lanes);
   const [folders, reloadFolders] = useFolders();
-  const chat = useChat(settings, chatTarget, folders, chatLane);
+  const chats = views.all();
   // Kept by the panel, not the service worker (which Chrome stops when idle): runs while the panel is open.
   const terminal = useTerminal(!!settings?.terminal?.enabled);
   useEffect(() => {
@@ -104,7 +105,7 @@ export function App() {
   }, []);
   useInterceptGuard(target.tab?.id, !!settings?.showDevtools);
   const work = useActivity();
-  const chatActive = chat.running || work.some((w) => w.source === 'chat');
+  const chatActive = chats.some((v) => v.chat.running) || work.some((w) => w.source === 'chat');
   const mcpRunning = work.some((w) => w.source === 'mcp');
   const bgModeActive = isBackgroundTabMode({
     terminalEnabled: !!settings?.terminal?.enabled,
@@ -126,7 +127,7 @@ export function App() {
       })
     : null;
   const { collapseDeferred } = useScopeGroup(
-    chatTarget,
+    firstTarget,
     !!settings && settings.groupTabs !== false,
     bgModeActive,
     // Taken out of a group by the user: the group's lane has let go of it already (useScopeGroup).
@@ -134,7 +135,8 @@ export function App() {
     lanes,
     work,
     backgroundStatus ? backgroundGroupLabel(backgroundStatus) : null,
-    chatLane.id,
+    firstLane,
+    chatViewGroupBases(lanes.store, firstLane),
   );
   useActivityDisplay(settings, work, backgroundStatus);
   // Local servers serve what is loaded in their own app (Unsloth Studio, LM Studio, Ollama):
@@ -218,7 +220,7 @@ export function App() {
         )}
       </div>
       {tab !== 'terminal' && <BridgeConfirmBar bridge={bridge} />}
-      {tab !== 'chat' && <ChatApproval chat={chat} />}
+      {tab !== 'chat' && chats.map((v) => <ChatApproval key={v.view} chat={v.chat} />)}
       <ActivityBar work={work} tabs={[...chatTarget.scope, ...(chatTarget.viewing ? [chatTarget.viewing] : [])]} />
       <InterceptBar
         onOpen={() => {
@@ -231,12 +233,13 @@ export function App() {
       <main className="content">
         {/* Chat and Automation stay mounted while hidden: a run in progress, its results and an unsent draft must survive a look at another tab. */}
         <div className="panel" style={{ display: tab === 'chat' ? 'contents' : 'none' }}>
-          <Chat
+          <ChatSessionHost
+            views={views}
+            lanes={lanes}
+            enabled={!!settings.sessionScreen}
             active={tab === 'chat'}
-            chat={chat}
             settings={settings}
             saveSettings={saveSettings}
-            target={chatTarget}
             folders={folders}
             reloadFolders={reloadFolders}
             openSettings={openSettingsAt}
