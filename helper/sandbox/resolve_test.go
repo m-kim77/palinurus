@@ -154,11 +154,11 @@ func TestResolveCaseAliasesShareOneCanonicalPath(t *testing.T) {
 	if folders[1].Path != secret || folders[2].Path != proj {
 		t.Fatalf("folders = %+v", folders)
 	}
-	plan := Build(folders, false, SessionDirs{Temp: "/t"}, nil)
+	plan := Build(folders, false, SessionDirs{Temp: "/t"}, Denies{})
 	if got := plan.Folders(); len(got) != 2 || got[0] != (Folder{proj, Off}) {
 		t.Fatalf("one folder got two rights: %+v", got)
 	}
-	nested := Build(folders[:2], false, SessionDirs{Temp: "/t"}, nil)
+	nested := Build(folders[:2], false, SessionDirs{Temp: "/t"}, Denies{})
 	if got := nested.OffInsideAllowed(); len(got) != 1 || got[0] != secret {
 		t.Fatalf("off inside = %q, off = %q", got, nested.Off())
 	}
@@ -180,7 +180,7 @@ func TestResolveUnicodeFormsShareOneCanonicalPath(t *testing.T) {
 	if folders[0].Path != folders[1].Path {
 		t.Fatalf("NFC %+q and NFD %+q differ", folders[0].Path, folders[1].Path)
 	}
-	if got := Build(folders, false, SessionDirs{Temp: "/t"}, nil).Folders(); len(got) != 1 || got[0].Access != Off {
+	if got := Build(folders, false, SessionDirs{Temp: "/t"}, Denies{}).Folders(); len(got) != 1 || got[0].Access != Off {
 		t.Fatalf("folders = %+v", got)
 	}
 }
@@ -222,7 +222,7 @@ func TestSymlinkAndTargetMergeToStricterRight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := Build(folders, false, SessionDirs{Temp: "/session-tmp"}, nil)
+	plan := Build(folders, false, SessionDirs{Temp: "/session-tmp"}, Denies{})
 	if got := plan.Folders(); len(got) != 1 || got[0] != (Folder{Path: target, Access: ReadOnly}) {
 		t.Fatalf("folders = %+v; want the target read-only once", got)
 	}

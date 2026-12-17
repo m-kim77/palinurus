@@ -205,6 +205,8 @@ describe('parseExtMessage (Extension -> Helper)', () => {
     it('passes validated rights and the one-time confirm through on start', () => {
       expect(parseExtMessage({ ...base, rights, confirm_unprotected: true })).toEqual({ ...base, rights, confirm_unprotected: true });
       expect(parseExtMessage({ ...base, confirm_unprotected: false })).toEqual(base);
+      expect(parseExtMessage({ ...base, rights, confirm_partial: true })).toEqual({ ...base, rights, confirm_partial: true });
+      expect(parseExtMessage({ ...base, confirm_partial: 'yes' })).toEqual(base);
     });
 
     it('rejects start messages with malformed rights', () => {

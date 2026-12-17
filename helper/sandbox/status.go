@@ -92,8 +92,8 @@ func cutRunes(text string, limit int) string {
 // Blocks reports whether the CLI must not start unless the user confirmed.
 func (s Status) Blocks() bool { return s.NeedsConfirm }
 
-// Support is what a CLI adapter reports about applying a Plan. In this step
-// no adapter builds settings yet, so the zero value is used everywhere.
+// Support is what a CLI adapter reports about applying a Plan. An adapter
+// that does not apply plans yet reports the zero value.
 type Support struct {
 	// Applied: the CLI's protection settings were built and accepted.
 	Applied bool

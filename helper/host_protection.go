@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/m-kim77/palinurus/helper/sandbox"
+	"github.com/m-kim77/palinurus/helper/session"
 )
 
 const (
@@ -23,9 +24,23 @@ var errPrepareTimeout = errors.New("folder protection preparation timed out")
 
 type prepareFunc func(sandbox.Rights, sandbox.Env) (*sandbox.Plan, error)
 
-// supportFunc reports how the selected CLI applies a plan. No CLI builds
-// settings yet, so the default reports nothing applied.
+// supportFunc reports how the selected CLI applies a plan. Tests set it to
+// replace the adapter's own report.
 type supportFunc func(*sandbox.Plan) sandbox.Support
+
+// planProtector is an adapter that applies a plan to its CLI before start:
+// it writes the CLI's settings and checks them without a model (§7 steps 3
+// and 4). An adapter without it reports nothing applied.
+type planProtector interface {
+	Protect(plan *sandbox.Plan, workDir string) sandbox.Support
+}
+
+// protectedPaths is an adapter that knows where its CLI keeps state and
+// where the helper looks for its binary; every protected session, whatever
+// its CLI, gets them as write denies.
+type protectedPaths interface {
+	ProtectedPaths() []sandbox.OwnedPath
+}
 
 type prepared struct {
 	plan *sandbox.Plan
@@ -36,13 +51,15 @@ type prepared struct {
 // no protection applies) and the status to report. ok is false when the CLI
 // must not start; the panel has then been told why.
 //
-// confirm_unprotected is read from this request only and never stored, so
-// the next start asks again.
-func (h *host) protection(req request) (plan *sandbox.Plan, status sandbox.Status, ok bool) {
+// confirm_unprotected (red) and confirm_partial (orange that asks first) are
+// read from this request only and never stored, so the next start asks
+// again. Each answers only its own status: a partial confirmation whose start
+// turns out red is refused and asks for confirm_unprotected.
+func (h *host) protection(req request, cli session.Adapter, workDir string) (plan *sandbox.Plan, status sandbox.Status, ok bool) {
 	if req.Rights == nil {
 		return nil, sandbox.None(), true
 	}
-	plan, status = h.decideProtection(*req.Rights)
+	plan, status = h.decideProtection(*req.Rights, cli, workDir)
 	switch {
 	case !status.Blocks():
 		return plan, status, true
@@ -54,7 +71,7 @@ func (h *host) protection(req request) (plan *sandbox.Plan, status sandbox.Statu
 		}
 		h.refuseStart("protection_failed", msgProtectionFailed, status)
 	default:
-		if req.ConfirmUnprotected {
+		if req.ConfirmPartial {
 			// Partial protection the user accepted: the plan still applies.
 			return plan, status.Confirmed(), true
 		}
@@ -64,7 +81,7 @@ func (h *host) protection(req request) (plan *sandbox.Plan, status sandbox.Statu
 	return nil, status, false
 }
 
-func (h *host) decideProtection(rights sandbox.Rights) (*sandbox.Plan, sandbox.Status) {
+func (h *host) decideProtection(rights sandbox.Rights, cli session.Adapter, workDir string) (*sandbox.Plan, sandbox.Status) {
 	plan, err := h.prepareInTime(rights)
 	switch {
 	case errors.Is(err, errPrepareTimeout):
@@ -77,6 +94,8 @@ func (h *host) decideProtection(rights sandbox.Rights) (*sandbox.Plan, sandbox.S
 	support := sandbox.Support{}
 	if h.support != nil {
 		support = h.support(plan)
+	} else if protector, ok := cli.(planProtector); ok {
+		support = protector.Protect(plan, workDir)
 	}
 	return plan, sandbox.Decide(support)
 }
@@ -100,10 +119,11 @@ func (h *host) prepareInTime(rights sandbox.Rights) (*sandbox.Plan, error) {
 	if timeout <= 0 {
 		timeout = prepareTimeout
 	}
-	env := h.sandboxEnv()
 	done := make(chan prepared, 1)
 	go func() {
-		plan, err := prepare(rights, env)
+		// Collecting the CLIs' paths reads the login shell and stats and
+		// opens files, so it runs under the same deadline.
+		plan, err := prepare(rights, h.sandboxEnv())
 		h.preparing.Store(false)
 		done <- prepared{plan, err}
 	}()
@@ -123,7 +143,16 @@ func (h *host) sandboxEnv() sandbox.Env {
 	if exe == "" {
 		exe, _ = os.Executable()
 	}
-	return sandbox.Env{Home: h.home, TempParent: h.tempParent, HelperRoot: h.tempRoot, HelperExe: exe, PID: os.Getpid()}
+	var extra []sandbox.OwnedPath
+	for _, preset := range h.presets {
+		if paths, ok := preset.adapter.(protectedPaths); ok {
+			extra = append(extra, paths.ProtectedPaths()...)
+		}
+	}
+	return sandbox.Env{
+		Home: h.home, TempParent: h.tempParent, HelperRoot: h.tempRoot, HelperExe: exe, PID: os.Getpid(),
+		ExtraWriteDenies: extra,
+	}
 }
 
 func discardPlan(plan *sandbox.Plan) {

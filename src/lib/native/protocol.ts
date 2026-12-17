@@ -120,8 +120,13 @@ export type ExtToHelperMessage =
       rows: number;
       mcp: { port: number; token: string };
       rights?: SessionRights;
-      /** The user's "보호 없이 이번만 시작" for this start only; never stored. */
+      /** The user's "보호 없이 이번만 시작" for this start only; never stored. Answers a red status only. */
       confirm_unprotected?: true;
+      /**
+       * The user's "일부 보호로 시작" for this start only; never stored. Answers an orange status
+       * that asks first. If the start turns out red, the helper refuses and asks for confirm_unprotected.
+       */
+      confirm_partial?: true;
     }
   | { type: 'input'; session_id: string; data: string }
   | { type: 'resize'; session_id: string; cols: number; rows: number }
@@ -535,6 +540,7 @@ export function parseExtMessage(raw: unknown): ExtToHelperMessage | null {
         out.rights = rights;
       }
       if (raw.confirm_unprotected === true) out.confirm_unprotected = true;
+      if (raw.confirm_partial === true) out.confirm_partial = true;
       return out;
     }
 

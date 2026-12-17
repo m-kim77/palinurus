@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/m-kim77/palinurus/helper/sandbox"
 	"github.com/m-kim77/palinurus/helper/session"
 )
 
@@ -37,6 +38,12 @@ type LaunchParams struct {
 	// SessionEnvDir is a protected session's own MCP folder. When set,
 	// session-env.json goes there instead of the helper temp root.
 	SessionEnvDir string
+	// Plan is the session's folder protection; nil keeps today's launch.
+	// Files the CLI itself reads at launch, before any sandbox applies, go
+	// to its ConfigDir, which the CLI's sandbox never opens.
+	Plan *sandbox.Plan
+	// WorkDir is the folder the CLI starts in.
+	WorkDir string
 }
 
 // Claude implements session.Adapter for Claude Code.
@@ -94,6 +101,7 @@ func (c Claude) paramsFromSession(s *session.Session) LaunchParams {
 			mode = s.Mode
 		}
 		s.PrepareMCP(&spec)
+		return LaunchParams{Mode: mode, HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv, Plan: s.Plan}
 	}
 	return LaunchParams{Mode: mode, HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv}
 }
@@ -152,11 +160,17 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 	}
 	mcpJSON = append(mcpJSON, '\n')
 
-	mcpPath, err := writePrivateTempFile(c.TempDir, "palinurus-claude-mcp-*.json", mcpJSON)
+	// Claude Code reads both files as launch arguments, before its sandbox
+	// applies, so a protected session keeps them in its settings folder.
+	fileDir := c.TempDir
+	if dir := params.Plan.ConfigDir(); dir != "" {
+		fileDir = dir
+	}
+	mcpPath, err := writePrivateTempFile(fileDir, "palinurus-claude-mcp-*.json", mcpJSON)
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
-	promptPath, err := writePrivateTempFile(c.TempDir, "palinurus-claude-prompt-*.md", []byte(SystemPrompt(params.Mode)))
+	promptPath, err := writePrivateTempFile(fileDir, "palinurus-claude-prompt-*.md", []byte(SystemPrompt(params.Mode)))
 	if err != nil {
 		_ = os.Remove(mcpPath)
 		return session.LaunchSpec{}, err

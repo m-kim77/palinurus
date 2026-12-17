@@ -29,6 +29,7 @@ const (
 	ErrIO             ErrorKind = "io_error"
 	ErrOpenFailed     ErrorKind = "open_failed"
 	ErrProtected      ErrorKind = "protected_folder"
+	ErrWriteProtected ErrorKind = "write_protected_folder"
 	ErrSetup          ErrorKind = "setup"
 )
 
@@ -84,6 +85,8 @@ func (e *RightsError) UserMessage() string {
 		return name + " 폴더를 열 수 없습니다."
 	case ErrProtected:
 		return name + " 폴더는 Palinurus가 쓰는 곳이라 CLI에 열어 줄 수 없습니다."
+	case ErrWriteProtected:
+		return name + " 폴더에는 셸 설정, CLI 설정이나 CLI 실행 파일이 있어 CLI에 쓰기를 열어 줄 수 없습니다. 읽기 전용으로 골라 주세요."
 	case ErrSetup:
 		return "폴더 보호를 준비하지 못했습니다."
 	}

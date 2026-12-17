@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/m-kim77/palinurus/helper/sandbox"
 	"github.com/m-kim77/palinurus/helper/session"
 )
 
@@ -189,7 +190,9 @@ func cliEnvironment(path string, knownDirs []string, provider string, shell map[
 	return cliEnvironmentWithKeys(path, knownDirs, provider, shell, nil)
 }
 
-func cliEnvironmentWithKeys(path string, knownDirs []string, provider string, shell map[string]string, extraKeys []string) ([]string, string, error) {
+// launchSearchDirs is the PATH a CLI at path is launched with, in order:
+// its own folder, the login-shell PATH, the helper's PATH, the known folders.
+func launchSearchDirs(path string, knownDirs []string, shell map[string]string) []string {
 	var dirs []string
 	groups := [][]string{
 		{filepath.Dir(path)},
@@ -204,6 +207,11 @@ func cliEnvironmentWithKeys(path string, knownDirs []string, provider string, sh
 			}
 		}
 	}
+	return dirs
+}
+
+func cliEnvironmentWithKeys(path string, knownDirs []string, provider string, shell map[string]string, extraKeys []string) ([]string, string, error) {
+	dirs := launchSearchDirs(path, knownDirs, shell)
 	searchPath := strings.Join(dirs, string(os.PathListSeparator))
 	if usesEnvNode(path) && !slices.ContainsFunc(dirs, func(dir string) bool {
 		return isExecutableFile(filepath.Join(dir, "node"))
@@ -352,4 +360,48 @@ func cleanMCPEnv(in map[string]string) (map[string]string, error) {
 		return nil, errMCPUnavailable
 	}
 	return env, nil
+}
+
+// searchDirPaths are the folders the helper looks for CLI binaries in: the
+// known folders (login-shell PATH first) and the helper's own PATH. A
+// protected session may not write them, so no fake CLI can be planted.
+func searchDirPaths(known []string) []sandbox.OwnedPath {
+	var paths []sandbox.OwnedPath
+	for _, dir := range slices.Concat(known, filepath.SplitList(os.Getenv("PATH"))) {
+		if filepath.IsAbs(dir) && !slices.ContainsFunc(paths, func(have sandbox.OwnedPath) bool { return have.Path == dir }) {
+			paths = append(paths, sandbox.OwnedPath{Path: dir, Search: true})
+		}
+	}
+	return paths
+}
+
+// ProtectedPaths implements the helper's write-deny source for Claude Code:
+// the folders searched for the binary and the install folders of the
+// binary and node.
+func (c Claude) ProtectedPaths() []sandbox.OwnedPath {
+	known := c.knownDirs()
+	return append(searchDirPaths(known), cliInstallPaths("claude", c.BinaryPath, known)...)
+}
+
+// ProtectedPaths adds the real CODEX_HOME, wherever the environment moved
+// it, and the outside targets of its settings files.
+func (c Codex) ProtectedPaths() []sandbox.OwnedPath {
+	known := c.knownDirs()
+	paths := append(searchDirPaths(known), cliInstallPaths("codex", c.BinaryPath, known)...)
+	if home, err := c.realCodexHome(); err == nil && filepath.IsAbs(home) {
+		paths = append(paths, sandbox.OwnedPath{Path: home, Owner: sandbox.OwnerCodex})
+		targets, _ := codexSettingsTargets(home)
+		paths = append(paths, targets...)
+	}
+	return paths
+}
+
+// ProtectedPaths adds the folder of the CLI's MCP config file.
+func (g GenericCLI) ProtectedPaths() []sandbox.OwnedPath {
+	known := g.knownDirs()
+	paths := append(searchDirPaths(known), cliInstallPaths(g.Profile.Binary, g.BinaryPath, known)...)
+	if home, err := g.userHome(); err == nil && g.Profile.ConfigRelPath != "" {
+		paths = append(paths, sandbox.OwnedPath{Path: filepath.Dir(filepath.Join(home, g.Profile.ConfigRelPath)), Owner: g.Profile.ID})
+	}
+	return paths
 }

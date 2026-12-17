@@ -11,7 +11,7 @@ func TestBuildGroupsNestedOffInsideReadWrite(t *testing.T) {
 		{Path: "/Users/me/storefront/주문 내역", Access: Off},
 		{Path: "/Users/me/상품 사진", Access: ReadOnly},
 		{Path: "/Users/me/개인", Access: Off},
-	}, true, SessionDirs{Temp: "/t/s-1"}, nil)
+	}, true, SessionDirs{Temp: "/t/s-1"}, Denies{})
 	check := func(name string, got, want []string) {
 		t.Helper()
 		if !slices.Equal(got, want) {
@@ -35,7 +35,7 @@ func TestBuildDeeperPathWins(t *testing.T) {
 		{Path: "/p/ro", Access: ReadOnly},
 		{Path: "/p/ro/out", Access: ReadWrite},
 		{Path: "/p/ro-sibling", Access: Off},
-	}, false, SessionDirs{Temp: "/t"}, nil)
+	}, false, SessionDirs{Temp: "/t"}, Denies{})
 	if got := plan.ReadWrite(); !slices.Equal(got, []string{"/p/off/inner", "/p/ro/out"}) {
 		t.Errorf("rw = %q", got)
 	}
@@ -55,7 +55,7 @@ func TestBuildMergesDuplicatesToStricterRight(t *testing.T) {
 		{Path: "/a", Access: ReadOnly},
 		{Path: "/b", Access: Off},
 		{Path: "/b", Access: ReadWrite},
-	}, false, SessionDirs{Temp: "/t"}, nil)
+	}, false, SessionDirs{Temp: "/t"}, Denies{})
 	want := []Folder{{Path: "/a", Access: ReadOnly}, {Path: "/b", Access: Off}}
 	if got := plan.Folders(); !slices.Equal(got, want) {
 		t.Fatalf("folders = %+v; want %+v", got, want)
@@ -73,7 +73,7 @@ func TestStartDirOrder(t *testing.T) {
 		{"temp when only off", []Folder{{"/off", Off}}, "/t/s-1"},
 		{"temp when no folders", nil, "/t/s-1"},
 	} {
-		if got := Build(tc.folders, false, SessionDirs{Temp: "/t/s-1"}, nil).StartDir(); got != tc.want {
+		if got := Build(tc.folders, false, SessionDirs{Temp: "/t/s-1"}, Denies{}).StartDir(); got != tc.want {
 			t.Errorf("%s: start = %q; want %q", tc.name, got, tc.want)
 		}
 	}
@@ -81,7 +81,7 @@ func TestStartDirOrder(t *testing.T) {
 
 func TestPlanReturnsCopies(t *testing.T) {
 	denies := []string{"/deny"}
-	plan := Build([]Folder{{"/a", ReadWrite}}, false, SessionDirs{Temp: "/t"}, denies)
+	plan := Build([]Folder{{"/a", ReadWrite}}, false, SessionDirs{Temp: "/t"}, Denies{Full: denies})
 	plan.ReadWrite()[0] = "/"
 	plan.Folders()[0].Access = Off
 	plan.MandatoryDenies()[0] = "/"

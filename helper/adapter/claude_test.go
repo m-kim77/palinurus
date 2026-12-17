@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/m-kim77/palinurus/helper/sandbox"
 	"github.com/m-kim77/palinurus/helper/session"
 )
 
@@ -536,6 +537,45 @@ func TestClaudeAssistantSessionsPinTheDefaultPermissionMode(t *testing.T) {
 		}
 		if pinned(spec.Args) != tc.pin || slices.Contains(spec.Args, "--permission-mode") != tc.pin {
 			t.Errorf("%s: args = %v; pinned default mode wanted = %v", name, spec.Args, tc.pin)
+		}
+	}
+}
+
+// A protected session keeps the files Claude Code reads at launch in its
+// settings folder, which no CLI sandbox opens; older sessions keep the
+// helper temp root.
+func TestClaudeLaunchFilesGoToTheSessionSettingsFolder(t *testing.T) {
+	binDir := t.TempDir()
+	claudeBin := writeFakeClaude(t, binDir, `echo "2.1.346 (Claude Code)"`)
+	helperBin := filepath.Join(binDir, "palinurus-helper")
+	if err := os.WriteFile(helperBin, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	tempRoot, configDir := t.TempDir(), t.TempDir()
+	c := Claude{BinaryPath: claudeBin, HelperPath: helperBin, TempDir: tempRoot}
+	mcpEnv := map[string]string{"PALINURUS_PORT": "18741", "PALINURUS_TOKEN": "tok"}
+	plan := sandbox.Build(nil, false, sandbox.SessionDirs{Temp: t.TempDir(), Config: configDir, MCP: t.TempDir()}, sandbox.Denies{})
+
+	for _, tc := range []struct {
+		name string
+		plan *sandbox.Plan
+		dir  string
+	}{{"protected", plan, configDir}, {"old session", nil, tempRoot}} {
+		spec, err := c.BuildLaunchSpec(LaunchParams{Mode: "developer", MCPEnv: mcpEnv, Plan: tc.plan})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			for _, f := range spec.TempFiles {
+				_ = os.Remove(f)
+			}
+		})
+		mcp := spec.Args[slices.Index(spec.Args, "--mcp-config")+1]
+		prompt := spec.Args[slices.Index(spec.Args, "--append-system-prompt-file")+1]
+		for _, path := range []string{mcp, prompt} {
+			if filepath.Dir(path) != tc.dir {
+				t.Errorf("%s: %s is not in %s", tc.name, path, tc.dir)
+			}
 		}
 	}
 }

@@ -145,8 +145,12 @@ type request struct {
 
 	// Rights is absent from older panels: no folder protection is requested.
 	Rights *sandbox.Rights `json:"rights"`
-	// ConfirmUnprotected is the user's "보호 없이 이번만 시작" for this start only.
+	// ConfirmUnprotected is the user's "보호 없이 이번만 시작" for this start
+	// only. It answers a red status and nothing else.
 	ConfirmUnprotected bool `json:"confirm_unprotected"`
+	// ConfirmPartial is the user's "일부 보호로 시작" for this start only. It
+	// answers an orange status that asks first and never starts a red one.
+	ConfirmPartial bool `json:"confirm_partial"`
 }
 
 type detectedAgent struct {
@@ -317,7 +321,7 @@ func (h *host) start(req request) {
 		return
 	}
 
-	plan, protection, ok := h.protection(req)
+	plan, protection, ok := h.protection(req, agent.adapter, record.Path)
 	if !ok {
 		return
 	}

@@ -24,7 +24,7 @@ func planWithTemp(t *testing.T) *sandbox.Plan {
 			t.Fatal(err)
 		}
 	}
-	return sandbox.Build(nil, false, dirs, nil)
+	return sandbox.Build(nil, false, dirs, sandbox.Denies{})
 }
 
 func TestSessionTempRemovedWhenStartFails(t *testing.T) {

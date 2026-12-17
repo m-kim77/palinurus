@@ -20,7 +20,7 @@ type Plan struct {
 	readOnly         []string
 	off              []string
 	offInsideAllowed []string
-	mandatoryDenies  []string
+	denies           Denies
 	dirs             SessionDirs
 	startDir         string
 	internet         bool
@@ -28,9 +28,10 @@ type Plan struct {
 
 // Build merges and groups canonical folders. dirs are the session's own
 // folders, already created; denies are the mandatory denies.
-func Build(folders []Folder, internet bool, dirs SessionDirs, denies []string) *Plan {
+func Build(folders []Folder, internet bool, dirs SessionDirs, denies Denies) *Plan {
 	merged := mergeDuplicates(folders)
-	p := &Plan{folders: merged, dirs: dirs, internet: internet, mandatoryDenies: slices.Clone(denies)}
+	denies = Denies{Full: slices.Clone(denies.Full), Write: slices.Clone(denies.Write), HelperExe: denies.HelperExe}
+	p := &Plan{folders: merged, dirs: dirs, internet: internet, denies: denies}
 	for _, folder := range merged {
 		switch {
 		case folder.Access == ReadWrite:
@@ -118,22 +119,72 @@ func (p *Plan) OffInsideAllowed() []string { return slices.Clone(p.offInsideAllo
 
 // MandatoryDenies returns folders the CLI must neither read nor write, even
 // inside a granted folder: Palinurus's state, the browsers'
-// NativeMessagingHosts folders, the running helper's folder and the whole
-// temp parent (every helper root and every session folder, ConfigDir
-// included). Each per-CLI step must add them as explicit read and write
-// denies, then re-open DenyExceptions on top.
-func (p *Plan) MandatoryDenies() []string { return slices.Clone(p.mandatoryDenies) }
+// NativeMessagingHosts folders and the whole temp parent (every helper root
+// and every session folder, ConfigDir included). Each per-CLI step must add
+// them as explicit read and write denies, then re-open DenyExceptions on top.
+func (p *Plan) MandatoryDenies() []string { return slices.Clone(p.denies.Full) }
 
-// DenyExceptions returns the folders inside MandatoryDenies that this
-// session still uses, with their right: TempDir read-write and MCPDir
-// read-only. Rules for them must win over the denies (more specific path).
+// WriteDenies returns paths the CLI must not write even inside a granted
+// folder, while reads still follow the grants: the folder holding the helper
+// binary, shell startup files, launch agents, the supported CLIs' settings
+// and the folders the helper finds CLI binaries in. Some are shared folders
+// such as /usr/local/bin, so they must never become read denies.
+func (p *Plan) WriteDenies() []string {
+	paths := make([]string, 0, len(p.denies.Write))
+	for _, write := range p.denies.Write {
+		paths = append(paths, write.Path)
+	}
+	return paths
+}
+
+// WriteDenyEntries returns the write denies with their owner, and for a
+// symlink entry the canonical path it leads to (OwnedPath.LinkTarget).
+func (p *Plan) WriteDenyEntries() []OwnedPath { return slices.Clone(p.denies.Write) }
+
+// OwnWriteDenies returns the write denies that are owner's own state. A CLI
+// wrapped whole by sandbox-exec must write them, so its per-CLI step
+// re-opens exactly these; every other CLI keeps them write-denied. Symlink
+// entries are left out: no CLI needs to repoint its own folder's link.
+func (p *Plan) OwnWriteDenies(owner string) []string {
+	var paths []string
+	for _, write := range p.denies.Write {
+		if owner != "" && write.Owner == owner && write.LinkTarget == "" {
+			paths = append(paths, write.Path)
+		}
+	}
+	return paths
+}
+
+// HelperExe returns the canonical helper binary, or "" when unknown or for
+// a nil Plan.
+func (p *Plan) HelperExe() string {
+	if p == nil {
+		return ""
+	}
+	return p.denies.HelperExe
+}
+
+// DenyExceptions returns the paths inside the denies that this session
+// still uses, with their right: TempDir read-write, MCPDir read-only and the
+// helper binary read-only (read and exec, so the CLI can start the Palinurus
+// MCP server). Rules for them must win over the denies (more specific path).
 func (p *Plan) DenyExceptions() []Folder {
-	return []Folder{{Path: p.dirs.Temp, Access: ReadWrite}, {Path: p.dirs.MCP, Access: ReadOnly}}
+	exceptions := []Folder{{Path: p.dirs.Temp, Access: ReadWrite}, {Path: p.dirs.MCP, Access: ReadOnly}}
+	if p.denies.HelperExe != "" {
+		exceptions = append(exceptions, Folder{Path: p.denies.HelperExe, Access: ReadOnly})
+	}
+	return exceptions
 }
 
 // ConfigDir returns the folder for this session's CLI protection settings.
 // It is never granted to the CLI and is covered by MandatoryDenies.
-func (p *Plan) ConfigDir() string { return p.dirs.Config }
+// A nil Plan has none.
+func (p *Plan) ConfigDir() string {
+	if p == nil {
+		return ""
+	}
+	return p.dirs.Config
+}
 
 // MCPDir returns the folder holding this session's session-env.json for
 // the Palinurus MCP server. The CLI may read it but never write it.

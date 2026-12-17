@@ -70,9 +70,14 @@ type testClient struct {
 
 const hostShutdownWait = 5 * time.Second
 
+// testHostLifetime bounds one test host. A start may read the login shell's
+// environment, which alone may take up to 5 s (loadShellEnvironment), so
+// the host must live clearly longer than that under -race load.
+const testHostLifetime = 20 * time.Second
+
 func newTestClient(t *testing.T, config hostConfig) testClient {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHostLifetime)
 	input, toHelper := io.Pipe()
 	fromHelper, output := io.Pipe()
 	done := make(chan error, 1)

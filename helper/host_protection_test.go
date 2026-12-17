@@ -277,6 +277,16 @@ func TestSlowPreparationTimesOutRed(t *testing.T) {
 	<-finished
 }
 
+func (f protectionFixture) needsConfirm(reasons []string) {
+	f.client.Helper()
+	reply := f.client.receive("error")
+	if reply.Code != "protection_needs_confirm" || reply.Protection == nil || reply.Protection.Level != sandbox.LevelOrange ||
+		!reply.Protection.NeedsConfirm || !slices.Equal(reply.Protection.Reasons, reasons) ||
+		strings.Contains(reply.Message, "못해") {
+		f.client.Fatalf("reply = %+v (%+v)", reply, reply.Protection)
+	}
+}
+
 func TestOrangeNeedingConfirmKeepsThePlan(t *testing.T) {
 	const reason = "모델 호출 때문에 인터넷을 끌 수 없습니다"
 	f := newProtectionFixture(t, func(c *hostConfig) {
@@ -285,23 +295,44 @@ func TestOrangeNeedingConfirmKeepsThePlan(t *testing.T) {
 		}
 	})
 	f.start(map[string]any{"rights": rights()})
-	reply := f.client.receive("error")
-	if reply.Code != "protection_needs_confirm" || reply.Protection == nil || reply.Protection.Level != sandbox.LevelOrange ||
-		!reply.Protection.NeedsConfirm || !slices.Equal(reply.Protection.Reasons, []string{reason}) ||
-		strings.Contains(reply.Message, "못해") {
-		t.Fatalf("reply = %+v (%+v)", reply, reply.Protection)
-	}
+	f.needsConfirm([]string{reason})
 	if names := sessionFolders(t); len(names) != 0 {
 		t.Fatalf("left a session folder: %v", names)
 	}
 
+	// "보호 없이 이번만 시작" answers red only; it does not accept partial protection.
 	f.start(map[string]any{"rights": rights(), "confirm_unprotected": true})
+	f.needsConfirm([]string{reason})
+
+	f.start(map[string]any{"rights": rights(), "confirm_partial": true})
 	status, tmp, _ := f.startedEnv()
 	if status.Level != sandbox.LevelOrange || status.NeedsConfirm || !slices.Equal(status.Reasons, []string{reason}) {
 		t.Fatalf("status = %+v", status)
 	}
 	if filepath.Base(tmp) != "t" || len(sessionFolders(t)) != 1 {
 		t.Fatalf("TMPDIR %q: the plan was dropped", tmp)
+	}
+}
+
+// The panel confirmed an orange start, but this start turned out red: it
+// must not start without protection on the partial confirmation.
+func TestPartialConfirmDoesNotStartARedSession(t *testing.T) {
+	const failure = "Codex가 폴더 보호 설정을 받아들이지 않았습니다"
+	f := newProtectionFixture(t, func(c *hostConfig) {
+		c.support = func(*sandbox.Plan) sandbox.Support { return sandbox.Support{Failure: failure} }
+	})
+	f.start(map[string]any{"rights": rights(), "confirm_partial": true})
+	if reasons := f.refused().Reasons; !slices.Equal(reasons, []string{failure}) {
+		t.Fatalf("reasons = %q", reasons)
+	}
+	if names := sessionFolders(t); len(names) != 0 {
+		t.Fatalf("left a session folder: %v", names)
+	}
+
+	f.start(map[string]any{"rights": rights(), "confirm_partial": true, "confirm_unprotected": true})
+	status, tmp, _ := f.startedEnv()
+	if status.Level != sandbox.LevelRed || status.NeedsConfirm || tmp != os.Getenv("TMPDIR") {
+		t.Fatalf("status %+v, TMPDIR %q", status, tmp)
 	}
 }
 
@@ -313,5 +344,86 @@ func waitRemoved(t *testing.T, path string) {
 			t.Fatalf("late session folder %s was kept", path)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// protectingPreset applies the plan itself, like the Codex adapter.
+type protectingPreset struct {
+	testPreset
+	plans chan *sandbox.Plan
+}
+
+func (a protectingPreset) Protect(plan *sandbox.Plan, _ string) sandbox.Support {
+	a.plans <- plan
+	return sandbox.Support{Applied: true, VersionVerified: true}
+}
+
+func TestAdapterThatAppliesThePlanStartsGreen(t *testing.T) {
+	plans := make(chan *sandbox.Plan, 1)
+	f := newProtectionFixture(t, func(c *hostConfig) {
+		c.presets = []agentPreset{{id: "fixture", adapter: protectingPreset{testPreset{script: printEnvScript}, plans}}}
+	})
+	f.start(map[string]any{"rights": rights(map[string]string{"path": f.dir, "access": "rw"})})
+	status, tmp, _ := f.startedEnv()
+	if status.Level != sandbox.LevelGreen || len(status.Reasons) != 0 || status.NeedsConfirm {
+		t.Fatalf("status = %+v", status)
+	}
+	if plan := <-plans; plan.TempDir() != tmp || !slices.Equal(plan.ReadWrite(), []string{f.dir}) {
+		t.Fatalf("adapter got plan %q / %q; CLI TMPDIR %q", plan.TempDir(), plan.ReadWrite(), tmp)
+	}
+}
+
+// pathsPreset reports where its CLI lives, like the real adapters.
+type pathsPreset struct {
+	testPreset
+	paths []sandbox.OwnedPath
+}
+
+func (a pathsPreset) ProtectedPaths() []sandbox.OwnedPath { return a.paths }
+
+// Every protected session, whatever its CLI, gets each preset's CLI paths
+// as write denies: a write grant there is refused, a read grant is not.
+func TestPresetsCLIPathsAreWriteDenied(t *testing.T) {
+	bin := outsideTempDir(t)
+	f := newProtectionFixture(t, func(c *hostConfig) {
+		c.presets = append(c.presets, agentPreset{id: "other", adapter: pathsPreset{paths: []sandbox.OwnedPath{{Path: bin}}}})
+	})
+	f.start(map[string]any{"rights": rights(map[string]string{"path": bin, "access": "rw"})})
+	if reason := f.refused().Reasons[0]; !strings.Contains(reason, "쓰기를 열어 줄 수 없습니다") {
+		t.Fatalf("reason = %q", reason)
+	}
+	f.start(map[string]any{"rights": rights(map[string]string{"path": bin, "access": "ro"})})
+	if status, _, _ := f.startedEnv(); status.Level != sandbox.LevelOrange {
+		t.Fatalf("status = %+v", status)
+	}
+}
+
+// slowPathsPreset blocks in ProtectedPaths, like a hung network mount.
+type slowPathsPreset struct {
+	testPreset
+	release chan struct{}
+}
+
+func (a slowPathsPreset) ProtectedPaths() []sandbox.OwnedPath {
+	<-a.release
+	return nil
+}
+
+// Collecting the CLIs' paths runs under the preparation deadline: a hang
+// there is red with the timeout reason and frees the start slot.
+func TestSlowCLIPathsTimeOutRed(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	f := newProtectionFixture(t, func(c *hostConfig) {
+		c.prepareTimeout = 50 * time.Millisecond
+		c.presets = append(c.presets, agentPreset{id: "slow", adapter: slowPathsPreset{release: release}})
+	})
+	f.start(map[string]any{"rights": rights()})
+	if reason := f.refused().Reasons[0]; reason != sandbox.MsgPrepareTimeout {
+		t.Fatalf("reason = %q", reason)
+	}
+	f.start(map[string]any{"rights": rights(), "confirm_unprotected": true})
+	if status, _, _ := f.startedEnv(); status.Level != sandbox.LevelRed {
+		t.Fatalf("status = %+v", status)
 	}
 }
