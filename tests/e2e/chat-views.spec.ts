@@ -35,11 +35,11 @@ test('two conversation tabs keep their own tabs, tab group, chat and draft', asy
   await expect.poll(() => groupTitle(page, firstGroup)).toBe('mock-model');
 
   // A second view: empty, on the same model, a lane of its own.
-  await page.getByTestId('chat-view-add').click();
+  await page.getByTestId('session-add').click();
   await expect(two).toBeVisible();
   await expect(one).toBeHidden();
-  await expect(page.getByTestId('chat-view-tab-v1')).toHaveText('Mock ①');
-  await expect(page.getByTestId('chat-view-tab-v2')).toHaveText('Mock ②');
+  await expect(page.getByTestId('session-tab-v1')).toHaveText('Mock ①');
+  await expect(page.getByTestId('session-tab-v2')).toHaveText('Mock ②');
   await expect(two.getByTestId('scope-tab')).toHaveCount(0);
 
   // The first view's tab is shown as that view's in the second's picker, and cannot be picked.
@@ -64,16 +64,16 @@ test('two conversation tabs keep their own tabs, tab group, chat and draft', asy
   await two.getByTestId('chat-input').fill('draft two');
 
   // The run lock is one for the panel: while the first view runs, the second's send is busy.
-  await page.getByTestId('chat-view-tab-v1').click();
+  await page.getByTestId('session-tab-v1').click();
   await one.getByTestId('chat-input').fill('scenario:interrupt');
   await one.getByTestId('send').click();
   await expect(one.getByTestId('stop')).toBeVisible();
-  await page.getByTestId('chat-view-tab-v2').click();
+  await page.getByTestId('session-tab-v2').click();
   await expect(two.getByTestId('send')).toBeDisabled();
   await two.getByTestId('chat-input').press('Enter');
   await expect(two.getByText('다른 세션이 작업 중입니다. 끝난 뒤 보내세요.')).toBeVisible();
   await expect(two.getByTestId('chat-input')).toHaveValue('draft two');
-  await page.getByTestId('chat-view-tab-v1').click();
+  await page.getByTestId('session-tab-v1').click();
   await one.getByTestId('stop').click();
   await expect(one.getByTestId('stop')).toHaveCount(0);
   await one.getByTestId('new-chat').click();
@@ -85,13 +85,13 @@ test('two conversation tabs keep their own tabs, tab group, chat and draft', asy
   await one.getByTestId('send').click();
   await expect(one.getByTestId('msg-assistant').last()).toHaveText('OK');
   await expect(one.getByTestId('msg-user')).toHaveCount(1);
-  await page.getByTestId('chat-view-tab-v2').click();
+  await page.getByTestId('session-tab-v2').click();
   await expect(two.getByTestId('chat-input')).toHaveValue('draft two');
   await expect(two.getByTestId('msg-user')).toHaveCount(0);
   await expect(two.getByTestId('scope-tab')).toContainText('Search');
 
   // Now the second view runs in its own tab, and only its chat shows it.
-  await page.getByTestId('chat-view-tab-v2').click();
+  await page.getByTestId('session-tab-v2').click();
   await expect(two.getByTestId('send')).toBeEnabled();
   await two.getByTestId('send').click();
   await expect(two.getByTestId('msg-assistant').last()).toHaveText('OK');
@@ -104,12 +104,12 @@ test('two conversation tabs keep their own tabs, tab group, chat and draft', asy
   await two.getByTestId('chat-input').fill('kept for later');
   await page.waitForTimeout(400);
   await page.reload();
-  await expect(page.getByTestId('chat-view-tab-v2')).toBeVisible();
-  await page.getByTestId('chat-view-tab-v2').click();
+  await expect(page.getByTestId('session-tab-v2')).toBeVisible();
+  await page.getByTestId('session-tab-v2').click();
   await expect(two.getByTestId('chat-input')).toHaveValue('kept for later');
   await expect(two.getByTestId('msg-user')).toHaveText(/draft two/);
   await expect(two.getByTestId('scope-tab')).toContainText('Search');
-  await page.getByTestId('chat-view-tab-v1').click();
+  await page.getByTestId('session-tab-v1').click();
   await expect(one.getByTestId('msg-user')).toHaveText(/hello one/);
 });
 

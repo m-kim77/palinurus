@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import {
   detailView,
   listView,
@@ -10,6 +10,7 @@ import type { Evidence } from "../../lib/delegate/diagnose";
 import type { DelegateRecord } from "../../lib/delegate/types";
 import { t } from "../../lib/i18n";
 import type { DelegatePanelState } from "../bridge-delegate";
+import type { CaptureShare } from "../sessions/capture-share";
 import { DelegateReport } from "./DelegateReport";
 
 const GROUP_TITLES: Record<RowGroup, () => string> = {
@@ -148,20 +149,48 @@ function Section({
   );
 }
 
+/**
+ * "이번 실행의 새 캡처만 요청한 세션에 공유" (delegate-task §5): off by default, the user's own
+ * choice for this run, withdrawable until the run ends.
+ */
+function ShareCapturesCheck({ share, run, ended }: { share: CaptureShare; run: string; ended: boolean }) {
+  useSyncExternalStore(share.subscribe, share.getVersion);
+  return (
+    <label className="ss-share">
+      <input
+        type="checkbox"
+        data-testid="delegate-share-captures"
+        checked={share.shared(run)}
+        disabled={ended}
+        onChange={(e) => share.set(run, e.target.checked, ended)}
+      />
+      {t("새 캡처 공유", "Share new captures")}
+      <small className="muted">
+        {t(" · 이번 실행에서 새로 찍은 것만, 요청한 세션에", " · only what this run captures, with the session that asked")}
+      </small>
+    </label>
+  );
+}
+
 /** Everything in a detail is the user's own screen: plain text only (React escapes it; never Markdown or HTML). */
 function Detail({
   view,
   record,
   delegates,
+  shareCaptures,
 }: {
   view: DetailView;
   record: DelegateRecord;
   delegates: DelegatePanelState;
+  shareCaptures?: CaptureShare;
 }) {
   const [reporting, setReporting] = useState(false);
   const diagnosis = delegates.diagnosisOf(view.run);
   return (
     <div className="delegate-detail card" data-testid="delegate-detail">
+      {shareCaptures && (
+        <ShareCapturesCheck share={shareCaptures} run={view.run} ended={record.state === "done"} />
+      )}
       <Section title={t("맡긴 작업", "Task")}>
         <pre className="tool-detail" data-testid="delegate-task">
           {view.task}
@@ -340,9 +369,19 @@ function Detail({
  * The delegated runs of the MCP connection (delegate-task §7): running, waiting and finished, with a stop button
  * on the ones still going, a detail of each, and the stuck report. Panel only; nothing here goes to an MCP client.
  */
-export function DelegateRuns({ delegates }: { delegates: DelegatePanelState }) {
+export function DelegateRuns({
+  delegates,
+  only,
+  shareCaptures,
+}: {
+  delegates: DelegatePanelState;
+  /** Only the runs this accepts (a session's screen shows the runs that session asked for). */
+  only?: (record: DelegateRecord) => boolean;
+  /** Offers the "새 캡처 공유" choice in an open run (the session screen only). */
+  shareCaptures?: CaptureShare;
+}) {
   const [openRun, setOpenRun] = useState<string | undefined>();
-  const { runs } = delegates;
+  const runs = only ? delegates.runs.filter(only) : delegates.runs;
   if (!runs.length) return null;
   const list = listView(runs, delegates.diagnosisOf);
   const groups: RowGroup[] = ["running", "waiting", "done"];
@@ -373,6 +412,7 @@ export function DelegateRuns({ delegates }: { delegates: DelegatePanelState }) {
                     )}
                     record={record}
                     delegates={delegates}
+                    shareCaptures={shareCaptures}
                   />
                 )}
               </div>

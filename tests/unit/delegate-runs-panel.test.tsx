@@ -7,6 +7,7 @@ import { ISSUE_NEW_URL, ISSUE_TEMPLATE, reportOfRun } from '../../src/lib/delega
 import type { Diagnosis } from '../../src/lib/delegate/diagnose';
 import type { DelegateRecord } from '../../src/lib/delegate/types';
 import { DelegateRuns } from '../../src/sidepanel/components/DelegateRuns';
+import { CaptureShare } from '../../src/sidepanel/sessions/capture-share';
 import type { DelegatePanelState } from '../../src/sidepanel/bridge-delegate';
 import { SECRET_NEEDED, SECRET_NOTE, SECRET_TOOL, diagnosis, record } from './delegate-panel-fixtures';
 
@@ -213,5 +214,46 @@ describe('the report preview', () => {
     expect(new URL((q('delegate-report-open') as HTMLAnchorElement).href).searchParams.get('report')).toBe('my own words');
     expect(writeText).toHaveBeenCalledWith('my own words');
     vi.unstubAllGlobals();
+  });
+});
+
+describe('the "새 캡처 공유" choice', () => {
+  const stateOf = (runs: DelegateRecord[]): DelegatePanelState => ({ runs, diagnosisOf: () => undefined, isDiagnosing: () => false, stop: vi.fn() });
+
+  it('is not offered where no choice store is given (Settings)', () => {
+    act(() => root.render(<DelegateRuns delegates={stateOf([record({ run: 'r1' })])} />));
+    open('r1');
+
+    expect(q('delegate-share-captures')).toBeNull();
+  });
+
+  it('is off by default, and turning it on is per run', () => {
+    const share = new CaptureShare();
+    act(() => root.render(<DelegateRuns delegates={stateOf([record({ run: 'r1' }), record({ run: 'r2' })])} shareCaptures={share} />));
+    open('r1');
+
+    const box = q('delegate-share-captures') as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    click(box);
+
+    expect(share.shared('r1')).toBe(true);
+    expect(share.shared('r2')).toBe(false);
+    expect((q('delegate-share-captures') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('cannot be changed once the run is done', () => {
+    const share = new CaptureShare();
+    share.set('r3', true);
+    act(() => root.render(<DelegateRuns delegates={stateOf([done({ run: 'r3' })])} shareCaptures={share} />));
+    open('r3');
+
+    expect((q('delegate-share-captures') as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it('shows only the runs the session screen accepts', () => {
+    act(() => root.render(<DelegateRuns delegates={stateOf([record({ run: 'r1' }), record({ run: 'r2' })])} only={(r) => r.run === 'r2'} />));
+
+    expect(all('delegate-row')).toHaveLength(1);
+    expect(all('delegate-row')[0].getAttribute('data-run')).toBe('r2');
   });
 });

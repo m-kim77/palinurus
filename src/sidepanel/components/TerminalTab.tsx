@@ -35,6 +35,7 @@ import { isPhotoMime, photoRefusal, toBase64, type SessionPhoto } from '../sessi
 import { SessionMenu } from '../sessions/SessionMenu';
 import { SessionPhotoRow } from '../sessions/SessionPhotoRow';
 import { SessionTabs } from '../sessions/SessionTabs';
+import type { BridgeCard } from '../card-queue';
 import { BridgeConfirmBar, CopyBlock, hasBridgeWaitingCard } from './Bridge';
 import { TerminalCanvas, type TerminalAdapter } from './TerminalCanvas';
 import { TerminalVersionNotice } from './TerminalVersionNotice';
@@ -49,6 +50,8 @@ export interface TerminalTabProps {
   /** True when background mode wants to collapse the Pilot group, but the user's active tab is inside it. */
   collapseDeferred?: boolean;
   openSettings: (section?: string) => void;
+  /** With the session screen on: the cards that belong on the shown session's screen; the others wait behind the strip (workspaces §7.1). */
+  cardFilter?: (card: BridgeCard) => boolean;
   /** Optional override for tests; defaults to navigator platform detection. */
   isMac?: boolean;
   /** Optional xterm factory override for unit tests. */
@@ -80,6 +83,7 @@ export function TerminalTab({
   agentTabs = EMPTY_AGENT_TABS,
   collapseDeferred = false,
   openSettings,
+  cardFilter,
   isMac = isMacPlatform(),
   terminalFactory,
 }: TerminalTabProps) {
@@ -104,7 +108,7 @@ export function TerminalTab({
 
   const viewMode = terminalViewMode(settings);
   const closeTabsPolicy = terminalCloseTabsPolicy(settings);
-  const drawerOpen = hasBridgeWaitingCard(bridge);
+  const drawerOpen = hasBridgeWaitingCard(bridge, cardFilter);
   const workspaces = terminal.workspaces;
   const detectedAgents = terminal.hello?.agents ?? [];
   const starting = savingStartSettings || !!terminal.starting;
@@ -758,7 +762,7 @@ export function TerminalTab({
 
       {active && drawerOpen && (
         <div className="terminal-drawer" data-testid="terminal-drawer">
-          <BridgeConfirmBar bridge={bridge} />
+          <BridgeConfirmBar bridge={bridge} only={cardFilter} />
         </div>
       )}
 

@@ -218,7 +218,7 @@ describe('with the session screen on', () => {
 
   it('saves each view under its own key', async () => {
     const p = await mount({ ...ON, providers: [] });
-    await click('chat-view-add');
+    await click('session-add');
     expect(p().views.list()).toEqual(['v1', 'v2']);
     expect(p().views.shown).toBe('v2');
     // No model: the send is refused, which the view's chat shows (and keeps).
@@ -234,10 +234,10 @@ describe('with the session screen on', () => {
 
   it('a hidden view keeps its draft, its chat and its tabs while another is shown, and its draft comes back after a reopen', async () => {
     const p = await mount(ON);
-    await click('chat-view-add');
+    await click('session-add');
     await type('v2', 'draft two');
     await run(() => void p().views.get('v2')!.target.setScope([6], 'user'));
-    await click('chat-view-tab-v1');
+    await click('session-tab-v1');
     expect(p().views.shown).toBe('v1');
     await type('v1', 'draft one');
     expect(viewEl('v2')!.style.display).toBe('none');
@@ -259,14 +259,14 @@ describe('with the session screen on', () => {
 
   it('closing a view ends its lane, lets go of its tabs and forgets its chat and draft', async () => {
     const p = await mount({ ...ON, providers: [] });
-    await click('chat-view-add');
+    await click('session-add');
     const lane = p().views.get('v2')!.lane.id;
     await run(() => void p().views.get('v2')!.target.setScope([6], 'user'));
     await run(() => void p().views.get('v2')!.chat.send('x', []));
     await type('v2', 'gone');
     await saved();
     expect(session.has(chatKey(SURFACE, 'v2'))).toBe(true);
-    await click('chat-view-close');
+    await click('session-close');
     await run();
     expect(p().views.list()).toEqual(['v1']);
     expect(viewEl('v2')).toBeNull();
@@ -275,15 +275,15 @@ describe('with the session screen on', () => {
     expect(session.has(chatKey(SURFACE, 'v2'))).toBe(false);
     expect(session.has(draftKey('v2'))).toBe(false);
     // A new view does not reuse the closed one's id while the panel lives.
-    await click('chat-view-add');
+    await click('session-add');
     expect(p().views.list()).toEqual(['v1', 'v3']);
   });
 
   it('a draft typed just before closing is not written back under the closed view’s key', async () => {
     const p = await mount(ON);
-    await click('chat-view-add');
+    await click('session-add');
     await type('v2', 'typed a moment ago');
-    await click('chat-view-close');
+    await click('session-close');
     await saved();
     expect(p().views.list()).toEqual(['v1']);
     expect(session.has(draftKey('v2'))).toBe(false);
@@ -294,10 +294,10 @@ describe('with the session screen on', () => {
     globalThis.fetch = (() => new Promise(() => {})) as typeof fetch;
     try {
       const p = await mount(ON);
-      await click('chat-view-add');
+      await click('session-add');
       await run(() => void p().views.get('v2')!.target.setScope([6], 'user'));
       await run(() => void p().views.get('v2')!.chat.stop());
-      await click('chat-view-close');
+      await click('session-close');
       await saved();
       expect(p().views.list()).toEqual(['v1']);
       expect(session.has(chatKey(SURFACE, 'v2'))).toBe(false);
@@ -308,11 +308,11 @@ describe('with the session screen on', () => {
 
   it('the first view cannot be closed, so a reopen shows what was left', async () => {
     const p = await mount(ON);
-    expect(host.querySelector('[data-testid=chat-view-close]')).toBeNull();
+    expect(host.querySelector('[data-testid=session-close]')).toBeNull();
     expect(p().views.remove('v1')).toBe(false);
-    await click('chat-view-add');
-    await click('chat-view-tab-v1');
-    expect(host.querySelector('[data-testid=chat-view-close]')).toBeNull();
+    await click('session-add');
+    await click('session-tab-v1');
+    expect(host.querySelector('[data-testid=session-close]')).toBeNull();
     expect(p().views.list()).toEqual(['v1', 'v2']);
   });
 
@@ -346,7 +346,7 @@ describe('with the session screen on', () => {
       new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))))) as typeof fetch;
     try {
       const p = await mount(ON);
-      await click('chat-view-add');
+      await click('session-add');
       await run(() => void p().views.get('v2')!.target.setScope([6], 'user'));
       await run(() => void p().views.get('v2')!.chat.send('go', []));
       expect(p().views.get('v2')!.chat.running).toBe(true);
@@ -356,9 +356,9 @@ describe('with the session screen on', () => {
       // Still mounted and reachable through the switcher; no new view can be added.
       expect(p().views.list()).toEqual(['v1', 'v2']);
       expect(host.querySelector('[data-testid=chat-view-switcher]')).not.toBeNull();
-      expect(host.querySelector('[data-testid=chat-view-add]')).toBeNull();
-      await click('chat-view-tab-v1');
-      await click('chat-view-tab-v2');
+      expect(host.querySelector('[data-testid=session-add]')).toBeNull();
+      await click('session-tab-v1');
+      await click('session-tab-v2');
       expect(p().views.shown).toBe('v2');
       await run(() => p().views.get('v2')!.chat.stop());
       await run();
@@ -379,9 +379,9 @@ describe('with the session screen on', () => {
     const listeners = () => (events.onCreated as unknown as { fns: Set<unknown> }).fns.size;
     const p = await mount(ON);
     const single = listeners();
-    await click('chat-view-add');
+    await click('session-add');
     expect(listeners()).toBe(single);
-    await click('chat-view-tab-v1');
+    await click('session-tab-v1');
     expect(listeners()).toBe(single);
     expect(p().views.list()).toEqual(['v1', 'v2']);
   });
@@ -442,7 +442,7 @@ describe('the chat lane’s name', () => {
 
   it('two views on one model are ① and ②', async () => {
     const p = await mount(ON);
-    await click('chat-view-add');
+    await click('session-add');
     const name = (v: string) => p().lanes.store.get(p().views.get(v)!.lane.id)!.name;
     expect([name('v1'), name('v2')]).toEqual(['gemma ①', 'gemma ②']);
   });

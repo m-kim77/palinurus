@@ -44,7 +44,7 @@ export function statusText(s: LinkStatus, port: number): { ok: boolean; text: st
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 /** What Claude Code, Codex and other MCP clients did in the browser, newest last. */
-export function BridgeView({ bridge, openSettings, embedded = false }: { bridge: BridgeState; openSettings?: () => void; embedded?: boolean }) {
+export function BridgeView({ bridge, openSettings, embedded = false, canClear = true }: { bridge: BridgeState; openSettings?: () => void; embedded?: boolean; canClear?: boolean }) {
   const listRef = useRef<HTMLDivElement>(null);
   const st = statusText(bridge.status, bridge.port);
   useEffect(() => {
@@ -66,9 +66,11 @@ export function BridgeView({ bridge, openSettings, embedded = false }: { bridge:
             {t('설정', 'Settings')}
           </button>
         )}
-        <button className="ghost" data-testid="bridge-clear" disabled={!bridge.records.length} onClick={bridge.clear}>
-          {t('기록 지우기', 'Clear')}
-        </button>
+        {canClear && (
+          <button className="ghost" data-testid="bridge-clear" disabled={!bridge.records.length} onClick={bridge.clear}>
+            {t('기록 지우기', 'Clear')}
+          </button>
+        )}
       </div>
       <div className="messages" ref={listRef} data-testid="bridge-log">
         {!bridge.records.length && (
@@ -115,8 +117,8 @@ function Record({ r }: { r: BridgeRecord }) {
 }
 
 /** True while the MCP broker has any waiting approval / identity / vault / CAPTCHA card. */
-export function hasBridgeWaitingCard(bridge?: BridgeState): boolean {
-  return !!bridge?.cards.length;
+export function hasBridgeWaitingCard(bridge?: BridgeState, only?: (card: BridgeCard) => boolean): boolean {
+  return !!(only ? bridge?.cards.filter(only).length : bridge?.cards.length);
 }
 
 /**
@@ -125,10 +127,12 @@ export function hasBridgeWaitingCard(bridge?: BridgeState): boolean {
  * (key = its id), so the click guard starts again whenever the card shown changes, and it says
  * whose it is.
  */
-export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
-  const head = bridge.cards[0];
+export function BridgeConfirmBar({ bridge, only }: { bridge: BridgeState; only?: (card: BridgeCard) => boolean }) {
+  // With the session screen on, a card shows only on its own session's screen (`only`); the others wait behind the strip.
+  const cards = only ? bridge.cards.filter(only) : bridge.cards;
+  const head = cards[0];
   if (!head) return null;
-  const more = bridge.cards.length - 1;
+  const more = cards.length - 1;
   return (
     <div className="bridge-card" key={head.id} data-testid="bridge-card" data-card-id={head.id}>
       <small className="muted bridge-card-owner" data-testid="bridge-card-owner">

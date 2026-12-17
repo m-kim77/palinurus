@@ -28,6 +28,9 @@ import { useTerminal } from './terminal';
 import { usePanelLanes } from './lanes';
 import { ChatSessionHost } from './sessions/ChatSessionHost';
 import { useChatViews, useViewTargets } from './sessions/chat-views';
+import { laneOfTerminalSession } from './sessions/screen-model';
+import { useSessionScreen } from './sessions/useSessionScreen';
+import { WaitingStrip } from './sessions/WaitingStrip';
 import { terminalNotificationKey } from '../lib/native/notifications';
 
 const LazyTerminalTab = lazy(() => import('./components/TerminalTab'));
@@ -97,6 +100,8 @@ export function App() {
     }
   }, [notifiedSessionId, settings?.terminal?.enabled, terminal.session?.session_id]);
   const bridge = useBridge(settings, chatTarget, folders, lanes, agentTabs, terminal);
+  // The session screen (behind its setting): the session tab row's state, the waiting strip, the cards of each screen, and following the tab the user switches to.
+  const screen = useSessionScreen({ enabled: !!settings?.sessionScreen, lanes, views, bridge, terminal, top: chosenTab, showTop: setTab });
   useDetachOnClose();
   // The auto-allow rule another panel (or this one, before it was closed) switched on, and its countdown.
   useEffect(() => {
@@ -219,8 +224,9 @@ export function App() {
           </button>
         )}
       </div>
-      {tab !== 'terminal' && <BridgeConfirmBar bridge={bridge} />}
-      {tab !== 'chat' && chats.map((v) => <ChatApproval key={v.view} chat={v.chat} />)}
+      {/* With the session screen on a card is answered only on its own session's screen; the strip just goes there (workspaces §7.1). */}
+      {screen ? <WaitingStrip items={screen.strip} onGo={screen.goTo} /> : tab !== 'terminal' && <BridgeConfirmBar bridge={bridge} />}
+      {!screen && tab !== 'chat' && chats.map((v) => <ChatApproval key={v.view} chat={v.chat} />)}
       <ActivityBar work={work} tabs={[...chatTarget.scope, ...(chatTarget.viewing ? [chatTarget.viewing] : [])]} />
       <InterceptBar
         onOpen={() => {
@@ -237,6 +243,7 @@ export function App() {
             views={views}
             lanes={lanes}
             enabled={!!settings.sessionScreen}
+            screen={screen}
             active={tab === 'chat'}
             settings={settings}
             saveSettings={saveSettings}
@@ -257,6 +264,7 @@ export function App() {
                 agentTabs={agentTabs}
                 collapseDeferred={collapseDeferred}
                 openSettings={openSettingsAt}
+                cardFilter={screen?.cardsFor(laneOfTerminalSession(bridge.records, terminal.selectedSessionId))}
               />
             </Suspense>
           </div>

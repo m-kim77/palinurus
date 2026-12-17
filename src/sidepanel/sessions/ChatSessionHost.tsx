@@ -5,18 +5,26 @@
  * another view. With the session screen off there is one view and the panel is as it was.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { chatClientId, currentSurface, FIRST_VIEW, loadChatViews, storeChatViews, surfaceId, type ChatSurface } from '../../lib/chat-session';
 import { t } from '../../lib/i18n';
+import { chatClientId, currentSurface, FIRST_VIEW, loadChatViews, storeChatViews, surfaceId, type ChatSurface } from '../../lib/chat-session';
 import { forgetClient } from '../../lib/read/store';
 import { activeProvider, type Settings } from '../../lib/settings';
 import type { FolderSource } from '../../lib/files/store';
 import { otherOwner, useChatLane } from '../chat-lane-tabs';
+import { BridgeConfirmBar } from '../components/Bridge';
 import { Chat } from '../components/Chat';
 import { dropChat } from '../components/chatStore';
 import { useChat } from '../components/useChat';
 import { useLaneTarget } from '../lane-target';
 import type { PanelLanes } from '../lanes';
 import type { ChatViews } from './chat-views';
+import { ExternalSessionScreen } from './ExternalSessionScreen';
+import { AllSessionsMenu } from './AllSessionsMenu';
+import { orderSessions, sessionDot, sessionStatus, statusLabel, type SessionFacts } from './model';
+import { chatPending, sessionFacts } from './screen-model';
+import { SessionTabs, type SessionTabItem } from './SessionTabs';
+import type { SessionScreen } from './useSessionScreen';
+import { WorkTargetBar } from './WorkTargetBar';
 import { dropUiState, type SessionRef } from './ui-state';
 import { useSessionUiState } from './useSessionUiState';
 
@@ -32,6 +40,8 @@ interface ViewProps {
   active: boolean;
   /** The session screen is on: drafts are kept per view across a reopen. */
   enabled: boolean;
+  /** The screen's state above the Chat tab (external sessions, cards, strip); absent with the screen off. */
+  screen?: SessionScreen;
 }
 
 const draftRef = (surface: ChatSurface | null, view: string): SessionRef | null => (surface ? { kind: 'chat', conversationId: surfaceId(surface), viewId: view } : null);
@@ -84,33 +94,47 @@ function ChatSessionView({ view, shown, surface, ...p }: ViewProps & { view: str
   );
 }
 
-/**
- * A stand-in row for switching views, only while the session screen is on and only for tests:
- * the session tab row (D1) replaces it.
- */
-function TestViewSwitcher({ views, store, canAdd, onAdd, onClose }: { views: ChatViews; store: PanelLanes['store']; canAdd: boolean; onAdd: () => void; onClose: (view: string) => void }) {
+type RowEntry = SessionTabItem & { facts: SessionFacts };
+
+/** The row's sessions: the chat views in order, then the sessions started outside the panel (view only). */
+function rowEntries(views: ChatViews, store: PanelLanes['store'], screen: SessionScreen | undefined): RowEntry[] {
+  const live = store.list({ live: true });
+  const chats = views.list().map((view): RowEntry => {
+    const handle = views.get(view);
+    const lane = handle && store.get(handle.lane.id);
+    const facts = (handle && sessionFacts(live, handle.lane.id, chatPending(handle.chat))) ?? { activity: 'idle' as const, pending: [], done: false };
+    return { id: view, name: lane?.name ?? view, color: lane?.color ?? 'grey', dot: sessionDot(facts), status: statusLabel(sessionStatus(facts)), facts };
+  });
+  const external = (screen?.externalRows ?? []).map((r): RowEntry => ({ id: r.id, name: r.name, color: r.color, dot: sessionDot(r.facts), status: r.status, external: true, facts: r.facts }));
+  return [...chats, ...external];
+}
+
+/** The session tab row (D1): `■ name ●` per session, ＋ and ▾ on the right, and a close for the shown conversation. */
+function SessionRow({ views, store, screen, canAdd, onAdd, onClose }: { views: ChatViews; store: PanelLanes['store']; screen: SessionScreen | undefined; canAdd: boolean; onAdd: () => void; onClose: (view: string) => void }) {
+  const [allOpen, setAllOpen] = useState(false);
+  const entries = rowEntries(views, store, screen);
   const shown = views.shown;
+  const openLane = screen?.openLane;
+  const activeId = openLane ?? shown;
   const running = !!views.active()?.chat.running;
+  const select = (id: string) => {
+    if (views.list().includes(id)) {
+      screen?.closeExternal();
+      views.show(id);
+    } else screen?.openExternal(id);
+  };
   return (
-    <div className="row tight" data-testid="chat-view-switcher">
-      {views.list().map((v) => {
-        const lane = views.get(v)?.lane;
-        const name = (lane && store.get(lane.id)?.name) ?? v;
-        return (
-          <button key={v} className={v === shown ? '' : 'ghost'} data-testid={`chat-view-tab-${v}`} aria-selected={v === shown} onClick={() => views.show(v)}>
-            {name}
-          </button>
-        );
-      })}
-      {canAdd && (
-        <button className="ghost" data-testid="chat-view-add" title={t('대화 탭 추가', 'Add a conversation tab')} onClick={onAdd}>
-          ＋
-        </button>
-      )}
-      {shown !== FIRST_VIEW && (
-        <button className="ghost" data-testid="chat-view-close" title={t('이 대화 탭 닫기', 'Close this conversation tab')} disabled={running} onClick={() => onClose(shown)}>
+    <div className="ss-anchor ss-with-close" data-testid="chat-view-switcher">
+      <SessionTabs tabs={entries} activeId={activeId} onSelect={select} onAdd={onAdd} onShowAll={() => setAllOpen((o) => !o)} allOpen={allOpen} hideAdd={!canAdd} />
+      {!openLane && shown !== FIRST_VIEW && (
+        <button type="button" className="ss-close" data-testid="session-close" title={t('이 대화 탭 닫기', 'Close this conversation tab')} aria-label={t('이 대화 탭 닫기', 'Close this conversation tab')} disabled={running} onClick={() => onClose(shown)}>
           ✕
         </button>
+      )}
+      {allOpen && (
+        <div className="ss-pop">
+          <AllSessionsMenu tabs={orderSessions(entries.map((e) => ({ ...e, ...e.facts })))} activeId={activeId} onSelect={select} onClose={() => setAllOpen(false)} />
+        </div>
       )}
     </div>
   );
@@ -191,12 +215,19 @@ export function ChatSessionHost(p: ViewProps) {
     views.show(id);
   };
 
+  const { screen } = p;
+  const openLane = screen?.openLane;
   const shown = views.shown;
+  // The session on screen: an external session when one is open, else the shown conversation.
+  const shownLane = openLane ?? views.active()?.lane.id;
   return (
     <>
-      {(enabled || list.length > 1) && <TestViewSwitcher views={views} store={lanes.store} canAdd={enabled} onAdd={() => void add()} onClose={(v) => close(v)} />}
+      {(enabled || list.length > 1) && <SessionRow views={views} store={lanes.store} screen={screen} canAdd={enabled} onAdd={() => void add()} onClose={(v) => close(v)} />}
+      {enabled && shownLane && <WorkTargetBar key={shownLane} lanes={lanes} lane={shownLane} />}
+      {enabled && screen && <BridgeConfirmBar bridge={screen.bridge} only={screen.cardsFor(shownLane)} />}
+      {openLane && screen && <ExternalSessionScreen screen={screen} lane={openLane} />}
       {list.map((v) => (
-        <ChatSessionView key={v} {...p} view={v} shown={v === shown} surface={surface} />
+        <ChatSessionView key={v} {...p} view={v} shown={v === shown && !openLane} surface={surface} />
       ))}
     </>
   );

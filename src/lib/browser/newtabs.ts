@@ -10,6 +10,7 @@
  * names the window's active tab when the opener is a background tab, so it is only a fallback.
  */
 import { debuggerManager } from './debugger';
+import { noteOwnSwitch } from './own-switches';
 
 type OnOpened = (tabId: number) => void;
 /**
@@ -96,7 +97,10 @@ function handle(opener: number, tab: chrome.tabs.Tab) {
 function backToFront(windowId: number, id: number) {
   quiet.delete(id);
   const before = (fronted.get(windowId) ?? []).find((x) => x !== id);
-  if (before != null) chrome.tabs.update(before, { active: true }).catch(() => {});
+  if (before != null) {
+    noteOwnSwitch(before);
+    chrome.tabs.update(before, { active: true }).catch(() => {});
+  }
 }
 
 /** Automation run: the page the new tab would show is loaded in the run's tab, and the new tab closed. */

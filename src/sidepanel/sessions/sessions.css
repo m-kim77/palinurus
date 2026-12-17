@@ -81,3 +81,23 @@ button.ss-photo-open { padding: 0; width: 64px; height: 64px; border-radius: 6px
 button.ss-photo-x { position: absolute; top: -4px; right: -4px; width: 18px; height: 18px; padding: 0; border-radius: 50%; font-size: 10px; line-height: 1; }
 .ss-lightbox { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: #000a; padding: 16px; }
 .ss-lightbox img { max-width: 100%; max-height: 100%; }
+
+/* Work-target row, move-tab sheet and waiting strip (D2, D3). */
+.ss-target { position: relative; flex: none; display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--border); background: var(--bg2); font-size: 11.5px; }
+button.ss-target-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 3px 8px; background: transparent; color: var(--fg); border: 1px solid var(--border); border-radius: 7px; font-size: 11.5px; text-align: left; }
+.ss-target-name { flex: 1; min-width: 0; font-weight: 600; }
+button.ss-target-add { flex: none; padding: 3px 9px; font-size: 11.5px; }
+.ss-target-menu { position: absolute; z-index: 20; left: 10px; right: 10px; top: 100%; }
+.ss-sheet-back { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: #0006; padding: 16px; }
+.ss-sheet { width: min(340px, 100%); background: var(--bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 10px 30px #0004; padding: 14px; display: grid; gap: 8px; }
+.ss-sheet h4 { margin: 0; font-size: 13.5px; }
+.ss-sheet p { margin: 0; }
+.ss-sheet .row { justify-content: flex-end; }
+.ss-wait { flex: none; display: flex; align-items: center; gap: 8px; margin: 6px 12px 0; padding: 6px 10px; background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 9px; color: var(--warn); font-size: 12px; }
+button.ss-wait-go { flex: none; padding: 2px 9px; font-size: 11.5px; color: var(--warn); border-color: var(--warn); }
+.ss-external { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px; overflow: auto; flex: 1; min-height: 0; }
+.ss-share { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+button.ss-close { flex: none; width: 28px; height: 28px; padding: 0; background: transparent; color: var(--muted); border-radius: 7px; }
+.ss-anchor.ss-with-close { display: flex; align-items: flex-end; background: var(--bg2); }
+.ss-anchor.ss-with-close > .ss-strip { flex: 1; min-width: 0; }
+.ss-anchor.ss-with-close > button.ss-close { margin: 0 6px 3px 0; }

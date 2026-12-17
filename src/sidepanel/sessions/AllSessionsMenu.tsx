@@ -1,12 +1,12 @@
 import { useEffect, useRef, type KeyboardEvent } from 'react';
 import { t } from '../../lib/i18n';
-import { LANE_COLOR_CSS, needsUser } from './model';
-import type { CliTab } from './cli-tabs';
+import { LANE_COLOR_CSS, needsUser, type SessionFacts } from './model';
+import type { SessionTabItem } from './SessionTabs';
 import './sessions.css';
 
 export interface AllSessionsMenuProps {
   /** Already ordered: sessions that wait for the user come first. */
-  tabs: readonly CliTab[];
+  tabs: readonly (SessionTabItem & { facts: SessionFacts })[];
   activeId: string | undefined;
   onSelect: (id: string) => void;
   onClose: () => void;

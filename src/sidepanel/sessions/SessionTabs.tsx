@@ -29,12 +29,14 @@ export interface SessionTabsProps {
   allOpen?: boolean;
   /** Id of the element the selected tab controls. */
   panelId?: string;
+  /** No ＋: the row cannot add a session now. */
+  hideAdd?: boolean;
 }
 
 const DOT_CLASS: Record<Exclude<SessionDot, 'none'>, string> = { green: 'idle', orange: 'busy', red: 'wait' };
 
 /** The session tab row (session-screen §2): `■ name ●` per session, then ＋ and ▾ fixed on the right. */
-export function SessionTabs({ tabs, activeId, onSelect, onAdd, onShowAll, addOpen, allOpen, panelId }: SessionTabsProps) {
+export function SessionTabs({ tabs, activeId, onSelect, onAdd, onShowAll, addOpen, allOpen, panelId, hideAdd }: SessionTabsProps) {
   const refs = useRef(new Map<string, HTMLButtonElement>());
   const hasActive = tabs.some((tab) => tab.id === activeId);
 
@@ -95,9 +97,11 @@ export function SessionTabs({ tabs, activeId, onSelect, onAdd, onShowAll, addOpe
         })}
       </div>
       <div className="ss-tools">
-        <button type="button" className="ss-tool" aria-label={t('세션 추가', 'New session')} title={t('세션 추가', 'New session')} aria-haspopup="menu" aria-expanded={!!addOpen} data-testid="session-add" onClick={onAdd}>
-          ＋
-        </button>
+        {!hideAdd && (
+          <button type="button" className="ss-tool" aria-label={t('세션 추가', 'New session')} title={t('세션 추가', 'New session')} aria-haspopup="menu" aria-expanded={!!addOpen} data-testid="session-add" onClick={onAdd}>
+            ＋
+          </button>
+        )}
         <button type="button" className="ss-tool" aria-label={t('전체 세션', 'All sessions')} title={t('전체 세션', 'All sessions')} aria-haspopup="menu" aria-expanded={!!allOpen} data-testid="session-all" onClick={onShowAll}>
           ▾
         </button>

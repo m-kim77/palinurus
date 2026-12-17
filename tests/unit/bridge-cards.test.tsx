@@ -125,3 +125,38 @@ describe('BridgeConfirmBar', () => {
     expect(hasBridgeWaitingCard(bridge([{ id: 'a', kind: 'confirm', card: confirm('x'), owner: PARENT }]))).toBe(true);
   });
 });
+
+describe('BridgeConfirmBar on a session screen (workspaces §7.1)', () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  const bridge = (cards: readonly BridgeCard[]) => ({ cards }) as unknown as BridgeState;
+  const pay: BridgeCard = { id: 'a', kind: 'confirm', card: confirm('Pay now'), owner: PARENT };
+  const del: BridgeCard = { id: 'b', kind: 'confirm', card: confirm('Delete'), owner: DELEGATED };
+  const onlyL2 = (c: BridgeCard) => c.owner.lane === 'L2';
+
+  beforeEach(() => {
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+
+  it('shows only the cards its filter accepts: another session’s card is not on this screen', () => {
+    act(() => root.render(<BridgeConfirmBar bridge={bridge([pay, del])} only={onlyL2} />));
+
+    expect(host.textContent).toContain('Delete');
+    expect(host.textContent).not.toContain('Pay now');
+    expect(host.querySelector('[data-testid=bridge-card-more]')).toBeNull();
+  });
+
+  it('is empty when every waiting card belongs to another screen, and then reports no waiting card', () => {
+    act(() => root.render(<BridgeConfirmBar bridge={bridge([pay])} only={onlyL2} />));
+
+    expect(host.innerHTML).toBe('');
+    expect(hasBridgeWaitingCard(bridge([pay]), onlyL2)).toBe(false);
+    expect(hasBridgeWaitingCard(bridge([pay, del]), onlyL2)).toBe(true);
+  });
+});
