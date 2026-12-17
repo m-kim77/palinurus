@@ -22,6 +22,7 @@ import {
   type SwToPanelMessage,
   type TaskStatus,
   type WorkspaceInfo,
+  type PickFolderKind,
   type SessionRights,
   type WorkspaceMode,
 } from '../lib/native/protocol';
@@ -30,6 +31,7 @@ import { terminalSecrets } from '../lib/bridge/terminal-secrets';
 import { SessionBuffers } from './terminal-buffers';
 import { MAX_ERROR_TEXT_LENGTH, describeHelperError } from './terminal-errors';
 import { decodeBase64Bytes } from './terminal-helpers';
+import { promptFromError, withConfirmation, withoutConfirmation, type ConfirmFlags, type ProtectionPrompt } from './terminal-protection';
 
 export {
   HELPER_INSTALL_CMD,
@@ -57,6 +59,14 @@ export const MAX_ENDED_SESSIONS = 8;
 export const RESTORED_ENDED_ID = '';
 /** How long a photo request may wait for the helper. */
 export const IMAGE_REQUEST_TIMEOUT_MS = 30_000;
+/** How long a folder dialog may stay open: the helper closes it after 10 minutes and answers pick_timeout. */
+export const PICK_REQUEST_TIMEOUT_MS = 11 * 60_000;
+
+/** A folder the helper's dialog returned. */
+export interface PickedFolder {
+  path: string;
+  name: string;
+}
 
 export interface TerminalTaskInfo {
   task_id: string;
@@ -84,7 +94,7 @@ function restoreExited(record: EndedSessionRecord, sessionId = RESTORED_ENDED_ID
   };
 }
 
-export interface StartSessionOptions {
+export interface StartSessionOptions extends ConfirmFlags {
   workspace_id: string;
   agent: string;
   cols: number;
@@ -130,6 +140,8 @@ export interface TerminalSnapshot {
   /** The remaining limit windows the helper reported, by session. */
   limits: Record<string, LimitWindow[]>;
   versionMismatch?: string;
+  /** The helper refused the last start until the user answers (cli-sandbox §3); nothing was started. */
+  protectionPrompt?: ProtectionPrompt;
   lastError?: string;
 }
 
@@ -165,7 +177,7 @@ const INITIAL_SNAPSHOT: TerminalSnapshot = {
 };
 
 interface PendingRequest {
-  resolve: (value: string) => void;
+  resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -207,6 +219,8 @@ export class TerminalClient {
   /** The ended session the next start resumes: its tab goes when the new session starts. */
   private resumeOf: string | null = null;
   private readonly pendingRequests = new Map<string, PendingRequest>();
+  /** The latest start, without any confirmation, to send again when the user confirms a refused one. */
+  private lastStart: StartSessionOptions | null = null;
   private requestCounter = 0;
 
   private endedLoaded = false;
@@ -356,7 +370,8 @@ export class TerminalClient {
       this.update({ lastError: describeHelperError(undefined, 'session_limit') });
       return;
     }
-    this.update({ starting: true, lastError: undefined });
+    this.lastStart = withoutConfirmation(opts);
+    this.update({ starting: true, lastError: undefined, protectionPrompt: undefined });
     const message: Extract<ExtToHelperMessage, { type: 'start' }> = {
       type: 'start',
       workspace_id: opts.workspace_id,
@@ -371,6 +386,8 @@ export class TerminalClient {
     message.account_folders = [...opts.account_folders];
     if (opts.profile_env) message.profile_env = { ...opts.profile_env };
     if (opts.effort) message.effort = opts.effort;
+    if (opts.confirm_unprotected) message.confirm_unprotected = true;
+    if (opts.confirm_partial) message.confirm_partial = true;
     this.resumeOf = opts.resume && this.ended.some((e) => e.session_id === this.selected) ? this.selected : null;
 
     const workspace = this.snapshot.workspaces.find((w) => w.workspace_id === opts.workspace_id);
@@ -459,21 +476,40 @@ export class TerminalClient {
     return this.request((requestId) => ({ type: 'remove_image', session_id: sessionId, request_id: requestId, path })).then(() => undefined);
   }
 
+  /** Opens the helper's folder dialog (the CLI needs real paths, which Chrome's picker does not give). Resolves null when the user cancels. */
+  pickFolder(kind: PickFolderKind = 'project'): Promise<PickedFolder | null> {
+    return this.request<PickedFolder | null>((requestId) => ({ type: 'pick_folder', request_id: requestId, kind }), 'pick', PICK_REQUEST_TIMEOUT_MS);
+  }
+
+  /** The user pressed the button the prompt offers: the refused start is sent again with that one confirmation. Never remembered. */
+  confirmProtection(): void {
+    const prompt = this.snapshot.protectionPrompt;
+    const start = this.lastStart;
+    if (!prompt || !start) return;
+    this.startSession(withConfirmation(start, prompt.kind));
+  }
+
+  /** The user did not confirm: the refused start is forgotten. */
+  dismissProtection(): void {
+    this.lastStart = null;
+    if (this.snapshot.protectionPrompt) this.update({ protectionPrompt: undefined });
+  }
+
   clearError(): void {
     if (this.snapshot.lastError !== undefined) {
       this.update({ lastError: undefined });
     }
   }
 
-  private request(build: (requestId: string) => ExtToHelperMessage): Promise<string> {
+  private request<T = string>(build: (requestId: string) => ExtToHelperMessage, prefix = 'img', timeoutMs = IMAGE_REQUEST_TIMEOUT_MS): Promise<T> {
     this.requestCounter += 1;
-    const requestId = `img-${Date.now().toString(36)}-${this.requestCounter}`;
-    return new Promise<string>((resolve, reject) => {
+    const requestId = `${prefix}-${Date.now().toString(36)}-${this.requestCounter}`;
+    return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(requestId);
         reject(new Error(describeHelperError(undefined, 'NOT_CONNECTED')));
-      }, IMAGE_REQUEST_TIMEOUT_MS);
-      this.pendingRequests.set(requestId, { resolve, reject, timer });
+      }, timeoutMs);
+      this.pendingRequests.set(requestId, { resolve: resolve as (value: unknown) => void, reject, timer });
       if (!this.sendHelper(build(requestId))) {
         this.settle(requestId, (p) => p.reject(new Error(describeHelperError(undefined, 'NOT_CONNECTED'))));
       }
@@ -691,6 +727,12 @@ export class TerminalClient {
       case 'image_removed':
         this.settle(msg.request_id, (p) => p.resolve(''));
         return;
+      case 'folder_picked':
+        if (msg.request_id) this.settle(msg.request_id, (p) => p.resolve({ path: msg.path, name: msg.name }));
+        return;
+      case 'folder_pick_cancelled':
+        if (msg.request_id) this.settle(msg.request_id, (p) => p.resolve(null));
+        return;
     }
   }
 
@@ -763,7 +805,8 @@ export class TerminalClient {
       this.buffers.drop(resumed);
     }
     if (userStarted || this.selected === null || !this.isKnown(this.selected)) this.select(id);
-    this.update({ starting: false });
+    this.lastStart = null;
+    this.update({ starting: false, protectionPrompt: undefined });
   }
 
   private onEvent(msg: Extract<HelperToExtMessage, { type: 'event' }>): void {
@@ -838,6 +881,12 @@ export class TerminalClient {
       return;
     }
     if (msg.session_id) this.awaitingReplay.delete(msg.session_id);
+    const prompt = !msg.session_id && this.lastStart ? promptFromError(msg) : null;
+    if (prompt) {
+      // Refused until the user answers: the status and its reasons are shown, nothing was started.
+      this.update({ protectionPrompt: prompt, lastError: undefined, starting: false });
+      return;
+    }
     this.update({
       lastError: describeHelperError(msg.message, msg.code, msg.setting_key),
       ...(!msg.session_id ? { starting: false, addingWorkspace: false, refreshingAgents: false } : {}),

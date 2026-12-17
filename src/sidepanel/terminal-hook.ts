@@ -2,8 +2,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PersonalAudit } from '../lib/agent/personal-tools';
 import type { AuditEvent } from '../lib/native/audit-queue';
-import type { AttachMime, WorkspaceMode } from '../lib/native/protocol';
-import { TerminalClient, type OutputListener, type StartSessionOptions, type TerminalSnapshot } from './terminal-client';
+import type { AttachMime, PickFolderKind, WorkspaceMode } from '../lib/native/protocol';
+import { TerminalClient, type OutputListener, type PickedFolder, type StartSessionOptions, type TerminalSnapshot } from './terminal-client';
 
 export interface TerminalController extends TerminalSnapshot {
   connect: () => void;
@@ -27,6 +27,9 @@ export interface TerminalController extends TerminalSnapshot {
   removeImage: (sessionId: string, path: string) => Promise<void>;
   subscribeOutput: (fn: OutputListener) => () => void;
   clearError: () => void;
+  pickFolder: (kind?: PickFolderKind) => Promise<PickedFolder | null>;
+  confirmProtection: () => void;
+  dismissProtection: () => void;
 }
 
 /**
@@ -83,6 +86,9 @@ export function useTerminal(enabled: boolean): TerminalController {
       removeImage: (sessionId: string, path: string) => client.removeImage(sessionId, path),
       subscribeOutput: (fn: OutputListener) => client.subscribeOutput(fn),
       clearError: () => client.clearError(),
+      pickFolder: (kind?: PickFolderKind) => client.pickFolder(kind),
+      confirmProtection: () => client.confirmProtection(),
+      dismissProtection: () => client.dismissProtection(),
     }),
     [client],
   );

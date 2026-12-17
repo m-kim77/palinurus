@@ -11,6 +11,19 @@ const LEVELS: { level: FolderRightLevel; label: () => string }[] = [
 
 export const levelName = (level: FolderRightLevel): string => (LEVELS.find((l) => l.level === level) ?? LEVELS[0]).label();
 
+function unavailableText(status: FolderStatus): string {
+  switch (status) {
+    case 'needs-allow':
+      return t('Chrome이 폴더 접근을 거뒀습니다.', 'Chrome took the folder access back.');
+    case 'cli-only':
+      return t('CLI 폴더라 채팅에는 쓸 수 없습니다.', 'A CLI folder: not usable in chat.');
+    case 'chat-only':
+      return t('채팅 폴더라 CLI에는 줄 수 없습니다. CLI용으로 다시 추가하세요.', 'A chat folder: it cannot be given to a CLI. Add it again for the CLI.');
+    default:
+      return t('연결이 끊겼습니다.', 'Disconnected.');
+  }
+}
+
 interface Props {
   rowId: string;
   label: string;
@@ -42,7 +55,7 @@ export function FolderRightRow({ rowId, label, level, current, running, status, 
       ) : (
         <div className="ss-frow-levels">
           <span className="muted small" data-testid="rights-folder-unavailable">
-            {status === 'needs-allow' ? t('Chrome이 폴더 접근을 거뒀습니다.', 'Chrome took the folder access back.') : status === 'cli-only' ? t('CLI 폴더라 채팅에는 쓸 수 없습니다.', 'A CLI folder: not usable in chat.') : t('연결이 끊겼습니다.', 'Disconnected.')}
+            {unavailableText(status)}
           </span>
           {status === 'needs-allow' && (
             <button type="button" className="ghost small-btn" data-testid="rights-folder-allow" onClick={onAllow}>

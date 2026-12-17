@@ -271,3 +271,23 @@ describe('a lane whose saved rights are still being read back', () => {
     setLaneGrant('lane-loading', undefined);
   });
 });
+
+describe('the file tools offered to MCP clients follow lane grants', () => {
+  const only = mem('h-proj', 'proj', { 'a.txt': 'a' });
+  const grant: LaneGrant = { projectId: 'p', version: 1, folders: [{ sourceId: 'h-proj', level: 'ro' }] };
+
+  it('offers them while a lane has a grant on a project-only folder, though no folder is connected', async () => {
+    const { offeredFolderRights, hasFolders } = await import('../../src/lib/files/rights');
+    releaseGrantsOnEnd(new LaneStore());
+    const resolve = (id: string) => (id === 'h-proj' ? only : undefined);
+    expect(hasFolders(offeredFolderRights(() => [], resolve))).toBe(false);
+    setLaneGrant('lane-1', grant);
+    expect(hasFolders(offeredFolderRights(() => [], resolve))).toBe(true);
+    // A grant with every folder off, or still loading, offers nothing.
+    setLaneGrant('lane-1', { ...grant, folders: [{ sourceId: 'h-proj', level: 'off' }] });
+    expect(hasFolders(offeredFolderRights(() => [], resolve))).toBe(false);
+    setLaneGrant('lane-1', loadingGrant());
+    expect(hasFolders(offeredFolderRights(() => [], resolve))).toBe(false);
+    setLaneGrant('lane-1', undefined);
+  });
+});

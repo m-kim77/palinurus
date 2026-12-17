@@ -29,6 +29,8 @@ interface Props {
   /** Read when Apply is pressed, so a run that started while the sheet was open still counts. */
   isRunning: () => boolean;
   onApplied: (applied: AppliedProject) => void;
+  /** "프로젝트 없음" was applied over a project: the lane has no project any more. */
+  onCleared: () => void;
   /** The projects changed (a project made, a folder registered). */
   onProjectsChanged: (next?: ProjectsState) => Promise<void>;
   onClose: () => void;
@@ -45,7 +47,7 @@ interface Staged {
 type DirectoryPicker = (options: { mode: 'read'; id: string }) => Promise<FileSystemDirectoryHandle>;
 type Levels = Readonly<Record<string, FolderRightLevel>>;
 
-export function FolderRightsSheet({ laneId, projects, connected, applied, isRunning, onApplied, onProjectsChanged, onClose }: Props) {
+export function FolderRightsSheet({ laneId, projects, connected, applied, isRunning, onApplied, onCleared, onProjectsChanged, onClose }: Props) {
   const [projectId, setProjectId] = useState(applied?.projectId ?? '');
   const [levels, setLevels] = useState<Levels>({});
   const [statuses, setStatuses] = useState<Record<string, FolderStatus>>({});
@@ -124,7 +126,14 @@ export function FolderRightsSheet({ laneId, projects, connected, applied, isRunn
 
   /** The commit point: picked folders are registered, then the rights are applied and remembered. */
   const apply = async () => {
-    if (!project) return;
+    if (!project) {
+      // No project over an applied one: the lane's grant goes (a running session cannot change project, so this is only when stopped).
+      if (!applied || isRunning()) return;
+      setLaneGrant(laneId, undefined);
+      onCleared();
+      onClose();
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -216,7 +225,7 @@ export function FolderRightsSheet({ laneId, projects, connected, applied, isRunn
           <button type="button" className="ghost" data-testid="rights-cancel" onClick={onClose}>
             {t('취소', 'Cancel')}
           </button>
-          <button type="button" data-testid="rights-apply" disabled={busy || !project} onClick={() => void apply()}>
+          <button type="button" data-testid="rights-apply" disabled={busy || (!project && !applied)} onClick={() => void apply()}>
             {t('적용', 'Apply')}
           </button>
         </div>

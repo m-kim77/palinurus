@@ -269,3 +269,30 @@ describe('the project row and the folder-rights sheet', () => {
     expect(laneGrantOf('lane-1')?.folders.map((f) => f.level)).toEqual(['off', 'off']);
   });
 });
+
+describe('taking the project away', () => {
+  it('"프로젝트 없음" over an applied project clears the lane grant and the row', async () => {
+    const { projectId, docs } = await seed();
+    await render();
+    await openSheet(projectId);
+    await choose(docs, 'ro');
+    await click(q('[data-testid=rights-apply]'));
+    await flush();
+    expect(laneGrantOf('lane-1')).toBeDefined();
+
+    await openSheet();
+    await pickProject('');
+    expect(q<HTMLButtonElement>('[data-testid=rights-apply]')?.disabled).toBe(false);
+    await click(q('[data-testid=rights-apply]'));
+    await flush();
+    expect(q('[data-testid=rights-sheet]')).toBeNull();
+    expect(laneGrantOf('lane-1')).toBeUndefined();
+    expect(q('[data-testid=project-row-summary]')?.textContent).toBe('프로젝트 없음');
+  });
+
+  it('keeps Apply off when there is nothing to take away', async () => {
+    await render();
+    await openSheet();
+    expect(q<HTMLButtonElement>('[data-testid=rights-apply]')?.disabled).toBe(true);
+  });
+});

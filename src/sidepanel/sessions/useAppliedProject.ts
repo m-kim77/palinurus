@@ -2,13 +2,15 @@ import { useCallback, useEffect, useState } from 'react';
 import { laneGrant, laneGrantOf, loadingGrant, setLaneGrant } from '../../lib/files/rights';
 import { loadProjects } from '../../lib/projects/store';
 import type { AppliedProject } from './applied-project';
-import { appliedFromGrant, restoreLaneRights, saveLaneRights } from './lane-rights-state';
+import { appliedFromGrant, dropLaneRights, restoreLaneRights, saveLaneRights } from './lane-rights-state';
 import type { SessionRef } from './ui-state';
 
 export interface AppliedProjectControls {
   applied: AppliedProject | undefined;
   /** The user applied rights in the sheet: shown now, and kept for a panel reload when the lane has a saved identity. */
   apply: (next: AppliedProject) => void;
+  /** The user took the project away ("프로젝트 없음"): the lane's grant and the saved entry are dropped, so it has what a lane without a project has. */
+  clear: () => void;
 }
 
 /**
@@ -73,5 +75,15 @@ export function useAppliedProject(laneId: string, keepAs: SessionRef | null | un
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [refKey],
   );
-  return { applied, apply };
+  const clear = useCallback(
+    () => {
+      setApplied(undefined);
+      setLaneGrant(laneId, undefined);
+      if (!keepAs) return;
+      dropLaneRights(keepAs).catch((e) => console.warn('[palinurus] the saved folder rights could not be dropped:', e instanceof Error ? e.name : typeof e));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [laneId, refKey],
+  );
+  return { applied, apply, clear };
 }

@@ -75,8 +75,11 @@ export async function classifyPicked(
   return { kind: 'new' };
 }
 
-/** How a project folder stands for direct chat now. */
-export type FolderStatus = 'ok' | 'needs-allow' | 'lost' | 'cli-only';
+/**
+ * How a project folder stands for the session asking: direct chat needs its handle ('cli-only' has none), a CLI needs
+ * its path ('chat-only' has none).
+ */
+export type FolderStatus = 'ok' | 'needs-allow' | 'lost' | 'cli-only' | 'chat-only';
 
 export async function folderStatuses(project: Project): Promise<Record<string, FolderStatus>> {
   const entries = await Promise.all(
@@ -92,3 +95,8 @@ export async function folderStatuses(project: Project): Promise<Record<string, F
 /** Only a folder that is there and allowed counts as connected; anything else cannot get a right. */
 export const toConnections = (statuses: Readonly<Record<string, FolderStatus>>): FolderConnections =>
   Object.fromEntries(Object.entries(statuses).map(([id, s]) => [id, s === 'ok' ? 'ok' : 'lost'] as const));
+
+/** How a project's folders stand for a CLI session: only a folder with a path (from the helper's dialog) can be given to it. */
+export function cliFolderStatuses(project: Project): Record<string, FolderStatus> {
+  return Object.fromEntries(project.folders.map((f) => [f.id, f.path ? 'ok' : 'chat-only'] as const));
+}

@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatAgentTabStatus, MAX_AGENT_TABS } from '../../lib/browser/agent-tabs';
 import { t } from '../../lib/i18n';
 import { MAX_TABS_PER_ACCOUNT, type AccountCli } from '../../lib/accounts';
 import { AGENT_EFFORT_LEVELS, type AttachMime, type WorkspaceMode } from '../../lib/native/protocol';
+import { loadProjects } from '../../lib/projects/store';
+import { EMPTY_PROJECTS, type ProjectsState } from '../../lib/projects/types';
 import {
   bridgePort,
   newBridgeToken,
@@ -29,8 +31,14 @@ import {
 import { describeHelperError } from '../terminal-errors';
 import { STOP_KEY } from '../terminal-keys';
 import { startExtras } from '../terminal-start';
+import { defaultInternet } from '../terminal-protection';
 import { AllSessionsMenu } from '../sessions/AllSessionsMenu';
 import { candidatesFor } from '../sessions/candidates-input';
+import { CliProjectRow } from '../sessions/CliProjectRow';
+import { CliRightsSheet } from '../sessions/CliRightsSheet';
+import { startedRightsFor, type CliRightsChoice } from '../sessions/cli-start-rights';
+import { confirmLabel, ProtectionLine } from '../sessions/ProtectionLine';
+import { useSessionStarts, type StartedRights } from '../sessions/session-starts';
 import { allSessions, cliTabs, helperIdOf, tabIdOf, type CliTabInput } from '../sessions/cli-tabs';
 import { NewSessionMenu } from '../sessions/NewSessionMenu';
 import { accountLimitReason, defaultAccountId, totalLimitReason } from '../sessions/newSessionCandidates';
@@ -125,6 +133,23 @@ export function TerminalTab({
   const [effort, setEffort] = useState('');
   const [startError, setStartError] = useState<string | undefined>();
   const [menu, setMenu] = useState<'add' | 'all' | 'session' | null>(null);
+  const [rightsChoice, setRightsChoice] = useState<CliRightsChoice>({});
+  const [rightsOpen, setRightsOpen] = useState(false);
+  const [projects, setProjects] = useState<ProjectsState>(EMPTY_PROJECTS);
+  /** With a state, shows it; without, reads storage again. Only the session screen reads projects; a read that fails leaves the list as it was. */
+  const refreshProjects = useCallback(async (next?: ProjectsState) => {
+    try {
+      setProjects(next ?? (await loadProjects()));
+    } catch (e) {
+      console.warn('[palinurus] the projects could not be read:', e instanceof Error ? e.name : typeof e);
+    }
+  }, []);
+  const sessionScreenOn = !!settings.sessionScreen;
+  useEffect(() => {
+    if (sessionScreenOn) void refreshProjects();
+  }, [sessionScreenOn, refreshProjects]);
+  /** The last start sent, to note again when the user confirms a refused one. */
+  const lastStartRef = useRef<{ accountId: string; agentId: string; started?: StartedRights } | null>(null);
   const [photosBySession, setPhotosBySession] = useState<Record<string, readonly SessionPhoto[]>>({});
   const [photoError, setPhotoError] = useState<string | undefined>();
   const photosRef = useRef(photosBySession);
@@ -144,6 +169,7 @@ export function TerminalTab({
   const sessions = terminal.sessions;
   const session = sessions.find((s) => s.session_id === terminal.selectedSessionId) ?? null;
   const atSessionCap = sessions.length >= MAX_HELPER_SESSIONS;
+  const { startedOf, expectStarted } = useSessionStarts(sessions, !!terminal.starting);
   const tabs = useMemo(
     () => cliTabs({ running: sessions, ended: terminal.endedSessions, agents: detectedAgents, waitingIds: terminal.waitingSessionIds, laneOf }),
     [sessions, terminal.endedSessions, detectedAgents, terminal.waitingSessionIds, laneOf],
@@ -205,6 +231,7 @@ export function TerminalTab({
 
   // A new session goes into the workspace picked in the setup form, whatever the shown session uses.
   const setupWorkspace = useMemo(() => workspaces.find((w) => w.workspace_id === effectiveWsId), [workspaces, effectiveWsId]);
+  const internet = rightsChoice.internet ?? defaultInternet(setupWorkspace?.mode);
   const compatibleAgents = useMemo(() => {
     if (!setupWorkspace) return [];
     return filterAgentsForWorkspace(detectedAgents, setupWorkspace.mode);
@@ -223,6 +250,12 @@ export function TerminalTab({
     ? selectedAccountId
     : defaultAccountId(effectiveAgentId as AccountCli);
   const effortLevels = AGENT_EFFORT_LEVELS[effectiveAgentId] ?? [];
+
+  const agentNameOf = (id: string): string => detectedAgents.find((a) => a.id === id)?.name ?? id;
+  const rightsProject = rightsChoice.applied && projects.projects.find((p) => p.id === rightsChoice.applied?.projectId);
+  const rightsFolderCount = rightsProject && rightsChoice.applied
+    ? rightsProject.folders.filter((f) => f.path && (rightsChoice.applied?.session.rights[f.id] ?? 'off') !== 'off').length
+    : 0;
 
   if (!isMac) {
     return (
@@ -293,6 +326,8 @@ export function TerminalTab({
     savingStartRef.current = true;
     setSavingStartSettings(true);
     try {
+      // With the session screen on, every start asks for folder protection: the rights the user chose, or no folders at all.
+      const started = tabsMode ? startedRightsFor(await loadProjects(), rightsChoice.applied, internet) : undefined;
       const port = bridgePort(settings);
       const token = settings.bridge?.token || newBridgeToken();
       const needsBridgeSave = !settings.bridge?.enabled || !settings.bridge?.token || settings.bridge?.port !== port;
@@ -306,6 +341,8 @@ export function TerminalTab({
       }
       const { cols, rows } = termSizeRef.current;
       sessionAccounts.expectStart(accountId, agentId);
+      lastStartRef.current = { accountId, agentId, started };
+      if (started) expectStarted(agentId, started);
       terminal.startSession({
         workspace_id: wsId,
         agent: agentId,
@@ -313,13 +350,30 @@ export function TerminalTab({
         rows,
         mcp: { port, token },
         ...extras,
+        ...(started ? { rights: started.rights } : {}),
         ...(resume ? { resume: true, task_id: terminal.exited?.task_id } : {}),
       });
       setNewOpen(false);
+    } catch (e) {
+      setStartError(e instanceof Error ? e.message : String(e));
     } finally {
       savingStartRef.current = false;
       setSavingStartSettings(false);
     }
+  };
+
+  /** The user answered a refused start: it goes out again with that one confirmation, which is not kept anywhere. */
+  const confirmProtection = () => {
+    const last = lastStartRef.current;
+    if (last) {
+      sessionAccounts.expectStart(last.accountId, last.agentId);
+      if (last.started) expectStarted(last.agentId, last.started);
+    }
+    terminal.confirmProtection();
+  };
+  const declineProtection = () => {
+    terminal.dismissProtection();
+    setNewOpen(true);
   };
 
   const handleCleanupTabs = async () => {
@@ -492,6 +546,7 @@ export function TerminalTab({
                       noThinkingDepth={session.agent === 'opencode'}
                       history={bridge.records.filter((r) => r.sessionId === session.session_id)}
                       protection={session.protection}
+                      rights={startedOf.get(session.session_id)?.rights}
                       limits={terminal.limits[session.session_id]}
                       photos={shownPhotos}
                       photoError={photoError}
@@ -509,6 +564,17 @@ export function TerminalTab({
             </>
           )}
         </div>
+      )}
+
+      {tabsMode && session && (startedOf.has(session.session_id) || (session.protection && session.protection.status !== 'none')) && (
+        <CliProjectRow
+          known={startedOf.has(session.session_id)}
+          projectName={startedOf.get(session.session_id)?.projectName}
+          folderCount={startedOf.get(session.session_id)?.rights.folders.filter((f) => f.access !== 'off').length ?? 0}
+          internet={startedOf.get(session.session_id)?.rights.internet ?? false}
+          protection={session.protection}
+          agentName={agentNameOf(session.agent)}
+        />
       )}
 
       {!tabsMode && (
@@ -838,6 +904,16 @@ export function TerminalTab({
               </button>
             )}
           </div>
+          {tabsMode && (
+            <CliProjectRow
+              known
+              projectName={rightsProject?.name}
+              folderCount={rightsFolderCount}
+              internet={internet}
+              agentName={agentNameOf(effectiveAgentId)}
+              onOpen={() => { void refreshProjects(); setRightsOpen(true); }}
+            />
+          )}
           {atSessionCap && <small className="hint" data-testid="terminal-session-cap">{totalLimitReason()}</small>}
           <small className="hint" data-testid="terminal-view-mode-hint">{terminalViewModeHint(viewMode)}</small>
         </div>
@@ -850,6 +926,40 @@ export function TerminalTab({
             ✕
           </button>
         </div>
+      )}
+
+      {tabsMode && terminal.protectionPrompt && (
+        <div className="ss-protect-ask" data-testid="protection-prompt" data-kind={terminal.protectionPrompt.kind} role="alertdialog" aria-label={t('폴더 보호', 'Folder protection')}>
+          <ProtectionLine status={terminal.protectionPrompt.status} cliName={agentNameOf(lastStartRef.current?.agentId ?? effectiveAgentId)} testId="protection-prompt-status" />
+          <p className="hint small">
+            {terminal.protectionPrompt.kind === 'unprotected'
+              ? t('보호를 적용하지 못해 CLI를 시작하지 않았습니다. 보호 없이 시작하는 선택은 이번 한 번만 적용되고 기억하지 않습니다.', 'Protection could not be applied, so the CLI was not started. Starting without it counts for this start only and is never remembered.')
+              : t('일부만 보호됩니다. 시작하는 선택은 이번 한 번만 적용되고 기억하지 않습니다.', 'Protection is partial. Starting counts for this start only and is never remembered.')}
+          </p>
+          <div className="row tight">
+            <button type="button" className="danger small-btn" data-testid="protection-confirm" disabled={starting} onClick={confirmProtection}>
+              {confirmLabel(terminal.protectionPrompt.kind)}
+            </button>
+            <button type="button" className="ghost small-btn" data-testid="protection-cancel" onClick={declineProtection}>
+              {t('시작하지 않기', 'Do not start')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tabsMode && rightsOpen && (
+        <CliRightsSheet
+          projects={projects}
+          applied={rightsChoice.applied}
+          internet={internet}
+          agent={effectiveAgentId}
+          agentName={agentNameOf(effectiveAgentId)}
+          protection={terminal.protectionPrompt?.status}
+          pickFolder={() => terminal.pickFolder('project')}
+          onApplied={(applied, nextInternet) => setRightsChoice({ applied, internet: nextInternet })}
+          onProjectsChanged={refreshProjects}
+          onClose={() => setRightsOpen(false)}
+        />
       )}
 
       {active && drawerOpen && (

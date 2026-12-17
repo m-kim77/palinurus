@@ -76,6 +76,26 @@ export function setLaneGrant(laneId: string, grant: LaneGrant | undefined): void
 
 export const laneGrantOf = (laneId: string): LaneGrant | undefined => laneGrants.get(laneId);
 
+/** The folders some lane's grant gives right now (each lane's `off` folders and a grant still loading give none). */
+export function grantedFolderRights(connected: readonly FolderSource[], projectOnly: (sourceId: string) => FolderSource | undefined = projectFolderOf): RightedFolder[] {
+  return [...laneGrants.values()].flatMap((grant) =>
+    grant.loading
+      ? []
+      : grant.folders.flatMap((f) => {
+          const folder = f.level === 'off' ? undefined : (connected.find((c) => c.id === f.sourceId) ?? projectOnly(f.sourceId));
+          return folder ? [{ folder, right: f.level as FileRight }] : [];
+        }),
+  );
+}
+
+/**
+ * What decides whether the file tools are offered to an MCP client (before its lane is known): the connected folders,
+ * and any folder a lane's grant gives. Each call still runs with its own lane's rights, never with this list.
+ */
+export function offeredFolderRights(connected: () => readonly FolderSource[], projectOnly?: (sourceId: string) => FolderSource | undefined): FolderRights {
+  return () => [...readOnlyAll(connected)(), ...grantedFolderRights(connected(), projectOnly)];
+}
+
 export type NoGrantDefault = 'all-ro' | 'none';
 
 /**

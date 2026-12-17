@@ -103,6 +103,21 @@ const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
     '선택한 CLI는 시작할 때 생각 깊이를 정할 수 없습니다. 깊이를 "CLI 기본값"으로 두고 시작하세요.',
     'The selected CLI cannot take a thinking depth at start. Leave it on the CLI\'s default and start again.',
   ),
+  protection_failed: () => t(
+    '폴더 보호를 적용하지 못해 CLI를 시작하지 않았습니다. 이유를 확인하고, 보호 없이 시작하려면 "보호 없이 이번만 시작"을 누르세요.',
+    'Folder protection could not be applied, so the CLI was not started. Check the reasons; to start without protection, press "Start once without protection".',
+  ),
+  protection_needs_confirm: () => t(
+    '이 세션은 폴더 보호가 일부만 적용됩니다. 이유를 확인하고, 그래도 시작하려면 "일부 보호로 시작"을 누르세요.',
+    'Folder protection only partly applies to this session. Check the reasons; to start anyway, press "Start with partial protection".',
+  ),
+  pick_failed: () => t('폴더 선택 창을 열지 못했습니다.', 'Could not open the folder dialog.'),
+  pick_in_progress: () => t('폴더 선택 창이 이미 열려 있습니다. 먼저 그 창을 마치거나 닫으세요.', 'A folder dialog is already open. Finish or close it first.'),
+  pick_timeout: () => t('폴더 선택 창이 너무 오래 열려 있어 닫았습니다. 다시 눌러 주세요.', 'The folder dialog stayed open too long and was closed. Try again.'),
+  folder_dialog_timeout: () => t('폴더 선택 창이 너무 오래 열려 있어 닫았습니다. 다시 눌러 주세요.', 'The folder dialog stayed open too long and was closed. Try again.'),
+  folder_not_allowed: () => t('이 폴더는 CLI에 줄 수 없습니다. 다른 폴더를 고르세요.', 'This folder cannot be given to a CLI. Choose another folder.'),
+  folder_unavailable: () => t('이 폴더를 확인하지 못했습니다. 폴더가 있는지, 접근할 수 있는지 확인하세요.', 'This folder could not be checked. Make sure it exists and can be opened.'),
+  invalid_pick_kind: () => t('폴더 선택 창의 종류가 올바르지 않습니다.', 'The folder dialog kind is not valid.'),
   account_protection_unsupported: () => t(
     '이 계정의 설정 폴더로는 아직 폴더 보호를 적용할 수 없습니다. 보호 없이 시작하거나 기본 계정을 쓰세요.',
     'Folder protection cannot be applied to this account\'s config folder yet. Start without protection, or use the default account.',

@@ -119,3 +119,12 @@ button.ss-project-main:hover { background: var(--bg2); }
 .ss-frow-levels { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 12px; }
 .ss-frow-levels label { display: flex; align-items: center; gap: 4px; }
 .ss-frow-levels input:disabled + * , .ss-frow-levels label:has(input:disabled) { opacity: 0.45; }
+.ss-project-col { flex: none; border-bottom: 1px solid var(--border); }
+.ss-project-col > .ss-project { border-bottom: 0; }
+span.ss-project-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; padding: 3px 4px; }
+.ss-protect { margin: 0 10px 6px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; font-size: 11.5px; display: grid; gap: 2px; }
+.ss-sheet .ss-protect { margin: 0; }
+.ss-protect ul { margin: 0; padding-left: 16px; color: var(--muted); }
+.ss-protect[data-level='red'] { border-color: #d6453d; }
+.ss-protect[data-level='orange'] { border-color: #d9822b; }
+.ss-protect-ask { display: grid; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 12px; }

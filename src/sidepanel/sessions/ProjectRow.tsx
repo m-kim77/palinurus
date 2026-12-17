@@ -42,7 +42,7 @@ function usedFolders(project: Project, applied: AppliedProject): { id: string; l
 
 export function ProjectRow({ laneId, running, connected, keepAs, external = false }: Props) {
   const [projects, refreshProjects] = useProjects();
-  const { applied, apply } = useAppliedProject(laneId, keepAs);
+  const { applied, apply, clear } = useAppliedProject(laneId, keepAs);
   const [open, setOpen] = useState(false);
   const [statuses, setStatuses] = useState<Record<string, FolderStatus>>({});
   const runningNow = useRef(running);
@@ -101,6 +101,7 @@ export function ProjectRow({ laneId, running, connected, keepAs, external = fals
           applied={applied}
           isRunning={() => runningNow.current}
           onApplied={apply}
+          onCleared={clear}
           onProjectsChanged={refreshProjects}
           onClose={() => setOpen(false)}
         />

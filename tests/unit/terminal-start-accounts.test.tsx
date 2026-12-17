@@ -51,7 +51,7 @@ function makeTerminal(sessions: RunningSessionInfo[] = []): TerminalController {
     connect: vi.fn(), disconnect: vi.fn(), listWorkspaces: vi.fn(), refreshAgents: vi.fn(), addWorkspace: vi.fn(), openFolder: vi.fn(),
     renameWorkspace: vi.fn(), removeWorkspace: vi.fn(), startSession: vi.fn(), auditPersonal: vi.fn(), audit: vi.fn(), sendInput: vi.fn(),
     sendResize: vi.fn(), requestReplay: vi.fn(), stopSession: vi.fn(), selectSession: vi.fn(), dismissEnded: vi.fn(),
-    attachImage: vi.fn(async () => ''), removeImage: vi.fn(async () => {}), subscribeOutput: vi.fn((_fn: OutputListener) => () => {}), clearError: vi.fn(),
+    attachImage: vi.fn(async () => ''), removeImage: vi.fn(async () => {}), subscribeOutput: vi.fn((_fn: OutputListener) => () => {}), clearError: vi.fn(), pickFolder: vi.fn(async () => null), confirmProtection: vi.fn(), dismissProtection: vi.fn(),
   };
 }
 

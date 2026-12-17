@@ -22,7 +22,8 @@ import { endClient, forgetClient } from '../lib/read/store';
 import { MAX_AGENT_TABS } from '../lib/browser/agent-tabs';
 import { TabScope } from '../lib/browser/tabscope';
 import type { FolderSource } from '../lib/files/store';
-import { laneFolderRights, noGrantDefaultFor, readOnlyAll } from '../lib/files/rights';
+import { laneFolderRights, noGrantDefaultFor, offeredFolderRights } from '../lib/files/rights';
+import { grantProvenTerminalLane, setTerminalGrant } from '../lib/files/terminal-grants';
 import { t } from '../lib/i18n';
 import { rawRequestSites, readerChoice, sitePolicy, type Settings } from '../lib/settings';
 import { VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
@@ -139,6 +140,7 @@ export function useBridge(
     // Masks follow the terminal session itself, not personal access: switching that off or a workspace list
     // change must not unmask what was already filled. A closing panel keeps the stored references too.
     for (const id of ended) {
+      setTerminalGrant(id, undefined);
       link.current?.cancelTerminal(id);
       void endPersonalSessionMasks(id);
     }
@@ -201,7 +203,7 @@ export function useBridge(
   const token = cfg?.token ?? '';
   const sites = settings ? sitePolicy(settings) : undefined;
   const tools = settings
-    ? bridgeToolDefs({ personal: !!personalIds.length, folderRights: readOnlyAll(() => folders), sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings), delegate: { models: delegateLabels(settings), kept: delegateKept } })
+    ? bridgeToolDefs({ personal: !!personalIds.length, folderRights: offeredFolderRights(() => folders), sites, toolGroups: settings.toolGroups, hasVault, identity, reader: readerChoice(settings), delegate: { models: delegateLabels(settings), kept: delegateKept } })
     : [];
   const toolsKey = JSON.stringify(tools);
 
@@ -389,7 +391,7 @@ export function useBridge(
     const reader = readerChoice(settings);
     const personalFor = (id: string | undefined) => !!id && latest.current.personalIds.includes(id);
     const unavailable = (personal: boolean): CallResult | undefined =>
-      bridgeToolDefs({ personal, folderRights: readOnlyAll(() => folders), sites, toolGroups: settings.toolGroups, vault, vaultLocked, identity: identityNow, reader }).some((d) => d.name === call.name)
+      bridgeToolDefs({ personal, folderRights: offeredFolderRights(() => folders), sites, toolGroups: settings.toolGroups, vault, vaultLocked, identity: identityNow, reader }).some((d) => d.name === call.name)
         ? undefined
         : { text: `"${call.name}" is not available in Palinurus now${/file/.test(call.name) ? ' (no local folder is connected: the user connects one with the Folders button under the chat box in the Palinurus side panel)' : ''}.`, error: true };
     // The claimed id decides what is offered here; it is checked again below, once the lane that claims it is known.
@@ -597,7 +599,10 @@ export function useBridge(
   };
   /** The terminal CLI's own MCP session (its calls carry the terminal's session id): its lane's group keeps the terminal labels. */
   const markTerminalLane = (lane: LaneId, sessionId?: string) => {
-    if (sessionId && ownTerminalSessions(latest.current.terminal).includes(sessionId)) latest.current.lanes.markTerminal(lane);
+    if (!sessionId || !ownTerminalSessions(latest.current.terminal).includes(sessionId)) return;
+    latest.current.lanes.markTerminal(lane);
+    // The session's start rights become its lane's grant once the lane is proven to be its own (sessionId is the proven id).
+    grantProvenTerminalLane(lane, sessionId);
   };
   const runRef = useRef(run);
   runRef.current = run;
