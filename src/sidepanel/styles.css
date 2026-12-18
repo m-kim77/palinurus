@@ -651,6 +651,10 @@ details.fold[open] > summary { border-bottom: 1px solid var(--border); }
 .hidden-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .hidden-item-head button { margin-left: auto; min-height: 26px; }
 .hidden-item-n { display: inline-block; min-width: 18px; padding: 0 4px; border-radius: 9px; background: #ff2d95; color: #fff; font-weight: 700; font-size: 11.5px; line-height: 18px; text-align: center; }
+.hidden-together { display: flex; flex-direction: column; gap: 6px; }
+.hidden-together-thumb { width: 100%; height: auto; max-height: 260px; object-fit: contain; object-position: top; border: 1px solid var(--border); border-radius: 8px; background: #fff; cursor: zoom-in; }
+.hidden-together-full { position: fixed; inset: 0; z-index: 50; overflow: auto; padding: 8px; background: rgba(0, 0, 0, .8); display: flex; flex-direction: column; gap: 8px; }
+.hidden-together-full img { max-width: none; height: auto; background: #fff; align-self: flex-start; }
 .hidden-from-page { display: flex; flex-direction: column; gap: 1px; margin-top: 4px; padding-left: 6px; border-left: 3px solid var(--border); color: var(--muted); word-break: break-word; }
 .confirm-more { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; }
 .confirm-more button.link { color: var(--warn); white-space: normal; }

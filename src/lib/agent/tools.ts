@@ -52,6 +52,7 @@ import { checkLinks } from './link-check';
 import { getHtmlTool } from './html-tool';
 import { listImagesTool, pageTextTool, searchTextTool, viewImagesTool } from './read-tools';
 import { pageShot, screenshotTool } from './screenshot-tool';
+import { viewHiddenTool } from './hidden-view-tool';
 import { readFinishArgs, type FinishCall } from '../autopilot/judge';
 import type { ResultColumn } from '../autopilot/types';
 import { DELEGATE_TOOL_NAMES, REDELEGATION_REFUSED } from './delegated';
@@ -413,6 +414,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'check_security_headers') return await reconSource({}, ctx, async (entries) => securityHeadersTool(args, entries, (await b.tab().catch(() => undefined))?.url ?? '', maskContextOf(ctx)));
     if (RECON_DEEP_TOOLS.has(name)) return await reconDeepTool(name, args, ctx);
     if (name === 'screenshot') return await read((run) => screenshotTool(b, args, collectMaskSecrets(ctx, 'screenshot'), ctx.clientId, run.signal));
+    if (name === 'view_hidden') return await read(() => viewHiddenTool(b, args, { secrets: collectMaskSecrets(ctx, 'screenshot'), mask: typedSecretMask(ctx), clientId: ctx.clientId }));
     if (name === 'present_table') {
       const table = normalizeTable(args);
       if (!table.rows.length) return { text: 'present_table needs at least one row (rows: array of arrays of cell texts, columns: array of headers).', error: true };
@@ -512,7 +514,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
 }
 
 /** The tools that go to the tab's page: checked against the tab's state before they run. */
-const PAGE_TOOLS = new Set([...ACTIONS, 'run_steps', 'fill_form', 'get_page', 'get_page_text', 'screenshot', 'find', 'ask_page', 'search_text', 'get_html', 'list_images', 'view_images', 'check_accessibility', 'download_file']);
+const PAGE_TOOLS = new Set([...ACTIONS, 'run_steps', 'fill_form', 'get_page', 'get_page_text', 'screenshot', 'find', 'ask_page', 'search_text', 'get_html', 'list_images', 'view_images', 'view_hidden', 'check_accessibility', 'download_file']);
 
 /** One action as its own call: the action, then the page (only what changed when possible). */
 async function singleAction(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {

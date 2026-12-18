@@ -5,6 +5,9 @@
  * page + set of fields until a different set shows up.
  */
 import { hiddenItems, type HiddenFinding } from '../lib/browser/hidden-items';
+import { buildHiddenSummary, summaryFileName, type SummaryPicture } from '../lib/browser/hidden-summary';
+import { typedSecretMask } from '../lib/mask/context';
+import { collectMaskSecrets, loadVaultEntries } from '../lib/vault/store';
 import { markHiddenItems, type HiddenMarkRequest } from '../lib/browser/injected-hidden-mark';
 import type { CardQueue } from './card-queue';
 
@@ -14,11 +17,18 @@ export interface HiddenItemsPending {
   show: (row?: number) => Promise<void>;
   goTo: () => void;
   dismiss: () => void;
+  /** "View together": builds the one picture of all the fields now (never before the user asks). */
+  view: () => Promise<SummaryPicture>;
+  /** "Save": downloads the picture. */
+  save: (picture: SummaryPicture) => void;
 }
 
 export interface HiddenItemsDeps {
   cards: CardQueue;
   goTo: (tabId: number) => void;
+  /** For tests: how the picture is built and saved. */
+  buildSummary?: (finding: HiddenFinding) => Promise<SummaryPicture>;
+  download?: (name: string, dataUrl: string) => void;
 }
 
 const cardId = (tabId: number) => `hidden-items#${tabId}`;
@@ -32,6 +42,22 @@ export function markRequests(finding: HiddenFinding, row?: number): HiddenMarkRe
 async function drawMarks(tabId: number, requests: HiddenMarkRequest[]): Promise<void> {
   if (!requests.length) return;
   await chrome.scripting.executeScript({ target: { tabId }, func: markHiddenItems, args: [requests], world: 'ISOLATED' }).catch(() => undefined);
+}
+
+/** The picture of a finding's fields, taken as a screenshot is: values of the user's vault and password fields hidden. */
+async function buildFor(finding: HiddenFinding): Promise<SummaryPicture> {
+  // Loaded when the picture is asked for: the controller sets up the debugger bridge when imported.
+  const { BrowserController } = await import('../lib/browser/actions');
+  const vault = (await loadVaultEntries().catch(() => null)) ?? [];
+  const input = { origin: finding.origin, path: finding.page.slice(finding.origin.length) || '/', items: finding.items, more: finding.more, mask: typedSecretMask({ vault }) };
+  return buildHiddenSummary(input, new BrowserController(finding.tabId).summaryPort(collectMaskSecrets({ vault }, 'screenshot')));
+}
+
+function downloadDataUrl(name: string, dataUrl: string): void {
+  const a = document.createElement('a');
+  a.href = dataUrl;
+  a.download = name;
+  a.click();
 }
 
 /** Shows a card for every visible finding and takes it away when it goes. Returns how to stop. */
@@ -52,6 +78,8 @@ export function followHiddenItems(deps: HiddenItemsDeps): () => void {
         show: (row) => drawMarks(finding.tabId, markRequests(finding, row)),
         goTo: () => deps.goTo(finding.tabId),
         dismiss: () => hiddenItems.dismiss(finding.tabId),
+        view: () => (deps.buildSummary ?? buildFor)(finding),
+        save: (picture) => (deps.download ?? downloadDataUrl)(summaryFileName(finding.origin, new Date()), picture.dataUrl),
       });
     }
     for (const [tabId, entry] of [...shown]) {

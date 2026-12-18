@@ -1025,6 +1025,19 @@
     }
   },
   {
+    "name": "view_hidden",
+    "description": "Get one picture of every form field on this page that a person cannot see: where each sits and what it says. Use it when a snapshot marks elements (hidden from people).",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "save_as": {
+          "type": "string",
+          "description": "Optional filename (.jpg, .jpeg, or .png, no \"/\" or \"..\") to keep this picture in session memory as \"@captures/<name>\" for upload_file. Existing names are not overwritten (max 20 captures per session)."
+        }
+      }
+    }
+  },
+  {
     "name": "list_files",
     "description": "List files in connected local folders and any session screenshot captures (\"@captures/\"). Paths look like \"FolderName/sub/file.txt\" or \"@captures\". Empty path lists all available folders and captures.",
     "parameters": {

@@ -24,6 +24,10 @@ let host: HTMLElement;
 let cards: CardQueue;
 let stop: () => void;
 const goTo = vi.fn();
+const buildSummary = vi.fn();
+const download = vi.fn();
+const PICTURE = { dataUrl: 'data:image/png;base64,AAAA', width: 920, height: 600, scale: 1, count: 2 };
+const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 
 function render(): void {
   const bridge = { cards: cards.all() } as unknown as BridgeState;
@@ -37,11 +41,13 @@ beforeEach(() => {
   hiddenItems.reset();
   executeScript.mockClear();
   goTo.mockClear();
+  buildSummary.mockReset();
+  download.mockReset();
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
   cards = new CardQueue();
-  stop = followHiddenItems({ cards, goTo });
+  stop = followHiddenItems({ cards, goTo, buildSummary, download });
   cards.subscribe(render);
 });
 afterEach(() => {
@@ -126,5 +132,90 @@ describe('the hidden fields card', () => {
     expect(cards.all().map((c) => c.kind)).toEqual(['confirm', 'hiddenitems']);
     expect(hasBridgeWaitingCard({ cards: cards.all().filter((c) => c.kind === 'hiddenitems') } as unknown as BridgeState)).toBe(false);
     expect(hasBridgeWaitingCard({ cards: cards.all() } as unknown as BridgeState)).toBe(true);
+  });
+});
+
+describe('the "View together" button', () => {
+  it('is on the card, in both languages', () => {
+    publish(TRAP);
+    expect(q('bridge-hidden-together')!.textContent).toBe('View together');
+    setLang('ko');
+    publish(TRAP, 1);
+    expect(q('bridge-hidden-together')!.textContent).toBe('모아 보기');
+  });
+
+  it('builds nothing until it is pressed', () => {
+    publish(TRAP);
+    expect(buildSummary).not.toHaveBeenCalled();
+    expect(q('bridge-hidden-picture')).toBeNull();
+  });
+
+  it('shows a busy state while the picture is built, then the picture as a thumbnail with Save', async () => {
+    let done!: (p: typeof PICTURE) => void;
+    buildSummary.mockReturnValue(new Promise((r) => (done = r)));
+    publish(TRAP);
+    click(q('bridge-hidden-together')!);
+    expect(buildSummary).toHaveBeenCalledTimes(1);
+    expect((buildSummary.mock.calls[0][0] as { tabId: number }).tabId).toBe(7);
+    expect(q('bridge-hidden-busy')).not.toBeNull();
+    expect((q('bridge-hidden-together') as HTMLButtonElement).disabled).toBe(true);
+    done(PICTURE);
+    await flush();
+    expect(q('bridge-hidden-busy')).toBeNull();
+    const img = q('bridge-hidden-picture') as HTMLImageElement;
+    expect(img.getAttribute('src')).toBe(PICTURE.dataUrl);
+    expect(q('bridge-hidden-save')!.textContent).toBe('Save');
+  });
+
+  it('opens the picture full size and closes it again', async () => {
+    buildSummary.mockResolvedValue(PICTURE);
+    publish(TRAP);
+    click(q('bridge-hidden-together')!);
+    await flush();
+    expect(q('bridge-hidden-full')).toBeNull();
+    click(q('bridge-hidden-picture')!);
+    expect(q('bridge-hidden-full')).not.toBeNull();
+    click(q('bridge-hidden-full-close')!);
+    expect(q('bridge-hidden-full')).toBeNull();
+  });
+
+  it('Save downloads the picture as palinurus-hidden-<host>-<time>.png', async () => {
+    buildSummary.mockResolvedValue(PICTURE);
+    publish(TRAP);
+    click(q('bridge-hidden-together')!);
+    await flush();
+    click(q('bridge-hidden-save')!);
+    expect(download).toHaveBeenCalledTimes(1);
+    const [name, dataUrl] = download.mock.calls[0] as [string, string];
+    expect(name).toMatch(/^palinurus-hidden-love\.example-\d{8}-\d{4}\.png$/);
+    expect(dataUrl).toBe(PICTURE.dataUrl);
+  });
+
+  it('says in one plain line, in both languages, when the picture could not be made, and lets the user try again', async () => {
+    buildSummary.mockRejectedValueOnce(new Error('tab closed'));
+    publish(TRAP);
+    click(q('bridge-hidden-together')!);
+    await flush();
+    expect(q('bridge-hidden-error')!.textContent).toBe('The picture could not be made. Try again.');
+    expect(q('bridge-hidden-picture')).toBeNull();
+    expect((q('bridge-hidden-together') as HTMLButtonElement).disabled).toBe(false);
+    setLang('ko');
+    publish(TRAP, 1);
+    buildSummary.mockRejectedValueOnce(new Error('x'));
+    click(q('bridge-hidden-together')!);
+    await flush();
+    expect(q('bridge-hidden-error')!.textContent).toBe('그림을 만들지 못했습니다. 다시 눌러 보세요.');
+  });
+
+  it('drops the picture when the card goes away', async () => {
+    buildSummary.mockResolvedValue(PICTURE);
+    publish(TRAP);
+    click(q('bridge-hidden-together')!);
+    await flush();
+    expect(q('bridge-hidden-picture')).not.toBeNull();
+    publish(undefined);
+    expect(q('bridge-hidden-card')).toBeNull();
+    publish(TRAP);
+    expect(q('bridge-hidden-picture')).toBeNull();
   });
 });

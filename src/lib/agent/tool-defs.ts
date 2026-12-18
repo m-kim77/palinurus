@@ -375,6 +375,18 @@ const VIEW_IMAGES_TOOL: ToolDef = {
   },
 };
 
+const VIEW_HIDDEN_TOOL: ToolDef = {
+  name: 'view_hidden',
+  description:
+    'Get one picture of every form field on this page that a person cannot see: where each sits and what it says. Use it when a snapshot marks elements (hidden from people).',
+  parameters: {
+    type: 'object',
+    properties: {
+      save_as: { type: 'string', description: 'Optional filename (.jpg, .jpeg, or .png, no "/" or "..") to keep this picture in session memory as "@captures/<name>" for upload_file. Existing names are not overwritten (max 20 captures per session).' },
+    },
+  },
+};
+
 const FILE_TOOLS: ToolDef[] = [
   {
     name: 'list_files',
@@ -532,6 +544,7 @@ export const READ_ONLY = new Set([
   'reload',
   'wait',
   'screenshot',
+  'view_hidden',
   'check_accessibility',
   'get_console',
   'inspect_request',
@@ -644,7 +657,7 @@ function allToolDefs(ctx: Pick<ToolContext, 'folderRights' | 'vision' | 'web' | 
     ...(recon ? RECON_TOOLS : []),
     ...(ctx.tabs ? TAB_TOOLS : []),
     ...(ctx.web && !ctx.sites ? [WEB_TOOL] : []),
-    ...(ctx.vision ? [SCREENSHOT_TOOL, VIEW_IMAGES_TOOL] : []),
+    ...(ctx.vision ? [SCREENSHOT_TOOL, VIEW_IMAGES_TOOL, VIEW_HIDDEN_TOOL] : []),
     ...(writable(ctx.folderRights).length ? [WRITE_FILE_TOOL, ...(ctx.requestUserAction ? [DOWNLOAD_FILE_TOOL] : [])] : []),
     ...(hasFolders(ctx.folderRights) || ctx.vision ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
     ...(hasVault ? [FILL_SAVED_TOOL] : []),

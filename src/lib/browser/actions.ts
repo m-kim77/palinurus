@@ -54,6 +54,8 @@ import { networkLog } from './network';
 import { DEFAULT_PAGE_DETAIL, snapshotOptions, type PageDetail, type SnapshotOptions } from '../read/detail';
 import { shownSnapshot } from '../mask/snapshot';
 import { hiddenItems } from './hidden-items';
+import { pageSize } from './injected-page-size';
+import type { SummaryPort } from './hidden-summary';
 
 /** What a snapshot is taken with: the page-side limits, plus how its credential-like values are masked. */
 export interface SnapshotRequest extends SnapshotOptions {
@@ -343,6 +345,31 @@ export class BrowserController {
       renderOverview: (pieces, size, placed) => renderOverview(pieces, size, placed),
     };
     return pageShots(port, req);
+  }
+
+  /**
+   * What the hidden-fields picture takes from this tab: the document's size, and a PNG of each clip
+   * in page coordinates. Taken as screenshot() is (secret values hidden, no CAPTCHA, the AI's own marks
+   * out of the picture) and without moving the page. One clip that cannot be taken is left out of the
+   * answer; a refusal to capture at all rejects.
+   */
+  summaryPort(secrets?: Iterable<string>): SummaryPort {
+    return {
+      pageSize: () => exec(this.tabId, pageSize, []),
+      captureClips: (clips) =>
+        this.pictureFor(secrets, async () => {
+          const out: (string | undefined)[] = [];
+          for (const clip of clips) {
+            out.push(
+              await debuggerManager
+                .send<{ data: string }>(this.tabId, 'Page.captureScreenshot', { format: 'png', clip, captureBeyondViewport: true })
+                .then((r) => r.data)
+                .catch(() => undefined),
+            );
+          }
+          return out;
+        }),
+    };
   }
 
   /**

@@ -12,6 +12,7 @@ const browserTools = {
   get_html: 'read',
   list_images: 'read',
   view_images: 'read',
+  view_hidden: 'read',
   screenshot: 'read',
   ask_page: 'read',
   check_accessibility: 'read',
