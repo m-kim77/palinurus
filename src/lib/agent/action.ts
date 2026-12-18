@@ -25,7 +25,8 @@ import { t } from '../i18n';
 import { runTimed } from './timed-action';
 import { runLock } from './runlock';
 import { isAllowedSecretOrigin, sessionActiveSecrets, touchVaultActivity } from '../vault/store';
-import { contextVaultEntries, openVaultEntries, pickSavedEntry } from './saved-fill';
+import { contextVaultEntries, openVaultEntries, pickSavedEntry, UnlockWithdrawn } from './saved-fill';
+import type { VaultEntry } from '../vault/store';
 import { originOfUrl } from './allow';
 import { parseBool, parseRef } from './history';
 import { loadAllAction } from './read-tools';
@@ -333,7 +334,7 @@ async function typeText(ctx: ToolContext, args: Record<string, unknown>, dialog:
   return { msg, step: { action: 'type', target: b.lastTarget, value: text, submit, dialog, append: !clear || undefined } };
 }
 
-async function fillSaved(ctx: ToolContext, args: Record<string, unknown>, dialog: boolean): Promise<Ran> {
+async function fillSaved(ctx: ToolContext, args: Record<string, unknown>, dialog: boolean): Promise<Ran | { declined: string }> {
   const b = ctx.browser;
   const ref = parseRef(args.ref);
   const submit = parseBool(args.submit, false);
@@ -342,7 +343,14 @@ async function fillSaved(ctx: ToolContext, args: Record<string, unknown>, dialog
   const info = await b.refOriginInfo(ref);
   if (!info?.ok) throw new Error(info?.error ?? `ref ${ref} not found.`);
   // A delegated run takes its entries from its own context only, never from the global vault, and is never offered an unlock.
-  const liveVault = ctx.delegated ? contextVaultEntries(ctx.vault) : await openVaultEntries(ctx.unattended ? undefined : ctx.unlockVault, info);
+  let liveVault: VaultEntry[];
+  try {
+    liveVault = ctx.delegated ? contextVaultEntries(ctx.vault) : await openVaultEntries(ctx.unattended ? undefined : ctx.unlockVault, info);
+  } catch (e) {
+    // The question about opening the vault was taken back by a change of the task: a declined call, not a locked vault.
+    if (e instanceof UnlockWithdrawn) return { declined: 'The question about opening the vault was withdrawn. Nothing was filled.' };
+    throw e;
+  }
   const entry = pickSavedEntry(liveVault, String(args.key ?? '').trim(), info);
   const key = entry.key;
   if (entry.kind === 'secret' && (!info.origin || !isAllowedSecretOrigin(info.origin))) {

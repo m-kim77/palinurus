@@ -13,7 +13,7 @@ describe('withdrawAsks', () => {
     const voided = withdrawAsks({ pending: { answer: ask }, identityPending: { answer: identity } as never, unlockPending: { answer: unlock } as never, captchaPending: { skip } as never, paused: { source: 'tool', resume } });
     expect(ask).toHaveBeenCalledWith('deny');
     expect(identity).toHaveBeenCalledWith({ choice: 'deny' });
-    expect(unlock).toHaveBeenCalledWith(false);
+    expect(unlock).toHaveBeenCalledWith('withdrawn');
     expect(skip).toHaveBeenCalled();
     expect(resume).toHaveBeenCalled();
     expect(voided).toBe(true);

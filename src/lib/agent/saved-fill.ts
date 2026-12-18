@@ -8,6 +8,9 @@ export type UnlockReason = 'identity' | 'login' | 'personal' | 'setup';
 export type VaultUnlock = (why?: UnlockReason, site?: string) => Promise<boolean>;
 
 const LOCKED_OR_EMPTY = 'The vault is locked or empty. Ask the user to unlock it in Settings.';
+/** Thrown by the unlock of a saved login when a change of the task took the question back. */
+export class UnlockWithdrawn extends Error {}
+
 const STAYED_LOCKED = 'The vault is locked and the user did not open it. Do not retry; tell the user that the saved login could not be used.';
 
 export interface SavedTarget {
