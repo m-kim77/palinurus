@@ -6,6 +6,8 @@
 import { laneGrantOf, setLaneGrant, type LaneGrant } from './rights';
 
 let grants: ReadonlyMap<string, LaneGrant> = new Map();
+/** The lane each terminal session was first proven on. A lane id survives a reattach (same key, new hub session), a hub session does not. */
+let owners: ReadonlyMap<string, string> = new Map();
 
 /** Remembers (or with undefined forgets) what the session was started with. */
 export function setTerminalGrant(sessionId: string, grant: LaneGrant | undefined): void {
@@ -13,6 +15,24 @@ export function setTerminalGrant(sessionId: string, grant: LaneGrant | undefined
   if (grant) next.set(sessionId, grant);
   else next.delete(sessionId);
   grants = next;
+  // A session that ended (or was forgotten) leaves no owner behind.
+  if (!grant && owners.has(sessionId)) {
+    const rest = new Map(owners);
+    rest.delete(sessionId);
+    owners = rest;
+  }
+}
+
+/**
+ * Whether `laneId` may count as the terminal session's lane. The first lane proven for a session owns it; a proof of the
+ * same session on another lane is refused while the owner lives (a hostile hub replaying a CLI's call from its own session),
+ * and passes again once the owner is gone (the CLI's MCP process restarted with a new key, so a new lane).
+ */
+export function claimTerminalLane(laneId: string, sessionId: string, isLive: (lane: string) => boolean): boolean {
+  const owner = owners.get(sessionId);
+  if (owner !== undefined && owner !== laneId && isLive(owner)) return false;
+  if (owner !== laneId) owners = new Map(owners).set(sessionId, laneId);
+  return true;
 }
 
 export const terminalGrantOf = (sessionId: string): LaneGrant | undefined => grants.get(sessionId);

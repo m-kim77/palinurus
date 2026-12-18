@@ -13,6 +13,8 @@ export { CALL_PROOF_WINDOW_MS };
 
 /** What a call carries to prove it is for a terminal session (see makeCallProof). */
 export interface CallProof {
+  /** The hub session the call came in on (the one its lane proof signs). */
+  readonly session: string;
   readonly terminalId: string;
   readonly stamp: string;
   readonly name: string;
@@ -54,14 +56,14 @@ export class TerminalSecrets {
 
   /**
    * Whether the call is proven to come from the terminal session it names: its proof is made with
-   * that session's secret over exactly this session, stamp, tool and argument text, the stamp is
+   * that session's secret over exactly this hub session, terminal session, stamp, tool and argument text, the stamp is
    * recent and not used before (`stampSpent`: this very call's lane proof just spent it). False for a session the panel did not start, or has forgotten.
    * A stamp counts as used only once its proof checked, so a forged one cannot burn a real one.
    */
   async verifyCall(call: CallProof, now: number = Date.now(), stampSpent = false): Promise<boolean> {
     const secret = this.secrets.get(call.terminalId);
     if (secret === undefined || (!stampSpent && !this.stamps.isFresh(call.stamp, now))) return false;
-    if (!(await verifyCallProof(secret, call.terminalId, call.stamp, call.name, call.argsText, call.proof))) return false;
+    if (!(await verifyCallProof(secret, call.session, call.terminalId, call.stamp, call.name, call.argsText, call.proof))) return false;
     // Another copy of the same call may have been proven while this one was checked.
     return stampSpent || this.stamps.spend(call.stamp, now);
   }
@@ -75,7 +77,7 @@ export class TerminalSecrets {
   async prove(call: BridgeCall, stampSpent = false): Promise<BridgeCall> {
     const { callProof, ...plain } = call;
     if (!callProof?.proof || !call.sessionId) return plain;
-    const proven = await this.verifyCall({ terminalId: call.sessionId, stamp: callProof.stamp, name: call.name, argsText: callProof.argsText, proof: callProof.proof }, Date.now(), stampSpent);
+    const proven = await this.verifyCall({ session: call.session, terminalId: call.sessionId, stamp: callProof.stamp, name: call.name, argsText: callProof.argsText, proof: callProof.proof }, Date.now(), stampSpent);
     const args = proven ? parseArgsText(callProof.argsText) : undefined;
     return args ? { ...plain, args, provenSessionId: call.sessionId } : plain;
   }

@@ -47,7 +47,7 @@ async function genuine(key: SessionKey | undefined, strip: 'none' | 'tproof' | '
     callProof: {
       stamp,
       argsText,
-      ...(strip === 'tproof' ? {} : { proof: await makeCallProof(SECRET, TERM, stamp, 'click', argsText) }),
+      ...(strip === 'tproof' ? {} : { proof: await makeCallProof(SECRET, S1, TERM, stamp, 'click', argsText) }),
       ...(strip === 'lproof' || !lane ? {} : { laneProof: lane.lproof }),
     },
   };

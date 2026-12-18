@@ -13,6 +13,7 @@ import (
 
 const (
 	testTerminalID     = "T3STSESSIONID234567ABCDEFG"
+	testSession        = "a1b2c3d4e5f6"
 	testTerminalSecret = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 )
 
@@ -27,18 +28,19 @@ func startWith(t *testing.T, port int, role string, opts ...Option) *Bridge {
 func TestCallMACIsHMACOverTerminalStampToolAndArguments(t *testing.T) {
 	const stamp = "1766000000000.0123456789abcdef0123456789abcdef"
 	mac := hmac.New(sha256.New, []byte(testTerminalSecret))
-	mac.Write([]byte("palinurus-call/1\n" + testTerminalID + "\n" + stamp + "\nclick\n{\"ref\":4}"))
+	mac.Write([]byte("palinurus-call/2\n" + testSession + "\n" + testTerminalID + "\n" + stamp + "\nclick\n{\"ref\":4}"))
 	want := hex.EncodeToString(mac.Sum(nil))
-	if got := callMAC(testTerminalSecret, testTerminalID, stamp, "click", `{"ref":4}`); got != want {
+	if got := callMAC(testTerminalSecret, testSession, testTerminalID, stamp, "click", `{"ref":4}`); got != want {
 		t.Fatalf("mac = %s, want %s", got, want)
 	}
 	// Each part is bound: a proof for another id, stamp, tool, arguments or secret differs.
 	for name, other := range map[string]string{
-		"id":        callMAC(testTerminalSecret, "OTHER", stamp, "click", `{"ref":4}`),
-		"stamp":     callMAC(testTerminalSecret, testTerminalID, strings.Replace(stamp, ".0", ".1", 1), "click", `{"ref":4}`),
-		"tool":      callMAC(testTerminalSecret, testTerminalID, stamp, "type", `{"ref":4}`),
-		"arguments": callMAC(testTerminalSecret, testTerminalID, stamp, "click", `{"ref":5}`),
-		"secret":    callMAC(strings.Repeat("ab", 32), testTerminalID, stamp, "click", `{"ref":4}`),
+		"id":        callMAC(testTerminalSecret, testSession, "OTHER", stamp, "click", `{"ref":4}`),
+		"stamp":     callMAC(testTerminalSecret, testSession, testTerminalID, strings.Replace(stamp, ".0", ".1", 1), "click", `{"ref":4}`),
+		"tool":      callMAC(testTerminalSecret, testSession, testTerminalID, stamp, "type", `{"ref":4}`),
+		"arguments": callMAC(testTerminalSecret, testSession, testTerminalID, stamp, "click", `{"ref":5}`),
+		"session":   callMAC(testTerminalSecret, "0123456789ab", testTerminalID, stamp, "click", `{"ref":4}`),
+		"secret":    callMAC(strings.Repeat("ab", 32), testSession, testTerminalID, stamp, "click", `{"ref":4}`),
 	} {
 		if other == want {
 			t.Fatalf("the proof does not depend on the %s", name)
@@ -77,12 +79,12 @@ func callOf(t *testing.T, b *Bridge, panel *rawPeer, call Message) Message {
 }
 
 // checkProof asserts the panel can verify a call's proof and read its arguments from targs.
-func checkProof(t *testing.T, got Message, secret, terminalID, name string, args Message) {
+func checkProof(t *testing.T, got Message, secret, session, terminalID, name string, args Message) {
 	t.Helper()
 	stamp, _ := got["tcall"].(string)
 	text, _ := got["targs"].(string)
 	mac, _ := got["tproof"].(string)
-	if mac != callMAC(secret, terminalID, stamp, name, text) {
+	if mac != callMAC(secret, session, terminalID, stamp, name, text) {
 		t.Fatalf("proof does not check: %v", got)
 	}
 	var parsed Message
@@ -117,9 +119,9 @@ func TestHubAndRelayProveEachCallForTheirOwnTerminalSession(t *testing.T) {
 	panel.await("register", 2)
 	args := Message{"ref": json.Number("4"), "text": "héllo <&>"}
 	got := callOf(t, h, panel, Message{"name": "click", "args": args, "session_id": testTerminalID})
-	checkProof(t, got, testTerminalSecret, testTerminalID, "click", args)
+	checkProof(t, got, testTerminalSecret, h.session, testTerminalID, "click", args)
 	got = callOf(t, r, panel, Message{"name": "click", "args": args, "session_id": "RELAYSESSION"})
-	checkProof(t, got, relaySecret, "RELAYSESSION", "click", args)
+	checkProof(t, got, relaySecret, r.relaySession, "RELAYSESSION", "click", args)
 	if got["session"] == h.session {
 		t.Fatal("the relay's call came in as the hub's session")
 	}
@@ -198,7 +200,7 @@ func TestHubPassesARelayCallProofOnUnchanged(t *testing.T) {
 	relay := dialPeer(t, h, "relay", false)
 	args := `{"ref":4}`
 	stamp := callStamp(time.Now())
-	mac := callMAC(testTerminalSecret, testTerminalID, stamp, "click", args)
+	mac := callMAC(testTerminalSecret, testSession, testTerminalID, stamp, "click", args)
 	relay.send(Message{"type": "call", "id": "a", "name": "click", "args": Message{"ref": 4}, "session_id": testTerminalID,
 		"tcall": stamp, "targs": args, "tproof": mac})
 	got := panel.await("call", 1)[0]
@@ -209,8 +211,8 @@ func TestHubPassesARelayCallProofOnUnchanged(t *testing.T) {
 
 // The same fixed value as mcp-bridge/test/session-proof.test.ts: the Go and Node proofs must agree.
 func TestCallMACMatchesTheNodeFixedVector(t *testing.T) {
-	const want = "446bc33c6e37ddbed4dfbb769551d57bd5b82fa06d4402d12d710cc7658f0c5e"
-	got := callMAC(testTerminalSecret, testTerminalID, "1766000000000.0123456789abcdef0123456789abcdef", "click", `{"ref":4,"text":"héllo <&>"}`)
+	const want = "3b125f9dab84ab85dbce235b0a41ac4e3b244f56df6b66859e15365a3bb9887f"
+	got := callMAC(testTerminalSecret, testSession, testTerminalID, "1766000000000.0123456789abcdef0123456789abcdef", "click", `{"ref":4,"text":"héllo <&>"}`)
 	if got != want {
 		t.Fatalf("mac = %s, want %s", got, want)
 	}

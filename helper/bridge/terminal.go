@@ -36,15 +36,17 @@ func validCallName(name string) bool         { return callNamePattern.MatchStrin
 
 type terminalProof struct{ id, secret string }
 
-// callProofData is the same bytes as mcp-bridge/src/protocol.ts callProofData.
-func callProofData(terminalID, stamp, name, argsText string) []byte {
-	return []byte("palinurus-call/1\n" + terminalID + "\n" + stamp + "\n" + name + "\n" + argsText)
+// callProofData is the same bytes as mcp-bridge/src/protocol.ts callProofData. It names the hub
+// session the call is sent for (the one its lane proof signs), so a hub cannot replay a terminal
+// proof it intercepted on a session of its own.
+func callProofData(session, terminalID, stamp, name, argsText string) []byte {
+	return []byte("palinurus-call/2\n" + session + "\n" + terminalID + "\n" + stamp + "\n" + name + "\n" + argsText)
 }
 
 // callMAC is HMAC-SHA256 keyed by the secret's hex text, hex.
-func callMAC(secret, terminalID, stamp, name, argsText string) string {
+func callMAC(secret, session, terminalID, stamp, name, argsText string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(callProofData(terminalID, stamp, name, argsText))
+	mac.Write(callProofData(session, terminalID, stamp, name, argsText))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -68,7 +70,7 @@ func (b *Bridge) proveCall(call Message, session string, now time.Time) {
 		return
 	}
 	id, _ := call["session_id"].(string)
-	terminal := b.terminal != nil && id == b.terminal.id
+	terminal := b.terminal != nil && id == b.terminal.id && validSessionID(session)
 	lane := b.key != nil && validSessionID(session)
 	if !terminal && !lane {
 		return
@@ -80,7 +82,7 @@ func (b *Bridge) proveCall(call Message, session string, now time.Time) {
 	stamp := callStamp(now)
 	proofs := Message{}
 	if terminal {
-		proofs["tproof"] = callMAC(b.terminal.secret, b.terminal.id, stamp, name, string(text))
+		proofs["tproof"] = callMAC(b.terminal.secret, session, b.terminal.id, stamp, name, string(text))
 	}
 	if lane {
 		if signature, err := b.key.signCall(session, stamp, name, string(text)); err == nil {

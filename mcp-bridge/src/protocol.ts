@@ -319,23 +319,27 @@ export function validCallName(s: unknown): s is string {
 /** Longest `targs` a proof covers. */
 export const MAX_PROVEN_ARGS = 16 << 20;
 
-/** What is MACed: the label keeps a call proof from meaning anything else. */
-export function callProofData(terminalId: string, stamp: string, name: string, argsText: string): Uint8Array<ArrayBuffer> {
-  return new TextEncoder().encode(`palinurus-call/${PROTOCOL_VERSION}\n${terminalId}\n${stamp}\n${name}\n${argsText}`);
+/**
+ * What is MACed: the label keeps a call proof from meaning anything else. `session` is the hub session the
+ * call is sent for (what the lane proof signs), so a hub cannot replay an intercepted proof from a session of its own.
+ * The label has its own version (/2: with the session); the Go helper writes the same bytes.
+ */
+export function callProofData(session: string, terminalId: string, stamp: string, name: string, argsText: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(`palinurus-call/2\n${session}\n${terminalId}\n${stamp}\n${name}\n${argsText}`);
 }
 
 /** HMAC-SHA256 keyed by the secret's hex text. */
-export async function makeCallProof(secret: string, terminalId: string, stamp: string, name: string, argsText: string): Promise<string> {
+export async function makeCallProof(secret: string, session: string, terminalId: string, stamp: string, name: string, argsText: string): Promise<string> {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return hex(await crypto.subtle.sign('HMAC', key, callProofData(terminalId, stamp, name, argsText)));
+  return hex(await crypto.subtle.sign('HMAC', key, callProofData(session, terminalId, stamp, name, argsText)));
 }
 
-/** Whether `proof` is the MAC of exactly this terminal session, stamp, tool and arguments under `secret`. False for anything malformed. */
-export async function verifyCallProof(secret: unknown, terminalId: unknown, stamp: unknown, name: unknown, argsText: unknown, proof: unknown): Promise<boolean> {
-  if (!validTerminalSecret(secret) || !validTerminalId(terminalId) || !validCallStamp(stamp) || !validCallName(name)) return false;
+/** Whether `proof` is the MAC of exactly this hub session, terminal session, stamp, tool and arguments under `secret`. False for anything malformed. */
+export async function verifyCallProof(secret: unknown, session: unknown, terminalId: unknown, stamp: unknown, name: unknown, argsText: unknown, proof: unknown): Promise<boolean> {
+  if (!validTerminalSecret(secret) || !validSessionId(session) || !validTerminalId(terminalId) || !validCallStamp(stamp) || !validCallName(name)) return false;
   if (typeof argsText !== 'string' || argsText.length > MAX_PROVEN_ARGS || !validCallProof(proof)) return false;
   try {
-    return sameProof(proof, await makeCallProof(secret, terminalId, stamp, name, argsText));
+    return sameProof(proof, await makeCallProof(secret, session, terminalId, stamp, name, argsText));
   } catch {
     return false;
   }

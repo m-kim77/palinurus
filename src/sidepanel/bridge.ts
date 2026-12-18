@@ -16,7 +16,7 @@ import { bridgeToolDefs, bridgeVault, IMAGE_TOOLS } from '../lib/bridge/tools';
 import { callStamps } from '../lib/bridge/call-stamps';
 import { proveBridgeCall } from '../lib/bridge/prove-call';
 import { terminalSecrets } from '../lib/bridge/terminal-secrets';
-import { verifyTerminalClaim, type VerifiedSession } from '../lib/bridge/terminal-binding';
+import { REFUSED_SESSION_ID, verifyTerminalClaim, type VerifiedSession } from '../lib/bridge/terminal-binding';
 import { confirmRiskyInForce, endedTerminalSessions, personalSessionIds } from '../lib/bridge/terminal-mode';
 import { riskyAuditEvent } from '../lib/bridge/risky-audit';
 import type { SnapshotMemo } from '../lib/browser/delta';
@@ -25,7 +25,7 @@ import { MAX_AGENT_TABS } from '../lib/browser/agent-tabs';
 import { TabScope } from '../lib/browser/tabscope';
 import type { FolderSource } from '../lib/files/store';
 import { laneFolderRights, offeredFolderRights, subscribeLaneGrants } from '../lib/files/rights';
-import { grantProvenTerminalLane, setTerminalGrant } from '../lib/files/terminal-grants';
+import { claimTerminalLane, grantProvenTerminalLane, setTerminalGrant } from '../lib/files/terminal-grants';
 import { t } from '../lib/i18n';
 import { rawRequestSites, readerChoice, sitePolicy, type Settings } from '../lib/settings';
 import { VAULT_SESSION_KEY, VAULT_STORAGE_KEY } from '../lib/vault/store';
@@ -347,6 +347,13 @@ export function useBridge(
       onChange: () => refreshKept(),
     }));
 
+  /** A terminal session belongs to the lane it was first proven on: another live lane's proof of it is no claim (a hub replaying a CLI's call). */
+  const ownedByOtherLane = (v: VerifiedSession, lane: LaneId | undefined): VerifiedSession => {
+    if (!v.sessionId || !lane) return v;
+    const store = latest.current.lanes.store;
+    if (claimTerminalLane(lane, v.sessionId, (l) => { const o = store.get(l); return !!o && !o.done; })) return v;
+    return { confirmId: REFUSED_SESSION_ID, refused: 'its terminal session is already proven on another MCP session' };
+  };
   /**
    * delegate_task, get_delegate_result and stop_delegate. The run's owner is the session's lane, so
    * a session that proved itself on a new connection keeps its runs. Starting takes the run lock
@@ -357,7 +364,8 @@ export function useBridge(
    * very call (an older MCP server makes none, so counts as no claim). A refused claim is recorded for the user.
    */
   const claimSession = (call: BridgeCall, lane: LaneId | undefined): VerifiedSession => {
-    const v = verifyTerminalClaim(call.provenSessionId, call.sessionId, ownTerminalSessions(latest.current.terminal));
+    const verified = verifyTerminalClaim(call.provenSessionId, call.sessionId, ownTerminalSessions(latest.current.terminal));
+    const v = ownedByOtherLane(verified, lane);
     if (v.refused) {
       push({ client: clientLabel(call.client), name: call.name, label: `Terminal session id refused: ${v.refused}`, status: 'declined', ...(lane ? { lane } : {}) });
     }

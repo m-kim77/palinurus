@@ -269,22 +269,24 @@ describe('terminal call proof', () => {
   const SECRET = '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
   const STAMP = '1766000000000.0123456789abcdef0123456789abcdef';
   const TERMINAL = 'T3STSESSIONID234567ABCDEFG';
+  const SESSION = 'a1b2c3d4e5f6';
   const ARGS = '{"ref":4,"text":"héllo <&>"}';
   // Go's callMAC computes the same bytes (helper/bridge/terminal_test.go).
-  const VECTOR = '446bc33c6e37ddbed4dfbb769551d57bd5b82fa06d4402d12d710cc7658f0c5e';
+  const VECTOR = '3b125f9dab84ab85dbce235b0a41ac4e3b244f56df6b66859e15365a3bb9887f';
 
   it('is the HMAC the Go server computes (fixed vector), bound to terminal id, stamp, tool, arguments and secret', async () => {
-    const proof = await makeCallProof(SECRET, TERMINAL, STAMP, 'click', ARGS);
+    const proof = await makeCallProof(SECRET, SESSION, TERMINAL, STAMP, 'click', ARGS);
     assert.equal(proof, VECTOR);
-    assert.equal(await verifyCallProof(SECRET, TERMINAL, STAMP, 'click', ARGS, proof), true);
-    assert.equal(await verifyCallProof(SECRET, 'OTHER', STAMP, 'click', ARGS, proof), false);
-    assert.equal(await verifyCallProof(SECRET, TERMINAL, STAMP.replace('.0', '.1'), 'click', ARGS, proof), false);
-    assert.equal(await verifyCallProof(SECRET, TERMINAL, STAMP, 'type', ARGS, proof), false);
-    assert.equal(await verifyCallProof(SECRET, TERMINAL, STAMP, 'click', `${ARGS} `, proof), false);
-    assert.equal(await verifyCallProof('ff'.repeat(32), TERMINAL, STAMP, 'click', ARGS, proof), false);
-    assert.equal(await verifyCallProof(SECRET, TERMINAL, STAMP, 'click', ARGS, 'nope'), false);
+    assert.equal(await verifyCallProof(SECRET, SESSION, TERMINAL, STAMP, 'click', ARGS, proof), true);
+    assert.equal(await verifyCallProof(SECRET, SESSION, 'OTHER', STAMP, 'click', ARGS, proof), false);
+    assert.equal(await verifyCallProof(SECRET, SESSION, TERMINAL, STAMP.replace('.0', '.1'), 'click', ARGS, proof), false);
+    assert.equal(await verifyCallProof(SECRET, SESSION, TERMINAL, STAMP, 'type', ARGS, proof), false);
+    assert.equal(await verifyCallProof(SECRET, SESSION, TERMINAL, STAMP, 'click', `${ARGS} `, proof), false);
+    assert.equal(await verifyCallProof('ff'.repeat(32), SESSION, TERMINAL, STAMP, 'click', ARGS, proof), false);
+    assert.equal(await verifyCallProof(SECRET, 'b2b2b2b2b2b2', TERMINAL, STAMP, 'click', ARGS, proof), false);
+    assert.equal(await verifyCallProof(SECRET, SESSION, TERMINAL, STAMP, 'click', ARGS, 'nope'), false);
     // A tool name with a newline could shift the fields of the MACed text.
-    assert.equal(await verifyCallProof(SECRET, TERMINAL, STAMP, 'click\n' + ARGS, '', proof), false);
+    assert.equal(await verifyCallProof(SECRET, SESSION, TERMINAL, STAMP, 'click\n' + ARGS, '', proof), false);
     assert.equal(callStampTime(STAMP), 1766000000000);
   });
 
@@ -296,7 +298,7 @@ describe('terminal call proof', () => {
     await until('panel', () => panel.state.ready);
     const relay = peer(hub.port, 'relay');
     await until('relay', () => relay.state.ready);
-    const proof = await makeCallProof(SECRET, TERMINAL, STAMP, 'click', ARGS);
+    const proof = await makeCallProof(SECRET, SESSION, TERMINAL, STAMP, 'click', ARGS);
     relay.send({ type: 'call', id: 'a', name: 'click', args: { ref: 4 }, session_id: TERMINAL, tcall: STAMP, targs: ARGS, tproof: proof });
     await until('call', () => panel.of('call').length === 1);
     const call = panel.of('call')[0];

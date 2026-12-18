@@ -34,7 +34,7 @@ function makeRig() {
 
 import type { ProtectionStatus } from '../../src/lib/native/protocol';
 import { laneGrantOf, setLaneGrant } from '../../src/lib/files/rights';
-import { grantProvenTerminalLane, setTerminalGrant } from '../../src/lib/files/terminal-grants';
+import { claimTerminalLane, grantProvenTerminalLane, setTerminalGrant } from '../../src/lib/files/terminal-grants';
 import {
   buildSessionRights,
   defaultInternet,
@@ -279,6 +279,24 @@ describe('the start rights reach the session lane only once it is proven', () =>
     grantProvenTerminalLane('lane-b', 's1');
     expect(laneGrantOf('lane-b')).toBeUndefined();
     setLaneGrant('lane-a', undefined);
+  });
+  it('a terminal session belongs to the lane it was first proven on: another live lane is refused, the same lane (after a reattach) keeps it', () => {
+    const live = new Set(['lane-a', 'lane-hub']);
+    const isLive = (l: string) => live.has(l);
+    expect(claimTerminalLane('lane-a', 'sx', isLive)).toBe(true);
+    // A hostile hub replays the CLI's call from a session of its own: another lane, same terminal session.
+    expect(claimTerminalLane('lane-hub', 'sx', isLive)).toBe(false);
+    // The CLI's relay reconnects with a new hub session but the same key: reattach keeps the lane id.
+    expect(claimTerminalLane('lane-a', 'sx', isLive)).toBe(true);
+    expect(claimTerminalLane('lane-hub', 'sx', isLive)).toBe(false);
+    // Once the owner lane has ended (the MCP process restarted with a new key), a new lane may take the session.
+    live.delete('lane-a');
+    expect(claimTerminalLane('lane-hub', 'sx', isLive)).toBe(true);
+    expect(claimTerminalLane('lane-a', 'sx', (l) => l === 'lane-hub')).toBe(false);
+    // The session ending forgets its owner.
+    setTerminalGrant('sx', undefined);
+    expect(claimTerminalLane('lane-a', 'sx', (l) => l === 'lane-hub')).toBe(true);
+    setTerminalGrant('sx', undefined);
   });
   it('binds the start to the first new session of its CLI', () => {
     const started = { rights: { folders: [], internet: false } };
