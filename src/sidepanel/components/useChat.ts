@@ -1,3 +1,4 @@
+import { withdrawAsks, type OpenAsks } from '../withdraw-asks';
 import { laneStops } from '../lane-stop';
 import { tabHealth } from '../../lib/browser/tab-health';
 import { captchaAsker, type CaptchaPending } from '../captcha-ask';
@@ -95,7 +96,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   /** The guidance entry of each instruction item, so a state change finds its item. */
   const guidanceItems = useRef(new Map<string, number>());
   /** The questions on screen now, for a change of the task to withdraw. */
-  const asking = useRef<{ pending: typeof pending; identityPending: typeof identityPending }>({ pending: null, identityPending: null });
+  const asking = useRef<OpenAsks>({ pending: null, identityPending: null, unlockPending: null, captchaPending: null, paused: null });
   const [running, setRunningState] = useState(false);
   const runningRef = useRef(false);
   const setRunning = (v: boolean) => {
@@ -123,7 +124,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const releaseLock = useRef<(() => void) | undefined>(undefined);
   // What the lane shows while the chat runs: paused, or waiting for the user's answer.
   const waitingForUser = !!(pending || identityPending || captchaPending || unlockPending);
-  asking.current = { pending, identityPending };
+  asking.current = { pending, identityPending, unlockPending, captchaPending, paused };
   useEffect(() => {
     if (runningRef.current) lane.store.setActivity(lane.id, paused ? 'paused' : waitingForUser ? 'waiting' : 'running');
   }, [lane, running, paused, waitingForUser]);
@@ -941,10 +942,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     const res = g.submit(mode, text);
     if (res.ok && mode === 'change') {
       // The questions on screen are withdrawn at once; the user's "no" is not what ends them.
-      const { pending: ask, identityPending: identity } = asking.current;
-      if (ask || identity) g.markVoided();
-      ask?.answer('deny');
-      identity?.answer({ choice: 'deny' });
+      if (withdrawAsks(asking.current)) g.markVoided();
     }
     return res;
   };
