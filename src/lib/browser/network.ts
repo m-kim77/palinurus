@@ -86,7 +86,7 @@ export class NetworkLog {
     debuggerManager.onEvent((tabId, method, params) => this.handle(tabId, method, params));
     debuggerManager.onDetach((tabId) => {
       this.inflight.delete(tabId);
-      this.current.delete(tabId);
+      // The action stays: the debugger may reconnect mid-action, and ACTION_TAIL_MS after its end clears it.
     });
   }
 
