@@ -221,10 +221,23 @@ export class TabScope {
     return alive;
   }
 
+  /** Ends when the open before it has made its tab (or failed): the limit check and the create run one at a time. */
+  private openGate: Promise<unknown> = Promise.resolve();
+
   /** Opens url in a new background tab next to the current one; the tab joins the scope and becomes current. */
   async open(url: string): Promise<number> {
     // Checked before the tab exists, so a refused address leaves no empty tab behind.
     url = webUrl(url);
+    // The count is awaited, so two opens at limit-1 would both pass it: each waits for the one before.
+    const made = this.openGate.then(() => this.createAgentTab());
+    this.openGate = made.catch(() => undefined);
+    const id = await made;
+    await this.browser(id).navigate(url);
+    return id;
+  }
+
+  /** The limit check and the new blank tab, entered in the scope in the same step. */
+  private async createAgentTab(): Promise<number> {
     if (Number.isFinite(this.maxAgentTabs) && (await this.countAliveClosable()) >= this.maxAgentTabs) {
       throw new Error(
         `Agent tab limit reached (${this.maxAgentTabs} tabs open). Close an unused tab and try again.`,
@@ -238,7 +251,6 @@ export class TabScope {
     this.closable.add(tab.id);
     this.opts.onAgentTabOpened?.(tab.id);
     this.switchTo(tab.id);
-    await this.browser(tab.id).navigate(url);
     return tab.id;
   }
 

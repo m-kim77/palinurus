@@ -64,6 +64,27 @@ beforeEach(() => {
 });
 
 describe('TabScope', () => {
+  it('two opens that start together cannot exceed the agent-tab limit by one', async () => {
+    const scope = new TabScope([1], 1, new Map(), { maxAgentTabs: 2 });
+    await scope.open('https://example.com/a');
+    const results = await Promise.allSettled([scope.open('https://example.com/b'), scope.open('https://example.com/c')]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(String(refused.reason)).toMatch(/Agent tab limit reached/);
+    expect(creates).toHaveLength(2);
+  });
+
+  it('a failed create gives its place back to the next open', async () => {
+    const scope = new TabScope([1], 1, new Map(), { maxAgentTabs: 1 });
+    const create = chrome.tabs.create;
+    chrome.tabs.create = (async () => {
+      throw new Error('boom');
+    }) as never;
+    await expect(scope.open('https://example.com/a')).rejects.toThrow('boom');
+    chrome.tabs.create = create;
+    await expect(scope.open('https://example.com/b')).resolves.toBeTypeOf('number');
+  });
+
   it('names tabs T1, T2… once per chat and resolves what the model writes', () => {
     const aliases = new Map<number, number>();
     const scope = new TabScope([1, 2], 1, aliases);
