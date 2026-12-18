@@ -19,7 +19,7 @@ function normalizeProviderTargetUrl(raw: string): string {
 }
 
 export interface BackupSecurityChange {
-  kind: 'autonomy' | 'allowRules' | 'confirmRisky' | 'alwaysAskPay' | 'siteLimit' | 'devTools' | 'reconTools' | 'bridge' | 'provider' | 'activeProviderId' | 'readerModel' | 'rawRequestSites' | 'resendLimits';
+  kind: 'autonomy' | 'allowRules' | 'confirmRisky' | 'alwaysAskPay' | 'siteLimit' | 'devTools' | 'reconTools' | 'bridge' | 'provider' | 'activeProviderId' | 'readerModel' | 'delegateModels' | 'rawRequestSites' | 'resendLimits';
   summary: string;
 }
 
@@ -253,6 +253,24 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     });
   }
 
+  // Which model connections an MCP client may hand work to: only the user widens it.
+  const ids = (v?: string[]) => [...new Set(v ?? [])];
+  const before = ids(current.delegateModels);
+  const after = ids(merged.delegateModels);
+  const addedModels = after.filter((x) => !before.includes(x));
+  const removedModels = before.filter((x) => !after.includes(x));
+  if (addedModels.length || removedModels.length) {
+    const label = (id: string) => merged.providers.find((p) => p.id === id)?.name ?? current.providers.find((p) => p.id === id)?.name ?? id;
+    const list = (xs: string[]) => xs.map(label).join(', ');
+    securityChanges.push({
+      kind: 'delegateModels',
+      summary: t(
+        `위임 가능 모델 변경${addedModels.length ? ` (추가: ${list(addedModels)})` : ''}${removedModels.length ? ` (제거: ${list(removedModels)})` : ''}`,
+        `Models an MCP client may delegate to changed${addedModels.length ? ` (added: ${list(addedModels)})` : ''}${removedModels.length ? ` (removed: ${list(removedModels)})` : ''}`,
+      ),
+    });
+  }
+
   securityChanges.push(...rawSitesChange(current, merged), ...resendLimitsChange(current, merged));
 
   const safeToolGroups =
@@ -269,6 +287,7 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     providers: safeProviders,
     activeProviderId: current.activeProviderId,
     readerModel: current.readerModel,
+    delegateModels: current.delegateModels,
     confirmRisky: current.confirmRisky,
     alwaysAskPay: current.alwaysAskPay,
     siteLimit: current.siteLimit,

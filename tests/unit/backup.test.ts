@@ -206,6 +206,21 @@ describe('settings backup sanitization and import merge', () => {
     expect(review.safeMerged.alwaysAskPay).toBe(false);
   });
 
+  it('lists a backup that widens which models an MCP client may delegate to, and keeps the current list when declined', () => {
+    const current: Settings = { ...sampleSettings(), delegateModels: ['p1'] };
+    const review = mergeImportedSettingsWithReview(current, { ...prepareBackupSettings(current, false), delegateModels: ['p1', 'p2'] });
+    expect(review.securityChanges.map((c) => c.kind)).toEqual(['delegateModels']);
+    expect(review.securityChanges[0].summary).toContain('Ollama');
+    expect(review.merged.delegateModels).toEqual(['p1', 'p2']);
+    expect(review.safeMerged.delegateModels).toEqual(['p1']);
+  });
+
+  it('lists nothing when the delegate models are unchanged', () => {
+    const current: Settings = { ...sampleSettings(), delegateModels: ['p1'] };
+    const review = mergeImportedSettingsWithReview(current, prepareBackupSettings(current, false));
+    expect(review.securityChanges).toEqual([]);
+  });
+
   it('lists a backup that changes the unmasked sites, and keeps the current list when that is declined', () => {
     const current: Settings = { ...sampleSettings(), rawRequestSites: 'shop.test' };
     const review = mergeImportedSettingsWithReview(current, { ...prepareBackupSettings(current, false), rawRequestSites: 'shop.test\nbank.test' });
