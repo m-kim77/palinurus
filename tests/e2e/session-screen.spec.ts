@@ -46,8 +46,12 @@ async function twoViews(context: import('@playwright/test').BrowserContext, open
   const other = await context.newPage();
   await other.goto(`${site.url}/page2.html`);
   const otherId = await tabIdOf(page, other.url());
-  await page.getByTestId('chat-view-v2').getByTestId('target-select').selectOption(String(otherId));
-  await expect(page.getByTestId('chat-view-v2').getByTestId('scope-tab')).toHaveCount(1);
+  // The tab in front goes into v2 through its work-target row (a free tab: the sheet just confirms).
+  const two = page.getByTestId('chat-view-v2');
+  await expect(two.getByTestId('work-target-add')).toBeEnabled();
+  await two.getByTestId('work-target-add').click();
+  await page.getByTestId('move-tab-confirm').click();
+  await expect(two.getByTestId('work-target-current')).toContainText('1개');
   return { ...panel, other, otherId };
 }
 

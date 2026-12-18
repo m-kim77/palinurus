@@ -33,6 +33,10 @@ import type { AccountCli } from '../lib/accounts';
 import { useChatViews, useViewTargets } from './sessions/chat-views';
 import { laneOfTerminalSession } from './sessions/screen-model';
 import { useSessionScreen } from './sessions/useSessionScreen';
+import { useCliScreen } from './sessions/useCliScreen';
+import { useCliTabs } from './sessions/useCliTabs';
+import { tabIdOf } from './sessions/cli-tabs';
+import { TerminalMovedNotice } from './sessions/TerminalMovedNotice';
 import { WaitingStrip } from './sessions/WaitingStrip';
 import { terminalNotificationKey } from '../lib/native/notifications';
 
@@ -74,11 +78,14 @@ export function App() {
   const terminal = useTerminal(!!settings?.terminal?.enabled);
   // Which account each CLI session runs on, and a CLI picked in the Chat tab's ＋ menu or first-start screen (it opens the Terminal tab's start form).
   const sessionAccounts = useSessionAccounts(terminal.sessions, !!terminal.starting, terminal.reportAccount);
+  // G1: with the session screen on, a CLI session's terminal is shown in the Chat tab, under the session row; there is no Terminal top tab.
+  const cliScreen = useCliScreen({ embedded: !!settings?.sessionScreen && !!settings?.terminal?.enabled, showTop: setTab, selectSession: terminal.selectSession });
+  const openTerminal = cliScreen.open;
   const [startRequest, setStartRequest] = useState<StartRequest>();
   const startCli = useCallback((cli: AccountCli, accountId: string) => {
     setStartRequest((prev) => ({ cli, accountId, nonce: (prev?.nonce ?? 0) + 1 }));
-    setTab('terminal');
-  }, []);
+    openTerminal();
+  }, [openTerminal]);
   const startHandled = useCallback(() => setStartRequest(undefined), []);
   useEffect(() => {
     const storage = chrome.storage.session;
@@ -106,10 +113,10 @@ export function App() {
   }, []);
   useEffect(() => {
     if (notifiedSessionId && settings?.terminal?.enabled && terminal.session?.session_id === notifiedSessionId) {
-      setTab('terminal');
+      openTerminal();
       setNotifiedSessionId(undefined);
     }
-  }, [notifiedSessionId, settings?.terminal?.enabled, terminal.session?.session_id]);
+  }, [notifiedSessionId, settings?.terminal?.enabled, terminal.session?.session_id, openTerminal]);
   const bridge = useBridge(settings, chatTarget, folders, lanes, agentTabs, terminal);
   // The session screen (behind its setting): the session tab row's state, the waiting strip, the cards of each screen, and following the tab the user switches to.
   // A CLI session's lane (known from its first confirmed call) gives its tab the lane's colour and number.
@@ -117,7 +124,20 @@ export function App() {
     const lane = lanes.store.get(laneOfTerminalSession(bridge.records, sessionId, (s) => lanes.store.laneOfTerminalSession(s)) ?? '');
     return lane && { color: lane.color, number: lane.number };
   };
-  const screen = useSessionScreen({ enabled: !!settings?.sessionScreen, lanes, views, bridge, terminal, top: chosenTab, showTop: setTab, notify: settings?.notifyWaits !== false });
+  // The top tab as the session screen sees it: the terminal screen in the Chat tab counts as the terminal.
+  const terminalOnScreen = cliScreen.embedded ? chosenTab === 'chat' && cliScreen.shown : chosenTab === 'terminal';
+  const screenTop = terminalOnScreen ? 'terminal' : chosenTab === 'terminal' ? 'chat' : chosenTab;
+  const hideTerminal = cliScreen.hide;
+  const showScreenTop = useCallback(
+    (top: 'chat' | 'terminal') => {
+      if (top === 'terminal') return openTerminal();
+      hideTerminal();
+      setTab(top);
+    },
+    [openTerminal, hideTerminal],
+  );
+  const screen = useSessionScreen({ enabled: !!settings?.sessionScreen, lanes, views, bridge, terminal, top: screenTop, showTop: showScreenTop, notify: settings?.notifyWaits !== false });
+  const cliTabs = useCliTabs(terminal, settings?.accounts, sessionAccounts.accountOf, cliLaneOf);
   useDetachOnClose();
   // The auto-allow rule another panel (or this one, before it was closed) switched on, and its countdown.
   useEffect(() => {
@@ -133,7 +153,7 @@ export function App() {
     viewMode: settings ? terminalViewMode(settings) : 'background',
     hasTerminalSession: !!terminal.session,
     hasTerminalExited: !!terminal.exited && (agentTabs.count > 0 || lanes.tabs.length > 0),
-    terminalTabActive: chosenTab === 'terminal',
+    terminalTabActive: terminalOnScreen,
     chatActive,
   });
   const backgroundStatus = bgModeActive
@@ -187,7 +207,7 @@ export function App() {
   const tab: Tab =
     chosenTab === 'network' && !showDevtools && !savedRequests
       ? 'chat'
-      : chosenTab === 'terminal' && !showTerminal
+      : chosenTab === 'terminal' && (!showTerminal || cliScreen.embedded)
         ? 'chat'
         : chosenTab;
 
@@ -207,11 +227,32 @@ export function App() {
     setSettingsSection(section ?? null);
   };
 
+  const terminalEl = showTerminal && (
+    <Suspense fallback={<div className="empty">{t('터미널 불러오는 중…', 'Loading terminal…')}</div>}>
+      <LazyTerminalTab
+        active={cliScreen.embedded ? tab === 'chat' && cliScreen.shown : tab === 'terminal'}
+        settings={settings}
+        saveSettings={saveSettings}
+        terminal={terminal}
+        bridge={bridge}
+        agentTabs={agentTabs}
+        collapseDeferred={collapseDeferred}
+        openSettings={openSettingsAt}
+        cardFilter={screen?.cardsFor(laneOfTerminalSession(bridge.records, terminal.selectedSessionId, (s) => lanes.store.laneOfTerminalSession(s)))}
+        sessionAccounts={sessionAccounts}
+        startRequest={startRequest}
+        onStartRequestHandled={startHandled}
+        laneOf={cliLaneOf}
+        embedded={cliScreen.embedded ? { selectNonce: cliScreen.selectNonce } : undefined}
+      />
+    </Suspense>
+  );
+
   return (
     <div className="app" key={lang}>
       <div className="tabbar">
         <nav className="tabs" role="tablist">
-          {tabs(showTerminal, showDevtools).map((item) => (
+          {tabs(showTerminal && !cliScreen.embedded, showDevtools).map((item) => (
             <button
               key={item.key}
               role="tab"
@@ -256,12 +297,20 @@ export function App() {
       <main className="content">
         {/* Chat and Automation stay mounted while hidden: a run in progress, its results and an unsent draft must survive a look at another tab. */}
         <div className="panel" style={{ display: tab === 'chat' ? 'contents' : 'none' }}>
+          <TerminalMovedNotice show={cliScreen.embedded} />
           <ChatSessionHost
             views={views}
             lanes={lanes}
             enabled={!!settings.sessionScreen}
             screen={screen}
-            cli={{ terminal, accountOf: sessionAccounts.accountOf, onStart: startCli }}
+            cli={{
+              terminal,
+              accountOf: sessionAccounts.accountOf,
+              onStart: startCli,
+              view: cliScreen.embedded
+                ? { tabs: cliTabs, shown: cliScreen.shown, activeTabId: terminal.selectedSessionId == null ? undefined : tabIdOf(terminal.selectedSessionId), show: cliScreen.openSession, hide: cliScreen.hide }
+                : undefined,
+            }}
             active={tab === 'chat'}
             settings={settings}
             saveSettings={saveSettings}
@@ -269,26 +318,15 @@ export function App() {
             reloadFolders={reloadFolders}
             openSettings={openSettingsAt}
           />
+          {cliScreen.embedded && (
+            <div className="cli-screen" data-testid="cli-screen" style={{ display: cliScreen.shown ? 'contents' : 'none' }}>
+              {terminalEl}
+            </div>
+          )}
         </div>
-        {showTerminal && (
+        {!cliScreen.embedded && showTerminal && (
           <div className="panel" style={{ display: tab === 'terminal' ? 'contents' : 'none' }}>
-            <Suspense fallback={<div className="empty">{t('터미널 불러오는 중…', 'Loading terminal…')}</div>}>
-              <LazyTerminalTab
-                active={tab === 'terminal'}
-                settings={settings}
-                saveSettings={saveSettings}
-                terminal={terminal}
-                bridge={bridge}
-                agentTabs={agentTabs}
-                collapseDeferred={collapseDeferred}
-                openSettings={openSettingsAt}
-                cardFilter={screen?.cardsFor(laneOfTerminalSession(bridge.records, terminal.selectedSessionId, (s) => lanes.store.laneOfTerminalSession(s)))}
-                sessionAccounts={sessionAccounts}
-                startRequest={startRequest}
-                onStartRequestHandled={startHandled}
-                laneOf={cliLaneOf}
-              />
-            </Suspense>
+            {terminalEl}
           </div>
         )}
         <div className="panel" style={{ display: tab === 'auto' ? 'contents' : 'none' }}>

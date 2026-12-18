@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, mockSettings, test } from './fixtures';
+import { expect, mockSettings, newChatOnScreen, test } from './fixtures';
 import { startMockLLM, startSite } from './servers';
 
 // Several conversation tabs in Chat (session-screen §2, §8; workspaces §3.1), behind the hidden
@@ -21,15 +21,17 @@ test.afterAll(async () => {
 const groupOf = (panel: Page, id: number) => panel.evaluate(async (i) => (await chrome.tabs.get(i)).groupId, id);
 const groupTitle = (panel: Page, group: number) => panel.evaluate(async (g) => (await chrome.tabGroups.get(g)).title, group);
 const tabIdOf = (panel: Page, url: string) => panel.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)!.id!, url);
+/** The number of tabs the view's work-target row shows (`N개`). */
+const tabCount = (view: ReturnType<Page['getByTestId']>, n: number) => expect(view.getByTestId('work-target-current')).toContainText(`${n}개`);
 
 test('two conversation tabs keep their own tabs, tab group, chat and draft', async ({ context, openPanel }) => {
-  const { page, tabId } = await openPanel(site.url + '/', { ...mockSettings(llm.url), sessionScreen: true });
+  const { page, tabId, target } = await openPanel(site.url + '/', { ...mockSettings(llm.url), sessionScreen: true });
   const one = page.getByTestId('chat-view-v1');
   const two = page.getByTestId('chat-view-v2');
 
   // The first view has the tab the panel was opened on, in the chat's own group.
   await expect(page.getByTestId('chat-view-switcher')).toBeVisible();
-  await expect(one.getByTestId('scope-tab')).toHaveCount(1);
+  await tabCount(one, 1);
   await expect.poll(() => groupOf(page, tabId)).toBeGreaterThan(0);
   const firstGroup = await groupOf(page, tabId);
   await expect.poll(() => groupTitle(page, firstGroup)).toBe('mock-model');
@@ -40,20 +42,26 @@ test('two conversation tabs keep their own tabs, tab group, chat and draft', asy
   await expect(one).toBeHidden();
   await expect(page.getByTestId('session-tab-v1')).toHaveText('Mock ①');
   await expect(page.getByTestId('session-tab-v2')).toHaveText('Mock ②');
-  await expect(two.getByTestId('scope-tab')).toHaveCount(0);
+  await tabCount(two, 0);
 
-  // The first view's tab is shown as that view's in the second's picker, and cannot be picked.
-  const taken = two.getByTestId('target-select').locator(`option[value="${tabId}"]`);
-  await expect(taken).toBeDisabled();
-  await expect(taken).toContainText('Mock ① 사용 중');
+  // The first view's tab is that view's: putting it into the second asks first and names its owner.
+  await target.bringToFront();
+  await expect(page.getByTestId('session-tab-v1')).toHaveAttribute('aria-selected', 'true');
+  await page.getByTestId('session-tab-v2').click();
+  await two.getByTestId('work-target-add').click();
+  await expect(page.getByTestId('move-tab-sheet')).toHaveAttribute('data-kind', 'taken');
+  await expect(page.getByTestId('move-tab-owner')).toContainText('Mock ①');
+  await page.getByTestId('move-tab-cancel').click();
+  await tabCount(two, 0);
 
-  // It picks a tab of its own: that tab is in a group of its own, under the view's name.
+  // It takes a tab of its own: that tab is in a group of its own, under the view's name.
   const other = await context.newPage();
   await other.goto(`${site.url}/page2.html`);
   const otherId = await tabIdOf(page, other.url());
-  await two.getByTestId('target-select').selectOption(String(otherId));
-  await expect(two.getByTestId('scope-tab')).toHaveCount(1);
-  await expect(two.getByTestId('scope-tab')).toContainText('Search');
+  await expect(two.getByTestId('work-target-add')).toBeEnabled();
+  await two.getByTestId('work-target-add').click();
+  await page.getByTestId('move-tab-confirm').click();
+  await tabCount(two, 1);
   await expect.poll(() => groupOf(page, otherId)).toBeGreaterThan(0);
   const secondGroup = await groupOf(page, otherId);
   expect(secondGroup).not.toBe(firstGroup);
@@ -77,7 +85,7 @@ test('two conversation tabs keep their own tabs, tab group, chat and draft', asy
   await page.getByTestId('session-tab-v1').click();
   await one.getByTestId('stop').click();
   await expect(one.getByTestId('stop')).toHaveCount(0);
-  await one.getByTestId('new-chat').click();
+  await newChatOnScreen(one);
 
   // Each view its own draft and chat.
   await expect(one).toBeVisible();
@@ -89,7 +97,7 @@ test('two conversation tabs keep their own tabs, tab group, chat and draft', asy
   await page.getByTestId('session-tab-v2').click();
   await expect(two.getByTestId('chat-input')).toHaveValue('draft two');
   await expect(two.getByTestId('msg-user')).toHaveCount(0);
-  await expect(two.getByTestId('scope-tab')).toContainText('Search');
+  await tabCount(two, 1);
 
   // Now the second view runs in its own tab, and only its chat shows it.
   await page.getByTestId('session-tab-v2').click();
@@ -109,7 +117,7 @@ test('two conversation tabs keep their own tabs, tab group, chat and draft', asy
   await page.getByTestId('session-tab-v2').click();
   await expect(two.getByTestId('chat-input')).toHaveValue('kept for later');
   await expect(two.getByTestId('msg-user')).toHaveText(/draft two/);
-  await expect(two.getByTestId('scope-tab')).toContainText('Search');
+  await tabCount(two, 1);
   await page.getByTestId('session-tab-v1').click();
   await expect(one.getByTestId('msg-user')).toHaveText(/hello one/);
 });

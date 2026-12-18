@@ -88,6 +88,7 @@ test('background mode collapses Pilot group, updates static labels/colors, suppo
     (s) => chrome.storage.local.set({ settings: s }),
     {
       language: 'ko',
+      sessionScreen: false,
       terminal: { enabled: true, viewMode: 'background' },
       bridge: { enabled: true, port, token },
     },

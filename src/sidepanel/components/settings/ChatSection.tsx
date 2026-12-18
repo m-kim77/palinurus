@@ -22,8 +22,8 @@ export function ChatSection({ settings, save, terminal }: SectionProps) {
           testId="session-screen"
           checked={!!settings.sessionScreen}
           onChange={(on) => save({ ...settings, sessionScreen: on })}
-          label={t('새 세션 화면 (미리보기)', 'New session screen (preview)')}
-          desc={t('여러 채팅, 프로젝트 폴더 권한, 터미널 세션 탭과 보호된 Codex·Claude Code의 대화 보기를 씁니다.', 'Multiple chats, project folder rights, terminal tabs and chat for protected Codex and Claude Code sessions.')}
+          label={t('세션 화면', 'Session screen')}
+          desc={t('여러 채팅, 프로젝트 폴더 권한, 채팅 안의 터미널 세션 탭과 보호된 Codex·Claude Code의 대화 보기를 씁니다. 끄면 예전 화면(터미널 상단 탭)으로 돌아갑니다.', 'Multiple chats, project folder rights, terminal sessions as tabs of the chat and chat for protected Codex and Claude Code sessions. Off: the old screen with the Terminal top tab.')}
         />
       </section>
       {settings.sessionScreen && (

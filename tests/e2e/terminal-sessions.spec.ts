@@ -1,4 +1,4 @@
-// Several CLI sessions as tabs in the Terminal tab (session screen on), against a fake helper:
+// Several CLI sessions as tabs of the chat's session row (session screen on, G1), against a fake helper:
 // the panel's 'terminal' port is replaced, so what the panel sends can be read and any helper message can be played back.
 import type { Page } from '@playwright/test';
 import type { ExtToHelperMessage, HelperToExtMessage, PanelToSwMessage, RunningSessionInfo } from '../../src/lib/native/protocol';
@@ -45,12 +45,13 @@ async function openTwoSessions(openPanel: (url: string, settings?: object) => Pr
   const sentOf = async <T extends ExtToHelperMessage['type']>(type: T) =>
     (await posted()).flatMap((m) => (m.kind === 'helper' && m.message.type === type ? [m.message as Extract<ExtToHelperMessage, { type: T }>] : []));
 
-  await page.getByTestId('tab-terminal').click();
-  await expect(page.getByTestId('terminal-tab')).toBeVisible({ timeout: 10_000 });
   await emit({
     kind: 'status', state: 'connected', session: S2, sessions: [S1, S2],
     hello: { type: 'hello', version: '0.1.3', os: 'darwin', session: S2, sessions: [S1, S2], agents: [{ id: 'codex', name: 'Codex', tier: 'full' }, { id: 'claude', name: 'Claude Code', tier: 'full' }] },
   });
+  // G1: the CLI sessions are tabs of the chat's session row; picking one shows its terminal in the Chat tab.
+  await page.getByTestId('session-tab-cli:s-two').click();
+  await expect(page.getByTestId('terminal-tab')).toBeVisible({ timeout: 10_000 });
   await helper({ type: 'replay', session_id: 's-one', data: b64('ALPHA first session\r\n'), seq: 0, done: true });
   await helper({ type: 'replay', session_id: 's-two', data: b64('BRAVO second session\r\n'), seq: 0, done: true });
   return { page, posted, emit, helper, sentInput, sentOf };
@@ -58,24 +59,24 @@ async function openTwoSessions(openPanel: (url: string, settings?: object) => Pr
 
 test('two sessions: switching replays the right output and each tab keeps its own', async ({ openPanel }) => {
   const { page, helper, posted } = await openTwoSessions(openPanel);
-  await expect(page.getByTestId('session-tab-s-one')).toContainText('Codex ①');
-  await expect(page.getByTestId('session-tab-s-two')).toContainText('Claude Code ①');
+  await expect(page.getByTestId('session-tab-cli:s-one')).toContainText('Codex ①');
+  await expect(page.getByTestId('session-tab-cli:s-two')).toContainText('Claude Code ①');
   // The latest started session is shown first.
-  await expect(page.getByTestId('session-tab-s-two')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('session-tab-cli:s-two')).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.xterm-rows')).toContainText('BRAVO second session');
 
   // Output of the other session arrives while this one is shown: it is not drawn here.
   await helper({ type: 'event', session_id: 's-one', event: 'pty_output', data: b64('ALPHA more\r\n') });
   await expect(page.locator('.xterm-rows')).not.toContainText('ALPHA');
 
-  await page.getByTestId('session-tab-s-one').click();
+  await page.getByTestId('session-tab-cli:s-one').click();
   await expect(page.locator('.xterm-rows')).toContainText('ALPHA first session');
   await expect(page.locator('.xterm-rows')).toContainText('ALPHA more');
   await expect(page.locator('.xterm-rows')).not.toContainText('BRAVO');
 
   await helper({ type: 'event', session_id: 's-two', event: 'pty_output', data: b64('BRAVO later\r\n') });
   await expect(page.locator('.xterm-rows')).not.toContainText('BRAVO');
-  await page.getByTestId('session-tab-s-two').click();
+  await page.getByTestId('session-tab-cli:s-two').click();
   await expect(page.locator('.xterm-rows')).toContainText('BRAVO later');
   await expect(page.locator('.xterm-rows')).not.toContainText('ALPHA');
 
@@ -90,7 +91,7 @@ test('typing goes to the shown session and resize follows the switch', async ({ 
   await page.locator('.xterm-helper-textarea').focus();
   await page.keyboard.type('two');
   await expect.poll(async () => (await sentInput('s-two')).join('')).toBe('two');
-  await page.getByTestId('session-tab-s-one').click();
+  await page.getByTestId('session-tab-cli:s-one').click();
   await page.locator('.xterm-helper-textarea').focus();
   await page.keyboard.type('one');
   await expect.poll(async () => (await sentInput('s-one')).join('')).toBe('one');
@@ -122,7 +123,7 @@ test('Ctrl+C goes to the CLI exactly once, or copies a selection and goes nowher
 
 test('■ sends one stop key to the shown session, and does not end it', async ({ openPanel }) => {
   const { page, sentInput, sentOf } = await openTwoSessions(openPanel);
-  await page.getByTestId('session-tab-s-one').click();
+  await page.getByTestId('session-tab-cli:s-one').click();
   await page.getByTestId('session-interrupt').click();
   await expect.poll(async () => (await sentInput('s-one')).filter((d) => d === '\x1b').length).toBe(1);
   await page.waitForTimeout(300);
@@ -152,8 +153,8 @@ test('ending a session asks first and stops only that session', async ({ openPan
   await expect(page.getByTestId('terminal-restart')).toBeVisible();
   await expect(page.locator('.xterm-rows')).toContainText('BRAVO second session');
   await page.getByTestId('terminal-dismiss-ended').click();
-  await expect(page.getByTestId('session-tab-s-two')).toHaveCount(0);
-  await expect(page.getByTestId('session-tab-s-one')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('session-tab-cli:s-two')).toHaveCount(0);
+  await expect(page.getByTestId('session-tab-cli:s-one')).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.xterm-rows')).toContainText('ALPHA first session');
 });
 
@@ -176,9 +177,9 @@ test('the session menu shows this session’s limits (orange and red) and no pho
   await expect(page.getByTestId('session-photos')).toBeVisible();
 
   // The photo belongs to its session: the other one shows no row.
-  await page.getByTestId('session-tab-s-one').click();
+  await page.getByTestId('session-tab-cli:s-one').click();
   await expect(page.getByTestId('session-photos')).toHaveCount(0);
-  await page.getByTestId('session-tab-s-two').click();
+  await page.getByTestId('session-tab-cli:s-two').click();
   await expect(page.getByTestId('session-photos')).toBeVisible();
   await page.getByTestId('session-photo-remove-/tmp/palinurus/s-two/dot.png').click();
   await expect.poll(async () => (await sentOf('remove_image')).length).toBe(1);
@@ -206,7 +207,7 @@ test('CLI conversation isolates drafts, sends once and preserves the live termin
   await stop.click();
   await expect(stop).toBeDisabled();
   expect(await sentInput(S2.session_id)).toEqual(['\x1b']);
-  await page.getByTestId('session-tab-s-one').click();
+  await page.getByTestId('session-tab-cli:s-one').click();
   await page.getByTestId('cli-chat').click();
   await reply(S1.session_id, '첫 번째 답변', false);
   await expect(draft).toHaveValue('');
@@ -215,7 +216,7 @@ test('CLI conversation isolates drafts, sends once and preserves the live termin
   await draft.press('Enter');
   await draft.press('Enter');
   expect(await sentInput(S1.session_id)).toEqual(['\x1b[200~첫 질문\x1b[201~\r']);
-  await page.getByTestId('session-tab-s-two').click();
+  await page.getByTestId('session-tab-cli:s-two').click();
   await expect(draft).toHaveValue('다음 질문');
   await page.getByTestId('cli-raw').click();
   await expect(page.locator('.xterm-rows')).toContainText('BRAVO');

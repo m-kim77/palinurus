@@ -36,7 +36,8 @@ import { withoutFolderRights } from '../sessions/applied-project';
 import { startedRightsFor, type CliRightsChoice } from '../sessions/cli-start-rights';
 import { useSessionStarts } from '../sessions/session-starts';
 import { useEffortChoices } from '../sessions/useEffortChoices';
-import { cliTabs, type CliTabInput } from '../sessions/cli-tabs';
+import type { CliTabInput } from '../sessions/cli-tabs';
+import { useCliTabs } from '../sessions/useCliTabs';
 import { accountLimitReason, defaultAccountId } from '../sessions/newSessionCandidates';
 import { isPhotoMime, photoRefusal, toBase64, type SessionPhoto } from '../sessions/photos';
 import { SessionPhotoRow } from '../sessions/SessionPhotoRow';
@@ -83,6 +84,11 @@ export interface TerminalTabProps {
   onStartRequestHandled?: () => void;
   /** The lane of a CLI session (its colour and number), once known. */
   laneOf?: CliTabInput['laneOf'];
+  /**
+   * Shown inside the Chat tab (the session screen, G1): the chat's session row lists the CLI sessions,
+   * so this tab has no row of its own. `selectNonce` changes when the user picks a CLI tab in that row.
+   */
+  embedded?: { selectNonce: number };
   /** Optional override for tests; defaults to navigator platform detection. */
   isMac?: boolean;
   /** Optional xterm factory override for unit tests. */
@@ -119,6 +125,7 @@ export function TerminalTab({
   startRequest,
   onStartRequestHandled,
   laneOf,
+  embedded,
   isMac = isMacPlatform(),
   terminalFactory,
 }: TerminalTabProps) {
@@ -186,23 +193,18 @@ export function TerminalTab({
   };
   const atSessionCap = sessions.length >= MAX_HELPER_SESSIONS;
   const { startedOf, expectStarted } = useSessionStarts(sessions, !!terminal.starting, connected);
-  // A session on a saved account is named by that account (session-screen §6); the CLI's own login keeps the CLI's name.
-  const accountNameOf = useCallback(
-    (sessionId: string, agent: string) => {
-      const accountId = terminal.endedSessions.find((e) => e.session_id === sessionId)?.account_id ?? sessionAccounts.accountOf.get(sessionId);
-      return accountId ? (settings.accounts ?? []).find((a) => a.id === accountId && a.cli === agent)?.name : undefined;
-    },
-    [terminal.endedSessions, sessionAccounts.accountOf, settings.accounts],
-  );
-  const tabs = useMemo(
-    () => cliTabs({ running: sessions, ended: terminal.endedSessions, agents: detectedAgents, waitingIds: terminal.waitingSessionIds, laneOf, accountNameOf }),
-    [sessions, terminal.endedSessions, detectedAgents, terminal.waitingSessionIds, laneOf, accountNameOf],
-  );
+  const tabs = useCliTabs(terminal, settings.accounts, sessionAccounts.accountOf, laneOf);
   const candidates = useMemo(
     () => candidatesFor(settings, { connectionState: terminal.connectionState, hello: terminal.hello, sessions }, sessionAccounts.accountOf),
     [settings, terminal.connectionState, terminal.hello, sessions, sessionAccounts.accountOf],
   );
   const savedAccounts = settings.accounts ?? [];
+
+  // A CLI tab picked in the chat's session row shows that session: a start form left open closes.
+  const selectNonce = embedded?.selectNonce;
+  useEffect(() => {
+    if (selectNonce) setNewOpen(false);
+  }, [selectNonce]);
 
   // A CLI picked outside this tab opens the start form on it.
   useEffect(() => {
@@ -511,7 +513,7 @@ export function TerminalTab({
 
   return (
     <div className="terminal-tab" data-testid="terminal-tab">
-      {tabsMode && (connected || tabs.length > 0) && (
+      {tabsMode && !embedded && (connected || tabs.length > 0) && (
         <TerminalSessionTabBar
           tabs={tabs}
           candidates={candidates}

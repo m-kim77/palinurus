@@ -355,7 +355,7 @@ describe('TerminalTab with the session screen on', () => {
     act(() =>
       root.render(
         <TerminalTab
-          active settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }} saveSettings={vi.fn(async () => {})}
+          active settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }} saveSettings={vi.fn(async () => {})}
           terminal={makeTerminal({ sessions: [S1], selectedSessionId: 's1' })} bridge={bridge()} agentTabs={agentTabs} openSettings={vi.fn()} isMac terminalFactory={adapter}
         />,
       ),

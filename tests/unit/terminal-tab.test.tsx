@@ -187,7 +187,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -209,7 +209,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -239,7 +239,7 @@ describe('TerminalTab', () => {
     const { ctrl } = makeTerminalMock({ exited: { session_id: 'ended', workspace_id: 'w-assist', agent: 'claude', code: 0 } });
     const adapter = makeFakeAdapter(96, 30);
     const saveSettings = vi.fn(async () => {});
-    const settings: Settings = { ...DEFAULT_SETTINGS, confirmRisky: false, terminal: { enabled: true } };
+    const settings: Settings = { ...DEFAULT_SETTINGS, sessionScreen: false, confirmRisky: false, terminal: { enabled: true } };
     act(() => root.render(<TerminalTab active settings={settings} saveSettings={saveSettings} terminal={ctrl}
       bridge={makeBridgeMock()} openSettings={vi.fn()} isMac terminalFactory={() => adapter} />));
     const start = host.querySelector<HTMLButtonElement>('[data-testid="terminal-start"]')!;
@@ -257,7 +257,7 @@ describe('TerminalTab', () => {
   it('offers Resume for a session that ended before the panel opened, without an exit code', async () => {
     const { ctrl } = makeTerminalMock({ exited: { session_id: '', workspace_id: 'w-assist', agent: 'claude' } });
     const adapter = makeFakeAdapter(96, 30);
-    act(() => root.render(<TerminalTab active settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+    act(() => root.render(<TerminalTab active settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
       saveSettings={vi.fn(async () => {})} terminal={ctrl} bridge={makeBridgeMock()} openSettings={vi.fn()} isMac
       terminalFactory={() => adapter} />));
     const bar = host.querySelector('[data-testid="terminal-exited"]')!;
@@ -270,7 +270,7 @@ describe('TerminalTab', () => {
   it('shows the helper error message as plain text', () => {
     const { ctrl } = makeTerminalMock({ lastError: 'claude is not installed <img src=x onerror=alert(1)>' });
     const adapter = makeFakeAdapter(96, 30);
-    act(() => root.render(<TerminalTab active settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+    act(() => root.render(<TerminalTab active settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
       saveSettings={vi.fn(async () => {})} terminal={ctrl} bridge={makeBridgeMock()} openSettings={vi.fn()} isMac
       terminalFactory={() => adapter} />));
     const bar = host.querySelector('[data-testid="terminal-error"]')!;
@@ -282,7 +282,7 @@ describe('TerminalTab', () => {
     const { ctrl } = makeTerminalMock();
     const adapter = makeFakeAdapter(96, 30);
     const saveSettings = vi.fn<(s: Settings) => Promise<void>>(async () => {});
-    const settings: Settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
+    const settings: Settings = { ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } };
 
     act(() =>
       root.render(
@@ -331,7 +331,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -358,7 +358,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -409,7 +409,7 @@ describe('TerminalTab', () => {
       activity: 'busy',
     });
     const adapter = makeFakeAdapter(80, 24);
-    const settings: Settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
+    const settings: Settings = { ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } };
 
     // Initially no waiting card -> no drawer
     act(() =>
@@ -494,7 +494,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -530,7 +530,7 @@ describe('TerminalTab', () => {
         activity: 'busy',
       });
       const adapter = makeFakeAdapter(80, 24);
-      const settings: Settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true }, bridge: { enabled: true, port: 18741, token: 'a'.repeat(64) } };
+      const settings: Settings = { ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true }, bridge: { enabled: true, port: 18741, token: 'a'.repeat(64) } };
 
       act(() =>
         root.render(
@@ -605,7 +605,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, viewMode: 'background' } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true, viewMode: 'background' } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -635,7 +635,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, viewMode: 'view' } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true, viewMode: 'view' } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -664,7 +664,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, closeTabsOnStop: 'ask' } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true, closeTabsOnStop: 'ask' } }}
           saveSettings={saveSettings1}
           terminal={ctrl1}
           bridge={makeBridgeMock()}
@@ -704,7 +704,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
           saveSettings={saveSettings2}
           terminal={ctrl2}
           bridge={makeBridgeMock()}
@@ -737,7 +737,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, closeTabsOnStop: 'cleanup' } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true, closeTabsOnStop: 'cleanup' } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl3}
           bridge={makeBridgeMock()}
@@ -764,7 +764,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, closeTabsOnStop: 'keep' } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true, closeTabsOnStop: 'keep' } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl4}
           bridge={makeBridgeMock()}

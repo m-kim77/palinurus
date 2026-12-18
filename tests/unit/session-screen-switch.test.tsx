@@ -28,14 +28,14 @@ afterEach(() => {
 });
 
 describe('session screen switch', () => {
-  it('renders off by default', () => {
+  it('renders on by default (G1)', () => {
     mount(DEFAULT_SETTINGS, vi.fn(async () => {}));
-    expect(box().checked).toBe(false);
+    expect(box().checked).toBe(true);
   });
 
   it('saves sessionScreen: true when turned on', () => {
     const save = vi.fn(async (_s: Settings) => {});
-    mount(DEFAULT_SETTINGS, save);
+    mount({ ...DEFAULT_SETTINGS, sessionScreen: false }, save);
     act(() => box().click());
     expect(save).toHaveBeenCalledTimes(1);
     expect(save.mock.calls[0][0].sessionScreen).toBe(true);

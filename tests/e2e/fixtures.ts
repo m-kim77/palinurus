@@ -45,7 +45,7 @@ export const test = base.extend<{
         return tab!.id!;
       }, target.url());
       // The specs assert Korean UI strings, so pin the language unless a test picks one itself.
-      await panel.evaluate((s) => chrome.storage.local.set({ settings: s }), { language: 'ko', ...(settings ?? {}) });
+      await panel.evaluate((s) => chrome.storage.local.set({ settings: s }), { language: 'ko', sessionScreen: false, ...(settings ?? {}) });
       await panel.goto(`chrome-extension://${extensionId}/sidepanel.html?tabId=${tabId}`);
       await panel.setViewportSize({ width: 420, height: 800 });
       return { page: panel, target, tabId };
@@ -62,6 +62,8 @@ export function mockSettings(llmUrl: string, extra: object = {}) {
     language: 'ko',
     stepLimit: 10,
     autoAttachPage: true,
+    // The classic screen unless a spec asks for the session screen (it is the default since G1).
+    sessionScreen: false,
   };
 }
 
@@ -117,4 +119,10 @@ export async function openAutoOptions(panel: Page) {
   await panel.getByTestId('auto-view-cases').click();
   const fold = panel.getByTestId('auto-options');
   if ((await fold.getAttribute('open')) === null) await fold.locator('summary').click();
+}
+
+/** New chat on the session screen: it is under the composer's ⋯ (G1), not in a head row. */
+export async function newChatOnScreen(scope: Page | import('@playwright/test').Locator) {
+  await scope.getByTestId('chat-more-btn').click();
+  await scope.getByTestId('new-chat').click();
 }

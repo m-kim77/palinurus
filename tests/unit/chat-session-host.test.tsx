@@ -79,7 +79,7 @@ const SURFACE = { kind: 'tab' as const, id: PANEL_TAB };
 const draftKey = (view: string) => uiStateKey({ kind: 'chat', conversationId: `tab:${PANEL_TAB}`, viewId: view })!;
 
 const provider = (id: string, name: string) => ({ id, name, kind: 'openai' as const, baseUrl: 'https://llm.test/v1', model: `${name}-model` });
-const OFF: Settings = { ...DEFAULT_SETTINGS, providers: [provider('p1', 'gemma')], activeProviderId: 'p1' };
+const OFF: Settings = { ...DEFAULT_SETTINGS, sessionScreen: false, providers: [provider('p1', 'gemma')], activeProviderId: 'p1' };
 const ON: Settings = { ...OFF, sessionScreen: true };
 
 let probe: { views: ChatViews; lanes: PanelLanes } | undefined;

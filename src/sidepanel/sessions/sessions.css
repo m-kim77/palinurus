@@ -133,3 +133,6 @@ span.ss-project-main { display: flex; align-items: center; gap: 6px; min-width: 
 .ss-protect[data-level='red'] { border-color: #d6453d; }
 .ss-protect[data-level='orange'] { border-color: #d9822b; }
 .ss-protect-ask { display: grid; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 12px; }
+
+/* G1: the one-time "the terminal moved" notice, above the session row. */
+.ss-moved { flex: none; display: flex; align-items: flex-start; gap: 8px; margin: 6px 12px 0; padding: 8px 10px; background: var(--user); border: 1px solid var(--border); border-radius: 9px; font-size: 12px; line-height: 1.45; }

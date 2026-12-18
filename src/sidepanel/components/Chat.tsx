@@ -21,6 +21,7 @@ import { answerModelOf } from './chatModel';
 import { ChatUsageLine } from '../sessions/ChatUsageLine';
 import { photoRefusal } from '../sessions/photos';
 import { PhotoLightbox, SessionPhotoRow, type PreviewPhoto } from '../sessions/SessionPhotoRow';
+import { Icon, ThinkingSelect } from '../sessions/ChatComposerParts';
 
 export { chatToMarkdown, chatToPlaywright } from './chatItems';
 export { useChat, type ChatState } from './useChat';
@@ -279,6 +280,147 @@ export function Chat({
     setPickNote(t(`이 탭은 ${owner}이(가) 쓰고 있어 넣지 않았습니다.`, `${owner} works in this tab, so it was not added.`));
   };
 
+  // The controls are defined once. The classic screen puts them in the head row and the composer;
+  // the session screen (session-screen §4) keeps the model and thinking in the composer and the rest under ⋯.
+  const modelSelect = (
+    <select
+      data-testid="model-select"
+      aria-label={t('모델', 'Model')}
+      value={provider?.id ?? ''}
+      onChange={(e) => saveSettings({ ...settings, activeProviderId: e.target.value })}
+      disabled={!settings.providers.length}
+    >
+      {!settings.providers.length && <option value="">{t('모델 없음', 'No model')}</option>}
+      {settings.providers.map((p) => (
+        <option key={p.id} value={p.id}>
+          {p.name} · {p.model || t('모델 미선택', 'no model picked')}
+        </option>
+      ))}
+    </select>
+  );
+  const translateBtn = (
+    <button
+      className={`ghost${translateOpen ? ' active-btn' : ''}`}
+      title={t('페이지·이미지 번역', 'Translate page & images')}
+      data-testid="chat-translate-btn"
+      onClick={() => {
+        setMoreOpen(false);
+        setTranslateOpen((v) => !v);
+      }}
+    >
+      {sessionScreen ? t('번역', 'Translate') : t('번역', 'A/文')}
+    </button>
+  );
+  const newChatBtn = (
+    <button
+      className="ghost"
+      onClick={() => {
+        setMoreOpen(false);
+        setHistoryOpen(false);
+        setEditingItemId(null);
+        chat.reset();
+      }}
+      title={t('새 대화', 'New chat')}
+      data-testid="new-chat"
+      disabled={chat.running}
+    >
+      {t('새 대화', 'New chat')}
+    </button>
+  );
+  const moreBtn = (
+    <button
+      className={`ghost${moreOpen ? ' active-btn' : ''}${sessionScreen ? ' tool-btn' : ''}`}
+      title={sessionScreen ? t('더 보기', 'More') : t('내보내기', 'Export')}
+      aria-label={sessionScreen ? t('더 보기', 'More') : t('내보내기', 'Export')}
+      aria-expanded={moreOpen}
+      data-testid="chat-more-btn"
+      onClick={() => setMoreOpen((v) => !v)}
+    >
+      ⋯
+    </button>
+  );
+  const exportButtons = (
+    <>
+      <button
+        className="ghost"
+        title={t('대화를 Markdown 파일로 저장', 'Save the chat as a Markdown file')}
+        data-testid="export-chat"
+        disabled={!chat.items.length}
+        onClick={() => {
+          setMoreOpen(false);
+          downloadText(`palinurus-chat-${Date.now()}.md`, chatToMarkdown(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/markdown');
+        }}
+      >
+        {t('대화를 Markdown으로', 'Chat as Markdown')}
+      </button>
+      <button
+        className="ghost"
+        title={t('이 대화에서 수행한 동작을 Playwright 테스트 코드로 저장 (모델 없이 재실행)', 'Save the actions of this chat as a Playwright test (replay without a model)')}
+        data-testid="export-playwright"
+        disabled={!chat.items.some((it) => it.kind === 'tool' && (it.step || it.steps?.length))}
+        onClick={() => {
+          setMoreOpen(false);
+          downloadText(`palinurus-chat-${Date.now()}.spec.ts`, chatToPlaywright(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/plain');
+        }}
+      >
+        {t('동작을 Playwright 코드로', 'Actions as Playwright')}
+      </button>
+    </>
+  );
+  const filesBtn = reloadFolders && (
+    <button
+      className={`ghost tool-btn${filesOpen ? ' active-btn' : ''}`}
+      data-testid="chat-files-btn"
+      onClick={() => {
+        setMoreOpen(false);
+        setFilesOpen((v) => !v);
+      }}
+      title={foldersToAllow(folders).length ? t('다시 허용해야 하는 폴더가 있습니다', 'A folder needs to be allowed again') : t('로컬 폴더 연결', 'Connect local folders')}
+    >
+      {t('폴더', 'Folders')}
+      {foldersToAllow(folders).length > 0 ? (
+        <span className="badge warn" data-testid="chat-files-needs-allow">
+          {t('허용 필요', 'Allow')}
+        </span>
+      ) : folders.length > 0 ? (
+        <span className="badge">{folders.length}</span>
+      ) : null}
+    </button>
+  );
+  const webBtn = (
+    <button
+      className={`ghost tool-btn web-toggle ${webOn ? 'on' : ''}`}
+      data-testid="web-toggle"
+      aria-pressed={webOn}
+      disabled={chat.running || siteLimited}
+      onClick={() => saveSettings({ ...settings, web: { ...settings.web, enabled: !webOn } })}
+      title={
+        siteLimited
+          ? t('사이트 제한이 켜져 있어 웹 검색은 쓰지 않습니다 (설정 → 안전과 통제).', 'Web search is off while the site limit is on (Settings → Safety).')
+          : webOn
+            ? t('웹 검색 켜짐: AI가 필요하면 인터넷을 검색하고 페이지를 읽습니다. 누르면 끕니다.', 'Web search on: the AI may search the internet and read pages when it needs to. Click to turn off.')
+            : t('웹 검색 꺼짐: AI는 현재 탭과 파일만 봅니다. 누르면 켭니다.', 'Web search off: the AI only sees the current tab and your files. Click to turn on.')
+      }
+    >
+      {t('웹 검색', 'Web search')}
+    </button>
+  );
+  const morePopover = moreOpen && (
+    <div className="popover-panel" data-testid="chat-more-popover">
+      {sessionScreen ? (
+        <div className="row tight chat-more-items">
+          {newChatBtn}
+          {translateBtn}
+          {webBtn}
+          {filesBtn}
+          {exportButtons}
+        </div>
+      ) : (
+        <div className="row tight">{exportButtons}</div>
+      )}
+    </div>
+  );
+
   return (
     <div
       className={`chat ${dragOver ? 'drag' : ''}`}
@@ -293,82 +435,26 @@ export function Chat({
         if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
       }}
     >
-      <div className="chat-head">
-        <select
-          data-testid="model-select"
-          value={provider?.id ?? ''}
-          onChange={(e) => saveSettings({ ...settings, activeProviderId: e.target.value })}
-          disabled={!settings.providers.length}
-        >
-          {!settings.providers.length && <option value="">{t('모델 없음', 'No model')}</option>}
-          {settings.providers.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name} · {p.model || t('모델 미선택', 'no model picked')}
-            </option>
-          ))}
-        </select>
-        <button
-          className={`ghost${translateOpen ? ' active-btn' : ''}`}
-          title={t('페이지·이미지 번역', 'Translate page & images')}
-          data-testid="chat-translate-btn"
-          onClick={() => setTranslateOpen((v) => !v)}
-        >
-          {t('번역', 'A/文')}
-        </button>
-        <button
-          className="ghost"
-          title={t('최근 대화 목록 (최대 50개)', 'Recent chats (up to 50)')}
-          data-testid="chat-history-btn"
-          disabled={chat.running}
-          onClick={() => setHistoryOpen((v) => !v)}
-        >
-          {t('기록', 'History')}
-          {chat.sessions.length > 0 ? ` (${chat.sessions.length})` : ''}
-        </button>
-        <button className="ghost" onClick={() => { setHistoryOpen(false); setEditingItemId(null); chat.reset(); }} title={t('새 대화', 'New chat')} data-testid="new-chat" disabled={chat.running}>
-          {t('새 대화', 'New chat')}
-        </button>
-        <button
-          className={`ghost${moreOpen ? ' active-btn' : ''}`}
-          title={t('내보내기', 'Export')}
-          aria-label={t('내보내기', 'Export')}
-          aria-expanded={moreOpen}
-          data-testid="chat-more-btn"
-          onClick={() => setMoreOpen((v) => !v)}
-        >
-          ⋯
-        </button>
-      </div>
-      {moreOpen && (
-        <div className="popover-panel" data-testid="chat-more-popover">
-          <div className="row tight">
+      {/* The session screen has no head row: recent chats are under ▾, a new conversation is ＋ or ⋯ (session-screen §2, §11). */}
+      {!sessionScreen && (
+        <div className="chat-head">
+          {modelSelect}
+          {translateBtn}
           <button
-              className="ghost"
-            title={t('대화를 Markdown 파일로 저장', 'Save the chat as a Markdown file')}
-            data-testid="export-chat"
-            disabled={!chat.items.length}
-            onClick={() => {
-              setMoreOpen(false);
-              downloadText(`palinurus-chat-${Date.now()}.md`, chatToMarkdown(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/markdown');
-            }}
+            className="ghost"
+            title={t('최근 대화 목록 (최대 50개)', 'Recent chats (up to 50)')}
+            data-testid="chat-history-btn"
+            disabled={chat.running}
+            onClick={() => setHistoryOpen((v) => !v)}
           >
-            {t('대화를 Markdown으로', 'Chat as Markdown')}
+            {t('기록', 'History')}
+            {chat.sessions.length > 0 ? ` (${chat.sessions.length})` : ''}
           </button>
-            <button
-              className="ghost"
-            title={t('이 대화에서 수행한 동작을 Playwright 테스트 코드로 저장 (모델 없이 재실행)', 'Save the actions of this chat as a Playwright test (replay without a model)')}
-            data-testid="export-playwright"
-            disabled={!chat.items.some((it) => it.kind === 'tool' && (it.step || it.steps?.length))}
-            onClick={() => {
-              setMoreOpen(false);
-              downloadText(`palinurus-chat-${Date.now()}.spec.ts`, chatToPlaywright(chat.items, provider ? `${provider.name} · ${provider.model}` : undefined, chat.secrets), 'text/plain');
-            }}
-          >
-            {t('동작을 Playwright 코드로', 'Actions as Playwright')}
-          </button>
-          </div>
+          {newChatBtn}
+          {moreBtn}
         </div>
       )}
+      {!sessionScreen && morePopover}
       {translateOpen && (
         <div className="popover-panel" data-testid="chat-translate-popover">
           <div className="row tight">
@@ -443,6 +529,8 @@ export function Chat({
           )}
         </div>
       )}
+      {/* The session screen shows the session's tabs in its work-target row instead (session-screen §2.4). */}
+      {!sessionScreen && (
       <div className={`target ${controllable ? '' : 'warn'}`}>
         <span className={`target-label${scope.length ? ' scoped' : ''}`} data-testid="target">
           {scope.length ? (
@@ -492,6 +580,7 @@ export function Chat({
           </optgroup>
         </select>
       </div>
+      )}
       {pickNote && (
         <div className="target-note warn" data-testid="pick-note">
           {pickNote}
@@ -502,7 +591,7 @@ export function Chat({
           {t('AI가 쓰던 탭이 닫혀서, 다음 요청은 지금 보고 있는 탭에서 합니다.', 'The tab the AI used was closed, so the next request uses the tab you are viewing.')}
         </div>
       )}
-      {scope.length > 0 && !target.lockLost && (
+      {!sessionScreen && scope.length > 0 && !target.lockLost && (
         <div className="target-note" data-testid="target-note">
           {target.scopeBy === 'chat'
             ? t('이 대화는 이 탭에서 이어집니다. 다른 탭으로 가도 AI는 따라가지 않아요. 새 대화를 누르면 풀립니다.', 'This chat stays in this tab: the AI does not follow you to other tabs. New chat lets it go.')
@@ -718,12 +807,13 @@ export function Chat({
           {t('현재 작업이 끝나면 보낼 수 있습니다. 쓴 글은 초안으로 남습니다.', 'You can send this when the current work ends. Your text stays as a draft.')}
         </div>
       )}
+      {sessionScreen && morePopover}
       <div className="composer">
         <textarea
           ref={inputEl}
           data-testid="chat-input"
           value={input}
-          placeholder={t('무엇을 할까요?', 'What should I do?')}
+          placeholder={sessionScreen ? t('무엇을 할까요? (사진은 붙여넣기·끌어 놓기도 됨)', 'What should I do? (paste or drop photos too)') : t('무엇을 할까요?', 'What should I do?')}
           title={t('Enter 전송, Shift+Enter 줄바꿈, 파일은 끌어다 놓기', 'Enter to send, Shift+Enter for a new line, drop files to attach')}
           onChange={(e) => setInput(e.target.value)}
           onPaste={(e) => {
@@ -741,45 +831,24 @@ export function Chat({
           }}
           rows={2}
         />
-        <div className="composer-actions">
+        <div className={`composer-actions${sessionScreen ? ' ss-composer' : ''}`}>
           <input ref={fileRef} type="file" multiple hidden data-testid="attach-input" onChange={(e) => e.target.files && addFiles(e.target.files)} />
-          <button className="ghost tool-btn" onClick={() => fileRef.current?.click()} title={t('파일 첨부', 'Attach a file')} aria-label={t('파일 첨부', 'Attach a file')}>
-            ＋
+          <button className="ghost tool-btn" data-testid="attach-btn" onClick={() => fileRef.current?.click()} title={sessionScreen ? t('사진·파일 첨부', 'Attach a photo or file') : t('파일 첨부', 'Attach a file')} aria-label={sessionScreen ? t('사진·파일 첨부', 'Attach a photo or file') : t('파일 첨부', 'Attach a file')}>
+            {sessionScreen ? <Icon name="image" /> : '＋'}
           </button>
-          {reloadFolders && (
-            <button
-              className={`ghost tool-btn${filesOpen ? ' active-btn' : ''}`}
-              data-testid="chat-files-btn"
-              onClick={() => setFilesOpen((v) => !v)}
-              title={foldersToAllow(folders).length ? t('다시 허용해야 하는 폴더가 있습니다', 'A folder needs to be allowed again') : t('로컬 폴더 연결', 'Connect local folders')}
-            >
-              {t('폴더', 'Folders')}
-              {foldersToAllow(folders).length > 0 ? (
-                <span className="badge warn" data-testid="chat-files-needs-allow">
-                  {t('허용 필요', 'Allow')}
-                </span>
-              ) : folders.length > 0 ? (
-                <span className="badge">{folders.length}</span>
-              ) : null}
-            </button>
+          {sessionScreen ? (
+            <>
+              {modelSelect}
+              <ThinkingSelect provider={provider} settings={settings} saveSettings={saveSettings} />
+            </>
+          ) : (
+            <>
+              {filesBtn}
+              {webBtn}
+            </>
           )}
-          <button
-            className={`ghost tool-btn web-toggle ${webOn ? 'on' : ''}`}
-            data-testid="web-toggle"
-            aria-pressed={webOn}
-            disabled={chat.running || siteLimited}
-            onClick={() => saveSettings({ ...settings, web: { ...settings.web, enabled: !webOn } })}
-            title={
-              siteLimited
-                ? t('사이트 제한이 켜져 있어 웹 검색은 쓰지 않습니다 (설정 → 안전과 통제).', 'Web search is off while the site limit is on (Settings → Safety).')
-                : webOn
-                ? t('웹 검색 켜짐: AI가 필요하면 인터넷을 검색하고 페이지를 읽습니다. 누르면 끕니다.', 'Web search on: the AI may search the internet and read pages when it needs to. Click to turn off.')
-                : t('웹 검색 꺼짐: AI는 현재 탭과 파일만 봅니다. 누르면 켭니다.', 'Web search off: the AI only sees the current tab and your files. Click to turn on.')
-            }
-          >
-            {t('웹 검색', 'Web search')}
-          </button>
           <span className="spacer" />
+          {sessionScreen && moreBtn}
           {chat.running ? (
             <>
               {sessionScreen && (
@@ -792,13 +861,20 @@ export function Chat({
                   {chat.pauseRequested ? t('대기 중…', 'Pausing…') : t('일시정지', 'Pause')}
                 </button>
               )}
-              <button className="danger" data-testid="stop" onClick={chat.stop}>
-                {t('중지', 'Stop')}
+              <button className={sessionScreen ? 'send-round stop' : 'danger'} data-testid="stop" aria-label={t('중지', 'Stop')} title={t('중지', 'Stop')} onClick={chat.stop}>
+                {sessionScreen ? <span className="stop-mark" aria-hidden="true" /> : t('중지', 'Stop')}
               </button>
             </>
           ) : (
-            <button data-testid="send" onClick={submit} disabled={!input.trim() || chat.locked || !chat.ready} title={chat.locked ? t('자동화 탭에서 실행 중', 'Running in the Automation tab') : ''}>
-              {t('보내기', 'Send')}
+            <button
+              className={sessionScreen ? 'send-round' : undefined}
+              data-testid="send"
+              aria-label={t('보내기', 'Send')}
+              onClick={submit}
+              disabled={!input.trim() || chat.locked || !chat.ready}
+              title={chat.locked ? t('자동화 탭에서 실행 중', 'Running in the Automation tab') : sessionScreen ? t('보내기', 'Send') : ''}
+            >
+              {sessionScreen ? <Icon name="up" /> : t('보내기', 'Send')}
             </button>
           )}
         </div>

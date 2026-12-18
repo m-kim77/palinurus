@@ -67,9 +67,16 @@ test('starting with only a CLI creates no chat tab', async ({ openPanel }) => {
   expect(await sentOf('start')).toEqual([]);
   await page.getByTestId('terminal-workspace-select').selectOption({ index: 0 }).catch(() => undefined);
 
-  await page.getByTestId('tab-chat').click();
-  await expect(page.getByTestId('first-start')).toBeVisible();
+  // G1: the start form is in the Chat tab, in the first-start screen's place; the empty conversation is still no tab.
+  await expect(page.getByTestId('first-start')).toHaveCount(0);
   await expect(page.locator('[data-testid^="session-tab-"]')).toHaveCount(0);
+
+  // A model picked from ＋ then opens that first conversation, not a second one.
+  await page.getByTestId('chat-view-switcher').getByTestId('session-add').click();
+  await page.getByTestId('chat-view-switcher').getByTestId('new-model-mock').click();
+  await expect(page.getByTestId('session-tab-v1')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('session-tab-v2')).toHaveCount(0);
+  await expect(page.getByTestId('chat-view-v1')).toBeVisible();
 });
 
 test('a model picked on the first-start screen opens the conversation, and the ＋ menu then adds a tab', async ({ openPanel }) => {
@@ -109,9 +116,9 @@ test('a sixth tab on one account is blocked in the ＋ menu', async ({ openPanel
   const sessions = [1, 2, 3, 4, 5].map(codexSession);
   const { page, connect, sentOf } = await open(openPanel);
   await connect(sessions);
-  await page.getByTestId('tab-terminal').click();
-  await expect(page.getByTestId('session-tab-s-5')).toBeVisible();
-  const strip = page.getByTestId('terminal-session-strip');
+  await expect(page.getByTestId('session-tab-cli:s-5')).toBeVisible();
+  await page.getByTestId('session-tab-cli:s-5').click();
+  const strip = page.getByTestId('chat-view-switcher');
   await strip.getByTestId('session-add').click();
   const codex = strip.getByTestId('new-cli-default:codex');
   await expect(codex).toHaveAttribute('aria-disabled', 'true');

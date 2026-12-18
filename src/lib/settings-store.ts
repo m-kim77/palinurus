@@ -287,6 +287,8 @@ export const DEFAULT_SETTINGS: Settings = {
   showDevtools: false,
   delegateModels: [],
   accounts: [],
+  // G1: the session screen is the default; it can be switched off in Settings → Chat.
+  sessionScreen: true,
 };
 
 export const SETTINGS_KEY = 'settings';

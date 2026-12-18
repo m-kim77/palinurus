@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { expect, mockSettings, test } from './fixtures';
+import { expect, mockSettings, test, newChatOnScreen } from './fixtures';
 import { makePng, startMockLLM, startSite } from './servers';
 
 // The direct chat of the session screen (session-screen §4.1, §4.3, §5.2, §7, step 2), behind the
@@ -65,8 +65,8 @@ test('a model change puts a divider in, the answers name their model, and the ne
 
   // The divider is part of the saved chat.
   await page.reload();
-  await page.getByTestId('chat-history-btn').click();
-  await page.getByTestId('chat-history-item').first().locator('button.history-open').click();
+  await page.getByTestId('session-all').click();
+  await page.getByTestId('recent-chats').locator('[data-testid^=recent-chat-]').first().click();
   await expect(page.getByTestId('model-divider')).toHaveCount(1);
 });
 
@@ -78,7 +78,7 @@ test('the usage line: an API connection shows this conversation and this month, 
   await expect(api.page.getByTestId('chat-usage-line')).toHaveText('이 대화 1.2k 토큰 · 이번 달 1.2k 토큰');
   await api.page.getByTestId('chat-usage-line').click();
   await expect(api.page.getByTestId('chat-usage-note')).toContainText('잔액과 요금 한도는 그 서비스의 계정 화면에서 확인하세요');
-  await api.page.getByTestId('new-chat').click();
+  await newChatOnScreen(api.page);
   // A new conversation starts at 0; the month keeps what this browser sent.
   await expect(api.page.getByTestId('chat-usage-line')).toHaveText('이 대화 0 토큰 · 이번 달 1.2k 토큰');
   await api.page.close();
@@ -138,8 +138,7 @@ test('photos show as 64px previews, open large, go out with the message and show
 test('recent conversations are in the ▾ list: an open one goes to its tab, a closed one reopens as a record in a new tab, never twice', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/', screenOn());
   await send(page, 'first conversation');
-  await page.getByTestId('chat-history-btn').waitFor();
-  await expect(page.getByTestId('chat-history-btn')).toContainText('(1)');
+  await expect(page.getByTestId('msg-assistant')).toHaveCount(1);
 
   await page.getByTestId('session-add').click();
   await expect(page.getByTestId('chat-view-v2')).toBeVisible();
@@ -156,7 +155,7 @@ test('recent conversations are in the ▾ list: an open one goes to its tab, a c
   await expect(page.locator('[data-testid^=session-tab-]')).toHaveCount(2);
 
   // v1 starts a new conversation: the first one is now only a record.
-  await page.getByTestId('chat-view-v1').getByTestId('new-chat').click();
+  await newChatOnScreen(page.getByTestId('chat-view-v1'));
   await send(page.getByTestId('chat-view-v1'), 'second conversation');
   await page.getByTestId('session-all').click();
   await expect(page.getByTestId('recent-chats').locator('[data-testid^=recent-chat-]')).toHaveCount(2);

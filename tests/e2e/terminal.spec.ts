@@ -91,6 +91,7 @@ test('Terminal tab renders xterm I/O and sends resize when the top drawer opens,
     {
       language: 'ko',
       showDevtools: true,
+      sessionScreen: false,
       terminal: { enabled: true },
       bridge: { enabled: true, port, token },
     },

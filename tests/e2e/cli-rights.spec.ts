@@ -91,7 +91,7 @@ test('a red status does not launch the CLI until the user confirms, and the conf
   // Nothing launched: no second start, no session tab.
   await page.waitForTimeout(300);
   expect(await sentOf('start')).toHaveLength(1);
-  await expect(page.locator('[data-testid^="session-tab-"]')).toHaveCount(0);
+  await expect(page.locator('[data-testid^="session-tab-cli:"]')).toHaveCount(0);
 
   await page.getByTestId('protection-confirm').click();
   await expect.poll(async () => (await sentOf('start')).length).toBe(2);
@@ -99,12 +99,12 @@ test('a red status does not launch the CLI until the user confirms, and the conf
   await expect(prompt).toHaveCount(0);
   await helper({ type: 'started', session_id: 's-1', workspace_id: 'w-dev', agent: 'codex', protection: { ...RED, needs_confirm: false } });
   // The status is on the session's project row afterwards.
-  await expect(page.getByTestId('session-tab-s-1')).toBeVisible();
+  await expect(page.getByTestId('session-tab-cli:s-1')).toBeVisible();
   await expect(page.getByTestId('cli-project-protection')).toHaveAttribute('data-level', 'red');
 
   // The next start asks again.
-  await page.getByTestId('terminal-session-strip').getByTestId('session-add').click();
-  await page.getByTestId('terminal-session-strip').getByTestId('new-cli-default:codex').click();
+  await page.getByTestId('chat-view-switcher').getByTestId('session-add').click();
+  await page.getByTestId('chat-view-switcher').getByTestId('new-cli-default:codex').click();
   await page.getByTestId('terminal-start').click();
   await expect.poll(async () => (await sentOf('start')).length).toBe(3);
   expect((await sentOf('start'))[2]).not.toHaveProperty('confirm_unprotected');
@@ -164,8 +164,9 @@ test('a direct chat never shows a protection status', async ({ openPanel }) => {
   await expect(page.getByTestId('cli-project-protection')).toHaveAttribute('data-level', 'green');
 
   // The conversation tab: its project row has no status, and no status element exists there at all.
-  await page.getByTestId('tab-chat').click();
-  if (await page.getByTestId('first-start').isVisible()) await page.getByTestId('new-model-mock').click();
+  // Started with a CLI only, the conversation is opened from ＋ (G1).
+  await page.getByTestId('chat-view-switcher').getByTestId('session-add').click();
+  await page.getByTestId('chat-view-switcher').getByTestId('new-model-mock').click();
   const chat = page.getByTestId('chat-view-v1');
   await expect(chat).toBeVisible();
   await expect(chat.getByTestId('project-row')).toBeVisible();
@@ -210,7 +211,7 @@ test('what the sheet applied is remembered for the project only once a start suc
 
   await page.getByTestId('protection-confirm').click();
   await helper({ type: 'started', session_id: 's-1', workspace_id: 'w-dev', agent: 'codex', protection: { ...RED, needs_confirm: false } });
-  await expect(page.getByTestId('session-tab-s-1')).toBeVisible();
+  await expect(page.getByTestId('session-tab-cli:s-1')).toBeVisible();
   await expect.poll(async () => Object.values(await remembered(page)).map((r) => Object.values(r))).toEqual([['rw']]);
   // The session's own rights are kept for a panel reload, by its id.
   const kept = await page.evaluate(async () => Object.keys(await chrome.storage.session.get(null)).filter((k) => k.startsWith('cli-rights:')));
