@@ -39,6 +39,11 @@ export function Item({
               ))}
             </div>
           )}
+          {photos && photos.length === 0 && !!item.photoCount && (
+            <div className="msg-photos-gone" data-testid="msg-photos-gone">
+              {t(`사진 ${item.photoCount}장`, `${item.photoCount} photo${item.photoCount === 1 ? '' : 's'}`)}
+            </div>
+          )}
           {item.attachments.length > 0 && <div className="msg-attach">📎 {item.attachments.join(', ')}</div>}
           {canEdit && (onRetry || onEdit) && (
             <div className="msg-actions">

@@ -383,7 +383,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       history.current = withoutThinking(history.current);
     }
     const historyIndex = history.current.length;
-    const userItemId = push({ kind: 'user', text, attachments: attachments.map((a) => a.name), url: start?.url, tab: alias(startId), historyIndex });
+    const userItemId = push({ kind: 'user', text, attachments: attachments.map((a) => a.name), ...(attachments.some((a) => a.image) ? { photoCount: attachments.filter((a) => a.image).length } : {}), url: start?.url, tab: alias(startId), historyIndex });
     if (attachments.length) attachmentsByItemId.current.set(userItemId, attachments);
     dropStuck();
     setRunning(true);

@@ -44,6 +44,21 @@ describe('a direct chat\'s photo previews, answer header, divider and instructio
     expect(photoRefusal({ type: 'image/webp', size: 10 * 1024 * 1024 + 1 }, 0)).toMatch(/10 MB/);
   });
 
+  it('after a reload the pictures are gone, and the bubble says how many photos were sent instead of staying empty', () => {
+    act(() => root.render(<Item item={{ id: 1, kind: 'user', text: 'look', attachments: ['a.png', 'b.png'], photoCount: 2 }} photos={[]} />));
+    expect(host.querySelectorAll('[data-testid=msg-photos] img')).toHaveLength(0);
+    expect(q('msg-photos-gone')?.textContent).toBe('사진 2장');
+  });
+
+  it('shows no placeholder while the pictures are held, for a text-only message, or outside the session screen', () => {
+    act(() => root.render(<Item item={{ id: 1, kind: 'user', text: 'look', attachments: ['a.png'], photoCount: 1 }} photos={[{ name: 'a.png', url: 'data:image/png;base64,AA' }]} />));
+    expect(q('msg-photos-gone')).toBeNull();
+    act(() => root.render(<Item item={{ id: 2, kind: 'user', text: 'hi', attachments: [] }} photos={[]} />));
+    expect(q('msg-photos-gone')).toBeNull();
+    act(() => root.render(<Item item={{ id: 3, kind: 'user', text: 'look', attachments: ['a.png'], photoCount: 1 }} />));
+    expect(q('msg-photos-gone')).toBeNull();
+  });
+
   it('the sent bubble shows the pictures, and a click on one opens it', () => {
     const open = vi.fn();
     act(() => root.render(<Item item={{ id: 1, kind: 'user', text: 'look', attachments: ['a.png'] }} photos={[{ name: 'a.png', url: 'data:image/png;base64,AA' }]} onOpenPhoto={open} />));
