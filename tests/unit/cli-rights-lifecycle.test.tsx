@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { laneGrantOf, setLaneGrant } from '../../src/lib/files/rights';
 import { grantProvenTerminalLane, setTerminalGrant, terminalGrantOf } from '../../src/lib/files/terminal-grants';
 import type { RunningSessionInfo } from '../../src/lib/native/protocol';
-import { createProject, loadProjects, prepareSessionRights, registerFolder, rememberStartedRights } from '../../src/lib/projects/store';
+import { createProject, loadProjects, repickFolderPath, prepareSessionRights, registerFolder, rememberStartedRights } from '../../src/lib/projects/store';
 import { loadCliStarts, parseCliStart, storedCliStartIds } from '../../src/sidepanel/sessions/cli-rights-state';
 import { startedRightsFor } from '../../src/sidepanel/sessions/cli-start-rights';
 import { useSessionStarts, type SessionStarts } from '../../src/sidepanel/sessions/session-starts';
@@ -95,8 +95,8 @@ describe('rights of a CLI start', () => {
     expect(terminalGrantOf('s1')?.folders).toEqual([{ sourceId: folderId, level: 'rw' }]);
     const stored = await loadCliStarts(['s1']);
     expect(stored.get('s1')).toMatchObject({ internet: true, effort: 'high', applied: { projectId } });
-    // Paths never go to the session storage.
-    expect(JSON.stringify(session)).not.toContain('/Users/me/docs');
+    // What was sent is kept as it was sent (session storage lives in memory and ends with the browser).
+    expect(stored.get('s1')?.sent).toEqual([{ path: '/Users/me/docs', access: 'rw' }]);
   });
 
   it('brings a running session’s rights back after a panel reload, and its lane takes them once proven', async () => {
@@ -120,6 +120,24 @@ describe('rights of a CLI start', () => {
     expect(laneGrantOf('lane-new')?.folders).toEqual([{ sourceId: folderId, level: 'rw' }]);
     expect(projectId).toBeTruthy();
     setLaneGrant('lane-new', undefined);
+  });
+
+  it('restores what the sandbox was sent after a reload, not the project as it is now', async () => {
+    const { projectId, folderId, state, applied } = await seed();
+    await render({ sessions: [] });
+    act(() => latest.expectStarted('codex', startedRightsFor(state, applied, false)));
+    await render({ sessions: [], starting: true });
+    await render({ sessions: [S1], starting: true });
+    await flush();
+    // The project changes after the start: the folder is pointed elsewhere.
+    await repickFolderPath(projectId, folderId, '/Users/me/elsewhere');
+
+    act(() => root.unmount());
+    setTerminalGrant('s1', undefined);
+    root = createRoot(host);
+    await render({ sessions: [S1] });
+    await flush();
+    expect(latest.startedOf.get('s1')?.rights.folders).toEqual([{ path: '/Users/me/docs', access: 'rw' }]);
   });
 
   it('drops the entry of a session that ended, and of one that ended while the panel was closed', async () => {
