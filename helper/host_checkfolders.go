@@ -161,8 +161,8 @@ func (h *host) inCheckScope(path string) bool {
 	return false
 }
 
-// staleRightsFolders names the folders of a refused start that are gone or
-// are no longer folders, as the panel sent them. first is the one the start
+// staleRightsFolders names the folders of a refused start that are gone, are
+// no longer folders or lead somewhere else, as the panel sent them. first is the one the start
 // stopped at: it is named even when a check would not look there.
 func (h *host) staleRightsFolders(rights sandbox.Rights, first *sandbox.RightsError) []string {
 	var paths []string
@@ -171,7 +171,7 @@ func (h *host) staleRightsFolders(rights sandbox.Rights, first *sandbox.RightsEr
 	}
 	var stale []string
 	for _, check := range h.checkPaths(paths) {
-		if check.State == folderMissing || check.State == folderNotDir {
+		if check.State == folderMissing || check.State == folderNotDir || check.State == folderMoved {
 			stale = append(stale, check.Path)
 		}
 	}

@@ -10,6 +10,9 @@ func Prepare(rights Rights, env Env) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := RefuseMoved(rights, folders); err != nil {
+		return nil, err
+	}
 	dirs, err := NewSessionDirs(env.TempParent, env.PID)
 	if err != nil {
 		return nil, err

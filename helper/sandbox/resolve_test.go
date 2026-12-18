@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -228,5 +229,36 @@ func TestSymlinkAndTargetMergeToStricterRight(t *testing.T) {
 	}
 	if rw := plan.ReadWrite(); len(rw) != 0 {
 		t.Fatalf("the link's right survived: %v", rw)
+	}
+}
+
+func TestPrepareRefusesAFolderThatNowLeadsElsewhere(t *testing.T) {
+	root, err := openCanonical(t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := mkdir(t, filepath.Join(root, "docs"))
+	other := mkdir(t, filepath.Join(root, "other"))
+	rights := Rights{Folders: []FolderRight{{Path: docs, Access: ReadOnly}}}
+	folders, err := Resolve(rights)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RefuseMoved(rights, folders); err != nil {
+		t.Fatalf("an unchanged folder was refused: %v", err)
+	}
+	if err := os.Remove(docs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, docs); err != nil {
+		t.Fatal(err)
+	}
+	folders, err = Resolve(rights)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refused *RightsError
+	if err := RefuseMoved(rights, folders); !errors.As(err, &refused) || refused.Kind != ErrMoved || refused.Path != docs {
+		t.Fatalf("RefuseMoved = %v, want moved_folder for %s", err, docs)
 	}
 }

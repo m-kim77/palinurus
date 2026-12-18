@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/m-kim77/palinurus/helper/sandbox"
 	"github.com/m-kim77/palinurus/helper/transport"
 	"github.com/m-kim77/palinurus/helper/workspace"
 )
@@ -215,5 +216,53 @@ func TestCheckFoldersAnswersNothingForAnUncleanPath(t *testing.T) {
 		if result.State != folderUnavailable || result.Canonical != "" {
 			t.Errorf("%s: %+v, want unavailable with nothing said", paths[i], result)
 		}
+	}
+}
+
+// A folder picked as ro and later replaced by a link must not start with the
+// link's target: the right was given for the folder, not for whatever the
+// name leads to now.
+func linkSwapFixture(t *testing.T) (protectionFixture, string, map[string]any) {
+	t.Helper()
+	f := newProtectionFixture(t, nil)
+	docs := filepath.Join(f.dir, "docs")
+	elsewhere := filepath.Join(f.dir, "elsewhere")
+	for _, dir := range []string{docs, elsewhere} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f, docs, map[string]any{"folders": []map[string]any{
+		{"path": f.dir, "access": "rw"}, {"path": docs, "access": "ro"},
+	}, "internet": false}
+}
+
+func TestStartWithAnUnchangedPickedFolderIsNotRefused(t *testing.T) {
+	f, _, rights := linkSwapFixture(t)
+	f.start(map[string]any{"rights": rights})
+	if status, _, _ := f.startedEnv(); status.Level == sandbox.LevelRed {
+		t.Fatalf("an unchanged folder was refused: %+v", status)
+	}
+}
+
+func TestRefusedStartWhenAPickedFolderBecameALink(t *testing.T) {
+	f, docs, rights := linkSwapFixture(t)
+	if err := os.RemoveAll(docs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(f.dir, "elsewhere"), docs); err != nil {
+		t.Fatal(err)
+	}
+	f.start(map[string]any{"rights": rights})
+	frame, err := transport.Read(f.client.out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply refusalReply
+	if err := json.Unmarshal(frame, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Code != "protection_failed" || reply.ReasonCode != "folders_stale" || !slices.Equal(reply.Folders, []string{docs}) {
+		t.Fatalf("refusal = %s", frame)
 	}
 }

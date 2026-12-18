@@ -106,7 +106,7 @@ func (h *host) decideProtection(rights sandbox.Rights, cli session.Adapter, work
 // them at once. Any other failure lists none.
 func (h *host) staleFoldersOf(rights sandbox.Rights, err error) []string {
 	var failed *sandbox.RightsError
-	if !errors.As(err, &failed) || (failed.Kind != sandbox.ErrNotFound && failed.Kind != sandbox.ErrNotDirectory) {
+	if !errors.As(err, &failed) || (failed.Kind != sandbox.ErrNotFound && failed.Kind != sandbox.ErrNotDirectory && failed.Kind != sandbox.ErrMoved) {
 		return nil
 	}
 	return h.staleRightsFolders(rights, failed)

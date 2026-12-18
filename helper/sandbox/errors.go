@@ -21,6 +21,7 @@ const (
 	ErrRelativePath   ErrorKind = "relative_path"
 	ErrNotFound       ErrorKind = "not_found"
 	ErrNotDirectory   ErrorKind = "not_directory"
+	ErrMoved          ErrorKind = "moved_folder"
 	ErrUnreadable     ErrorKind = "unreadable"
 	ErrRootFolder     ErrorKind = "root_folder"
 	ErrTempFolder     ErrorKind = "temp_folder"
@@ -69,6 +70,8 @@ func (e *RightsError) UserMessage() string {
 		return name + " 폴더가 옮겨졌거나 지워졌습니다. 다시 골라 주세요."
 	case ErrNotDirectory:
 		return name + "은(는) 폴더가 아닙니다."
+	case ErrMoved:
+		return name + " 폴더가 다른 곳을 가리키도록 바뀌었습니다. 다시 골라 주세요."
 	case ErrUnreadable:
 		return name + " 폴더를 읽을 수 없습니다. 폴더 권한을 확인해 주세요."
 	case ErrRootFolder:

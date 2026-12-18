@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Folder is one folder by its canonical path, with the right that applies to it.
@@ -32,6 +33,38 @@ func Resolve(rights Rights) ([]Folder, error) {
 		folders = append(folders, Folder{Path: canonical, Access: right.Access})
 	}
 	return folders, nil
+}
+
+// RefuseMoved is for a start: rights are picked paths, which are canonical,
+// so a folder whose canonical path is another one has been moved, or
+// replaced by a link, since it was picked (~/repo/docs read-only, now a link
+// to ~/.ssh). The right belongs to the folder the user saw, not to wherever
+// the name leads now, so the start is refused and the folder is named to be
+// picked again. A name that differs only in letter case is the same folder
+// on a case-insensitive volume and is let through when both open the same
+// file.
+func RefuseMoved(rights Rights, folders []Folder) error {
+	for i, folder := range folders {
+		if i >= len(rights.Folders) {
+			break
+		}
+		sent := rights.Folders[i].Path
+		if sent == folder.Path || sameFolderAnyCase(sent, folder.Path) {
+			continue
+		}
+		return &RightsError{Kind: ErrMoved, Path: sent}
+	}
+	return nil
+}
+
+func sameFolderAnyCase(sent, canonical string) bool {
+	if !strings.EqualFold(sent, canonical) {
+		return false
+	}
+	// Lstat: a link that is called the same up to case is still a link.
+	a, errA := os.Lstat(sent)
+	b, errB := os.Stat(canonical)
+	return errA == nil && errB == nil && os.SameFile(a, b)
 }
 
 func canonicalFolder(path string, access Access) (string, error) {
