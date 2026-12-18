@@ -84,6 +84,9 @@ export interface LinkOptions {
   onDisconnect?: () => void;
 }
 
+/** The calls of one hub session that may be waiting or running at once; the next one is answered with an error at once. */
+export const MAX_QUEUED_CALLS_PER_SESSION = 32;
+
 const RETRY_MS: Record<string, number> = { waiting: 2000, auth: 10000, 'hub-auth': 10000, busy: 5000, version: 15000 };
 
 export class BridgeLink {
@@ -220,11 +223,21 @@ export class BridgeLink {
     }
   }
 
+  private queuedOf(session: string): number {
+    let n = 0;
+    for (const s of this.callSessions.values()) if (s === session) n++;
+    return n;
+  }
+
   /**
    * Registers the call (so a cancel finds it at once), then proves it, if it carries a proof, and
    * queues it. Without a proof, or when it fails, the call goes on as one that claims nothing.
    */
   private receive(ws: WebSocket, call: BridgeCall) {
+    if (this.queuedOf(call.session) >= MAX_QUEUED_CALLS_PER_SESSION) {
+      if (this.ready(ws)) ws.send(JSON.stringify({ type: 'result', id: call.id, error: true, text: `Too many calls are waiting in this session (${MAX_QUEUED_CALLS_PER_SESSION}). Wait for the earlier ones to finish, then call again.` }));
+      return;
+    }
     const ctrl = new AbortController();
     this.running.set(call.id, ctrl);
     this.callSessions.set(call.id, call.session);

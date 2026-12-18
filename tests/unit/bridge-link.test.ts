@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeProof, PROTOCOL_VERSION, randomHex, SESSION_PROOF_CAP } from '../../mcp-bridge/src/protocol';
-import { BridgeLink, type BridgeCall, type LinkStatus } from '../../src/lib/bridge/link';
+import { BridgeLink, MAX_QUEUED_CALLS_PER_SESSION, type BridgeCall, type LinkStatus } from '../../src/lib/bridge/link';
 import { PANEL_CLOSED, waitingCards } from '../../src/sidepanel/bridge-ask';
 
 class FakeWebSocket {
@@ -290,5 +290,35 @@ describe('BridgeLink', () => {
     release[1]();
     await vi.waitFor(() => expect(results().at(-1)).toMatchObject({ id: 'other', text: 'done other' }));
     link.stop();
+  });
+});
+
+describe('BridgeLink queue limit', () => {
+  const origWS = globalThis.WebSocket;
+  afterEach(() => {
+    vi.stubGlobal('WebSocket', origWS);
+    FakeWebSocket.last = null;
+  });
+
+  it('answers a call beyond the per-session queue limit at once, and keeps the limit per session', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const token = randomHex(32);
+    const link = new BridgeLink({ port: 18741, token, onStatus: () => {}, run: () => new Promise(() => {}) });
+    link.start();
+    const ws = FakeWebSocket.last!;
+    await authenticate(ws, token);
+
+    for (let i = 0; i < MAX_QUEUED_CALLS_PER_SESSION; i++) await ws.deliver({ type: 'call', id: `c${i}`, name: 'get_page', args: {}, client: 'x', session: 'hub-1' });
+    expect(ws.sent.filter((m) => m.type === 'result')).toHaveLength(0);
+
+    await ws.deliver({ type: 'call', id: 'extra', name: 'get_page', args: {}, client: 'x', session: 'hub-1' });
+    const refused = ws.sent.filter((m) => m.type === 'result');
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toMatchObject({ id: 'extra', error: true });
+    expect(String(refused[0]!.text)).toMatch(/too many/i);
+
+    // Another session is not held back by it.
+    await ws.deliver({ type: 'call', id: 'other', name: 'get_page', args: {}, client: 'x', session: 'hub-2' });
+    expect(ws.sent.filter((m) => m.type === 'result')).toHaveLength(1);
   });
 });
