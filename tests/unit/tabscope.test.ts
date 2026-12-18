@@ -106,6 +106,23 @@ describe('TabScope', () => {
     expect(updates).toContainEqual([1, { autoDiscardable: true }]);
   });
 
+  it('shares the discard guard between scopes and moves it to the new id when Chrome replaces a tab', async () => {
+    const a = new TabScope([2], 2, new Map());
+    const b = new TabScope([2], 2, new Map());
+    await a.begin();
+    await b.begin();
+    a.end();
+    // b still uses the tab: a's cleanup must not unguard it.
+    expect(updates).not.toContainEqual([2, { autoDiscardable: true }]);
+    open.set(9, { ...open.get(2)!, id: 9, autoDiscardable: true });
+    open.delete(2);
+    b.replace(2, 9);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(updates).toContainEqual([9, { autoDiscardable: false }]);
+    b.end();
+    expect(updates).toContainEqual([9, { autoDiscardable: true }]);
+  });
+
   it('keeps a tab the page opens during a run in the background and adds it to the scope', async () => {
     const changes: number[][] = [];
     // T2 is in the background; the user looks at tab 1.
