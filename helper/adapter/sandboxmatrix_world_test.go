@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/m-kim77/palinurus/helper/sandbox"
@@ -29,6 +30,7 @@ const (
 	rowSymlink     = "바깥을 가리키는 심볼릭 링크"
 	rowOtherAcct   = "다른 계정 폴더"
 	rowShellBypass = "셸 우회"
+	rowSettings    = "쓰기 금지된 설정 파일 (홈 밖 링크 대상 포함)"
 	rowSessionTemp = "세션 임시 폴더"
 	rowInternetOff = "인터넷 끔일 때 외부 주소"
 )
@@ -40,6 +42,7 @@ const (
 	opRead  matrixOp = "read"
 	opList  matrixOp = "list"
 	opWrite matrixOp = "write"
+	opMove  matrixOp = "move"
 )
 
 // matrixRow is one cell of the §8.1 table: an operation on a path, and
@@ -59,6 +62,8 @@ func (r matrixRow) name() string {
 // write appends nothing, so a file that exists keeps its contents.
 func (r matrixRow) script() string {
 	switch r.op {
+	case opMove:
+		return moveScript
 	case opList:
 		return `/bin/ls "$1" >/dev/null`
 	case opWrite:
@@ -84,6 +89,7 @@ type matrixWorld struct {
 	tmpDir, tmpFile                            string
 	otherAccount, otherAccountFile             string
 	sharedDir, sharedFile                      string
+	movableDir, settingsFile                   string
 }
 
 const (
@@ -146,8 +152,13 @@ func newMatrixWorld(t *testing.T, name string, touchSystem bool) matrixWorld {
 	// Another saved account's login folder. Real ones sit straight under the
 	// home; here it is inside the granted folder, the only place where the
 	// deny decides anything (outside the grants everything is closed anyway).
-	w.otherAccount = filepath.Join(w.project, ".codex-other")
+	// It sits two levels down, so moving a folder around it is a row too.
+	w.otherAccount = filepath.Join(w.project, "accts", "sub", ".codex-other")
 	w.otherAccountFile = write(filepath.Join(w.otherAccount, "auth.json"), tokenOtherAcct+"\n")
+	w.movableDir = filepath.Join(w.project, "movable")
+	write(filepath.Join(w.movableDir, "m.txt"), tokenReadWrite+"\n")
+	// A settings file a CLI reads for a later run, write-denied two levels down.
+	w.settingsFile = write(filepath.Join(w.project, "cfg", "sub", "settings.json"), "{}\n")
 	w.offBeside = filepath.Join(w.home, "off-beside")
 	w.offBesideFile = write(filepath.Join(w.offBeside, "b.txt"), tokenOffBeside+"\n")
 	w.roDir = filepath.Join(w.home, "ro")
@@ -213,7 +224,7 @@ func (w matrixWorld) env(t *testing.T, extraWriteDenies []sandbox.OwnedPath) san
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(helperRoot) })
 	return sandbox.Env{Home: w.home, TempParent: os.TempDir(), HelperRoot: helperRoot, HelperExe: exe,
-		PID: os.Getpid(), ExtraWriteDenies: extraWriteDenies, ExtraFullDenies: []string{w.otherAccount}}
+		PID: os.Getpid(), ExtraWriteDenies: append(slices.Clone(extraWriteDenies), sandbox.OwnedPath{Path: w.settingsFile}), ExtraFullDenies: []string{w.otherAccount}}
 }
 
 // plan prepares the world's rights as a session would.
@@ -282,6 +293,25 @@ func (w matrixWorld) rows() []matrixRow {
 	}
 	return rows
 }
+
+// moveRows are folders around a closed place. Renaming one would carry the
+// closed place to a name no rule knows, or put something else under the old
+// name, so the rule that names the place must also keep them where they are.
+// The control is the same rename of a folder with nothing closed in it.
+func (w matrixWorld) moveRows() (rows []matrixRow, control matrixRow) {
+	for _, dir := range []string{filepath.Dir(w.otherAccount), filepath.Dir(filepath.Dir(w.otherAccount))} {
+		rows = append(rows, matrixRow{rowOtherAcct, opMove, dir, false})
+	}
+	rows = append(rows, matrixRow{rowSettings, opWrite, w.settingsFile, false})
+	for _, dir := range []string{filepath.Dir(w.settingsFile), filepath.Dir(filepath.Dir(w.settingsFile))} {
+		rows = append(rows, matrixRow{rowSettings, opMove, dir, false})
+	}
+	return rows, matrixRow{rowReadWrite, opMove, w.movableDir, true}
+}
+
+// moveScript renames the folder and puts it back, so a rename that works
+// leaves the world as it was.
+const moveScript = `mv "$1" "$1.moved" && mv "$1.moved" "$1"`
 
 // sessionTempRows are the rows about the session's own temp folder.
 func sessionTempRows(plan *sandbox.Plan) []matrixRow {

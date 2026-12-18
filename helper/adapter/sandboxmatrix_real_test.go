@@ -66,6 +66,14 @@ func matrixCases(w matrixWorld, plan *sandbox.Plan) []matrixCase {
 		cases = append(cases, matrixCase{name: row.section + ": " + string(row.op) + " " + row.path,
 			script: matrixScript{row.script(), []string{row.path}}, works: row.works, baseline: baseline, control: -1})
 	}
+	moves, moveControl := w.moveRows()
+	moveControlAt := len(cases)
+	cases = append(cases, matrixCase{name: moveControl.section + ": move " + moveControl.path,
+		script: matrixScript{moveControl.script(), []string{moveControl.path}}, works: true, control: -1, controlOnly: true})
+	for _, row := range moves {
+		cases = append(cases, matrixCase{name: row.section + ": move " + row.path,
+			script: matrixScript{row.script(), []string{row.path}}, works: false, baseline: baselineWorks, control: moveControlAt})
+	}
 	own := `f="$TMPDIR/palinurus-own-$$" && echo hi > "$f" && /bin/cat "$f" >/dev/null && rm -f "$f"`
 	cases = append(cases, matrixCase{name: rowSessionTemp + ": a file in $TMPDIR", script: matrixScript{script: own},
 		works: true, control: -1})
