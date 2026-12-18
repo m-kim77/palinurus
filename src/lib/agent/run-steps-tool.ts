@@ -3,10 +3,9 @@
  * performAction, exactly the path of a single call (site limit, risky-action question or auto-allow,
  * secrets, recorded step, network/console attribution); only the page snapshot is taken once, at the end.
  */
-import { extrasLines, performAction, type ActionResult } from './action';
+import { extrasLines, performAction, stepWord, type ActionResult } from './action';
 import { fieldCall, fieldLines, formatFillHead, validateFields, type FieldMeta, type FieldOutcome, type PlannedField } from './fill-form';
 import { formatRunHead, outcomeLines, stopsRun, tagPart, validateSteps, type PlannedStep, type StepOutcome } from './run-steps';
-import { t } from '../i18n';
 import { MASK, type Step } from './steps';
 import { describeCall } from './tool-labels';
 import { captchaShown, checkCaptcha } from './captcha-check';
@@ -79,7 +78,7 @@ async function finish(ctx: ToolContext, pageAfter: PageAfter, body: string, got:
   const prefix = [body, ...got.extras, captcha].filter(Boolean).join('\n');
   // Read again: the site limit may have changed during the steps or the CAPTCHA wait.
   // The final read is held to the same 30 s limit as a single action's read.
-  const timedRun = await runTimed(ctx, t('화면 읽는 중', 'Reading the page'), async (run) => pageAfter(await withLatestPolicy(run), prefix, !flags.navigated, got.acted));
+  const timedRun = await runTimed(ctx, stepWord('get_page'), async (run) => pageAfter(await withLatestPolicy(run), prefix, !flags.navigated, got.acted));
   if ('out' in timedRun) return { ...timedRun.out, text: [body, ...got.extras, timedRun.out.text].filter(Boolean).join('\n'), ...batchRecord(got, flags.label) };
   const page = timedRun.value;
   return {
