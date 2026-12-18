@@ -36,7 +36,8 @@ export interface LanePick {
 
 /** Live MCP lanes: with only one, it follows the user's picks as a session did before lanes (§3.1). */
 export function soleMcpLane(store: LaneStore, lane: LaneId): boolean {
-  const live = store.list({ live: true }).filter((l) => l.kind === 'mcp');
+  // An unproven lane neither follows the picks nor stops a proven one from doing so.
+  const live = store.list({ live: true }).filter((l) => l.kind === 'mcp' && !store.isUnproven(l.id));
   return live.length === 1 && live[0].id === lane;
 }
 

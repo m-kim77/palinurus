@@ -15,7 +15,7 @@ vi.stubGlobal('chrome', {
     remove: async () => undefined,
   },
 });
-const { laneRunTabs } = await import('../../src/sidepanel/bridge-lane');
+const { laneRunTabs, NO_TAB_UNPROVEN } = await import('../../src/sidepanel/bridge-lane');
 
 /** The chat's target as useLaneTarget keeps it: the chat lane's tabs, read and changed in place. */
 function liveTarget(store: LaneStore, ids: number[], viewing?: number) {
@@ -45,6 +45,28 @@ function panelLanes(store: LaneStore): PanelLanes {
 }
 
 const mcp = (store: LaneStore, session: string) => store.open({ kind: 'mcp', session, client: 'Codex' }).id;
+
+describe('an unproven lane', () => {
+  it('gets no tab, takes no pick and takes nothing from the idle chat', async () => {
+    const store = new LaneStore();
+    const a = mcp(store, 's1');
+    store.markUnproven(a);
+    const target = liveTarget(store, [5], 5);
+    target.pickTab(5);
+    expect(await laneRunTabs(panelLanes(store), a, () => target)).toEqual({ error: NO_TAB_UNPROVEN });
+    expect(store.tabsOf(a)).toEqual([]);
+    expect(target.currentIds()).toEqual([5]);
+  });
+
+  it('does not stop a proven lane from being the first MCP session that takes the idle chat’s tab', async () => {
+    const store = new LaneStore();
+    const [proven, unproven] = [mcp(store, 's1'), mcp(store, 's2')];
+    store.markUnproven(unproven);
+    const target = liveTarget(store, [5], 5);
+    expect(await laneRunTabs(panelLanes(store), proven, () => target)).toMatchObject({ ids: [5] });
+    expect(store.ownerOf(5)).toBe(proven);
+  });
+});
 
 describe('a lane’s call reads the panel’s target when it decides, not when the call came in', () => {
   it('a pick the user makes while the new tab opens stays the chat’s; only the lane’s tabs leave the chat', async () => {

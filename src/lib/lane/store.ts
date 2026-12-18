@@ -216,6 +216,11 @@ export class LaneStore {
     return owner?.kind === 'delegate' && owner.parent !== id && this.savedInfoLocked(owner.parent);
   }
 
+  /** Whether the lane's calls were not proven to be its session's own (§3.4): it gets no tab and no rights. */
+  isUnproven(id: LaneId): boolean {
+    return this.unprovenLanes.has(id);
+  }
+
   /** The lane belongs to calls that were not proven to be their session's own: it is locked for saved info for good. */
   markUnproven(id: LaneId): void {
     if (!this.live(id) || this.unprovenLanes.has(id)) return;
@@ -396,9 +401,9 @@ export class LaneStore {
     if (gone.owner && gone.lastTabGone && this.mayAwait(gone.owner)) this.registry = reg.patchLane(this.registry, gone.owner, { awaitingTab: true });
   }
 
-  /** No other live MCP lane exists at all, whether or not it holds a tab. */
+  /** No other live proven MCP lane exists at all, whether or not it holds a tab; an unproven lane is never the first. */
   private isFirstMcp(lane: Lane): boolean {
-    return lane.kind === 'mcp' && !this.list({ live: true }).some((l) => l.kind === 'mcp' && l.id !== lane.id);
+    return lane.kind === 'mcp' && !this.unprovenLanes.has(lane.id) && !this.list({ live: true }).some((l) => l.kind === 'mcp' && l.id !== lane.id && !this.unprovenLanes.has(l.id));
   }
 
   private ownerFacts(tab: TabId): TabOwnerFacts | undefined {

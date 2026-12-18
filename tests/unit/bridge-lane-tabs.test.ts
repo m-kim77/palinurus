@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLang } from '../../src/lib/i18n';
-import { commitNewTab, LaneScopeSync, laneStart, NOTE_NEW_TAB, NOTE_NOTHING_PICKED, NOTE_TABS_GONE, NOTE_VIEWED_TAKEN, scopeEdit, syncLaneTabs } from '../../src/lib/bridge/lane-tabs';
+import { commitNewTab, LaneScopeSync, laneStart, NOTE_NEW_TAB, NOTE_NOTHING_PICKED, NOTE_TABS_GONE, NOTE_VIEWED_TAKEN, scopeEdit, soleMcpLane, syncLaneTabs } from '../../src/lib/bridge/lane-tabs';
 import { LaneStore } from '../../src/lib/lane';
 
 // A few fake tabs: the tab scope and the tab tools only reach for chrome.tabs.
@@ -33,6 +33,17 @@ beforeEach(() => {
   open.set(1, { id: 1, title: 'Shop', url: 'chrome://newtab/', windowId: 1, index: 0 });
   open.set(2, { id: 2, title: 'Mail', url: 'chrome://version/', windowId: 1, index: 1 });
   open.set(3, { id: 3, title: 'Bank', url: 'chrome://settings/', windowId: 1, index: 2 });
+});
+
+describe('an unproven lane', () => {
+  it('is never the only MCP lane, nor does it stop a proven one from being so', () => {
+    const store = new LaneStore();
+    const proven = mcpLane(store, 'S1');
+    const unproven = mcpLane(store, 'S2');
+    store.markUnproven(unproven);
+    expect(soleMcpLane(store, unproven)).toBe(false);
+    expect(soleMcpLane(store, proven)).toBe(true);
+  });
 });
 
 const mcpLane = (store: LaneStore, session: string, client = 'Claude Code') => store.open({ kind: 'mcp', session, client }).id;

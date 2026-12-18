@@ -165,6 +165,18 @@ describe('lanes across a dropped connection', () => {
     expect(await lanes.laneFor(S1, 'claude-code')).toEqual({ ok: false, reason: 'gone' });
   });
 
+  it('a proven return that supersedes an open connection also ends that session’s unproven lane', async () => {
+    const { lanes, store, connect } = setup();
+    const key = await newSessionKey();
+    const proven = await connect(S1, key);
+    const found = await lanes.laneFor(S1, 'claude-code', undefined, { unproven: true });
+    const unproven = laneOfResult(found);
+    expect(unproven.id).not.toBe(proven.id);
+    await connect(S2, key);
+    expect(store.get(unproven.id)?.done).toBe(true);
+    expect(store.get(proven.id)?.done).toBe(false);
+  });
+
   it('a return after the hub dropped the old connection supersedes nothing', async () => {
     const { lanes, connect, superseded } = setup();
     const key = await newSessionKey();

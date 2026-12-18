@@ -7,6 +7,7 @@ import type { PanelLanes } from './lanes';
 /** The §3.1 handover moves a tab from the idle chat's lane to the first MCP session's (see lane-tabs). */
 export { handOverFromChat } from '../lib/bridge/lane-tabs';
 
+export const NO_TAB_UNPROVEN = 'This call is not proven to come from its MCP session, so it gets no tabs: update the MCP client or relay.';
 export const NO_TAB = 'Palinurus has no tab to work in: the user should open a web page in this Chrome window.';
 
 /** The agent-tab limit counts a session's first blank tab like any tab an agent opened. */
@@ -99,6 +100,7 @@ async function newLaneTab(lanes: PanelLanes, lane: LaneId, target: () => TargetT
  * `target` is read each time it is needed: the call may have waited (the new tab) since it began.
  */
 export async function laneRunTabs(lanes: PanelLanes, lane: LaneId, target: () => TargetTab, agentTabs?: AgentTabRoom): Promise<LaneRunTabs> {
+  if (lanes.store.isUnproven(lane)) return { error: NO_TAB_UNPROVEN };
   // Read and decided in one step, on the panel's target as it is now.
   const now = target();
   const start = laneStart(lanes.store, lane, pickOf(now, now.takePicks()));

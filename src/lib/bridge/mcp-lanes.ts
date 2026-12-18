@@ -322,7 +322,7 @@ export class McpLanes {
     if (binding.grace !== undefined) this.timers.clear(binding.grace);
     // The same process on an older connection the hub has not dropped yet: that one no longer speaks for the lane.
     if (binding.session && binding.session !== session) {
-      this.forgetConn(binding.session);
+      this.endUnproven(this.forgetConn(binding.session), binding.session);
       this.deps.onSuperseded?.(binding.session);
     }
     this.setBinding(lane, { key, session });
