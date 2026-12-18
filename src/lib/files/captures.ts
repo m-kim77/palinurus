@@ -107,6 +107,16 @@ async function transcodeIfNeeded(bytes: Uint8Array, fromMime: string, wantMime: 
   }
 }
 
+function refusalFor(bucket: Map<string, File> | undefined, nk: string, name: string): { ok: false; error: string } | undefined {
+  if (bucket?.has(nk)) {
+    return { ok: false, error: `A capture named "${CAPTURES_DIR}/${name}" already exists in this session. Choose a different save_as filename (existing captures are not overwritten).` };
+  }
+  if (bucket && bucket.size >= MAX_CAPTURES_PER_CLIENT) {
+    return { ok: false, error: `Session capture limit reached (${MAX_CAPTURES_PER_CLIENT} captures). Start a new session to clear captures.` };
+  }
+  return undefined;
+}
+
 export async function saveCapture(
   client: string | undefined,
   rawName: unknown,
@@ -117,14 +127,9 @@ export async function saveCapture(
   const { name, mime: wantMime } = checked.value;
 
   const key = clientKeyOf(client);
-  let bucket = store.get(key);
   const nk = normKey(name);
-  if (bucket?.has(nk)) {
-    return { ok: false, error: `A capture named "${CAPTURES_DIR}/${name}" already exists in this session. Choose a different save_as filename (existing captures are not overwritten).` };
-  }
-  if (bucket && bucket.size >= MAX_CAPTURES_PER_CLIENT) {
-    return { ok: false, error: `Session capture limit reached (${MAX_CAPTURES_PER_CLIENT} captures). Start a new session to clear captures.` };
-  }
+  const early = refusalFor(store.get(key), nk, name);
+  if (early) return early;
 
   let decoded: { mime: string; bytes: Uint8Array };
   try {
@@ -145,6 +150,11 @@ export async function saveCapture(
     };
   }
 
+  // The conversion above awaits, so another save for this session may have stored the same name or
+  // filled the last slot meanwhile: check again right before storing (existing captures are never overwritten).
+  const late = refusalFor(store.get(key), nk, name);
+  if (late) return late;
+  let bucket = store.get(key);
   if (!bucket) {
     bucket = new Map();
     store.set(key, bucket);

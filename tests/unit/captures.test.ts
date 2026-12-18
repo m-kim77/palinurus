@@ -164,6 +164,26 @@ describe('session screenshot captures (@captures/)', () => {
     expect(kr2.error).toBe(true);
   });
 
+  it('two saves of the same name at once keep the first capture and refuse the second', async () => {
+    const [a, b] = await Promise.all([
+      saveCapture('mcp:race', 'same.jpg', SAMPLE_JPEG),
+      saveCapture('mcp:race', 'same.jpg', SAMPLE_JPEG),
+    ]);
+    expect([a.ok, b.ok]).toEqual([true, false]);
+    if (!b.ok) expect(b.error).toContain('already exists');
+  });
+
+  it('concurrent saves cannot go past the capture limit', async () => {
+    for (let i = 1; i < MAX_CAPTURES_PER_CLIENT; i++) {
+      expect((await saveCapture('mcp:race-limit', `shot-${i}.jpg`, SAMPLE_JPEG)).ok).toBe(true);
+    }
+    const results = await Promise.all([
+      saveCapture('mcp:race-limit', 'last-a.jpg', SAMPLE_JPEG),
+      saveCapture('mcp:race-limit', 'last-b.jpg', SAMPLE_JPEG),
+    ]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+  });
+
   it('enforces max capture count without evicting older captures and enforces per-file size limit', async () => {
     for (let i = 1; i <= MAX_CAPTURES_PER_CLIENT; i++) {
       const r = await saveCapture('mcp:s1', `shot-${i}.jpg`, SAMPLE_JPEG);
