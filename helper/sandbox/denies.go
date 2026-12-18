@@ -242,6 +242,7 @@ func writeDenies(env Env) ([]OwnedPath, error) {
 				}
 			}
 		}
+		found = append(found, linkTargetDenies(path)...)
 		for _, add := range found {
 			if !slices.ContainsFunc(out, func(have OwnedPath) bool { return have.Path == add.Path }) {
 				out = append(out, add)
@@ -249,6 +250,50 @@ func writeDenies(env Env) ([]OwnedPath, error) {
 		}
 	}
 	return out, nil
+}
+
+// linkTargetDenies names where each symlink met on a denied path leads (a
+// file link, a chain, a dangling link), as plain denies of the same owner:
+// Seatbelt judges the resolved path, so the link's own name is not enough.
+func linkTargetDenies(path OwnedPath) []OwnedPath {
+	if path.Search {
+		return nil
+	}
+	var out []OwnedPath
+	for _, link := range linkEntries(path.Path) {
+		if target := followedTarget(link.Path); target != "" && target != link.Path {
+			out = append(out, OwnedPath{Path: target, Owner: path.Owner})
+		}
+	}
+	return out
+}
+
+// followedTarget follows link through its chain, also when the end is
+// missing, and returns the canonical path it ends at.
+func followedTarget(link string) string {
+	current := link
+	for hops := 0; hops < maxLinkHops; hops++ {
+		info, err := os.Lstat(current)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			break
+		}
+		target, err := os.Readlink(current)
+		if err != nil {
+			return ""
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(current), target)
+		}
+		current = target
+	}
+	canonical, err := canonicalMaybeMissing(current)
+	if err != nil {
+		return ""
+	}
+	if file, err := canonicalFile(canonical); err == nil {
+		return file
+	}
+	return canonical
 }
 
 // maxLinkHops bounds the symlinks followed while resolving one path.
