@@ -261,6 +261,9 @@ func SeatbeltProfile(plan *Plan, spec SeatbeltSpec) (string, error) {
 	}
 	b.line("; write denies, symlink entries, read-only state")
 	b.rule("deny", "file-write*", slices.Concat(writeDenies, stateRead, reads))
+	b.moveGuards(MoveGuards(slices.Concat(plan.ReadWrite(), stateWrite), slices.Concat(
+		plan.MandatoryDenies(), hidden, writeDenies, stateRead, reads, plan.ReadOnly(), offs,
+		ProjectConfigTargets(plan, spec.GlobalGitConfigs), insideReadWrite(plan, spec.ProjectDenies))))
 	if len(spec.RootDenyDirs)+len(spec.RootDenyFiles) > 0 && len(plan.ReadWrite()) > 0 {
 		b.line("; repositories and project settings in read-write folders, at any depth")
 		regexes, err := rootDenyRegexes(plan, spec.RootDenyDirs, spec.RootDenyFiles)
@@ -591,6 +594,27 @@ func (b *sbpl) rule(action, operations string, paths []string) {
 	b.line("(" + action + " " + operations)
 	for _, filter := range filters {
 		b.line("  " + filter)
+	}
+	b.line(")")
+}
+
+// moveGuards writes the rule that keeps each folder in place: it cannot be
+// renamed away, removed, or created or replaced by something else.
+func (b *sbpl) moveGuards(dirs []string) {
+	if len(dirs) == 0 {
+		return
+	}
+	b.line("; folders around a denied path stay where they are")
+	b.line("(deny file-write-unlink file-write-create")
+	for _, dir := range dirs {
+		quoted, err := sbplString(dir)
+		if err != nil {
+			if b.err == nil {
+				b.err = err
+			}
+			return
+		}
+		b.line("  (literal " + quoted + ")")
 	}
 	b.line(")")
 }
