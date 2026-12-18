@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Bridge } from '../src/bridge.ts';
-import { CLOSE, makeProof, randomHex, type CallResult, type WireTool } from '../src/protocol.ts';
+import { BRIDGE_BUILD, CLOSE, hubIsStale, makeProof, PROTOCOL_VERSION, randomHex, type CallResult, type WireTool } from '../src/protocol.ts';
 import { JoinError, Relay } from '../src/relay.ts';
 import { createMcpServer } from '../src/server.ts';
 
@@ -344,5 +344,131 @@ describe('several clients on one port', () => {
     const r = await bridge.call('get_page', {}, 'claude-code');
     assert.equal(r.error, true);
     assert.match(r.text, /PALINURUS_TOKEN is not set/);
+  });
+});
+
+/** A hub of the build before this change: no caps, no build, and no idea of `handover`. */
+function oldHub(port: number) {
+  const wss = new WebSocketServer({ port, host: '127.0.0.1' });
+  cleanups.push(() => new Promise((r) => wss.close(r)));
+  const got: Record<string, unknown>[] = [];
+  wss.on('connection', (ws) => {
+    const nonce = randomHex();
+    ws.send(JSON.stringify({ type: 'hello', v: 1, nonce }));
+    ws.on('message', async (d) => {
+      const msg = JSON.parse(String(d));
+      got.push(msg);
+      if (msg.type === 'auth') ws.send(JSON.stringify({ type: 'ready', proof: await makeProof(TOKEN, 'hub', nonce, msg.nonce), session: randomHex(6) }));
+    });
+  });
+  return { wss, got };
+}
+
+/** The first `hello` a hub sends, read raw. */
+function helloOf(port: number): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
+    ws.on('error', reject);
+    ws.on('message', (d) => {
+      resolve(JSON.parse(String(d)));
+      ws.terminate();
+    });
+  });
+}
+
+describe('hub identity and handover', () => {
+  it('hello carries caps, build and pid, and keeps protocol 1', async () => {
+    const port = await freePort();
+    const hub = startBridge(port);
+    await until('hub', () => hub.role === 'hub');
+    const hello = await helloOf(port);
+    assert.equal(hello.v, PROTOCOL_VERSION);
+    assert.deepEqual(hello.caps, ['lane-proof', 'handover']);
+    assert.equal(hello.build, BRIDGE_BUILD);
+    assert.equal(hello.pid, process.pid);
+  });
+
+  it('a relay reads what an old hub lacks: no caps, no build', async () => {
+    const port = await freePort();
+    oldHub(port);
+    const lines: string[] = [];
+    const relay = new Relay({ port, token: TOKEN, log: (m) => lines.push(m) });
+    await relay.join();
+    cleanups.push(() => relay.close());
+    assert.deepEqual(relay.hub.caps, []);
+    assert.equal(relay.hub.build, undefined);
+    assert.equal(hubIsStale(relay.hub), true);
+  });
+
+  it('a relay that finds an old hub without handover logs it and sends nothing else', async () => {
+    const port = await freePort();
+    const old = oldHub(port);
+    const lines: string[] = [];
+    const relay = new Relay({ port, token: TOKEN, log: (m) => lines.push(m) });
+    await relay.join();
+    cleanups.push(() => relay.close());
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(lines.some((l) => /cannot hand over/.test(l) && /Restart/.test(l)), lines.join('|'));
+    assert.equal(old.got.some((m) => m.type === 'handover'), false);
+    assert.equal(relay.tools, null);
+  });
+
+  it('a newer bridge takes the hub, and the old process still gets its calls through as a relay', async () => {
+    const port = await freePort();
+    const old = new Bridge({ port, token: TOKEN, waitMs: 3000, build: BRIDGE_BUILD });
+    old.start();
+    cleanups.push(() => old.close());
+    await until('old hub', () => old.role === 'hub');
+    const panel = fakePanel(port);
+    await until('panel ready', () => old.tools != null);
+    const viaOld = await mcpClient(old, 'codex-mcp-client');
+
+    const fresh = new Bridge({ port, token: TOKEN, waitMs: 3000, build: BRIDGE_BUILD + 1 });
+    fresh.start();
+    cleanups.push(() => fresh.close());
+    await until('the newer bridge is the hub', () => fresh.role === 'hub');
+    await until('the old one rejoined as a relay', () => old.role === 'relay');
+    await until('old panel socket closed', () => panel.ws.readyState === WebSocket.CLOSED);
+    const again = fakePanel(port);
+    await until('panel on the new hub', () => again.state.ready && old.tools != null);
+
+    const r = await viaOld.client.callTool({ name: 'get_page', arguments: {} });
+    assert.equal((r.content as { text: string }[])[0].text, 'did get_page');
+    assert.equal(again.calls.length, 1, 'the call went through the new hub to the panel');
+    const hello = await helloOf(port);
+    assert.equal(hello.build, BRIDGE_BUILD + 1);
+  });
+
+  it('equal builds do not hand over', async () => {
+    const port = await freePort();
+    const first = startBridge(port);
+    await until('hub', () => first.role === 'hub');
+    const second = startBridge(port);
+    await until('relay', () => second.role === 'relay');
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(first.role, 'hub');
+    assert.equal(second.role, 'relay');
+  });
+
+  it('an older relay never takes the hub, and a handover request of an equal or lower build is ignored', async () => {
+    const port = await freePort();
+    const hub = new Bridge({ port, token: TOKEN, build: BRIDGE_BUILD + 1 });
+    hub.start();
+    cleanups.push(() => hub.close());
+    await until('hub', () => hub.role === 'hub');
+    const older = new Bridge({ port, token: TOKEN, build: BRIDGE_BUILD });
+    older.start();
+    cleanups.push(() => older.close());
+    await until('relay', () => older.role === 'relay');
+    // A relay that asks anyway, with an equal build: nothing happens.
+    const relay = new Relay({ port, token: TOKEN, build: BRIDGE_BUILD + 1 });
+    await relay.join();
+    cleanups.push(() => relay.close());
+    const ws = (relay as unknown as { ws: WebSocket }).ws;
+    ws.send(JSON.stringify({ type: 'handover', build: BRIDGE_BUILD + 1 }));
+    ws.send(JSON.stringify({ type: 'handover', build: 'x' }));
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(hub.role, 'hub');
+    assert.equal(older.role, 'relay');
   });
 });

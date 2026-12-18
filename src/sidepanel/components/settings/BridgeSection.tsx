@@ -42,6 +42,11 @@ export function BridgeSection({ settings, save, bridge }: { settings: Settings; 
           <div className={st.ok ? 'status ok' : 'status'} data-testid="bridge-status">
             {st.text}
           </div>
+          {st.notice && (
+            <p className="warn-box" role="alert" data-testid="bridge-stale-hub">
+              {st.notice}
+            </p>
+          )}
           {bridge && <DelegateRuns delegates={bridge.delegates} />}
           <DelegateModelsField settings={settings} save={save} />
           <Check

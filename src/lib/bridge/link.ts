@@ -5,13 +5,15 @@
  * this, not the service worker, which Chrome stops when idle.
  */
 import { KeyedQueue } from './session-queues';
-import { CLOSE, makeProof, PROTOCOL_VERSION, randomHex, sameProof, SESSION_PROOF_CAP, validNonce, validTerminalId, type CallResult, type WireTool } from '../../../mcp-bridge/src/protocol';
+import type { StaleHub } from './stale-hub';
+import { CLOSE, hubInfoOf, hubIsStale, makeProof, PROTOCOL_VERSION, randomHex, sameProof, SESSION_PROOF_CAP, validNonce, validTerminalId, type CallResult, type WireTool } from '../../../mcp-bridge/src/protocol';
 
 export type LinkStatus =
   | { state: 'off' }
   /** No bridge on the port yet (no MCP client running), or reconnecting. */
   | { state: 'waiting' }
-  | { state: 'connected' }
+  /** `staleHub`: the hub's `hello` shows an older bridge (no lane proof, or an older build); its pid when it said one. */
+  | { state: 'connected'; staleHub?: StaleHub }
   /** auth: the bridge has another token · hub-auth: the program on the port could not prove the token · busy: another panel is connected · version: different protocol. */
   | { state: 'refused'; reason: 'auth' | 'hub-auth' | 'busy' | 'version' };
 
@@ -104,10 +106,19 @@ export class BridgeLink {
   private callSessions = new Map<string, string>();
   /** Sockets whose hub proved the token: the only ones whose calls are run. */
   private readyFlags = new WeakSet<WebSocket>();
+  /** Set while connected to a hub whose `hello` shows it is out of date. */
+  private stale: StaleHub | null = null;
+  /** What the hub's `hello` showed, kept until it proves the token (`ready`). */
+  private pendingStale: StaleHub | null = null;
   private opts: LinkOptions;
 
   constructor(opts: LinkOptions) {
     this.opts = opts;
+  }
+
+  /** The connected hub is an outdated bridge: calls through it come without lane proofs. */
+  get staleHub(): StaleHub | null {
+    return this.stale;
   }
 
   start() {
@@ -182,6 +193,8 @@ export class BridgeLink {
         if (msg.type === 'hello' && !expected) {
           if (msg.v !== PROTOCOL_VERSION) return refuse('version', CLOSE.version);
           if (!validNonce(msg.nonce)) return ws.close(CLOSE.protocol);
+          const hub = hubInfoOf(msg);
+          this.pendingStale = hubIsStale(hub) ? { pid: hub.pid } : null;
           const mine = randomHex();
           expected = await makeProof(token, 'hub', msg.nonce, mine);
           // caps: an older hub ignores it; a newer one then registers sessions and reports drops (§3.4).
@@ -190,7 +203,8 @@ export class BridgeLink {
           // Nothing is run for a program that cannot prove it has the token.
           if (!sameProof(msg.proof, expected)) return refuse('hub-auth', CLOSE.auth);
           this.readyFlags.add(ws);
-          this.opts.onStatus({ state: 'connected' });
+          this.stale = this.pendingStale;
+          this.opts.onStatus(this.stale ? { state: 'connected', staleHub: this.stale } : { state: 'connected' });
           ws.send(JSON.stringify({ type: 'tools', tools: this.tools }));
         } else ws.close(CLOSE.protocol);
         return;
@@ -203,7 +217,10 @@ export class BridgeLink {
       } else if (typeof msg.session === 'string') this.sessionMessage(msg.session, msg);
     };
     ws.onclose = (ev) => {
-      if (this.ws === ws) this.ws = null;
+      if (this.ws === ws) {
+        this.ws = null;
+        this.stale = null;
+      }
       this.abortAll();
       if (this.readyFlags.has(ws)) this.opts.onDisconnect?.();
       if (this.stopped) return;

@@ -1,6 +1,6 @@
 import { WebSocket } from 'ws';
 import { closed, MAX_PAYLOAD, parse, send, toResult, validTools, type Route } from './hub.ts';
-import { CLOSE, makeProof, PROTOCOL_VERSION, proveLaneCall, randomHex, sameProof, validNonce, validSessionId, type CallResult, type SessionKey, type WireTool } from './protocol.ts';
+import { BRIDGE_BUILD, CAP_HANDOVER, CLOSE, hubInfoOf, hubIsOlderThan, makeProof, PROTOCOL_VERSION, proveLaneCall, randomHex, sameProof, validNonce, validSessionId, type CallResult, type HubInfo, type SessionKey, type WireTool } from './protocol.ts';
 
 /** Why joining the hub failed. */
 export class JoinError extends Error {
@@ -16,6 +16,9 @@ export interface RelayOptions {
   token: string;
   /** This process's session key; without one the relay never registers (an older client, in effect). */
   key?: SessionKey | null;
+  /** This bridge's build (default BRIDGE_BUILD); only a test sets it. */
+  build?: number;
+  log?: (msg: string) => void;
 }
 
 const JOIN_MS = 4000;
@@ -34,6 +37,8 @@ export class Relay implements Route {
   private seq = 0;
   /** The session the hub gave this connection when it became ready; calls are signed for it. */
   private session: string | undefined;
+  /** What the hub said about itself in `hello`. */
+  hub: HubInfo = { caps: [] };
   private opts: RelayOptions;
 
   constructor(opts: RelayOptions) {
@@ -81,6 +86,7 @@ export class Relay implements Route {
           if (msg.type === 'hello') {
             if (msg.v !== PROTOCOL_VERSION) return fail(new JoinError('version', `The bridge on port ${this.opts.port} speaks protocol ${String(msg.v)}, this one ${PROTOCOL_VERSION}; restart the MCP clients.`));
             if (!validNonce(msg.nonce)) return fail(new JoinError('not-bridge', 'Bad handshake.'));
+            this.hub = hubInfoOf(msg);
             const mine = randomHex();
             expected = await makeProof(this.opts.token, 'hub', msg.nonce, mine);
             send(ws, { type: 'auth', role: 'relay', nonce: mine, proof: await makeProof(this.opts.token, 'relay', msg.nonce, mine) });
@@ -94,6 +100,7 @@ export class Relay implements Route {
             this.ws = ws;
             // First after ready: the key this process proves its session with (§3.4).
             if (this.opts.key) send(ws, { type: 'register', key: this.opts.key.publicKey });
+            this.askHandover(ws);
             resolve();
           } else fail(new JoinError('not-bridge', 'Unexpected handshake message.'));
           return;
@@ -109,6 +116,22 @@ export class Relay implements Route {
         }
       });
     });
+  }
+
+  /**
+   * A hub of an older build is replaced by this bridge when it can hand over; one that cannot (it
+   * is older than the `handover` message) only gets a log line: the panel's notice tells the user.
+   */
+  private askHandover(ws: WebSocket) {
+    const mine = this.opts.build ?? BRIDGE_BUILD;
+    if (!hubIsOlderThan(this.hub, mine)) return;
+    const hubName = this.hub.pid ? `the bridge on port ${this.opts.port} (PID ${this.hub.pid})` : `the bridge on port ${this.opts.port}`;
+    if (this.hub.caps.includes(CAP_HANDOVER)) {
+      this.opts.log?.(`${hubName} is older (build ${this.hub.build ?? 'unknown'}, this one ${mine}); asking it to hand over`);
+      send(ws, { type: 'handover', build: mine });
+    } else {
+      this.opts.log?.(`${hubName} is an older version that cannot hand over: browser calls through it may fail. Restart the app that started it (an MCP client such as Codex or Claude Code).`);
+    }
   }
 
   onTools(listener: () => void) {

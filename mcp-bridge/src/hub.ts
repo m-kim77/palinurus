@@ -1,7 +1,9 @@
 import { createServer, type Server as HttpServer } from 'node:http';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import {
+  BRIDGE_BUILD,
   CLOSE,
+  HUB_CAPS,
   makeProof,
   PROTOCOL_VERSION,
   proveLaneCall,
@@ -97,7 +99,13 @@ export interface HubOptions {
   log?: (msg: string) => void;
   /** This process's session key; without one its own session is never registered (a new lane each time). */
   key?: SessionKey | null;
+  /** This hub's build (default BRIDGE_BUILD); only a test sets it. */
+  build?: number;
+  /** Called when a relay of a strictly newer build asked this hub to step down. The owner must then stepDown() and rejoin. */
+  onHandover?: (build: number) => void;
 }
+
+const STEPPED_DOWN = 'The bridge this client was the hub of handed over to a newer one; the action did not happen. Call the tool again in a moment.';
 
 interface Pending {
   /** `raw` is the panel's whole result message, so a relay's copy can keep its unknown fields. */
@@ -130,6 +138,8 @@ export class Hub implements Route {
   private leaving = new WeakSet<WebSocket>();
   /** The connected panel understands session proofs. */
   private panelProves = false;
+  /** A handover was asked for and is under way; further requests are ignored (a hub steps down once). */
+  private handingOver = false;
   private pinger?: ReturnType<typeof setInterval>;
   private opts: HubOptions;
 
@@ -167,6 +177,10 @@ export class Hub implements Route {
       this.http.once('listening', onListening);
       this.http.listen(this.opts.port, '127.0.0.1');
     });
+  }
+
+  get build(): number {
+    return this.opts.build ?? BRIDGE_BUILD;
   }
 
   get port() {
@@ -219,6 +233,19 @@ export class Hub implements Route {
     panel.terminate();
   }
 
+  /**
+   * Steps down for a newer bridge: the calls of this process's own client that wait for the panel
+   * end with an error (the client calls again), then it closes like a clean exit, so the port is free at once.
+   */
+  async stepDown(): Promise<void> {
+    for (const [id, p] of this.pending) {
+      if (p.relay) continue;
+      this.pending.delete(id);
+      p.deliver({ text: STEPPED_DOWN, error: true });
+    }
+    await this.close();
+  }
+
   private accept(ws: WebSocket) {
     const nonce = randomHex();
     let role: PeerRole | null = null;
@@ -228,7 +255,7 @@ export class Hub implements Route {
     ws.on('error', () => {});
     const timer = setTimeout(() => ws.close(CLOSE.protocol, 'handshake timeout'), HANDSHAKE_MS);
     ws.on('close', () => clearTimeout(timer));
-    send(ws, { type: 'hello', v: PROTOCOL_VERSION, nonce });
+    send(ws, { type: 'hello', v: PROTOCOL_VERSION, nonce, caps: [...HUB_CAPS], build: this.build, pid: process.pid });
     ws.on('message', async (data) => {
       const msg = parse(data);
       if (!msg) return ws.close(CLOSE.protocol, 'not JSON');
@@ -347,8 +374,19 @@ export class Hub implements Route {
     } else if (msg.type === 'bye') {
       this.leaving.add(ws);
       ws.close(1000, 'bye');
+    } else if (msg.type === 'handover') {
+      this.handover(msg);
     } else return false;
     return true;
+  }
+
+  /** Only a strictly newer build gets the hub, and only once: a second request while stepping down is ignored. */
+  private handover(msg: Record<string, unknown>) {
+    const build = msg.build;
+    if (this.handingOver || typeof build !== 'number' || !(build > this.build)) return;
+    this.handingOver = true;
+    this.opts.log?.(`a bridge of build ${build} (this one is ${this.build}) asked to take over; stepping down`);
+    this.opts.onHandover?.(build);
   }
 
   private fromRelay(ws: WebSocket, msg: Record<string, unknown>) {

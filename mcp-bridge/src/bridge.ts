@@ -8,7 +8,12 @@ export interface BridgeOptions {
   log?: (msg: string) => void;
   /** How long a call waits for the side panel to (re)connect before it gives up (ms). */
   waitMs?: number;
+  /** This bridge's build (default BRIDGE_BUILD); only a test sets it. */
+  build?: number;
 }
+
+/** After stepping down for a newer bridge this one does not try to become the hub for this long: it rejoins as a relay. */
+const HANDOVER_GRACE_MS = 5000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const jitter = (ms: number) => ms + Math.floor(Math.random() * ms);
@@ -27,6 +32,8 @@ export class Bridge {
   private offRoute?: () => void;
   private closed = false;
   private establishing = false;
+  /** Until then this bridge only joins as a relay (it just handed the hub to a newer bridge). */
+  private noHubUntil = 0;
   /** This process's session key, made once at start and kept in memory only (§3.4). */
   private key: Promise<SessionKey | null> | null = null;
   /** Why there is no route right now, in words for the model. */
@@ -102,15 +109,25 @@ export class Bridge {
     for (const l of this.listeners) l();
   }
 
+  /** A newer bridge asked for the hub: free the port, then come back as a relay of the new hub. */
+  private async handOver(hub: Hub) {
+    if (this.route !== hub || this.closed) return;
+    this.noHubUntil = Date.now() + HANDOVER_GRACE_MS;
+    this.drop(hub);
+    await hub.stepDown();
+    if (!this.closed) void this.establish();
+  }
+
   private async establish() {
     if (this.establishing) return;
     this.establishing = true;
     try {
       const key = await this.key;
       while (!this.closed) {
-        const { port, token, log } = this.opts;
-        const hub = new Hub({ port, token, log, key });
+        const { port, token, log, build } = this.opts;
+        const hub: Hub = new Hub({ port, token, log, key, build, onHandover: () => void this.handOver(hub) });
         try {
+          if (Date.now() < this.noHubUntil) throw Object.assign(new Error('handed over'), { code: 'EADDRINUSE' });
           await hub.listen();
           if (this.closed) return void hub.close();
           log?.(`listening on 127.0.0.1:${port} (hub)`);
@@ -126,7 +143,7 @@ export class Bridge {
           }
         }
         // The port is taken: by the bridge of another MCP client, we hope.
-        const relay = new Relay({ port, token, key });
+        const relay = new Relay({ port, token, key, build, log });
         try {
           await relay.join();
           if (this.closed) return void relay.close();

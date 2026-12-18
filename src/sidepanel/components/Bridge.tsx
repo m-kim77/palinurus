@@ -2,6 +2,7 @@ import { PersonalCard } from './PersonalCard';
 import { useEffect, useRef, useState } from 'react';
 import type { LinkStatus } from '../../lib/bridge/link';
 import { t } from '../../lib/i18n';
+import { staleHubNotice } from '../../lib/bridge/stale-hub';
 import type { BridgePending, BridgeRecord, BridgeState } from '../bridge';
 import type { BridgeCard } from '../card-queue';
 import { IdentityConfirm } from './IdentityConfirm';
@@ -13,12 +14,12 @@ import { TabSlowCard } from './TabSlowCard';
 /** Where the bridge script is; the panel cannot know the checkout's path. */
 const SCRIPT = '/path/to/palinurus/mcp-bridge/src/index.ts';
 
-export function statusText(s: LinkStatus, port: number): { ok: boolean; text: string } {
+export function statusText(s: LinkStatus, port: number): { ok: boolean; text: string; notice?: string } {
   switch (s.state) {
     case 'off':
       return { ok: false, text: t('꺼짐', 'Off') };
     case 'connected':
-      return { ok: true, text: t(`● 연결됨 (127.0.0.1:${port})`, `● Connected (127.0.0.1:${port})`) };
+      return { ok: true, text: t(`● 연결됨 (127.0.0.1:${port})`, `● Connected (127.0.0.1:${port})`), ...(s.staleHub ? { notice: staleHubNotice(s.staleHub) } : {}) };
     case 'waiting':
       return {
         ok: false,

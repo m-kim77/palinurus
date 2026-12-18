@@ -19,6 +19,47 @@
 
 export const PROTOCOL_VERSION = 1;
 export const DEFAULT_PORT = 18741;
+
+/** The hub signs nothing itself but forwards a lane call's signature (`lproof`) untouched; a hub without this drops it and the panel gives the lane no tab. */
+export const CAP_LANE_PROOF = 'lane-proof';
+/** The hub steps down when a newer bridge asks (`handover`), and its own client rejoins as a relay of the new hub. */
+export const CAP_HANDOVER = 'handover';
+/** What this build of the hub offers; sent in `hello`. */
+export const HUB_CAPS: readonly string[] = [CAP_LANE_PROOF, CAP_HANDOVER];
+/**
+ * The bridge's build. Bump it when what a hub forwards or checks changes (a new field it must pass
+ * on, a new message it must understand): a newer bridge then takes the hub over from an older one
+ * that supports `handover`, and the panel warns when the hub on its port is older than
+ * MIN_HUB_BUILD. PROTOCOL_VERSION stays 1 so old peers still connect.
+ */
+export const BRIDGE_BUILD = 1;
+/** The oldest hub build the panel works well with (the one that forwards `lproof`). */
+export const MIN_HUB_BUILD = 1;
+
+/** What a hub says about itself in `hello`; every field is missing from a hub older than this change. */
+export interface HubInfo {
+  readonly caps: readonly string[];
+  readonly build?: number;
+  readonly pid?: number;
+}
+
+/** The hub's self description from a `hello` message, with anything malformed left out. */
+export function hubInfoOf(hello: Record<string, unknown>): HubInfo {
+  const caps = Array.isArray(hello.caps) ? hello.caps.filter((c): c is string => typeof c === 'string') : [];
+  const build = typeof hello.build === 'number' && Number.isFinite(hello.build) ? hello.build : undefined;
+  const pid = typeof hello.pid === 'number' && Number.isInteger(hello.pid) && hello.pid > 0 ? hello.pid : undefined;
+  return { caps, build, pid };
+}
+
+/** A hub that would leave lane calls unproven: it does not forward `lproof`, or it is older than `minBuild`. */
+export function hubIsStale(info: HubInfo, minBuild = MIN_HUB_BUILD): boolean {
+  return !info.caps.includes(CAP_LANE_PROOF) || (info.build ?? 0) < minBuild;
+}
+
+/** A hub that is older than `build` (a hub that does not say its build is older than any). */
+export function hubIsOlderThan(info: HubInfo, build: number): boolean {
+  return (info.build ?? 0) < build;
+}
 /** Shortest pairing token accepted (the panel makes 64 hex characters). */
 export const MIN_TOKEN_LENGTH = 32;
 
@@ -54,7 +95,8 @@ export interface CallResult {
 }
 
 export type HubMessage =
-  | { type: 'hello'; v: number; nonce: string }
+  /** `caps`, `build`, `pid`: what this hub is (see HubInfo); a hub from before they existed sends none. */
+  | { type: 'hello'; v: number; nonce: string; caps?: string[]; build?: number; pid?: number }
   /** `session` (to a relay only): the session the hub gives this connection; the relay signs its calls for it (see signCall). */
   | { type: 'ready'; proof: string; session?: string }
   /**
@@ -109,6 +151,8 @@ export type PeerMessage =
   | { type: 'answer'; nonce: string; signature: string }
   /** From a relay that exits cleanly: end its session at once instead of keeping it for a return. */
   | { type: 'bye' }
+  /** From a relay to a hub with CAP_HANDOVER: the relay's `build` is newer; step down so it can become the hub. */
+  | { type: 'handover'; build: number }
   /** From the panel: a fresh one-time challenge for a registered session. */
   | { type: 'challenge'; session: string; nonce: string };
 

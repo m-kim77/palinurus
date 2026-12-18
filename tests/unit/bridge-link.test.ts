@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { makeProof, PROTOCOL_VERSION, randomHex, SESSION_PROOF_CAP } from '../../mcp-bridge/src/protocol';
+import { BRIDGE_BUILD, HUB_CAPS, makeProof, PROTOCOL_VERSION, randomHex, SESSION_PROOF_CAP } from '../../mcp-bridge/src/protocol';
 import { BridgeLink, MAX_QUEUED_CALLS_PER_SESSION, type BridgeCall, type LinkStatus } from '../../src/lib/bridge/link';
 import { PANEL_CLOSED, waitingCards } from '../../src/sidepanel/bridge-ask';
 
@@ -33,7 +33,7 @@ class FakeWebSocket {
 
 async function authenticate(ws: FakeWebSocket, token: string) {
   const hubNonce = randomHex();
-  await ws.deliver({ type: 'hello', v: PROTOCOL_VERSION, nonce: hubNonce });
+  await ws.deliver({ type: 'hello', v: PROTOCOL_VERSION, nonce: hubNonce, caps: [...HUB_CAPS], build: BRIDGE_BUILD });
   const auth = ws.sent.find((m) => m.type === 'auth');
   if (!auth) throw new Error('panel did not send auth');
   const hubProof = await makeProof(token, 'hub', hubNonce, auth.nonce as string);

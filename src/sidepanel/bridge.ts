@@ -40,7 +40,8 @@ import { LaneScopeSync } from '../lib/bridge/lane-tabs';
 import { BrowserController } from '../lib/browser/actions';
 import { linkedAbort, tabTakenAway, TABLESS_TOOLS, watchLaneTabs } from './bridge-call-tabs';
 import type { Lane, LaneId, PendingKind } from '../lib/lane';
-import { laneReadClient, laneRunTabs } from './bridge-lane';
+import { laneReadClient, laneRunTabs, NO_TAB_UNPROVEN } from './bridge-lane';
+import { staleHubToolError } from '../lib/bridge/stale-hub';
 import { laneCard } from './bridge-pending';
 import { laneStops } from './lane-stop';
 import { freshCards, useCardQueue, type CardKind, type CardKinds } from './card-queue';
@@ -561,7 +562,11 @@ export function useBridge(
     // The lane's own tabs; its first browser call claims the picked tab, else the viewed one, else a new tab.
     // The panel's target is read when the tabs are decided, not as it was when the call came in.
     const start = await laneRunTabs(latest.current.lanes, lane.id, () => latest.current.target, tabsCtrl).catch((e: Error) => ({ error: `Error: ${e.message}` }));
-    if ('error' in start) return { text: start.error, error: true };
+    if ('error' in start) {
+      // An unproven lane behind an outdated hub: say why, so the agent can tell the user what to restart.
+      const stale = start.error === NO_TAB_UNPROVEN ? link.current?.staleHub : null;
+      return { text: stale ? staleHubToolError(stale) : start.error, error: true };
+    }
     const ids = [...start.ids];
     const client = clientLabel(call.client);
     // A typed value may go into a password field: shown once known not to be one.
