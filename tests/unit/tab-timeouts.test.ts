@@ -26,7 +26,7 @@ const { rememberSnapshot } = await import('../../src/lib/browser/delta');
 setLang('en');
 
 /** A browser whose click never answers until `release()` (a tab that does not respond). */
-function fakeBrowser(opts: { stuckOn?: number[] } = {}) {
+function fakeBrowser(opts: { stuckOn?: number[]; hangSnapshot?: boolean } = {}) {
   const calls: string[] = [];
   let release: () => void = () => {};
   let doc = 'doc-1';
@@ -46,7 +46,10 @@ function fakeBrowser(opts: { stuckOn?: number[] } = {}) {
     fieldState: async () => ({ found: true, tag: 'input', inputType: 'text', role: 'textbox' }),
     documentMark: async () => doc,
     captchaProbe: async () => ({ url: 'https://example.com/form', title: 'Form', frames: [], widgets: [], cfMarkers: [], plain: [] }),
-    snapshotText: vi.fn(async () => '<page_snapshot>\nURL: https://example.com/form\nPage\n</page_snapshot>'),
+    snapshotText: vi.fn(async () => {
+      if (opts.hangSnapshot) await new Promise<void>(() => {});
+      return '<page_snapshot>\nURL: https://example.com/form\nPage\n</page_snapshot>';
+    }),
     screenshot: async () => '',
     settle: async () => {},
   };
@@ -153,6 +156,23 @@ describe('the 30 s limit of one browser action (workspaces §5.3)', () => {
     expect(r.text).toMatch(/3\. not run/);
     expect(r.text).toMatch(/unconfirmed/);
     expect(b.snapshotText).not.toHaveBeenCalled();
+  });
+
+  it('run_steps and fill_form put the final page read under the limit too: unconfirmed, tab blocked, steps kept', async () => {
+    for (const [tool, args] of [
+      ['run_steps', { steps: [{ tool: 'click', ref: 1 }] }],
+      ['fill_form', { fields: [{ ref: 1, value: 'x' }] }],
+    ] as const) {
+      tabHealth.reset();
+      const { b } = fakeBrowser({ hangSnapshot: true });
+      const call = executeTool(tool, args as Record<string, unknown>, ctxFor(b));
+      await vi.advanceTimersByTimeAsync(ACTION_TIMEOUT_MS + 1);
+      const r = await call;
+      expect(r.timedOut).toBe(true);
+      expect(r.error).toBe(true);
+      expect(r.text).toMatch(/unconfirmed/i);
+      expect(tabHealth.isBlocked(9)).toBe(true);
+    }
   });
 
   it('each run_steps step has its own 30 s: a long run of quick steps does not time out', async () => {

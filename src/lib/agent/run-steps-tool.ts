@@ -6,10 +6,12 @@
 import { extrasLines, performAction, type ActionResult } from './action';
 import { fieldCall, fieldLines, formatFillHead, validateFields, type FieldMeta, type FieldOutcome, type PlannedField } from './fill-form';
 import { formatRunHead, outcomeLines, stopsRun, tagPart, validateSteps, type PlannedStep, type StepOutcome } from './run-steps';
+import { t } from '../i18n';
 import { MASK, type Step } from './steps';
 import { describeCall } from './tool-labels';
 import { captchaShown, checkCaptcha } from './captcha-check';
 import { withLatestPolicy } from './live-policy';
+import { runTimed } from './timed-action';
 import type { ToolContext, ToolOutput } from './tools';
 
 /**
@@ -76,7 +78,10 @@ async function finish(ctx: ToolContext, pageAfter: PageAfter, body: string, got:
   const captcha = ctx.signal?.aborted || flags.declined ? '' : await checkCaptcha(ctx);
   const prefix = [body, ...got.extras, captcha].filter(Boolean).join('\n');
   // Read again: the site limit may have changed during the steps or the CAPTCHA wait.
-  const page = await pageAfter(await withLatestPolicy(ctx), prefix, !flags.navigated, got.acted);
+  // The final read is held to the same 30 s limit as a single action's read.
+  const timedRun = await runTimed(ctx, t('화면 읽는 중', 'Reading the page'), async (run) => pageAfter(await withLatestPolicy(run), prefix, !flags.navigated, got.acted));
+  if ('out' in timedRun) return { ...timedRun.out, text: [body, ...got.extras, timedRun.out.text].filter(Boolean).join('\n'), ...batchRecord(got, flags.label) };
+  const page = timedRun.value;
   return {
     ...page,
     ...(flags.failed || flags.declined ? { error: true } : {}),
