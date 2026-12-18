@@ -770,6 +770,12 @@ export function useBridge(
       },
     });
     link.current = l;
+    // Locking a lane for saved info takes back what it waits for (unlock, approval and identity cards): its open calls stop.
+    const lockStore = latest.current.lanes.store;
+    const unwatchLocks = lockStore.onLocked((lane) => {
+      if (!lockStore.get(lane)?.pending.length) return;
+      for (const session of lanes.sessionsOf(lane)) l.cancelSession(session);
+    });
     l.setTools(JSON.parse(toolsKey));
     setStatus({ state: 'waiting' });
     l.start();
@@ -777,6 +783,7 @@ export function useBridge(
     window.addEventListener('pagehide', closeCards);
     return () => {
       window.removeEventListener('pagehide', closeCards);
+      unwatchLocks();
       l.stop();
       link.current = null;
       lanes.endAll();

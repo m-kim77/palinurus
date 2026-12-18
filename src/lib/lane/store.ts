@@ -85,6 +85,14 @@ export class LaneStore {
     return () => void this.savedInfoListeners.delete(fn);
   }
 
+  private readonly lockListeners = new Set<(lane: LaneId) => void>();
+
+  /** Called with the lane's id when the user locks a lane for saved info (not when it is unlocked). Returns the unsubscribe. */
+  onLocked(fn: (lane: LaneId) => void): () => void {
+    this.lockListeners.add(fn);
+    return () => void this.lockListeners.delete(fn);
+  }
+
   private savedInfoChanged(): void {
     if (this.savedInfoListeners.size === 0) return;
     queueMicrotask(() => {
@@ -221,6 +229,7 @@ export class LaneStore {
     if (locked) this.savedInfoLocks.add(id);
     else this.savedInfoLocks.delete(id);
     this.savedInfoChanged();
+    if (locked) for (const fn of [...this.lockListeners]) fn(id);
     return true;
   }
 

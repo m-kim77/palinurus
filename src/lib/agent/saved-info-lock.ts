@@ -30,3 +30,12 @@ export function savedInfoLocked(ctx: Pick<ToolContext, 'savedInfoLocked'>): bool
 export function withoutSavedInfo(ctx: ToolContext): ToolContext {
   return { ...ctx, vault: undefined, vaultLocked: true, identity: undefined, unlockVault: undefined, personal: undefined };
 }
+
+export const IDENTITY_LOCKED_TEXT =
+  'Not sent: saved identities are saved info, and this workspace is locked for it. Only as: "anonymous" can be used here until the user allows saved info in the side panel.';
+
+/** A locked workspace may resend only as "anonymous": any saved identity (named now, or carried from the record) is refused. */
+export function identityRefusal(ctx: Pick<ToolContext, 'savedInfoLocked'>, as: string | undefined): string | undefined {
+  if (!as || as.trim().toLowerCase() === 'anonymous') return undefined;
+  return savedInfoLocked(ctx) ? IDENTITY_LOCKED_TEXT : undefined;
+}

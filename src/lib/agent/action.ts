@@ -366,6 +366,8 @@ async function fillSaved(ctx: ToolContext, args: Record<string, unknown>, dialog
     ctx.activeSecrets?.add(entry.value);
     sessionActiveSecrets.add(entry.value);
   }
+  // The user may have locked this workspace while the unlock question or the page lookup was open.
+  if (savedInfoLocked(ctx)) return { declined: SAVED_INFO_LOCKED_TEXT };
   if (typeof b.fillSaved === 'function') await b.fillSaved(ref, entry.value, { requirePassword: entry.kind === 'secret', allowedOrigins: entry.origins, submit });
   else await b.type(ref, entry.value, { clear: true, submit });
   if (entry.kind === 'secret') {
@@ -390,7 +392,7 @@ async function fillIdentity(ctx: ToolContext, args: Record<string, unknown>): Pr
   const delegated = !!ctx.delegated;
   if (delegated && !ctx.vault) throw new Error(LOCKED_IDENTITY);
   const filled = await runIdentityFill(
-    { browser: b, mode: 'agent', profileLabel: args.profile != null ? String(args.profile) : undefined, confirm: ctx.confirmIdentity, unlock: ctx.unattended || delegated ? undefined : ctx.unlockVault },
+    { browser: b, mode: 'agent', profileLabel: args.profile != null ? String(args.profile) : undefined, confirm: ctx.confirmIdentity, unlock: ctx.unattended || delegated ? undefined : ctx.unlockVault, isLocked: () => savedInfoLocked(ctx) },
     {
       ...defaultIdentityDeps,
       ...(delegated ? { loadProfiles: () => (ctx.vault ? defaultIdentityDeps.loadProfiles() : Promise.resolve(null)) } : {}),

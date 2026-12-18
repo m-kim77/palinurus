@@ -11,6 +11,7 @@ import { compareResponses } from '../recon/compare';
 import { accessText, ANONYMOUS, classifyAccess, resolveAs, type AccessRow } from '../recon/identity';
 import { listIdentities } from '../recon/identity-store';
 import { doneShow, leftWords, resendOnce } from './resend-tool';
+import { identityRefusal } from './saved-info-lock';
 import type { ToolContext, ToolOutput } from './tools';
 
 export const COMPARE_ACCESS = { maxIds: 20, keyDiffRows: 3, bodyDefault: 40_000, bodyMin: 200, bodyMax: 40_000 } as const;
@@ -84,6 +85,8 @@ export async function compareAccessTool(args: Record<string, unknown>, ctx: Tool
   if (!list.length || list.length > COMPARE_ACCESS.maxIds) return { text: `compare_access takes 1 to ${COMPARE_ACCESS.maxIds} request ids from list_requests (got ${list.length}).`, error: true };
   const as = typeof args.as === 'string' ? args.as.trim() : '';
   if (!as) return { text: 'compare_access needs as: the name of an identity the user saved, or "anonymous".', error: true };
+  const locked = identityRefusal(ctx, as);
+  if (locked) return { text: locked, error: true };
   const target = resolveAs(as, await listIdentities());
   if (typeof target === 'object' && 'error' in target) return { text: target.error, error: true };
   const name = target === ANONYMOUS ? ANONYMOUS : target.name;
