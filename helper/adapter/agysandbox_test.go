@@ -78,7 +78,7 @@ func TestAgyProtectStatus(t *testing.T) {
 		{"no login to copy", "1.6.0", agyHelp, agyStartupBehaviour(`exit 0`), true, false, false,
 			orange(fresh, msgAgyNoLogin)},
 		{"login refused at start", "1.6.0", agyHelp, agyStartupBehaviour(`echo "Error: Please sign in to view account usage." >&2; exit 1`), true, false, true,
-			orange(fresh, msgAgyNoLogin)},
+			sandbox.Status{Level: sandbox.LevelOrange, Reasons: []string{fresh, msgAgyNoLogin, credentials}, NeedsConfirm: true}},
 		{"internet off asks first", "1.6.0", agyHelp, agyStartupBehaviour(`exit 0`), false, false, true,
 			sandbox.Status{Level: sandbox.LevelOrange, Reasons: []string{fresh, credentials, msgAgyInternet}, NeedsConfirm: true}},
 		{"untested version", "1.7.0", agyHelp, agyStartupBehaviour(`exit 0`), true, false, true,
@@ -893,5 +893,63 @@ func TestAgyProtectNamesNoLinkForAPlainSettingsFile(t *testing.T) {
 	// Assert
 	if slices.Contains(got.Partial, msgCodexLinkedConfig+"settings.json") {
 		t.Fatalf("partial = %q", got.Partial)
+	}
+}
+
+func TestAgyGitSettingsLeaveTheGitCredentialsFileOut(t *testing.T) {
+	// Arrange
+	home := canonicalDir(t.TempDir())
+	credentials := filepath.Join(home, ".config", "git", "credentials")
+
+	// Act
+	reads := agyGitSettings(home)
+
+	// Assert
+	for _, read := range reads {
+		if read == credentials || read == filepath.Dir(credentials) {
+			t.Fatalf("%s is readable through %s", credentials, read)
+		}
+	}
+	if !slices.Contains(reads, filepath.Join(home, ".config", "git", "config")) {
+		t.Fatalf("git config is not readable: %v", reads)
+	}
+}
+
+func TestOpenCodeGitSettingsLeaveTheGitCredentialsFileOut(t *testing.T) {
+	// Arrange
+	xdg := canonicalDir(t.TempDir())
+	paths := openCodePaths{home: canonicalDir(t.TempDir()), xdgConfig: xdg}
+
+	// Act
+	reads := paths.gitSettings()
+
+	// Assert
+	if slices.Contains(reads, filepath.Join(xdg, "git")) || slices.Contains(reads, filepath.Join(xdg, "git", "credentials")) {
+		t.Fatalf("credentials are readable: %v", reads)
+	}
+	if !slices.Contains(reads, filepath.Join(xdg, "git", "ignore")) {
+		t.Fatalf("git ignore is not readable: %v", reads)
+	}
+}
+
+func TestAgyLinkedMCPConfigTargetIsWriteDenied(t *testing.T) {
+	// Arrange
+	home := canonicalDir(t.TempDir())
+	dotfiles := canonicalDir(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dotfiles, "mcp_config.json")
+	writeTree(t, dotfiles, map[string]string{"mcp_config.json": "{}"})
+	if err := os.Symlink(target, filepath.Join(home, AgyProfile.ConfigRelPath)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Act
+	targets, linked := agySettingsLinks(filepath.Join(home, ".gemini"), home)
+
+	// Assert
+	if !slices.ContainsFunc(targets, func(p sandbox.OwnedPath) bool { return p.Path == target }) || len(linked) == 0 {
+		t.Fatalf("targets = %+v, linked = %v", targets, linked)
 	}
 }

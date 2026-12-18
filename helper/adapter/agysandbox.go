@@ -127,7 +127,9 @@ func (g GenericCLI) protectAgy(plan *sandbox.Plan, workDir string) sandbox.Suppo
 		return sandbox.Support{Failure: msgAgyCheckFailed}
 	case startup == agyStartupNotSignedIn || loginErr != nil:
 		partial = append(partial, msgAgyNoLogin)
-	case login:
+	}
+	// A copied login is confirmed whatever the start check said of it.
+	if login {
 		confirm = append(confirm, msgAgyCredentials)
 	}
 	if agyHooksInProject(plan) {
@@ -228,10 +230,25 @@ func agyInstallReads(cliPath, binary string, known []string) []string {
 	return reads
 }
 
+// gitConfigFiles are the files git reads in its config folder. The folder
+// itself is not granted: it also holds `credentials` (git-credential-store
+// plaintext tokens).
+var gitConfigFiles = []string{"config", "ignore", "attributes"}
+
+// gitConfigFolderReads names those files one by one, so each becomes a
+// literal read rule and nothing else in the folder is readable.
+func gitConfigFolderReads(dir string) []string {
+	reads := make([]string, 0, len(gitConfigFiles))
+	for _, name := range gitConfigFiles {
+		reads = append(reads, filepath.Join(dir, name))
+	}
+	return reads
+}
+
 // agyGitSettings are git's own settings, read-only: without them every git
 // command fails on the settings the fresh home does not have.
 func agyGitSettings(realHome string) []string {
-	reads := []string{filepath.Join(realHome, ".gitconfig"), filepath.Join(realHome, ".config", "git")}
+	reads := append([]string{filepath.Join(realHome, ".gitconfig")}, gitConfigFolderReads(filepath.Join(realHome, ".config", "git"))...)
 	// Only a regular file: a folder value would become a subpath read rule.
 	if file := agyGitConfigFile(realHome); file != "" && !slices.Contains(reads, file) {
 		if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() {

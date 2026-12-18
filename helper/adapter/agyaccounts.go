@@ -54,10 +54,21 @@ func agySettingsTargets(root, home string) []sandbox.OwnedPath {
 	return targets
 }
 
-// agySettingsLinks is agySettingsTargets plus the names of the settings
+// agyUserFiles are agy's user-level config files, relative to the home
+// that holds .gemini: the settings and the MCP config this adapter manages.
+var agyUserFiles = []string{
+	filepath.Join(agyStateRel, "settings.json"),
+	AgyProfile.ConfigRelPath,
+}
+
+// agySettingsLinks is agySettingsTargets plus the names of the config
 // files that point out of root, for the status reasons.
 func agySettingsLinks(root, home string) ([]sandbox.OwnedPath, []string) {
-	return sandbox.ConfigFileTargets(root, []string{filepath.Join(home, agyStateRel, "settings.json")})
+	files := make([]string, 0, len(agyUserFiles))
+	for _, rel := range agyUserFiles {
+		files = append(files, filepath.Join(home, rel))
+	}
+	return sandbox.ConfigFileTargets(root, files)
 }
 
 // hiddenGemini is agyHiddenDirs for the user's home and, for an account with
