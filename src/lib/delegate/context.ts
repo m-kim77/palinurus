@@ -26,6 +26,8 @@ export interface DelegateLease {
   browser: BrowserController;
   tabs?: TabScope;
   activity?: ActivityReporter;
+  /** The run's own workspace: tab health issues of its tabs carry it, so the panel shows them on its screen. */
+  workspace?: { lane: string; name: string };
 }
 
 /** Lends tabs to runs and takes them back. Workspaces implement it. */
@@ -146,6 +148,7 @@ export function buildRunContext(input: RunContextInput): RunContext {
       ask: waits.ask,
       allowance: newSessionAllowance(),
       activity: lease.activity,
+      ...(lease.workspace ? { workspace: lease.workspace } : {}),
       ...(input.forceConfirm ? { forceConfirm: input.forceConfirm } : {}),
       ...(input.savedInfoLocked ? { savedInfoLocked: input.savedInfoLocked } : {}),
       ...(input.autoAllowHook ? { autoAllowHook: input.autoAllowHook } : {}),

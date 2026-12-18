@@ -174,6 +174,12 @@ describe('the vault of a delegated run', () => {
     expect(ctx.unlockVault).toBeUndefined();
   });
 
+  it('carries the run lane as its workspace, so slow-tab issues show on that lane', () => {
+    const { ctx } = buildRunContext(contextInput({ lease: { browser: fakeBrowser(), workspace: { lane: 'run-lane', name: 'Model (delegated)' } } }));
+
+    expect(ctx.workspace).toEqual({ lane: 'run-lane', name: 'Model (delegated)' });
+  });
+
   it('closes when the parent’s vault cannot be read mid-run: the last state is not kept', async () => {
     let broken = false;
     const fillSaved = vi.fn(async () => undefined);

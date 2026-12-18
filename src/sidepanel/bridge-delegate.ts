@@ -22,6 +22,8 @@ import { watchLaneTabs } from './bridge-call-tabs';
 import { laneReadClient, reserveAgentTab } from './bridge-lane';
 import { captureShare, handOverCaptures } from './sessions/capture-share';
 import { laneCard } from './bridge-pending';
+import { laneStops } from './lane-stop';
+import { tabHealth } from '../lib/browser/tab-health';
 import { captchaAsker } from './captcha-ask';
 import { freshCards, type CardKind, type CardKinds, type CardOwner, type CardQueue } from './card-queue';
 import { identityAsker } from './identity-ask';
@@ -111,11 +113,19 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
         if (owner?.kind === 'delegate') manager.stopByUser(owner.run);
       },
     });
-    const lease: DelegateLease = { browser: scope.browser(), tabs: scope };
+    const laneNow = store.get(grant.lane);
+    const lease: DelegateLease = { browser: scope.browser(), tabs: scope, ...(laneNow ? { workspace: { lane: grant.lane, name: laneNow.name } } : {}) };
+    // The card's 중지 reaches the run through its lane.
+    const unregisterStop = laneStops.register(grant.lane, () => {
+      const owner = store.get(grant.lane)?.owner;
+      if (owner?.kind === 'delegate') manager.stopByUser(owner.run);
+    });
     // Awaited by tabs.lease before the run starts (as the chat and the MCP calls await it).
     begun.set(lease, scope.begin());
     leaseEnds.set(lease, () => {
       unwatch();
+      unregisterStop();
+      tabHealth.clearLane(grant.lane);
       scope.end();
       ctrl.abort();
     });

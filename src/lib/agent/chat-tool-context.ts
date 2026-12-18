@@ -25,6 +25,7 @@ type PanelFields = Pick<
   | 'captchaNotice'
   | 'unlockVault'
   | 'clientId'
+  | 'workspace'
 >;
 
 export interface ChatToolContextInput extends PanelFields {

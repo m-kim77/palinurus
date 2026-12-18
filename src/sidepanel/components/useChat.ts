@@ -1,3 +1,5 @@
+import { laneStops } from '../lane-stop';
+import { tabHealth } from '../../lib/browser/tab-health';
 import { captchaAsker, type CaptchaPending } from '../captcha-ask';
 import { ActivityReporter } from '../../lib/activity/activity';
 import { connectionWorker } from '../../lib/activity/brand';
@@ -405,6 +407,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     guidanceRef.current = guidance ?? null;
     const ctrl = new AbortController();
     abort.current = ctrl;
+    // The slow-tab card's 중지 finds the run through its lane.
+    const unregisterStop = laneStops.register(laneId, () => ctrl.abort());
     // From the moment the run holds the lock: a tab the user drags into a session's group leaves
     // the run; losing the one it works in stops it (§4).
     const watch = watchChatRun(store, laneId, (tab, to) => {
@@ -514,6 +518,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         provider,
         browser: scope.browser(),
         tabs: scope,
+        workspace: { lane: lane.id, name: lane.store.get(lane.id)?.name ?? lane.view },
         folderRights: laneFolderRights(lane.id, { enabled: () => latestFiles.current.sessionScreen, connected: () => latestFiles.current.folders }),
         signal: ctrl.signal,
         memo: memo.current,
@@ -855,6 +860,8 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         onEvent,
       });
     } finally {
+      unregisterStop();
+      tabHealth.clearLane(laneId);
       guidance?.end();
       if (guidanceRef.current === guidance) guidanceRef.current = null;
       const sameChat = chatGen.current === sendGen;

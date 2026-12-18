@@ -8,6 +8,8 @@ import { tabHealth, type TabIssue } from '../lib/browser/tab-health';
 import { t } from '../lib/i18n';
 import { issueMessage } from '../lib/browser/tab-state';
 import type { CardQueue } from './card-queue';
+import { laneCard } from './bridge-pending';
+import type { PanelLanes } from './lanes';
 
 export interface TabSlowPending {
   issue: TabIssue;
@@ -30,24 +32,45 @@ export interface TabSlowDeps {
   cards: CardQueue;
   stop: (lane: LaneId) => void;
   goTo: (tabId: number) => void;
+  /** The lanes, so a tab that needs the user turns its workspace's tab group red like other help cards. */
+  lanes?: () => PanelLanes;
 }
 
 const cardId = (tabId: number) => `tab-health#${tabId}`;
 
+/** Needs the user (not just slow): the card counts as waiting on its lane. */
+const needsUser = (issue: TabIssue) => issue.kind !== 'slow';
+
+interface Shown {
+  /** Whose card and in which form: when it changes the slot is closed and a new one opened. */
+  key: string;
+  show: (card: TabSlowPending | null) => void;
+}
+
 /** Shows a card for every entry of the tab health list and takes it away when the entry goes. Returns how to stop. */
 export function followTabHealth(deps: TabSlowDeps): () => void {
-  const shown = new Map<number, (card: TabSlowPending | null) => void>();
+  const shown = new Map<number, Shown>();
+  const open = (issue: TabIssue): ((card: TabSlowPending | null) => void) => {
+    const id = cardId(issue.tabId);
+    const slot = deps.cards.slot<'tabslow'>(id, 'tabslow', { label: issue.owner ?? issue.alias, ...(issue.lane ? { lane: issue.lane } : {}) });
+    return issue.lane && needsUser(issue) && deps.lanes ? laneCard(deps.lanes(), issue.lane, 'help', id, slot) : slot;
+  };
   const sync = () => {
     const now = new Set<number>();
     for (const issue of tabHealth.all()) {
       now.add(issue.tabId);
-      let show = shown.get(issue.tabId);
-      if (!show) shown.set(issue.tabId, (show = deps.cards.slot<'tabslow'>(cardId(issue.tabId), 'tabslow', { label: issue.owner ?? issue.alias, ...(issue.lane ? { lane: issue.lane } : {}) })));
-      show({ issue, view: () => deps.goTo(issue.tabId), recheck: () => void tabHealth.recheck(issue.tabId), stop: () => issue.lane && deps.stop(issue.lane) });
+      const key = [issue.lane, issue.owner ?? issue.alias, needsUser(issue)].join('|');
+      let entry = shown.get(issue.tabId);
+      if (entry && entry.key !== key) {
+        entry.show(null);
+        entry = undefined;
+      }
+      if (!entry) shown.set(issue.tabId, (entry = { key, show: open(issue) }));
+      entry.show({ issue, view: () => deps.goTo(issue.tabId), recheck: () => void tabHealth.recheck(issue.tabId), stop: () => issue.lane && deps.stop(issue.lane) });
     }
-    for (const [tabId, show] of [...shown]) {
+    for (const [tabId, entry] of [...shown]) {
       if (now.has(tabId)) continue;
-      show(null);
+      entry.show(null);
       shown.delete(tabId);
     }
   };
@@ -55,7 +78,7 @@ export function followTabHealth(deps: TabSlowDeps): () => void {
   const off = tabHealth.subscribe(sync);
   return () => {
     off();
-    for (const show of shown.values()) show(null);
+    for (const entry of shown.values()) entry.show(null);
     shown.clear();
   };
 }

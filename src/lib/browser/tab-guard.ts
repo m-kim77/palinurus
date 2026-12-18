@@ -78,7 +78,7 @@ export const tabGuard = {
     return done;
   },
 
-  /** Chrome swapped the tab for another with a new id: `owner`'s hold moves with it, along with what the guard changed. */
+  /** Chrome swapped the tab for another with a new id: `owner`'s hold moves with it; the new tab is read and guarded on its own. */
   move(oldId: number, newId: number, owner: object): Promise<void> {
     const old = entries.get(oldId);
     if (!old?.owners.has(owner)) return tabGuard.acquire(newId, owner);

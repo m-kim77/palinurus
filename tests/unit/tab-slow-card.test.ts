@@ -67,3 +67,51 @@ describe('workspaces running at once', () => {
     expect(runLock.activeCount).toBe(0);
   });
 });
+
+describe('slow tab cards and the lane', () => {
+  beforeEach(() => tabHealth.reset());
+  const fakeLanes = () => {
+    const pending = new Set<string>();
+    const lanes = {
+      store: { addPending: (_l: string, p: { id: string }) => pending.add(p.id), removePending: (_l: string, id: string) => pending.delete(id) },
+      changed: vi.fn(),
+    };
+    return { lanes: lanes as never, pending };
+  };
+
+  it('raises the lane waiting state for a tab that needs the user, not for a plain slow one', () => {
+    const cards = new CardQueue();
+    const { lanes, pending } = fakeLanes();
+    const off = followTabHealth({ cards, goTo: vi.fn(), stop: vi.fn(), lanes: () => lanes });
+    tabHealth.set(issue());
+    expect(pending.size).toBe(0);
+    tabHealth.set(issue({ kind: 'frozen', blocking: true, token: 2 }));
+    expect(pending.size).toBe(1);
+    expect(cards.all()).toHaveLength(1);
+    tabHealth.clear(9);
+    expect(pending.size).toBe(0);
+    expect(cards.all()).toHaveLength(0);
+    off();
+  });
+
+  it('lets go of the lane waiting state when the follower stops', () => {
+    const cards = new CardQueue();
+    const { lanes, pending } = fakeLanes();
+    const off = followTabHealth({ cards, goTo: vi.fn(), stop: vi.fn(), lanes: () => lanes });
+    tabHealth.set(issue({ kind: 'timeout', blocking: true }));
+    expect(pending.size).toBe(1);
+    off();
+    expect(pending.size).toBe(0);
+  });
+
+  it('opens a new card when a later issue of the tab belongs to another lane', () => {
+    const cards = new CardQueue();
+    const off = followTabHealth({ cards, goTo: vi.fn(), stop: vi.fn() });
+    tabHealth.set(issue());
+    expect(cards.all()[0].owner).toEqual({ label: 'Claude Code ①', lane: 'lane-a' });
+    tabHealth.set(issue({ lane: 'lane-b', owner: 'Other', token: 2 }));
+    expect(cards.all()).toHaveLength(1);
+    expect(cards.all()[0].owner).toEqual({ label: 'Other', lane: 'lane-b' });
+    off();
+  });
+});

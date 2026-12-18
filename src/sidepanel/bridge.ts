@@ -40,6 +40,7 @@ import { linkedAbort, tabTakenAway, TABLESS_TOOLS, watchLaneTabs } from './bridg
 import type { Lane, LaneId, PendingKind } from '../lib/lane';
 import { laneReadClient, laneRunTabs } from './bridge-lane';
 import { laneCard } from './bridge-pending';
+import { laneStops } from './lane-stop';
 import { freshCards, useCardQueue, type CardKind, type CardKinds } from './card-queue';
 import type { PanelLanes } from './lanes';
 import { DELEGATE_TOOL_NAMES, DIRECT_DELEGATE_TOOLS, isDirectCall, delegateAutoAllow, delegateLabels, delegateToolDefs, describeDelegateCall, runDelegateCall } from '../lib/bridge/delegate';
@@ -169,7 +170,9 @@ export function useBridge(
       cards: cardQueue,
       stop: (lane) => {
         for (const session of mcp.current?.sessionsOf(lane) ?? []) link.current?.cancelSession(session);
+        laneStops.stop(lane);
       },
+      lanes: () => latest.current.lanes,
       goTo: (tabId) => void goToTab(tabId),
     });
     const onUpdated = (tabId: number, info: { discarded?: boolean; frozen?: boolean }) => {
@@ -431,7 +434,7 @@ export function useBridge(
     if (signal.aborted) return { text: 'Cancelled.', error: true };
     const store = latest.current.lanes.store;
     const own = lane ? sessions.current.get(lane.id) : undefined;
-    const sessionId = call.provenSessionId ? claimSession(call, lane?.id).sessionId : undefined;
+    const sessionId = claimSession(call, lane?.id).sessionId;
     const ctx = { activeSecrets: own?.secrets, turnSecrets: new Set<string>(), rawRequestSites: rawRequestSites(settings) };
     const owner = ownerOf(lane?.id, sessionId, ownTerminalSessions(latest.current.terminal));
     return runRecorded(callRecords, clientLabel(call.client), call.name, describeCall(call.name, call.args), () => listTabsOutput({ ids: lane ? store.tabsOf(lane.id) : [], aliases: lane ? store.aliasNumbers(lane.id) : new Map(), current: own?.current ?? undefined, mask: maskContextOf(ctx) }), owner);
