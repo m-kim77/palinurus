@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"maps"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -39,7 +40,7 @@ func (b *Bridge) accept(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadDeadline(deadline)
 	ws.SetWriteDeadline(deadline)
 	nonce := randomHex(16)
-	if ws.WriteJSON(Message{"type": "hello", "v": 1, "nonce": nonce}) != nil {
+	if ws.WriteJSON(Message{"type": "hello", "v": 1, "nonce": nonce, "caps": hubCaps, "build": hubBuild, "pid": os.Getpid()}) != nil {
 		return
 	}
 	auth, err := read(ws)
@@ -118,6 +119,15 @@ func (b *Bridge) accept(w http.ResponseWriter, r *http.Request) {
 		b.mu.Unlock()
 	}
 }
+
+// hubCaps and hubBuild are what this hub says about itself in hello, the
+// same fields as the Node bridge (mcp-bridge/src/protocol.ts): it forwards a
+// relay's call with its lane proof untouched, so it has "lane-proof". It does
+// not step down on request, so it does not offer "handover". hubBuild matches
+// the Node bridge's BRIDGE_BUILD for what a hub forwards and checks.
+var hubCaps = []string{"lane-proof"}
+
+const hubBuild = 1
 
 func (b *Bridge) fromRelayLocked(r *peer, m Message) {
 	if b.relaySessionLocked(r, m) {

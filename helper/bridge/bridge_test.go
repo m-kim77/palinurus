@@ -101,6 +101,10 @@ func TestRelayRoundTripAndTakeover(t *testing.T) {
 	if err := panel.ReadJSON(&hello); err != nil {
 		t.Fatal(err)
 	}
+	// The panel flags a hub without lane-proof or with a build below 1 as stale (mcp-bridge hubIsStale).
+	if caps, _ := hello["caps"].([]any); len(caps) != 1 || caps[0] != "lane-proof" || hello["build"] != float64(1) || hello["pid"] == nil {
+		t.Fatalf("hello = %v; want caps [lane-proof], build 1 and a pid", hello)
+	}
 	panel.WriteJSON(Message{"type": "auth", "role": "panel", "nonce": testToken, "proof": proof(testToken, "panel", hello["nonce"].(string), testToken)})
 	if err := panel.ReadJSON(&ready); err != nil || ready["type"] != "ready" {
 		t.Fatal(ready, err)

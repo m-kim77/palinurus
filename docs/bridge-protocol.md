@@ -74,6 +74,11 @@ hub                                   peer (panel or relay)
 |---|---|---|
 | `v` | number | `PROTOCOL_VERSION` = 1 (P:20). |
 | `nonce` | string | `randomHex(16)` = 32 lower-case hex chars (P:88-90, H:161). Peers accept hex of length 16–128 (`validNonce`, P:112-114). |
+| `caps` | string[] | Optional. `lane-proof`: the hub forwards a relay's call with its `tcall`/`targs`/`lproof` untouched. `handover`: the hub steps down when a relay with a higher `build` sends `{type:"handover", build}`. The Node bridge offers both; the Go helper's hub (`palinurus-helper mcp`) offers `lane-proof` only. |
+| `build` | number | Optional. `BRIDGE_BUILD`, raised when what a hub forwards or checks changes. |
+| `pid` | number | Optional. The hub's process id, shown in the panel's stale-hub notice. |
+
+A hub that sends no `caps` predates these fields. The panel treats a hub without `lane-proof`, or with a `build` below `MIN_HUB_BUILD`, as stale: relayed lanes get no tab there, so it says which process to restart.
 
 **`auth`** (peer → hub: H:176)
 ```json
