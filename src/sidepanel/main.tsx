@@ -2,6 +2,7 @@ import { restorePersonalMasks } from '../lib/agent/personal-masks';
 import { PERSONAL_MASK_TAB } from '../lib/native/session-values';
 import { missingPersonalIds, personalMasksByTab } from '../lib/vault/personal';
 import { VAULT_SESSION_KEY } from '../lib/vault/store';
+import { loadUserMaskRules } from '../lib/mask/user-rules';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import './styles.css';
@@ -20,4 +21,5 @@ chrome.tabs.onUpdated.addListener((id, info) => {
     void chrome.storage.session.get(key).then(data => { if (data[key]) void restore(); });
   }
 });
+void loadUserMaskRules();
 void restore().then(() => createRoot(document.getElementById('root')!).render(<App />));

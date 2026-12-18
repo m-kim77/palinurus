@@ -21,6 +21,7 @@ import {
 } from '../../../lib/vault/store';
 import { groupLogins } from '../../../lib/vault/logins';
 import { PersonalSection } from './PersonalSection';
+import { UserMaskSection } from './UserMaskSection';
 import { IdentitySection } from './IdentitySection';
 import { LoginSection } from './LoginSection';
 import { Info } from './Info';
@@ -323,6 +324,7 @@ export function VaultSection() {
           </div>
         </>
       )}
+      {loaded && <UserMaskSection />}
       {err && <div className="attach-error">{err}</div>}
     </section>
   );

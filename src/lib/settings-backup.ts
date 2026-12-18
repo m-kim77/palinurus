@@ -1,5 +1,6 @@
 import { DEFAULT_PORT } from '../../mcp-bridge/src/protocol';
 import { t } from './i18n';
+import { USER_MASK_KEY } from './mask/user-rules';
 import { trimSlash } from './providers/util';
 import { validSettingsFields, type Settings } from './settings-store';
 import { clampCap, clampPerSecond } from './recon/limiter';
@@ -38,6 +39,8 @@ export interface BackupImportReview {
 export function prepareBackupSettings(full: Settings, includeSecrets: boolean): Settings {
   // CLI accounts hold absolute paths of this computer, so they and the start choice that names them stay out of every backup.
   const { accounts: _accounts, startWith: _startWith, ...settings } = full;
+  // The user's "hide from the AI" values never leave the device, not even with secrets included.
+  delete (settings as Record<string, unknown>)[USER_MASK_KEY];
   if (includeSecrets) return structuredClone(settings);
   const providers = settings.providers.map(({ apiKey: _k, ...rest }) => rest);
   const bridge = settings.bridge ? (({ token: _t, ...rest }) => rest)(settings.bridge) : undefined;

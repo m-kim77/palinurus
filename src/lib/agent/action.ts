@@ -40,6 +40,7 @@ import { typedSecretMask } from '../mask/context';
 import { toolGroupRefusal } from './tool-defs';
 import { readLivePolicy, underLivePolicy } from './live-policy';
 import type { ConfirmAnswer, LivePolicy, ToolContext } from './tools';
+import { placeholderRefusal } from '../mask/user-rules';
 
 /** The tools that act on the page (or move it) and go through performAction. */
 /** The settle after load_all, at most: it settled the page in every round already. */
@@ -319,6 +320,8 @@ async function click(b: BrowserController, args: Record<string, unknown>, dialog
 async function typeText(ctx: ToolContext, args: Record<string, unknown>, dialog: boolean): Promise<Ran> {
   const b = ctx.browser;
   const text = String(args.text ?? '');
+  const refusal = placeholderRefusal(text);
+  if (refusal) throw new Error(refusal);
   const submit = parseBool(args.submit, false);
   const clear = parseBool(args.clear, true);
   const msg = await b.type(parseRef(args.ref), text, { clear, submit });

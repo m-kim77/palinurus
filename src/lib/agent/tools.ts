@@ -25,6 +25,7 @@ import { MASK, maskSecrets, type Step } from './steps';
 import { identityHintForUrl } from '../identity/hints';
 import type { IdentityConfirm } from '../identity/fill';
 import type { IdentityHint } from '../identity/profile';
+import { USER_MASKS_UNAVAILABLE, userMasksReady } from '../mask/user-rules';
 import { collectMaskSecrets, vaultHintsForUrl, type VaultEntry } from '../vault/store';
 import type { VaultUnlock } from './saved-fill';
 import type { WebOptions } from '../web/search';
@@ -321,6 +322,8 @@ async function savedConsole(run: string, level: 'all' | 'error' | 'warning', que
 const optionalText = (v: unknown): string | undefined => (v == null ? undefined : String(v));
 
 export async function executeTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  // Fail closed: output is never produced before the user's list of hidden values is loaded.
+  if (!(await userMasksReady())) return { text: USER_MASKS_UNAVAILABLE, error: true };
   if (masksMissingFor(ctx.tabs ? ctx.tabs.all() : [ctx.browser.tabId]) && !PERSONAL_TOOLS.some(t => t.name === name) &&
       !['list_files', 'read_file', 'present_table', 'web_search', 'finish_item'].includes(name)) {
     return { text: MASKS_UNAVAILABLE, error: true };

@@ -3,11 +3,27 @@ import { OllamaClient } from './ollama';
 import { OpenAIClient } from './openai';
 import type { LLMClient, ProviderConfig, ProviderKind } from './types';
 import { trimSlash } from './util';
+import { maskUserMessages } from '../mask/user-messages';
+import { USER_MASKS_UNAVAILABLE, userMasksReady } from '../mask/user-rules';
 
 export * from './types';
 export * from './thinking';
 
+/** The last gate before a model: the user's hidden values never leave in a message, whoever built it. */
+function withUserMasks(client: LLMClient): LLMClient {
+  const guarded = Object.create(client) as LLMClient;
+  guarded.chat = async (messages, ...rest) => {
+    if (!(await userMasksReady())) throw new Error(USER_MASKS_UNAVAILABLE);
+    return client.chat(maskUserMessages(messages), ...rest);
+  };
+  return guarded;
+}
+
 export function createClient(cfg: ProviderConfig): LLMClient {
+  return withUserMasks(createRawClient(cfg));
+}
+
+function createRawClient(cfg: ProviderConfig): LLMClient {
   switch (cfg.kind) {
     case 'ollama':
       return new OllamaClient(cfg);
