@@ -248,7 +248,7 @@ export class NativeHostManager {
           this.updateSession(msg.session_id, { account_id: msg.account_id });
           break;
         case 'helper': {
-          if (msg.message.type === 'pick_folder' || msg.message.type === 'check_folders') {
+          if (msg.message.type === 'pick_folder' || msg.message.type === 'check_folders' || msg.message.type === 'read_conversation') {
             this.sendPick(port, msg.message);
             break;
           }
@@ -321,7 +321,7 @@ export class NativeHostManager {
   }
 
   /** Remembers which panel asked (a folder path answer goes to it only), then sends. A request id that is already pending, from any panel, is refused. */
-  private sendPick(port: chrome.runtime.Port, message: Extract<ExtToHelperMessage, { type: 'pick_folder' | 'check_folders' }>): void {
+  private sendPick(port: chrome.runtime.Port, message: Extract<ExtToHelperMessage, { type: 'pick_folder' | 'check_folders' | 'read_conversation' }>): void {
     const asked = message.request_id;
     const fail = (code: string, text: string): void => {
       this.postToPanel(port, {
@@ -342,8 +342,8 @@ export class NativeHostManager {
     }
   }
 
-  /** An answer to pick_folder or check_folders goes to the panel that asked and is never broadcast; an unknown id is dropped. */
-  private relayPickAnswer(msg: Extract<HelperToExtMessage, { type: 'folder_picked' | 'folder_pick_cancelled' | 'folders_checked' | 'error' }>): void {
+  /** An answer containing private paths or session text goes to the panel that asked and is never broadcast; an unknown id is dropped. */
+  private relayPickAnswer(msg: Extract<HelperToExtMessage, { type: 'folder_picked' | 'folder_pick_cancelled' | 'folders_checked' | 'conversation' | 'error' }>): void {
     const id = msg.request_id;
     const pending = id === undefined ? undefined : this.pickRequests.get(id);
     if (id === undefined || !pending) return;
@@ -532,6 +532,7 @@ export class NativeHostManager {
 
       case 'folder_picked':
       case 'folder_pick_cancelled':
+      case 'conversation':
       case 'folders_checked':
         this.relayPickAnswer(msg);
         return;

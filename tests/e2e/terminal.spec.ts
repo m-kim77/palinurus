@@ -119,6 +119,7 @@ test('Terminal tab renders xterm I/O and sends resize when the top drawer opens,
       agents: [
         { id: 'claude', name: 'Claude Code', version: '1.0.0', tier: 'full' },
         { id: 'codex', name: 'Codex', version: '0.2.0', tier: 'experimental' },
+        { id: 'fake-cli', name: 'Fake CLI', version: 'e2e', tier: 'experimental', modes: ['developer'] },
       ],
     },
   });
@@ -143,7 +144,7 @@ test('Terminal tab renders xterm I/O and sends resize when the top drawer opens,
 
   await expect(panel.getByTestId('terminal-workspace-select')).toHaveValue('w1');
   await expect(panel.getByTestId('terminal-onboarding')).toContainText('에이전트를 선택하세요');
-  await expect(panel.getByTestId('terminal-workspace-mode-hint')).toContainText('Claude Code만 지원');
+  await expect(panel.getByTestId('terminal-workspace-mode-hint')).toContainText('운영체제 수준으로 보호');
   await expect(panel.getByTestId('terminal-view-mode-hint')).toContainText('접힌 그룹');
   await panel.getByTestId('terminal-tab-view-mode').selectOption('view');
   await expect(panel.getByTestId('terminal-view-mode-hint')).toContainText('앞으로 가져옵니다');
@@ -157,10 +158,20 @@ test('Terminal tab renders xterm I/O and sends resize when the top drawer opens,
   await expect(panel.getByTestId('terminal-tab-ws-submit')).toBeEnabled();
   await expect(panel.getByTestId('terminal-error')).toHaveCount(0);
   await panel.getByTestId('terminal-add-ws-toggle').click();
-  // Assistant mode hides experimental Codex
+  // Assistant mode follows the adapter's declared modes, not the tier: experimental Codex stays, the developer-only CLI goes.
   const assistantAgents = await panel.getByTestId('terminal-agent-select').locator('option').allTextContents();
   expect(assistantAgents.some((t) => t.includes('Claude Code'))).toBe(true);
-  expect(assistantAgents.some((t) => t.includes('Codex'))).toBe(false);
+  expect(assistantAgents.some((t) => t.includes('Codex'))).toBe(true);
+  expect(assistantAgents.some((t) => t.includes('Fake CLI'))).toBe(false);
+
+  // A chosen CLI that cannot run in assistant mode is reported, not swapped for another one.
+  await panel.getByTestId('terminal-workspace-select').selectOption('w2');
+  await panel.getByTestId('terminal-agent-select').selectOption('fake-cli');
+  await panel.getByTestId('terminal-workspace-select').selectOption('w1');
+  await expect(panel.getByTestId('terminal-agent-unsupported')).toContainText('이 CLI는 비서 모드를 지원하지 않습니다');
+  await expect(panel.getByTestId('terminal-agent-select')).toHaveValue('');
+  await panel.getByTestId('terminal-agent-select').selectOption('claude');
+  await expect(panel.getByTestId('terminal-agent-unsupported')).toHaveCount(0);
 
   // Start the session
   await panel.getByTestId('terminal-start').click();

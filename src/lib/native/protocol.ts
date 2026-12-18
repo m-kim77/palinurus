@@ -175,7 +175,15 @@ export interface ProtectionStatus {
 
 // ---------- Extension -> Helper (Section 4.1) ----------
 
+export interface Conversation {
+  session_id: string;
+  available: boolean;
+  busy: boolean;
+  messages: { role: 'user' | 'assistant'; text: string }[];
+}
+
 export type ExtToHelperMessage =
+  | { type: 'read_conversation'; session_id: string; request_id: string }
   | { type: 'hello'; version: string }
   | { type: 'refresh_agents'; version: string }
   | { type: 'list_workspaces' }
@@ -187,7 +195,7 @@ export type ExtToHelperMessage =
   | { type: 'pick_folder'; request_id?: string; kind?: PickFolderKind }
   /** Asks whether each stored folder path is still there. No dialog. Answered by folders_checked or error, both with this request_id. */
   | { type: 'check_folders'; request_id: string; paths: string[] }
-  | { type: 'init_workspace'; workspace_id: string; tools: ToolSpec[] }
+  | { type: 'init_workspace'; workspace_id: string; tools: ToolSpec[]; agent?: string }
   /**
    * Saves a photo into the session's own temp folder (the helper picks the folder, never the panel).
    * Answered by image_attached or an error, both with this request_id.
@@ -243,6 +251,7 @@ export type ExtToHelperMessage =
 // ---------- Helper -> Extension (Section 4.1 & 3.1) ----------
 
 export type HelperHelloMessage = {
+  conversation?: boolean;
   type: 'hello';
   version: string;
   os: string;
@@ -259,6 +268,7 @@ export type HelperHelloMessage = {
 };
 
 export type HelperToExtMessage =
+  | ({ type: 'conversation'; request_id: string } & Conversation)
   | HelperHelloMessage
   | { type: 'workspace_add_cancelled' }
   /** The folder the user picked: its canonical absolute path and last path element. */
@@ -552,6 +562,19 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
       return raw.request_id === undefined ? { type: 'folder_pick_cancelled' } : { type: 'folder_pick_cancelled', request_id: raw.request_id };
     }
 
+    case 'conversation': {
+      if (!isRequestId(raw.request_id) || !isNonEmptyString(raw.session_id) || typeof raw.busy !== 'boolean' || typeof raw.available !== 'boolean' ||
+          !Array.isArray(raw.messages) || raw.messages.length > 80 || (!raw.available && raw.messages.length)) return null;
+      const messages: Conversation['messages'] = [];
+      let size = 0;
+      for (const item of raw.messages) {
+        if (!isRecord(item) || (item.role !== 'user' && item.role !== 'assistant') || typeof item.text !== 'string') return null;
+        size += item.text.length;
+        if (size > 100000) return null;
+        messages.push({ role: item.role, text: item.text });
+      }
+      return { type: 'conversation', request_id: raw.request_id, session_id: raw.session_id, busy: raw.busy, available: raw.available, messages };
+    }
     case 'folders_checked': {
       if (!isRequestId(raw.request_id) || !Array.isArray(raw.results) || raw.results.length > MAX_CHECK_FOLDERS) return null;
       const results: FolderCheck[] = [];
@@ -613,6 +636,7 @@ export function parseHelperMessage(raw: unknown): HelperToExtMessage | null {
         sessions = parsed;
       }
       const out: HelperHelloMessage = { type: 'hello', version: raw.version, os: raw.os, agents };
+      if (raw.conversation === true) out.conversation = true;
       if (session !== undefined) out.session = session;
       if (sessions !== undefined) out.sessions = sessions;
       const secrets = sessionSecretsOf(raw);
@@ -800,6 +824,8 @@ export function parseExtMessage(raw: unknown): ExtToHelperMessage | null {
       return out;
     }
 
+    case 'read_conversation':
+      return isRequestId(raw.request_id) && isNonEmptyString(raw.session_id) ? { type: 'read_conversation', session_id: raw.session_id, request_id: raw.request_id } : null;
     case 'check_folders': {
       if (!isRequestId(raw.request_id) || !Array.isArray(raw.paths) || raw.paths.length > MAX_CHECK_FOLDERS) return null;
       if (!raw.paths.every(isPickedPath)) return null;
@@ -816,7 +842,8 @@ export function parseExtMessage(raw: unknown): ExtToHelperMessage | null {
         const category = item.category !== undefined && TOOL_CATEGORIES.has(item.category) ? item.category as ToolCategory : '';
         tools.push({ name: item.name, category });
       }
-      return { type: 'init_workspace', workspace_id: raw.workspace_id, tools };
+      if (!isOptionalString(raw.agent)) return null;
+      return { type: 'init_workspace', workspace_id: raw.workspace_id, tools, ...(raw.agent ? { agent: raw.agent } : {}) };
     }
 
     case 'attach_image': {

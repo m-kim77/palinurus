@@ -42,6 +42,10 @@ const HELPER_ERROR_TEXT: Record<string, (() => string) | undefined> = {
     '이 폴더의 Claude 설정(.claude/settings.json, .claude/hooks/guard)이 Palinurus가 만든 것이 아니거나 보호 규칙이 빠져 있습니다. 비서 모드에서 쓸 빈 폴더를 선택하세요.',
     'This folder\'s Claude settings (.claude/settings.json, .claude/hooks/guard) were not created by Palinurus or are missing its protection. Choose an empty folder for assistant mode.',
   ),
+  workspace_runs_code: () => t(
+    '이 폴더에 선택한 에이전트가 실행할 훅·플러그인·도구 설정이 있어 비서 모드로 시작하지 않았습니다. 그 설정을 지우거나 빈 폴더를 고르세요.',
+    'This folder has hook, plugin or tool settings the selected agent would run, so assistant mode did not start. Remove them or choose an empty folder.',
+  ),
   cli_node_not_found: () => t(
     '선택한 에이전트를 실행할 Node.js를 찾을 수 없습니다. Node.js를 설치하거나 셸 PATH에 추가한 뒤 헬퍼를 다시 연결하세요.',
     'The selected agent requires Node.js, but node was not found. Install Node.js or add it to your shell PATH, then reconnect the helper.',

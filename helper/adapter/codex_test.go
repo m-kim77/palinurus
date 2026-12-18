@@ -38,10 +38,11 @@ func newCodexFixture(t *testing.T) (Codex, string) {
 	return Codex{BinaryPath: bin, HelperPath: "/opt/palinurus/helper", CodexHome: realHome, TempDir: t.TempDir()}, realHome
 }
 
-func TestCodexCapabilitiesAreExperimentalDeveloperOnly(t *testing.T) {
+// The tier is only a label: the mode follows Modes (decision 2-1).
+func TestCodexCapabilitiesAreExperimentalAndOfferBothModes(t *testing.T) {
 	caps := Codex{}.Capabilities()
-	if caps.Tier != "experimental" || !slices.Equal(caps.Modes, []string{"developer"}) {
-		t.Fatalf("caps = %+v; want experimental, developer only", caps)
+	if caps.Tier != "experimental" || !slices.Equal(caps.Modes, []string{"developer", "assistant"}) {
+		t.Fatalf("caps = %+v; want experimental, developer and assistant", caps)
 	}
 }
 

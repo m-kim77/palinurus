@@ -148,6 +148,8 @@ test('ending a session asks first and stops only that session', async ({ openPan
   await helper({ type: 'exit', session_id: 's-two', code: 0, user_stopped: true });
   // The ended tab stays with its last output until the user closes it; the other session keeps running.
   await expect(page.getByTestId('terminal-exited')).toContainText('세션을 끝냈습니다.');
+  await expect(page.getByTestId('terminal-exited')).toContainText('읽기 전용');
+  await expect(page.getByTestId('terminal-restart')).toBeVisible();
   await expect(page.locator('.xterm-rows')).toContainText('BRAVO second session');
   await page.getByTestId('terminal-dismiss-ended').click();
   await expect(page.getByTestId('session-tab-s-two')).toHaveCount(0);
@@ -182,3 +184,90 @@ test('the session menu shows this session’s limits (orange and red) and no pho
   await expect.poll(async () => (await sentOf('remove_image')).length).toBe(1);
   await expect(page.getByTestId('session-photos')).toHaveCount(0);
 });
+
+test('CLI conversation isolates drafts, sends once and preserves the live terminal', async ({ openPanel }) => {
+  const { page, helper, emit, sentOf, sentInput } = await openTwoSessions(openPanel);
+  await expect(page.getByTestId('cli-chat')).toHaveText('대화 입력');
+  const sessions = [S1, S2].map((s) => ({ ...s, protection: { status: 'green', reasons: [], needs_confirm: false } }));
+  await emit({ kind: 'status', state: 'connected', sessions, session: sessions[1],
+    hello: { type: 'hello', conversation: true, version: '0.1.3', os: 'darwin', sessions, session: sessions[1], agents: [] } });
+  const reply = async (id: string, text: string, busy: boolean) => {
+    await expect.poll(async () => (await sentOf('read_conversation')).at(-1)?.session_id).toBe(id);
+    const request = (await sentOf('read_conversation')).at(-1)!;
+    await helper({type:'conversation', session_id:id, request_id:request.request_id, available:true, busy, messages:[{role:'assistant',text}]});
+  };
+  await page.getByTestId('cli-chat').click();
+  await reply(S2.session_id, '두 번째 답변', true);
+  const draft = page.getByTestId('cli-draft');
+  await draft.fill('다음 질문');
+  await draft.press('Enter');
+  expect(await sentInput(S2.session_id)).toEqual([]);
+  const stop = page.getByTestId('cli-conversation').getByRole('button', { name: '작업 중단' });
+  await stop.click();
+  await expect(stop).toBeDisabled();
+  expect(await sentInput(S2.session_id)).toEqual(['\x1b']);
+  await page.getByTestId('session-tab-s-one').click();
+  await page.getByTestId('cli-chat').click();
+  await reply(S1.session_id, '첫 번째 답변', false);
+  await expect(draft).toHaveValue('');
+  await expect(page.getByTestId('cli-conversation')).not.toContainText('두 번째 답변');
+  await draft.fill('첫 질문');
+  await draft.press('Enter');
+  await draft.press('Enter');
+  expect(await sentInput(S1.session_id)).toEqual(['\x1b[200~첫 질문\x1b[201~\r']);
+  await page.getByTestId('session-tab-s-two').click();
+  await expect(draft).toHaveValue('다음 질문');
+  await page.getByTestId('cli-raw').click();
+  await expect(page.locator('.xterm-rows')).toContainText('BRAVO');
+});
+
+test('a confirmed CLI request appears once in the narrow chat view with a formatted reply', async ({ openPanel }) => {
+  const { page, helper, emit, sentOf } = await openTwoSessions(openPanel);
+  const session = { ...S1, activity: 'idle', protection: { status: 'green', reasons: [], needs_confirm: false } };
+  await emit({ kind: 'status', state: 'connected', sessions: [session], session,
+    hello: { type: 'hello', conversation: true, version: '0.1.3', os: 'darwin', sessions: [session], session,
+      agents: [{ id: 'codex', name: 'Codex', tier: 'full' }] } });
+  await page.getByTestId('cli-chat').click();
+  await helper({ type: 'workspaces', workspaces: [{ workspace_id: 'w1', mode: 'assistant', name: '주문 관리', last_used: '2026-12-18T00:00:00Z' }] });
+  const request = async (count: number) => {
+    await expect.poll(async () => (await sentOf('read_conversation')).length).toBeGreaterThanOrEqual(count);
+    return (await sentOf('read_conversation')).at(-1)!.request_id;
+  };
+  const base = { type: 'conversation' as const, session_id: session.session_id, available: true, busy: false };
+  await helper({ ...base, request_id: await request(1), messages: [] });
+  const question = '열어 둔 탭에서 배송 일정을 정리해 줘.';
+  const draft = page.getByTestId('cli-draft');
+  await draft.fill(question);
+  await draft.press('Enter');
+  await helper({ ...base, request_id: await request(2), messages: [
+    { role: 'user', text: question },
+    { role: 'assistant', text: '주문 3건 중 2건은 오늘 도착해요.\n\n**오늘 도착**\n- 키보드 · 오후 2~4시\n- 마우스 · 오후 5~7시\n\n**내일 도착**\n- 모니터 받침대 · 시간 미정' },
+  ] });
+  const chat = page.getByTestId('cli-conversation');
+  await expect(chat.locator('.cli-user')).toHaveCount(1);
+  await expect(chat.locator('article li')).toHaveCount(3);
+  await expect(chat.getByRole('button', { name: '보내기' })).toBeVisible();
+  expect(await chat.evaluate((el) => el.scrollWidth <= el.clientWidth && el.clientHeight > 200)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath('terminal-chat.png') });
+});
+
+for (const agent of ['agy', 'opencode']) {
+  test(agent + ' keeps the live terminal and sends only to this session', async ({ openPanel }) => {
+    const { page, emit, sentInput, sentOf } = await openTwoSessions(openPanel);
+    const session = { ...S2, agent };
+    const sessions = [S1, session];
+    await emit({ kind: 'status', state: 'connected', session, sessions,
+      hello: { type: 'hello', conversation: true, version: '0.1.3', os: 'darwin', session, sessions, agents: [] } });
+    await page.getByTestId('cli-chat').click();
+    await expect(page.locator('.xterm-rows')).toBeVisible();
+    const draft = page.getByTestId('cli-draft');
+    await draft.fill('요약해 줘');
+    await draft.press('Enter');
+    await expect.poll(() => sentInput(S2.session_id)).toEqual(['\x1b[200~요약해 줘\x1b[201~\r']);
+    expect(await sentInput(S1.session_id)).toEqual([]);
+    expect(await sentOf('read_conversation')).toEqual([]);
+    await page.getByTestId('cli-raw').click();
+    await page.keyboard.type('x');
+    await expect.poll(async () => (await sentInput(S2.session_id)).at(-1)).toBe('x');
+  });
+}

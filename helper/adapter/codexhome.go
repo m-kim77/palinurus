@@ -127,7 +127,7 @@ func prepareCodexSessionHomeScanned(plan *sandbox.Plan, realHome, workDir string
 // codexLaunchHome returns the protected session's CODEX_HOME with the
 // Palinurus server added to the checked config. A home Protect did not make
 // (a direct adapter call) is made now.
-func codexLaunchHome(plan *sandbox.Plan, realHome, serverTable, workDir string) (string, error) {
+func codexLaunchHome(plan *sandbox.Plan, realHome, serverTable, workDir, instructions string) (string, error) {
 	home := filepath.Join(plan.ConfigDir(), codexSessionHomeName)
 	base, err := os.ReadFile(filepath.Join(plan.ConfigDir(), codexBaseConfigName))
 	if errors.Is(err, os.ErrNotExist) {
@@ -140,6 +140,11 @@ func codexLaunchHome(plan *sandbox.Plan, realHome, serverTable, workDir string) 
 		return "", err
 	}
 	config := string(base) + serverTable
+	if instructions != "" {
+		if config, err = withDeveloperInstructions(config, instructions); err != nil {
+			return "", err
+		}
+	}
 	if err := os.WriteFile(filepath.Join(home, codexConfigName), []byte(config), 0o600); err != nil {
 		return "", err
 	}

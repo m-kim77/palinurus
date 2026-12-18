@@ -95,6 +95,10 @@ export async function runTimed<T>(ctx: ToolContext, step: string, work: (run: To
     },
   });
   done = true;
+  if (result.status === 'aborted') {
+    tabHealth.clearIf(tabId, token);
+    return { out: { text: 'Stopped by the user. Check any pending action before retrying.', aborted: true, error: true } };
+  }
   if (result.status === 'ok') {
     tabHealth.clearIf(tabId, token);
     return { value: result.value };

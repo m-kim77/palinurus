@@ -320,6 +320,18 @@ describe('NativeHostManager', () => {
       expect((native.posted.at(-1) as { request_id: string }).request_id).not.toBe('sw-2');
     });
 
+    it('routes conversation text once, only to the requesting panel', async () => {
+      const { native, a, b } = await twoPanels();
+      const request = { type: 'read_conversation', session_id: 'sid', request_id: 'chat-1' };
+      a.emitMessage({ kind: 'helper', message: { ...request, path: '/ignored' } });
+      expect(native.posted.at(-1)).toEqual(request);
+      const answer = { ...request, type: 'conversation', available: true, busy: false, messages: [{ role: 'assistant', text: 'private' }] };
+      native.emitMessage(answer);
+      native.emitMessage(answer);
+      expect(a.posted).toEqual([{ kind: 'helper', message: answer }]);
+      expect(b.posted).toEqual([]);
+    });
+
     it('sends check_folders on and its answer only to the panel that asked', async () => {
       const { native, a, b } = await twoPanels();
       a.emitMessage({ kind: 'helper', message: { type: 'check_folders', request_id: 'chk-1', paths: ['/Users/me/a'], extra: 1 } });

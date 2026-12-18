@@ -87,6 +87,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
   const [paused, setPaused] = useState<{
     source: 'user' | 'tool';
     reason?: UserActionReason;
+    choices?: readonly string[];
     message?: string;
     resume: (note?: string) => void;
     stop: () => void;
@@ -418,7 +419,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       ctrl.abort();
     });
     setPauseRequested(false);
-    const waitForResume = (source: 'user' | 'tool', reason?: UserActionReason, message?: string) => {
+    const waitForResume = (source: 'user' | 'tool', reason?: UserActionReason, message?: string, choices?: readonly string[]) => {
       if (ctrl.signal.aborted) return Promise.resolve<UserActionResult>({ resumed: false });
       return new Promise<UserActionResult>((resolve) => {
         setPauseRequested(false);
@@ -433,6 +434,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         setPaused({
           source,
           reason,
+          choices,
           message,
           resume: (note) => finish({ resumed: true, note }),
           stop: () => {
@@ -542,7 +544,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
         activeSecrets: secrets.current,
         turnSecrets,
         clientId: chatClientId(lane.view),
-        requestUserAction: (reason, message) => waitForResume('tool', reason, message),
+        requestUserAction: (reason, message, choices) => waitForResume('tool', reason, message, choices),
         ask,
         allowance: allowance.current,
         activity,
@@ -730,7 +732,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
           trace = traceOffered(trace, e.added);
           break;
         case 'tool-start': {
-          const traced = traceCall(trace, e.call.name, mask.args(e.call.arguments));
+          const traced = traceCall(trace, e.call.name, mask.args(e.call.name === 'write_file' ? { path: e.call.arguments.path } : e.call.arguments));
           trace = traced.trace;
           traceSteps.set(e.call.id, traced.n);
           toolCallsCount += 1;

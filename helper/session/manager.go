@@ -196,6 +196,7 @@ func (m *AgentManager) Start(request StartRequest, adapter Adapter) (*Session, e
 		ctl.end()
 		return fail(tempFiles, err)
 	}
+	s.Transcript = spec.Transcript
 	s.tempFiles = tempFiles
 
 	if m.StartedGuard != nil {

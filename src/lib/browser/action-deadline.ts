@@ -15,6 +15,7 @@ export interface ActionClock {
 
 export type Timed<T> =
   | { status: 'ok'; value: T }
+  | { status: 'aborted' }
   | { status: 'timeout'; elapsedMs: number }
   /** Ended early by `cut` (the tab turned out frozen or discarded): not a timeout, the action's outcome is just as unknown. */
   | { status: 'cut'; why: string; elapsedMs: number };
@@ -37,9 +38,17 @@ export function timed<T>(work: (clock: ActionClock, signal: AbortSignal, live: (
   const limit = opts.ms ?? ACTION_TIMEOUT_MS;
   const slowAfter = opts.slowAfterMs ?? SLOW_AFTER_MS;
   const ctrl = new AbortController();
-  const relay = () => ctrl.abort();
-  if (signal?.aborted) ctrl.abort();
-  else signal?.addEventListener('abort', relay, { once: true });
+  if (signal?.aborted) return Promise.resolve({ status: 'aborted' });
+  let abortTimer: ReturnType<typeof setTimeout> | undefined;
+  const relay = () => {
+    ctrl.abort();
+    // Let cooperative work finish its cancellation first. A stalled Chrome call
+    // must never retain the lane lock, even while the clock is paused.
+    abortTimer = setTimeout(() => {
+      if (!over) finish({ status: 'aborted' });
+    }, 0);
+  };
+  signal?.addEventListener('abort', relay, { once: true });
 
   let used = 0;
   let startedAt = Date.now();
@@ -99,6 +108,8 @@ export function timed<T>(work: (clock: ActionClock, signal: AbortSignal, live: (
 
   return new Promise<Timed<T>>((resolve, reject) => {
     finish = (r) => {
+      over = true;
+      clearTimeout(abortTimer);
       signal?.removeEventListener('abort', relay);
       stopTimers();
       resolve(r);
@@ -110,6 +121,8 @@ export function timed<T>(work: (clock: ActionClock, signal: AbortSignal, live: (
       },
       (error: unknown) => {
         if (over) return;
+        over = true;
+        clearTimeout(abortTimer);
         signal?.removeEventListener('abort', relay);
         stopTimers();
         reject(error);

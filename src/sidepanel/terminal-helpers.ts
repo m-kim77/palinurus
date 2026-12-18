@@ -39,10 +39,9 @@ export function decodeBase64Bytes(b64: string): Uint8Array {
   return bytes;
 }
 
-/** Filters detected agents to those permitted for the chosen workspace mode (Section 0 Decision 2 & 4.1). */
+/** Keeps the agents whose adapter declares the mode. The tier is only a label and never decides it (decision 2-1). */
 export function filterAgentsForWorkspace(agents: readonly DetectedAgent[], mode: WorkspaceMode): DetectedAgent[] {
   return agents.filter((agent) => {
-    if (mode === 'assistant' && agent.tier === 'experimental') return false;
     if (agent.modes && !agent.modes.includes(mode)) return false;
     return true;
   });
@@ -65,7 +64,10 @@ export function workspaceModeLabel(mode: WorkspaceMode): string {
 
 export function workspaceModeHint(mode: WorkspaceMode): string {
   return mode === 'assistant'
-    ? t('비서 모드는 Claude Code만 지원하며 작업 폴더를 보호합니다.', 'Assistant mode protects the workspace and supports Claude Code only.')
+    ? t(
+        '비서 모드는 작업 폴더를 운영체제 수준으로 보호하고, 안전한 브라우저 도구는 묻지 않고 실행합니다. Codex·agy·OpenCode는 실험 등급입니다.',
+        'Assistant mode protects the workspace at the operating-system level and runs safe browser tools without asking. Codex, agy and OpenCode are experimental.',
+      )
     : t('개발자 모드는 CLI의 기본 권한 설정을 사용합니다.', 'Developer mode uses the CLI’s own permission settings.');
 }
 
@@ -79,4 +81,9 @@ export function terminalViewModeHint(mode: 'background' | 'view'): string {
 export function statusWorkspaceLabel(workspace: WorkspaceInfo | undefined, session: RunningSessionInfo | null): string {
   if (workspace) return workspace.name;
   return session ? t('삭제된 작업 공간', 'Removed workspace') : '—';
+}
+
+/** The "this CLI cannot run in this mode" notice shown instead of silently switching the chosen CLI. */
+export function agentModeUnsupportedMessage(): string {
+  return t('이 CLI는 비서 모드를 지원하지 않습니다', 'This CLI does not support assistant mode');
 }

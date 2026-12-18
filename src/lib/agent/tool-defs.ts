@@ -2,6 +2,7 @@ import { RECON_TOOLS, RECON_READ_ONLY } from './recon-defs';
 import type { ToolDef } from '../providers/types';
 import { WEB_TOOL } from '../web/tool';
 import type { ToolContext } from './tools';
+import { writable } from '../files/write';
 import { hasFolders } from '../files/rights';
 import { DELEGATE_TOOL_NAMES } from './delegated';
 import { savedInfoLocked } from './saved-info-lock';
@@ -394,6 +395,31 @@ const FILE_TOOLS: ToolDef[] = [
   },
 ];
 
+const DOWNLOAD_FILE_TOOL: ToolDef = {
+  name: 'download_file',
+  description: 'With user confirmation, save a direct public HTTPS link from this site (max 10 MiB) to a writable project folder. No redirects or login cookies.',
+  parameters: {
+    type: 'object',
+    properties: { ref: REF, path: { type: 'string', description: 'FolderName/file.pdf. Supports PDF, TXT, CSV, JSON, PNG, JPEG and WebP.' } },
+    required: ['ref', 'path'],
+  },
+};
+
+const WRITE_FILE_TOOL: ToolDef = {
+  name: 'write_file',
+  description: 'Save UTF-8 text or a session screenshot inside a writable project folder. Use a direct child such as Docs/report.md. A new file is numbered on collision. To edit, first read_file then supply its revision and the complete new text. Never retry a conflict without reading again.',
+  parameters: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'FolderName/file.txt, or a new filename to use the only writable folder.' },
+      text: { type: 'string', description: 'Complete file contents, at most 1 MiB.' },
+      revision: { type: 'string', description: 'Only for replacing the exact text file read previously.' },
+      capture: { type: 'string', description: 'Instead of text, a screenshot saved as @captures/example.jpg.' },
+    },
+    required: ['path'],
+  },
+};
+
 const UPLOAD_TOOL: ToolDef = {
   name: 'upload_file',
   description:
@@ -619,6 +645,7 @@ function allToolDefs(ctx: Pick<ToolContext, 'folderRights' | 'vision' | 'web' | 
     ...(ctx.tabs ? TAB_TOOLS : []),
     ...(ctx.web && !ctx.sites ? [WEB_TOOL] : []),
     ...(ctx.vision ? [SCREENSHOT_TOOL, VIEW_IMAGES_TOOL] : []),
+    ...(writable(ctx.folderRights).length ? [WRITE_FILE_TOOL, ...(ctx.requestUserAction ? [DOWNLOAD_FILE_TOOL] : [])] : []),
     ...(hasFolders(ctx.folderRights) || ctx.vision ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
     ...(hasVault ? [FILL_SAVED_TOOL] : []),
     ...(ctx.identity?.length ? [FILL_IDENTITY_TOOL] : []),

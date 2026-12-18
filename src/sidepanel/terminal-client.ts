@@ -12,6 +12,7 @@ import {
   TERMINAL_PORT_NAME,
   isPickedPath,
   type ActivityState,
+  type Conversation,
   type EffortLevel,
   type ExtToHelperMessage,
   type FolderCheck,
@@ -38,6 +39,7 @@ import { promptFromError, staleFoldersPrompt, withConfirmation, withoutConfirmat
 
 export {
   HELPER_INSTALL_CMD,
+  agentModeUnsupportedMessage,
   agentTierLabel,
   decodeBase64Bytes,
   filterAgentsForWorkspace,
@@ -459,7 +461,8 @@ export class TerminalClient {
     const workspace = this.snapshot.workspaces.find((w) => w.workspace_id === opts.workspace_id);
     if (workspace?.mode === 'assistant') {
       // The helper initializes the folder synchronously and replies only on failure.
-      this.sendHelper({ type: 'init_workspace', workspace_id: workspace.workspace_id, tools: WORKSPACE_TOOLS });
+      // The agent decides which CLI's files the folder gets (only Claude Code's are written into it).
+      this.sendHelper({ type: 'init_workspace', workspace_id: workspace.workspace_id, tools: WORKSPACE_TOOLS, agent: opts.agent });
     }
     if (!this.sendHelper(message)) {
       this.update({ starting: false, lastError: describeHelperError(undefined, 'NOT_CONNECTED') });
@@ -486,6 +489,13 @@ export class TerminalClient {
       kind: 'audit',
       event: session ? { ...event, session_id: session.session_id, workspace_id: session.workspace_id } : event,
     });
+  }
+
+  async conversation(sessionId: string): Promise<Conversation> {
+    const result = await this.request<Conversation>(
+      (request_id) => ({ type: 'read_conversation', request_id, session_id: sessionId }), 'chat', 5000);
+    if (result.session_id !== sessionId || !this.running.has(sessionId)) throw new Error('Session changed');
+    return result;
   }
 
   /** Keys typed in the terminal and the menu's helper keys go to the shown session. */
@@ -811,6 +821,9 @@ export class TerminalClient {
         return;
       case 'folder_pick_cancelled':
         if (msg.request_id) this.settle(msg.request_id, (p) => p.resolve(null));
+        return;
+      case 'conversation':
+        this.settle(msg.request_id, (p) => p.resolve(msg));
         return;
       case 'folders_checked':
         this.settle(msg.request_id, (p) => p.resolve(msg.results));

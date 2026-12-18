@@ -73,12 +73,13 @@ function batchRecord(got: Collected, label: string): Partial<ToolOutput> {
 async function finish(ctx: ToolContext, pageAfter: PageAfter, body: string, got: Collected, flags: BatchFlags): Promise<ToolOutput> {
   // After Stop the run is over: the page is not read again.
   if (flags.stopped) return { text: [body, ...got.extras].filter(Boolean).join('\n'), error: true, aborted: true, ...batchRecord(got, flags.label) };
-  // After a decline the run is over: nobody is waited for.
-  const captcha = ctx.signal?.aborted || flags.declined ? '' : await checkCaptcha(ctx);
-  const prefix = [body, ...got.extras, captcha].filter(Boolean).join('\n');
-  // Read again: the site limit may have changed during the steps or the CAPTCHA wait.
-  // The final read is held to the same 30 s limit as a single action's read.
-  const timedRun = await runTimed(ctx, stepWord('get_page'), async (run) => pageAfter(await withLatestPolicy(run), prefix, !flags.navigated, got.acted));
+  // Only a visible help card pauses the clock. The probe itself can hang on a frozen tab.
+  const timedRun = await runTimed(ctx, stepWord('get_page'), async (run, clock) => {
+    const captcha = run.signal?.aborted || flags.declined ? '' : await checkCaptcha(run, clock);
+    run.signal?.throwIfAborted();
+    const prefix = [body, ...got.extras, captcha].filter(Boolean).join('\n');
+    return pageAfter(await withLatestPolicy(run), prefix, !flags.navigated, got.acted);
+  });
   if ('out' in timedRun) return { ...timedRun.out, text: [body, ...got.extras, timedRun.out.text].filter(Boolean).join('\n'), ...batchRecord(got, flags.label) };
   const page = timedRun.value;
   return {
@@ -109,7 +110,12 @@ export async function runStepsTool(args: Record<string, unknown>, ctx: ToolConte
     // The tab did not answer: the page is not read again (it would hang too); the steps after it are not run.
     if (r.status === 'failed' && r.timedOut) return timedOutRun(check.steps, n, r, outcomes, got);
     if (r.status === 'failed' && r.fatal) return { text: `Error: ${r.msg}`, error: true, fatal: true, ...(got.steps.length ? { steps: got.steps } : {}) };
-    const outcome = await withCaptchaStop(ctx, outcomeOf(n, step, r), n < total);
+    let outcome = outcomeOf(n, step, r);
+    if (n < total && outcome.status === 'done' && !stopsRun(outcome)) {
+      const probe = await runTimed(ctx, stepWord('get_page'), (run) => captchaShown(run.browser));
+      if ('out' in probe) return { ...probe.out, ...batchRecord(got, describeCall('run_steps', args)) };
+      if (probe.value) outcome = { ...outcome, captcha: true };
+    }
     outcomes.push(outcome);
     if (stopsRun(outcome)) ended = outcome;
   }
@@ -126,12 +132,6 @@ function timedOutRun(steps: readonly PlannedStep[], n: number, r: Extract<Action
   return { text: `${formatRunHead(outcomes)}\n${outcomeLines(outcomes)}\nStep ${n} is unconfirmed: it may or may not have been done.`, error: true, timedOut: true, ...(got.steps.length ? { steps: got.steps } : {}) };
 }
 
-/** A step that brought up a CAPTCHA ends the run: the later steps would act on the challenge page. */
-async function withCaptchaStop(ctx: ToolContext, o: StepOutcome, more: boolean): Promise<StepOutcome> {
-  if (!more || stopsRun(o) || o.status !== 'done') return o;
-  return (await captchaShown(ctx.browser)) ? { ...o, captcha: true } : o;
-}
-
 async function fieldMeta(ctx: ToolContext, ref: number): Promise<FieldMeta> {
   const b = ctx.browser;
   if (typeof b.fieldState !== 'function') return { found: true, tag: 'input', inputType: 'text', role: 'textbox' };
@@ -144,7 +144,16 @@ interface FieldRun {
 }
 
 async function fillOne(ctx: ToolContext, field: PlannedField, n: number, total: number): Promise<FieldRun> {
-  const call = fieldCall(field, await fieldMeta(ctx, field.ref));
+  const meta = await runTimed(ctx, stepWord('get_page'), (run) => fieldMeta(run, field.ref));
+  if ('out' in meta && meta.out.aborted) return {
+    outcome: { ref: field.ref, status: 'stopped', detail: meta.out.text },
+    result: { status: 'aborted', msg: meta.out.text },
+  };
+  if ('out' in meta) return {
+    outcome: { ref: field.ref, status: 'failed', detail: meta.out.text },
+    result: { status: 'failed', timedOut: true, msg: meta.out.text },
+  };
+  const call = fieldCall(field, meta.value);
   if ('error' in call) return { outcome: { ref: field.ref, status: 'failed', detail: call.error } };
   if ('already' in call) return { outcome: { ref: field.ref, status: 'unchanged', detail: call.already } };
   const r = await performAction(call.tool, call.args, ctx, { logLabel: `fill_form ${n}/${total}: [${field.ref}]`, trackDocument: true, stepNote: `field ${n} of ${total} of fill_form` });
@@ -175,7 +184,11 @@ export async function fillFormTool(args: Record<string, unknown>, ctx: ToolConte
     else if (outcome.status === 'stopped') stopNote = `The user stopped the run at [${field.ref}]; the fields after it were not tried.`;
     else if (result?.status === 'done' && result.navigated) stopNote = `The page moved to another document after [${field.ref}]; the fields after it were not tried.`;
     else if (result?.status === 'done' && result.extras.dialogNotes.length) stopNote = `A dialog opened after [${field.ref}]; the fields after it were not tried.`;
-    else if (result?.status === 'done' && i + 1 < total && (await captchaShown(ctx.browser))) stopNote = `A CAPTCHA appeared after [${field.ref}]; the fields after it were not tried.`;
+    else if (result?.status === 'done' && i + 1 < total) {
+      const probe = await runTimed(ctx, stepWord('get_page'), (run) => captchaShown(run.browser));
+      if ('out' in probe) return { ...probe.out, ...batchRecord(got, describeCall('fill_form', args)) };
+      if (probe.value) stopNote = `A CAPTCHA appeared after [${field.ref}]; the fields after it were not tried.`;
+    }
   }
   const declined = outcomes.some((o) => o.status === 'declined');
   const stopped = outcomes.some((o) => o.status === 'stopped');

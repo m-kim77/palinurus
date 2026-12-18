@@ -8,7 +8,7 @@ import type { LaneId, LaneStore, TabId } from '../lib/lane';
 import type { LaneScope, LaneScopeSync } from '../lib/bridge/lane-tabs';
 
 /** Tools that read the user's folders or the session's captures only: they never get a tab (§3.1, "첫 브라우저 호출"). */
-export const TABLESS_TOOLS: ReadonlySet<string> = new Set(['list_files', 'read_file']);
+export const TABLESS_TOOLS: ReadonlySet<string> = new Set(['list_files', 'read_file', 'write_file']);
 
 export const tabTakenAway = (alias: string) =>
   `The user took ${alias} away from this session during the call, so the call was stopped; the action may not have happened. Call list_tabs to see the tabs you have.`;

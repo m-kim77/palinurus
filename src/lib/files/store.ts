@@ -24,7 +24,7 @@ const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 type PermHandle = FileSystemDirectoryHandle & {
   queryPermission?(d: { mode: 'read' }): Promise<PermissionState>;
-  requestPermission?(d: { mode: 'read' }): Promise<PermissionState>;
+  requestPermission?(d: { mode: 'read' | 'readwrite' }): Promise<PermissionState>;
   values(): AsyncIterable<FileSystemHandle>;
 };
 
@@ -128,8 +128,8 @@ export async function loadStoredHandle(id: string): Promise<StoredHandle | undef
   return { handle: rec.handle, permission, projectOnly: rec.projectOnly === true };
 }
 
-export async function requestHandlePermission(handle: FileSystemDirectoryHandle): Promise<boolean> {
-  return ((await (handle as PermHandle).requestPermission?.({ mode: 'read' })) ?? 'granted') === 'granted';
+export async function requestHandlePermission(handle: FileSystemDirectoryHandle, mode: 'read' | 'readwrite' = 'read'): Promise<boolean> {
+  return ((await (handle as PermHandle).requestPermission?.({ mode })) ?? (mode === 'read' ? 'granted' : 'denied')) === 'granted';
 }
 
 // ---------- project-only handles, resolved for the file tools ----------

@@ -65,10 +65,10 @@ func TestAssistantStartRefusesFoldersWithoutPalinurusProtection(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := newTestClient(t, hostConfig{workspaces: store, folders: testFolders{dir: dir},
-		presets: []agentPreset{{id: "fixture", adapter: assistantPreset{testPreset{script: "exec /bin/sleep 30"}}}}})
+		presets: []agentPreset{{id: "claude", adapter: assistantPreset{testPreset{script: "exec /bin/sleep 30"}}}}})
 
 	// Start without init, as an extension that skipped init_workspace would.
-	reply := startFailure(t, c, record.ID, "fixture")
+	reply := startFailure(t, c, record.ID, "claude")
 	if reply.Code != "workspace_not_initialized" || !strings.Contains(reply.Message, ".claude/settings.json") {
 		t.Fatalf("start = %+v", reply)
 	}

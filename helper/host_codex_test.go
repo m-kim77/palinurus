@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/m-kim77/palinurus/helper/adapter"
+	"github.com/m-kim77/palinurus/helper/transport"
 	"github.com/m-kim77/palinurus/helper/workspace"
 )
 
@@ -118,10 +120,10 @@ exec /bin/sleep 30
 	}
 }
 
-func TestExperimentalAgentsAreRefusedInAssistantWorkspaces(t *testing.T) {
+func TestDeveloperOnlyAgentsAreRefusedInAssistantWorkspaces(t *testing.T) {
 	bin := t.TempDir()
-	fake := filepath.Join(bin, "codex")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho codex-cli 0.177.1\n"), 0755); err != nil {
+	fake := filepath.Join(bin, "agy")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho 1.6.0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
@@ -131,13 +133,84 @@ func TestExperimentalAgentsAreRefusedInAssistantWorkspaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := newTestClient(t, hostConfig{workspaces: store, presets: []agentPreset{
-		{id: "codex", name: adapter.CodexName, adapter: adapter.Codex{BinaryPath: fake, HelperPath: "/bin/true", TempDir: t.TempDir()}},
+		{id: "agy", name: "agy", adapter: adapter.GenericCLI{Profile: adapter.AgyProfile, BinaryPath: fake, HelperPath: "/bin/true", TempDir: t.TempDir()}},
 	}})
 	c.send(map[string]any{
-		"type": "start", "workspace_id": record.ID, "agent": "codex",
+		"type": "start", "workspace_id": record.ID, "agent": "agy",
 		"mcp": map[string]any{"port": 18749, "token": "t"},
 	})
 	if got := c.receive("error").Code; got != "unsupported_workspace_mode" {
 		t.Fatalf("code = %q", got)
 	}
+}
+
+// startCodexInAssistantFolder starts a fake codex in an assistant workspace
+// that holds the given files and returns the first reply.
+func startCodexInAssistantFolder(t *testing.T, files map[string]string, extra map[string]any) wireReply {
+	t.Helper()
+	bin := t.TempDir()
+	fake := filepath.Join(bin, "codex")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.177.1\"; exit 0; fi\nif [ \"$1\" = \"--help\" ]; then exit 0; fi\nexec /bin/sleep 30\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	home, dir := t.TempDir(), t.TempDir()
+	for rel, content := range files {
+		path := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := workspace.NewStore(workspace.DefaultPath(home), home)
+	record, err := store.Add(dir, "assistant", "personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newTestClient(t, hostConfig{workspaces: store, folders: testFolders{dir: dir}, presets: []agentPreset{
+		{id: "codex", name: adapter.CodexName, adapter: adapter.Codex{BinaryPath: fake, HelperPath: "/bin/true", TempDir: t.TempDir(), CodexHome: t.TempDir()}},
+	}})
+	c.send(map[string]any{"type": "init_workspace", "workspace_id": record.ID, "tools": []map[string]string{}, "agent": "codex"})
+	start := map[string]any{"type": "start", "workspace_id": record.ID, "agent": "codex", "cols": 80, "rows": 24,
+		"mcp": map[string]any{"port": 18749, "token": "t"}}
+	for key, value := range extra {
+		start[key] = value
+	}
+	c.send(start)
+	return c.receiveAny()
+}
+
+func TestCodexAssistantStartNeedsNoClaudeFiles(t *testing.T) {
+	if got := startCodexInAssistantFolder(t, nil, nil); got.Type != "started" {
+		t.Fatalf("reply = %+v", got)
+	}
+}
+
+func TestCodexAssistantStartAsksBeforeUsingProjectSettingsAndRefusesHooks(t *testing.T) {
+	got := startCodexInAssistantFolder(t, map[string]string{".codex/rules/a.rules": ""}, nil)
+	if got.Type != "error" || got.Code != "protection_needs_confirm" {
+		t.Fatalf("project settings must ask first: %+v", got)
+	}
+	if got := startCodexInAssistantFolder(t, map[string]string{".codex/rules/a.rules": ""}, map[string]any{"confirm_partial": true}); got.Type != "started" {
+		t.Fatalf("a confirmed start must go on: %+v", got)
+	}
+	got = startCodexInAssistantFolder(t, map[string]string{".codex/hooks.json": "{}"}, map[string]any{"confirm_partial": true})
+	if got.Type != "error" || got.Code != "workspace_runs_code" {
+		t.Fatalf("a folder that makes Codex run hooks must be refused, confirmation or not: %+v", got)
+	}
+}
+
+// receiveAny reads the next reply whatever its type.
+func (c testClient) receiveAny() wireReply {
+	c.Helper()
+	frame, err := transport.Read(c.out)
+	if err != nil {
+		c.Fatal(err)
+	}
+	var reply wireReply
+	if err := json.Unmarshal(frame, &reply); err != nil {
+		c.Fatalf("reply = %s, %v", frame, err)
+	}
+	return reply
 }

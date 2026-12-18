@@ -581,3 +581,33 @@ func TestClaudeLaunchFilesGoToTheSessionSettingsFolder(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeClassicTranscriptBinding(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	bin := writeFakeClaude(t, dir, "exit 0")
+	c := Claude{Home: dir, TempDir: dir, ConfigDir: dir}
+	seen := map[string]bool{}
+	for _, cont := range []bool{false, false, true} {
+		spec, err := c.BuildLaunchSpec(LaunchParams{Mode: "developer", WorkDir: dir, HelperPath: bin, Continue: cont, MCPEnv: map[string]string{"PALINURUS_PORT": "18741", "PALINURUS_TOKEN": "fake-test-token"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for i, arg := range spec.Args {
+			if arg == "--session-id" {
+				ids = append(ids, spec.Args[i+1])
+			}
+		}
+		if cont {
+			if len(ids) > 0 || spec.Transcript != nil {
+				t.Fatal("unbound continue")
+			}
+		} else {
+			if len(ids) != 1 || seen[ids[0]] || spec.Transcript == nil {
+				t.Fatal("expected a fresh bound conversation")
+			}
+			seen[ids[0]] = true
+		}
+	}
+}

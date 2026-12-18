@@ -137,6 +137,16 @@ export function FolderRightsSheet({ laneId, projects, connected, applied, isRunn
     setBusy(true);
     setError('');
     try {
+      // Request Chrome's grant from the user's Apply gesture, never from a model call.
+      const missing = t('Chrome에서 폴더 쓰기를 허용하거나 읽기 전용을 선택하세요.', 'Allow folder writes in Chrome or choose read only.');
+      for (const f of project.folders) {
+        if (own(levels, f.id) !== 'rw' || !f.handleId) continue;
+        const stored = await loadStoredHandle(f.handleId);
+        if (!stored || !(await requestHandlePermission(stored.handle, 'readwrite'))) throw new Error(missing);
+      }
+      for (const s of staged) {
+        if (own(levels, s.key) === 'rw' && !(await requestHandlePermission(s.handle, 'readwrite'))) throw new Error(missing);
+      }
       let latest: Project = project;
       const chosen: Record<string, FolderRightLevel> = {};
       for (const f of project.folders) chosen[f.id] = own(levels, f.id) ?? 'off';
@@ -215,7 +225,7 @@ export function FolderRightsSheet({ laneId, projects, connected, applied, isRunn
             ＋ {t('폴더 추가', 'Add folder')}
           </button>
         )}
-        <p className="hint small">{t('파일 삭제와 외부 업로드는 읽기 및 쓰기여도 따로 허락을 받습니다.', 'Deleting files and uploading them to a site still ask you, even with read and write.')}</p>
+        <p className="hint small">{t('저장은 선택한 폴더 바로 아래에만 가능합니다. 하위 폴더는 따로 추가하세요. 외부 업로드는 별도 승인이 필요합니다.', 'Save directly in selected folders. Add subfolders separately. Uploads require approval.')}</p>
         {error && (
           <div className="attach-error" role="alert" data-testid="rights-error">
             {error}

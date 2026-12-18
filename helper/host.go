@@ -230,10 +230,11 @@ func describeSession(s *session.Session) *runningSession {
 }
 
 type helloMessage struct {
-	Type    string          `json:"type"`
-	Version string          `json:"version"`
-	OS      string          `json:"os"`
-	Agents  []detectedAgent `json:"agents"`
+	Conversation bool            `json:"conversation,omitempty"`
+	Type         string          `json:"type"`
+	Version      string          `json:"version"`
+	OS           string          `json:"os"`
+	Agents       []detectedAgent `json:"agents"`
 	// Session is the current session (the latest started), kept for older
 	// extensions; Sessions lists every running session, oldest first.
 	Session  *runningSession  `json:"session"`
@@ -322,6 +323,23 @@ func (h *host) handle(frame json.RawMessage) {
 		h.checkFolders(req)
 	case "start":
 		h.offLoop(func() { h.start(req) })
+	case "read_conversation":
+		if !validRequestID(req.RequestID) || req.RequestID == "" {
+			return
+		}
+		h.offLoop(func() {
+			messages, busy, ok := []session.ChatMessage{}, false, false
+			if s := h.sessions.Find(req.SessionID); s != nil && s.Transcript != nil {
+				messages, busy, ok = s.Transcript()
+				if h.sessions.Find(req.SessionID) != s {
+					ok = false
+				}
+			}
+			if !ok || messages == nil {
+				messages = []session.ChatMessage{}
+			}
+			h.send(map[string]any{"type": "conversation", "request_id": req.RequestID, "session_id": req.SessionID, "messages": messages, "busy": busy, "available": ok})
+		})
 	case "attach_image":
 		h.offLoop(func() { h.attachImage(req) })
 	case "remove_image":
@@ -336,7 +354,7 @@ func (h *host) handle(frame json.RawMessage) {
 }
 
 func (h *host) hello(extensionVersion string) {
-	hello := helloMessage{Type: "hello", Version: version, OS: runtime.GOOS, Agents: []detectedAgent{}}
+	hello := helloMessage{Type: "hello", Conversation: true, Version: version, OS: runtime.GOOS, Agents: []detectedAgent{}}
 	for _, agent := range h.presets {
 		if detection, _ := agent.adapter.Detect(); detection.Installed {
 			caps := agent.adapter.Capabilities()
@@ -413,11 +431,8 @@ func (h *host) start(req request) {
 	accountFolders := h.validAccountFolders(req.AccountFolders)
 	cliAdapter, accountPaths = h.withAccountFolders(cliAdapter, accountPaths, accountFolders)
 	otherAccounts := foldersWithout(accountFolders, ownAccountFolders(req.Agent, profileEnv))
-	if record.Mode == "assistant" {
-		if err := template.Verify(record.Path, ""); err != nil {
-			h.workspaceProtectionError(err)
-			return
-		}
+	if record.Mode == "assistant" && !h.verifyAssistantFolder(req, record.Path) {
+		return
 	}
 	detection, err := agent.adapter.Detect()
 	if _, ok := session.AsUserError(err); ok {
@@ -429,7 +444,13 @@ func (h *host) start(req request) {
 		return
 	}
 
-	plan, protection, ok := h.protection(req, cliAdapter, record.Path, accountPaths, otherAccounts)
+	// An assistant folder's instructions, memory and settings stay read-only
+	// for every CLI's session; this list is for this start only.
+	protectedPaths := accountPaths
+	if record.Mode == "assistant" {
+		protectedPaths = slices.Concat(accountPaths, sandbox.AssistantProtectedPaths(record.Path))
+	}
+	plan, protection, ok := h.protection(req, cliAdapter, record.Path, protectedPaths, otherAccounts)
 	if !ok {
 		return
 	}
@@ -464,6 +485,28 @@ func (h *host) start(req request) {
 // msgWorkspaceNotProtected names files relative to the workspace only.
 const msgWorkspaceNotProtected = "This folder's Claude settings were not created by Palinurus or are missing its protection " +
 	"(.claude/settings.json, .claude/hooks/guard). Choose an empty folder for assistant mode."
+
+// verifyAssistantFolder checks what the chosen CLI reads from an assistant
+// folder. A refusal (Claude's missing protection, or settings that make the
+// CLI run the folder's code) is reported and false is returned. Project
+// settings that only change behaviour ask first (orange), once per start.
+func (h *host) verifyAssistantFolder(req request, dir string) bool {
+	warnings, err := template.VerifyCLI(dir, "", req.Agent)
+	var runsHooks *template.RunsHooksError
+	switch {
+	case errors.As(err, &runsHooks):
+		h.protocolError("workspace_runs_code", runsHooks.Error()+". Remove it or choose an empty folder for assistant mode.", "")
+		return false
+	case err != nil:
+		h.workspaceProtectionError(err)
+		return false
+	case len(warnings) > 0 && !req.ConfirmPartial:
+		h.refuseStart("protection_needs_confirm", msgProtectionConfirm,
+			sandbox.Status{Level: sandbox.LevelOrange, Reasons: warnings, NeedsConfirm: true}, nil)
+		return false
+	}
+	return true
+}
 
 func (h *host) workspaceProtectionError(err error) {
 	var local *template.LocalSettingsError
@@ -592,7 +635,7 @@ func (h *host) initWorkspace(req request) {
 		h.workspaceError(err)
 		return
 	}
-	err = template.Init(template.Options{Dir: record.Path, Mode: record.Mode, Tools: req.Tools})
+	err = template.Init(template.Options{Dir: record.Path, Mode: record.Mode, Tools: req.Tools, CLI: req.Agent})
 	switch {
 	case err == nil:
 	case errors.Is(err, template.ErrNotProtected):

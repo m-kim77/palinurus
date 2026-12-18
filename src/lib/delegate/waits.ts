@@ -19,6 +19,7 @@ export interface ApprovalQuestion {
 
 export interface HelpRequest {
   reason: UserActionReason;
+  choices?: readonly string[];
   message: string;
 }
 
@@ -51,7 +52,7 @@ export interface WaitHost {
 /** A run's wait hooks for its ToolContext, and the user's latest "done, go on" for waitIfPaused. */
 export interface RunWaits {
   ask: AskChoice;
-  requestUserAction: (reason: UserActionReason, message: string) => Promise<UserActionResult>;
+  requestUserAction: (reason: UserActionReason, message: string, choices?: readonly string[]) => Promise<UserActionResult>;
   captchaNotice: (notice: CaptchaNotice) => CaptchaNoticeHandle;
   confirmIdentity?: IdentityConfirm;
   /**
@@ -120,10 +121,10 @@ export function runWaits(host: WaitHost, user: DelegateUser): RunWaits {
   };
   const ask: AskChoice = (what, kind, h, offer) =>
     guarded(open('approval', kind, what), (signal) => user.ask(host.run, { what, kind, ...(h ? { host: h } : {}), ...(offer ? { offer } : {}) }, signal), 'deny' as ConfirmChoice);
-  const requestUserAction = async (reason: UserActionReason, message: string): Promise<UserActionResult> => {
+  const requestUserAction = async (reason: UserActionReason, message: string, choices?: readonly string[]): Promise<UserActionResult> => {
     const help = user.help;
     if (!help) return nobody({ resumed: false });
-    const res = await guarded(open('user', reason, message), (signal) => help(host.run, { reason, message }, signal), { resumed: false } as UserActionResult);
+    const res = await guarded(open('user', reason, message), (signal) => help(host.run, { reason, message, ...(choices ? { choices } : {}) }, signal), { resumed: false } as UserActionResult);
     if (res.resumed && !host.signal.aborted) resume = res;
     return res;
   };

@@ -23,7 +23,7 @@ export function ChatSection({ settings, save, terminal }: SectionProps) {
           checked={!!settings.sessionScreen}
           onChange={(on) => save({ ...settings, sessionScreen: on })}
           label={t('새 세션 화면 (미리보기)', 'New session screen (preview)')}
-          desc={t('채팅 보기 여러 개, 프로젝트와 폴더 권한, 터미널 세션 탭(최대 8개)을 씁니다.', 'Several chat views, projects and folder rights, and terminal session tabs (up to 8).')}
+          desc={t('여러 채팅, 프로젝트 폴더 권한, 터미널 세션 탭과 보호된 Codex·Claude Code의 대화 보기를 씁니다.', 'Multiple chats, project folder rights, terminal tabs and chat for protected Codex and Claude Code sessions.')}
         />
       </section>
       {settings.sessionScreen && (

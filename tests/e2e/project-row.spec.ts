@@ -155,7 +155,7 @@ test('a chat view keeps its project and rights across a panel reload, and a clos
 test('an external MCP session sees no folder until the user gives it one in its rights sheet, and a lowered right works at once', async ({ openPanel }) => {
   const port = await freePort();
   const token = randomBytes(32).toString('hex');
-  const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), sessionScreen: true, bridge: { enabled: true, port, token } });
+  const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), sessionScreen: true, delegateModels: ['mock'], bridge: { enabled: true, port, token } });
   const folder = await seedProject(page);
   const claude = await mcpClient('claude-code', port, token);
   try {
@@ -175,6 +175,18 @@ test('an external MCP session sees no folder until the user gives it one in its 
     await expect(page.getByTestId('rights-sheet')).toHaveCount(0);
     expect(textOf(await claude.callTool({ name: 'list_files', arguments: {} }))).toContain('a.txt');
 
+    const request = claude.callTool({ name: 'delegate_task', arguments: { model: 'Mock · mock-model', task: 'read the page', request_folders: true } });
+    const grant = page.getByTestId('delegate-folders');
+    await expect(grant).toBeVisible();
+    await expect(grant.locator('select')).toHaveValue('none');
+    await expect(grant.locator('option[value="write"]')).toHaveCount(0);
+    await grant.locator('select').selectOption('read');
+    await grant.getByRole('button', { name: '적용하고 시작' }).click();
+    const started = JSON.parse(textOf(await request));
+    expect(started.offered_tools).toContain('read_file');
+    expect(started.offered_tools).not.toContain('write_file');
+    await claude.callTool({ name: 'get_delegate_result', arguments: { run: started.run, wait_seconds: 10 } });
+
     // Taking the right back works on the session's very next call.
     await external.getByTestId('project-row-open').click();
     await expect(page.getByTestId(`rights-${folder}-ro`)).toBeChecked();
@@ -186,3 +198,23 @@ test('an external MCP session sees no folder until the user gives it one in its 
     await claude.close();
   }
 });
+
+for (const level of ['rw', 'ro']) {
+  test('project ' + level + ' checks live write rights, numbers collisions and edits only with a revision', async ({ openPanel }) => {
+    const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), sessionScreen: true });
+    const folder = await seedProject(page);
+    await openSheetFor(page);
+    await page.getByTestId('rights-' + folder + '-' + level).check();
+    await page.getByTestId('rights-apply').click();
+    await expect(page.getByTestId('rights-sheet')).toHaveCount(0);
+    await page.getByTestId('chat-input').fill('scenario:project-write');
+    await page.getByTestId('send').click();
+    await expect(page.getByTestId('send')).toBeVisible({ timeout: 30000 });
+    const files = await page.evaluate(async () => {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('docs');
+      const read = async (name: string) => (await (await dir.getFileHandle(name)).getFile()).text();
+      return [await read('a.txt'), await read('a (2).txt').catch(() => null)];
+    });
+    expect(files).toEqual(level === 'rw' ? ['edited', 'second'] : ['hello', null]);
+  });
+}

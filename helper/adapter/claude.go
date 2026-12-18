@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/google/uuid"
 	"github.com/m-kim77/palinurus/helper/sandbox"
 	"github.com/m-kim77/palinurus/helper/session"
 )
@@ -149,6 +150,7 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
+	var transcript session.Transcript
 	var protectedArgs []string
 	if params.Plan != nil {
 		// The settings Protect checked; the settings folder is never opened
@@ -164,6 +166,9 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 		launch, err := claudeProtectedLaunch(params.Plan, params.Mode, resume)
 		if err != nil {
 			return session.LaunchSpec{}, err
+		}
+		if cwd, err := claudeStartDir(params.Plan, params.WorkDir); err == nil {
+			transcript = claudeTranscript(c.configDirOrDefault(), cwd, launch.args[len(launch.args)-1])
 		}
 		protectedArgs = append([]string{"--settings", launch.settings, "--strict-mcp-config"}, launch.args...)
 		if params.Mode != "assistant" && helpOffers(claudePath, "--setting-sources", cliEnv, searchPath) {
@@ -232,6 +237,16 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 		args = append(args, "--resume", params.ResumeSessionID)
 	case params.Continue:
 		args = append(args, "--continue")
+	case filepath.IsAbs(params.WorkDir):
+		// Bind a fresh interactive launch to one transcript even in the classic UI.
+		// Never infer an existing --continue thread from other projects or accounts.
+		id := uuid.NewString()
+		args = append(args, "--session-id", id)
+		cwd := params.WorkDir
+		if real, err := filepath.EvalSymlinks(cwd); err == nil {
+			cwd = real
+		}
+		transcript = claudeTranscript(c.configDirOrDefault(), cwd, id)
 	}
 
 	if _, userSet := os.LookupEnv(mcpAutoBackgroundEnv); !userSet {
@@ -239,10 +254,11 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 	}
 
 	return session.LaunchSpec{
-		Path:      claudePath,
-		Args:      args,
-		Env:       cliEnv,
-		TempFiles: []string{mcpPath, promptPath},
+		Transcript: transcript,
+		Path:       claudePath,
+		Args:       args,
+		Env:        cliEnv,
+		TempFiles:  []string{mcpPath, promptPath},
 	}, nil
 }
 

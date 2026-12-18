@@ -18,7 +18,7 @@ import { LaneDelegateTabs, type LaneGrant, type LaneId, type LentTab, type TabId
 import { createClient } from '../lib/providers';
 import { syncServedModel } from '../lib/providers/served';
 import { loadSettings } from '../lib/settings-store';
-import { attention, bridgeAsk } from './bridge-ask';
+import { attention, bridgeAsk, waitForCard, ANSWER_WAIT_MS } from './bridge-ask';
 import { watchLaneTabs } from './bridge-call-tabs';
 import { laneReadClient, reserveAgentTab } from './bridge-lane';
 import { captureShare, handOverCaptures } from './sessions/capture-share';
@@ -226,6 +226,23 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
         show: card(run, 'approval', 'confirm'),
         notify: () => attention(`delegate-confirm-${noteSeq++}`, t(`${who}: 사이드 패널에서 허용하거나 거부하세요.`, `${who}: allow or deny it in the side panel.`)),
       });
+    },
+    help: (run, request, signal) => {
+      const who = whoOf(run);
+      const show = card(run, 'help', 'confirm');
+      return waitForCard<import('../lib/agent/tools').UserActionResult>(signal, { resumed: false }, (done) => {
+        show({
+          what: request.message, kind: 'click', client: who, tab: tabAlias(run),
+          help: { choices: request.choices, tabId: runScopes.get(run)?.current, resume: (note) => done({ resumed: true, note }) },
+          answer: () => {
+            const owner = recordOf(run)?.requester.session;
+            if (owner) void manager.stop(owner, run);
+            done({ resumed: false });
+          },
+        });
+        const clear = attention('delegate-help-' + noteSeq++, t('위임 작업에 도움이 필요합니다.', 'A delegated task needs your help.'));
+        return () => { show(null); clear(); };
+      }, ANSWER_WAIT_MS + 1000);
     },
     captcha: (run, notice: CaptchaNotice) => {
       const who = whoOf(run);

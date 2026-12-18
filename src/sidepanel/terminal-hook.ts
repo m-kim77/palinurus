@@ -17,6 +17,7 @@ export interface TerminalController extends TerminalSnapshot {
   startSession: (opts: StartSessionOptions) => void;
   auditPersonal: (event: PersonalAudit, sessionId?: string | null) => void;
   audit: (event: AuditEvent, sessionId?: string | null) => void;
+  conversation?: TerminalClient['conversation'];
   sendInput: (data: string, sessionId?: string) => void;
   sendResize: (cols: number, rows: number) => void;
   requestReplay: (sessionId?: string) => void;
@@ -77,6 +78,7 @@ export function useTerminal(enabled: boolean): TerminalController {
       startSession: (opts: StartSessionOptions) => client.startSession(opts),
       auditPersonal: (event: PersonalAudit, sessionId?: string | null) => client.auditPersonal(event, sessionId),
       audit: (event: AuditEvent, sessionId?: string | null) => client.audit(event, sessionId),
+      conversation: (id: string) => client.conversation(id),
       sendInput: (data: string, sessionId?: string) => client.sendInput(data, sessionId),
       sendResize: (cols: number, rows: number) => client.sendResize(cols, rows),
       requestReplay: (sessionId?: string) => client.requestReplay(sessionId),

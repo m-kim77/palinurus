@@ -60,6 +60,7 @@ export function delegateToolDefs(offer: DelegateOffer): ToolDef[] {
         properties: {
           model: { type: 'string', enum: [...offer.models], description: 'The model connection, by the name Palinurus shows.' },
           task: { type: 'string', description: 'The task, as the user would write it in the panel chat, with its completion conditions.' },
+          request_folders: { type: 'boolean', description: 'Only when the task needs project files. Ask the user to choose folders and access for this run before starting. Default false, no files.' },
           max_steps: { type: 'integer', description: `Tool steps at most, 1 to ${MAX_STEPS_CAP}; default: the panel chat's step limit.` },
           tab: { type: 'string', description: 'One of your tabs (T1, T2…) to start in; it is lent to the run until it ends. Omitted: a new tab.' },
         },
@@ -102,6 +103,7 @@ export interface DelegateCall {
 }
 
 export interface DelegateCallDeps {
+  chooseFolders?: (model: string, task: string) => Promise<import('../delegate').DelegateScope | undefined>;
   manager: Pick<DelegateManager, 'start' | 'waitFor' | 'stop' | 'cancelStart'>;
   /** The settings the call was checked against. */
   settings: Settings;
@@ -193,7 +195,11 @@ async function start(args: Record<string, unknown>, deps: DelegateCallDeps): Pro
   if (args.tab != null && (typeof args.tab !== 'string' || !/^\s*t?\s*\d+\s*$/i.test(args.tab))) return refuse('bad_arguments', 'tab must be one of your tabs, like "T1".');
   const tab = typeof args.tab === 'string' ? `T${/\d+/.exec(args.tab)![0]}` : undefined;
   if (deps.signal?.aborted) return CANCELLED;
+  const scope = args.request_folders === true ? await deps.chooseFolders?.(model.label, task) : undefined;
+  if (deps.signal?.aborted) return CANCELLED;
+  if (args.request_folders === true && !scope) return refuse('scope_denied', 'No project folders available or access declined. Do not retry without the user.');
   const started = await deps.manager.start({
+    ...(scope ? { scope } : {}),
     requester: { session: deps.owner, client: deps.client },
     connection: model.provider.id,
     task,

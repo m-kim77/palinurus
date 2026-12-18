@@ -162,7 +162,38 @@ function BridgeCardBody({ card }: { card: BridgeCard }) {
   }
 }
 
+function DelegateFolders({ p, folders }: { p: BridgePending; folders: NonNullable<BridgePending['folders']> }) {
+  const [levels, setLevels] = useState<Record<string, 'none' | 'read' | 'write'>>({});
+  return <div className="confirm-bar" role="alertdialog" data-testid="delegate-folders">
+    <b>{p.client} · {t('이번 위임의 폴더 권한', 'Folders for this delegation')}</b>
+    <div className="confirm-text">{p.what}</div>
+    {folders.items.map((item) => <label className="row" key={item.id}>{item.name}
+      <select value={levels[item.id] ?? 'none'} onChange={(e) => setLevels({ ...levels, [item.id]: e.target.value as 'none' | 'read' | 'write' })}>
+        <option value="none">{t('사용 안 함', 'Off')}</option>
+        <option value="read">{t('읽기 전용', 'Read only')}</option>
+        {item.writable && <option value="write">{t('읽기 및 쓰기', 'Read and write')}</option>}
+      </select>
+    </label>)}
+    <button onClick={() => folders.grant(folders.items.map(({ id }) => ({ id, access: levels[id] ?? 'none' })))}>{t('적용하고 시작', 'Apply and start')}</button>
+    <button className="ghost" onClick={() => p.answer('deny')}>{t('취소', 'Cancel')}</button>
+  </div>;
+}
+
 function ConfirmCard({ p }: { p: BridgePending }) {
+  if (p.folders) return <DelegateFolders p={p} folders={p.folders} />;
+  if (p.help) {
+    const { tabId, choices, resume } = p.help;
+    return <div className="confirm-bar" role="alertdialog" data-testid="delegate-help">
+      <b>{p.client} · {p.tab} {t('도움 요청', 'Needs help')}</b>
+      <div className="confirm-text" style={{ whiteSpace: 'pre-wrap' }}>{p.what}</div>
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        {!choices && tabId != null && <button className="ghost" onClick={() => void chrome.tabs.update(tabId, { active: true }).catch(() => {})}>{t('탭 보기', 'View tab')}</button>}
+        {choices ? choices.map((label, i) => <button key={i} onClick={() => resume(String(i + 1))}>{label}</button>) :
+          <button onClick={() => resume()}>{t('계속', 'Continue')}</button>}
+        <button className="danger" onClick={() => p.answer('deny')}>{t('중지', 'Stop')}</button>
+      </div>
+    </div>;
+  }
   return (
     <div className="confirm-bar" data-testid="bridge-confirm-bar" role="alertdialog">
       {(p.tab || p.site) && <small className="muted" data-testid="bridge-confirm-target" dir="ltr">{[p.tab, p.site].filter(Boolean).join(' · ')}</small>}

@@ -17,6 +17,7 @@ import { consoleLog } from '../browser/console';
 import { networkLog, type NetEntry } from '../browser/network';
 import { CAPTURES_DIR, getCaptureFile, hasCaptures, isCapturesPath, listCaptureEntries } from '../files/captures';
 import { formatSize, isImageFile, isProbablyText, readTextFile, fileToDataUrl } from '../files/store';
+import { readRevision, writeProjectFile } from '../files/write';
 import { getFileWithRights, listFilesWithRights, type FolderRights, type RightedFolder } from '../files/rights';
 import { parseBool } from './history';
 import { normalizeTable, type TableData } from './table';
@@ -116,7 +117,7 @@ export interface ToolContext {
    * Interactive chat only: pauses the run so the user can log in, solve a CAPTCHA, complete 2FA, etc.
    * Absent in automation and MCP bridge runs, so request_user_action is not offered there.
    */
-  requestUserAction?: (reason: UserActionReason, message: string) => Promise<UserActionResult>;
+  requestUserAction?: (reason: UserActionReason, message: string, choices?: readonly string[]) => Promise<UserActionResult>;
   /** Settings for the web_search tool; absent = no web search (turned off, or an automation run). */
   web?: WebOptions;
   /** Look only: no clicking, typing or other changes to the page, and navigation stays on the site (AI test suggestions). */
@@ -372,21 +373,24 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   }
   try {
     if (PERSONAL_TOOLS.some(tool => tool.name === name)) return await runPersonal(name, args, ctx);
-    if (name === 'get_page') {
-      const r = await runTimed(ctx, stepWord(name), (run) => getPage(run, args.detail));
+    const read = async (work: (run: ToolContext) => Promise<ToolOutput>) => {
+      const r = await runTimed(ctx, stepWord(name), work);
       return 'out' in r ? r.out : r.value;
-    }
-    if (name === 'get_page_text') return await pageTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId);
-    if (name === 'search_text') return await searchTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId);
-    if (name === 'get_html') return await getHtmlTool(b, args, { detail: resolveDetail(undefined, ctx.pageDetail), rawSites: ctx.rawRequestSites ?? [], mask: typedSecretMask(ctx) });
-    if (name === 'list_images') return await listImagesTool(b, args, typedSecretMask(ctx), ctx.clientId);
-    if (name === 'view_images') return await viewImagesTool(b, args, { vision: ctx.vision, sites: ctx.sites, mask: typedSecretMask(ctx), signal: ctx.signal, client: ctx.clientId });
+    };
+    if (name === 'get_page') return await read((run) => getPage(run, args.detail));
+    if (name === 'get_page_text') return await read(() => pageTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId));
+    if (name === 'search_text') return await read(() => searchTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId));
+    if (name === 'get_html') return await read(() => getHtmlTool(b, args, { detail: resolveDetail(undefined, ctx.pageDetail), rawSites: ctx.rawRequestSites ?? [], mask: typedSecretMask(ctx) }));
+    if (name === 'list_images') return await read(() => listImagesTool(b, args, typedSecretMask(ctx), ctx.clientId));
+    if (name === 'view_images') return await read((run) => viewImagesTool(b, args, { vision: ctx.vision, sites: ctx.sites, mask: typedSecretMask(ctx), signal: run.signal, client: ctx.clientId }));
     if (name === 'ask_page') return await askPageTool(args, ctx);
     if (name === 'find') {
       const query = String(args.query ?? '').trim();
       if (!query) return { text: 'find needs a non-empty query.', error: true };
       const max = Math.min(50, Math.max(1, Number(args.max) || 20));
-      const found = await b.find(query, max);
+      const result = await runTimed(ctx, stepWord(name), () => b.find(query, max));
+      if ('out' in result) return result.out;
+      const found = result.value;
       // The query is not echoed: a part of a hidden value typed as a query would come back verbatim.
       if (!found.length) return { text: 'No visible elements matched the query.' };
       const lines = found.map((e) => `[${e.ref}] ${e.role}${e.name ? ` "${e.name}"` : ''}${e.hint ? ` {${e.hint}}` : ''}${e.inView ? '' : ' (off-screen)'}`);
@@ -408,7 +412,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     if (name === 'endpoint_map') return await reconSource(args, ctx, (entries) => endpointMapTool(args, entries));
     if (name === 'check_security_headers') return await reconSource({}, ctx, async (entries) => securityHeadersTool(args, entries, (await b.tab().catch(() => undefined))?.url ?? '', maskContextOf(ctx)));
     if (RECON_DEEP_TOOLS.has(name)) return await reconDeepTool(name, args, ctx);
-    if (name === 'screenshot') return await screenshotTool(b, args, collectMaskSecrets(ctx, 'screenshot'), ctx.clientId);
+    if (name === 'screenshot') return await read((run) => screenshotTool(b, args, collectMaskSecrets(ctx, 'screenshot'), ctx.clientId, run.signal));
     if (name === 'present_table') {
       const table = normalizeTable(args);
       if (!table.rows.length) return { text: 'present_table needs at least one row (rows: array of arrays of cell texts, columns: array of headers).', error: true };
@@ -419,7 +423,9 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     }
     if (name === 'check_links') return checkLinks(ctx, parseBool(args.same_origin, true), Math.min(300, Math.max(1, Number(args.max) || 100)));
     if (name === 'check_accessibility') {
-      const r = await b.accessibilityAudit();
+      const result = await runTimed(ctx, stepWord(name), () => b.accessibilityAudit());
+      if ('out' in result) return result.out;
+      const r = result.value;
       const total = Object.values(r.counts).reduce((a, n) => a + n, 0);
       const lines = [
         `Accessibility audit: ${total} issue${total === 1 ? '' : 's'} (${Object.entries(r.counts)
@@ -452,6 +458,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       if (!entries.length) return { text: 'No files.' };
       return { text: entries.map((e) => (e.kind === 'dir' ? `${e.path}/` : `${e.path} (${formatSize(e.size)})`)).join('\n') };
     }
+    if (name === 'download_file') return await read((run) => writeProjectFile(args, run, true));
+    if (name === 'write_file') return await writeProjectFile(args, ctx);
     if (name === 'read_file') {
       const path = String(args.path ?? '');
       const file = isCapturesPath(path) ? getCaptureFile(ctx.clientId, path) : await getFileWithRights(ctx.folderRights, path);
@@ -464,7 +472,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       if (!(await isProbablyText(file))) return { text: `${path} is a binary file (${formatSize(file.size)}); cannot read it as text.`, error: true };
       const r = await readTextFile(file, Number(args.offset) || 0);
       return {
-        text: `File ${path} (${r.total != null ? `${r.total} chars` : formatSize(file.size)}${r.more ? `, showing from ${Number(args.offset) || 0}; call again with offset=${r.nextOffset} for more` : ''}):\n${r.text}`,
+        text: `File ${path}${isCapturesPath(path) ? '' : await readRevision(ctx, path, file)} (${r.total != null ? `${r.total} chars` : formatSize(file.size)}${r.more ? `, showing from ${Number(args.offset) || 0}; call again with offset=${r.nextOffset} for more` : ''}):\n${r.text}`,
       };
     }
     if (name === 'web_search') {
@@ -487,7 +495,9 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const prefix = `User resumed after manual action (${reason}).${note ? `\nUser note: ${note}` : ''}`;
       try {
         // The user may have changed the rules (or locked the vault) while the run waited.
-        return await withPage(await withLatestPolicy(ctx), prefix, false);
+        const needs = await checkBeforeAction(ctx);
+        if (needs) return needs;
+        return await read(async (run) => withPage(await withLatestPolicy(run), prefix, false));
       } catch (e) {
         return { text: `${prefix}\n\n(Could not read page snapshot: ${(e as Error).message})` };
       }
@@ -502,7 +512,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
 }
 
 /** The tools that go to the tab's page: checked against the tab's state before they run. */
-const PAGE_TOOLS = new Set([...ACTIONS, 'run_steps', 'fill_form', 'get_page', 'get_page_text', 'screenshot', 'find', 'ask_page', 'search_text', 'get_html']);
+const PAGE_TOOLS = new Set([...ACTIONS, 'run_steps', 'fill_form', 'get_page', 'get_page_text', 'screenshot', 'find', 'ask_page', 'search_text', 'get_html', 'list_images', 'view_images', 'check_accessibility', 'download_file']);
 
 /** One action as its own call: the action, then the page (only what changed when possible). */
 async function singleAction(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
@@ -520,15 +530,24 @@ async function singleUntimed(name: string, args: Record<string, unknown>, ctx: T
   if (r.status === 'stopped') return { text: r.msg, error: true, fatal: true, step: r.step };
   if (r.status === 'aborted') return { text: r.msg, error: true, aborted: true, ...(r.step ? { step: r.step } : {}) };
   const extras = extrasText(r.extras);
-  const captcha = await (clock ? clock.whilePaused(() => checkCaptcha(ctx)) : checkCaptcha(ctx));
-  // Read again: the site limit may have changed during the action or the CAPTCHA wait.
-  const out = await pageAfterAction(await withLatestPolicy(ctx), [r.msg, extras, captcha].filter(Boolean).join('\n'), true);
-  if (out.fatal) return { ...out, step: r.step };
-  return {
-    ...out,
-    step: r.step,
-    ...(r.secretValue ? { label: name === 'type' ? describeCall(name, { ...args, text: MASK }) : describeCall(name, args), secretValue: r.secretValue } : {}),
+  const afterSingle = async (ctx: ToolContext, clock: ActionClock): Promise<ToolOutput> => {
+    const captcha = await checkCaptcha(ctx, clock);
+    ctx.signal?.throwIfAborted();
+    // Read again: the site limit may have changed during the action or the CAPTCHA wait.
+    const out = await pageAfterAction(await withLatestPolicy(ctx), [r.msg, extras, captcha].filter(Boolean).join('\n'), true);
+    if (out.fatal) return { ...out, step: r.step };
+    return {
+      ...out,
+      step: r.step,
+      ...(r.secretValue ? { label: name === 'type' ? describeCall(name, { ...args, text: MASK }) : describeCall(name, args), secretValue: r.secretValue } : {}),
+    };
   };
+  if (!clock) {
+    // wait/load_all have their own action budget. Their follow-up reads still need a deadline.
+    const read = await runTimed(ctx, stepWord('get_page'), (run, deadline) => afterSingle(run, deadline));
+    return 'out' in read ? read.out : read.value;
+  }
+  return afterSingle(ctx, clock);
 }
 
 /**
@@ -672,6 +691,7 @@ async function withPage(ctx: ToolContext, prefix: string, allowDelta: boolean, d
   const maskList = collectMaskSecrets(ctx);
   const shot = ctx.vision ? await pageShot(ctx.browser, collectMaskSecrets(ctx, 'screenshot')) : {};
   const images = ctx.vision ? [shot.image ?? ''].filter(Boolean) : undefined;
+  if (ctx.signal?.aborted) return { text: 'Page read cancelled.', aborted: true };
   const memo = ctx.memo;
   // Store raw unmasked snapshot in memo so future diff baselines stay accurate; mask only what goes to the model.
   const delta = allowDelta && canDiff(memo, ctx.browser.tabId, detail) ? diffSnapshot(memo.text, snap) : null;

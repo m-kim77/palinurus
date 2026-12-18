@@ -151,6 +151,7 @@ func (g GenericCLI) paramsFromSession(s *session.Session) LaunchParams {
 		params.SessionEnvDir = s.Plan.MCPDir()
 		params.Plan, params.WorkDir = s.Plan, s.Dir
 		params.Effort = s.Effort
+		params.Mode = s.Mode
 	}
 	params.MCPEnv = spec.MCPEnv
 	return params
@@ -252,10 +253,24 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 			TempFiles: []string{sessionEnvPath, profile},
 		}, nil
 	}
+	assistantOpenCode := g.Profile.ID == OpenCodeProfile.ID && params.Mode == "assistant"
+	assistantConfig := ""
+	if assistantOpenCode {
+		// Top-level instructions and approvals go through the session's own
+		// config, never the workspace.
+		assistantConfig, err = g.openCodeAssistantConfig(envDir)
+		if err != nil {
+			_ = os.Remove(sessionEnvPath)
+			return session.LaunchSpec{}, err
+		}
+	}
 	if wrapOpenCode {
 		// OpenCode has no sandbox of its own: the whole process runs under
 		// the session's Seatbelt profile (§5.4).
 		config, _ := openCodeSessionConfig(envValue(g.openCodeEnv(), "OPENCODE_CONFIG_CONTENT"))
+		if assistantOpenCode {
+			config = assistantConfig
+		}
 		wrapped, profile, err := g.openCodeLaunch(params.Plan, cliPath, args, env, params.WorkDir)
 		if err != nil {
 			_ = os.Remove(sessionEnvPath)
@@ -275,11 +290,16 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 		// get the flag in openCodeLaunch, so it is never doubled.
 		args = slices.Concat([]string{openCodeStandaloneFlag}, args)
 	}
+	launchEnv, tempFiles := cliEnv, []string{sessionEnvPath}
+	if assistantOpenCode {
+		launchEnv = append(slices.Clone(cliEnv), "OPENCODE_CONFIG_CONTENT="+assistantConfig)
+		tempFiles = append(tempFiles, filepath.Join(envDir, openCodeInstructionsName))
+	}
 	return session.LaunchSpec{
 		Path:      cliPath,
 		Args:      args,
-		Env:       cliEnv,
-		TempFiles: []string{sessionEnvPath},
+		Env:       launchEnv,
+		TempFiles: tempFiles,
 	}, nil
 }
 

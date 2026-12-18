@@ -14,6 +14,7 @@ export interface TerminalAdapter {
   reset: () => void;
   fit: () => void;
   focus: () => void;
+  setReadOnly?: (value: boolean) => void;
   onData: (listener: (data: string) => void) => { dispose: () => void };
   dispose: () => void;
 }
@@ -70,6 +71,7 @@ export function createXtermAdapter(): TerminalAdapter {
         // Ignore fit attempts while container has zero dimensions (e.g. hidden tab)
       }
     },
+    setReadOnly(value) { term.options.disableStdin = value; },
     focus() {
       term.focus();
     },
@@ -90,6 +92,7 @@ export const MIN_TERMINAL_ROWS = 3;
 
 export interface TerminalCanvasProps {
   active: boolean;
+  autoFocus?: boolean;
   sessionId: string | null;
   drawerOpen: boolean;
   subscribeOutput: (fn: OutputListener) => () => void;
@@ -102,6 +105,7 @@ export interface TerminalCanvasProps {
 
 export function TerminalCanvas({
   active,
+  autoFocus = true,
   sessionId,
   drawerOpen,
   subscribeOutput,
@@ -205,8 +209,9 @@ export function TerminalCanvas({
   }, [drawerOpen, active, sessionId]);
 
   useEffect(() => {
-    if (active && sessionId && !drawerOpen) adapterRef.current?.focus();
-  }, [active, sessionId, drawerOpen]);
+    adapterRef.current?.setReadOnly?.(!sessionId);
+    if (autoFocus && active && sessionId && !drawerOpen) adapterRef.current?.focus();
+  }, [active, sessionId, drawerOpen, autoFocus]);
 
   return <div className="terminal-canvas" data-testid="terminal-canvas" ref={containerRef} />;
 }

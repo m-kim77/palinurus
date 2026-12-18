@@ -86,8 +86,14 @@ describe('filterAgentsForWorkspace', () => {
     { id: 'dev-only-full', name: 'DevFull', tier: 'full', modes: ['developer'] },
   ];
 
-  it('hides experimental agents and developer-only agents in assistant mode', () => {
-    expect(filterAgentsForWorkspace(agents, 'assistant').map((a) => a.id)).toEqual(['claude']);
+  it('keeps experimental agents in assistant mode and drops only those whose modes exclude it', () => {
+    expect(filterAgentsForWorkspace(agents, 'assistant').map((a) => a.id)).toEqual(['claude', 'codex']);
+  });
+
+  it('lets a declared assistant mode through whatever the tier is', () => {
+    const declared: DetectedAgent[] = [{ id: 'x', tier: 'experimental', modes: ['assistant'] }];
+    expect(filterAgentsForWorkspace(declared, 'assistant').map((a) => a.id)).toEqual(['x']);
+    expect(filterAgentsForWorkspace(declared, 'developer')).toEqual([]);
   });
 
   it('allows full and experimental agents in developer mode', () => {
@@ -395,6 +401,7 @@ describe('TerminalClient', () => {
         message: {
           type: 'init_workspace',
           workspace_id: 'w-assist',
+          agent: expect.any(String),
           tools: expect.arrayContaining([
             { name: 'get_page', category: 'read' },
             { name: 'click', category: 'action' },

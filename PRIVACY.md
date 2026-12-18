@@ -33,7 +33,11 @@ If you save logins (ID and password) or other values such as tokens, e-mail addr
 
 If you use the Recon tools to capture an identity (the cookies and authorization header of an account you are signed in to, for comparing what two accounts can see on a site you test), it is kept only in memory (`chrome.storage.session`), never written to disk or to backups, and is gone when the browser closes. The AI model and MCP clients get only its name; its values are sent only to the site it was captured on.
 
+A project folder granted read and write access can receive text, edited files and session captures. For direct link downloads the panel requests confirmation and fetches a public HTTPS link from the current site without credentials. Files you save in a project remain on disk after the session ends.
+
 ## The optional terminal and the local helper
+
+When you select Chat in a supported terminal session (protected Codex or a Claude Code session with a known session ID), the helper reads recent structured messages from that session’s local Codex or Claude Code transcript. Only the requesting panel receives user and assistant text and task state. The panel keeps this view in memory and does not add it to recent chats. The CLI controls its own transcript storage. Messages you send through this view go to that CLI just like terminal input.
 
 The terminal is off by default. When you turn it on, Chrome asks for the optional `nativeMessaging` permission, and the extension talks to the **helper**, a small program you install on your computer (`install.sh`, from our public GitHub repository). The helper runs the AI command-line tool you chose and passes its screen to the side panel. It does not download or run remote code, and the extension cannot give it a command string, only an id.
 
@@ -98,6 +102,8 @@ Palinurus는 **사용자가 고른** AI 모델이 브라우저 탭을 읽고 조
 Recon 도구로 계정 정보(테스트하는 사이트에서 두 계정이 볼 수 있는 것을 비교하려고, 로그인된 계정의 쿠키와 인증 헤더를 캡처한 것)를 저장하면 메모리 전용 저장소(`chrome.storage.session`)에만 보관되고, 디스크나 백업에 쓰이지 않으며 브라우저를 닫으면 사라집니다. AI 모델과 MCP 클라이언트에는 이름만 전달되고, 값은 캡처한 사이트로만 전송됩니다.
 
 ## 선택 기능: 터미널과 로컬 헬퍼
+
+보호된 Codex 세션이나 시작할 때 대화 ID를 지정한 Claude Code 세션에서 **대화**를 열면 헬퍼가 해당 CLI의 로컬 기록에서 최근 질문과 답변, 작업 상태를 읽어 요청한 패널에만 전달합니다. 패널은 이를 메모리에만 보관하며 최근 채팅에 추가하지 않습니다. 원래 기록은 각 CLI가 관리합니다. **대화 입력**만 제공하는 경우에는 대화 파일을 읽지 않습니다. 두 화면에서 보낸 메시지는 터미널 입력과 같이 해당 CLI에 전달됩니다.
 
 터미널은 기본 꺼짐입니다. 켜면 Chrome이 선택 권한 `nativeMessaging`을 묻고, 확장은 사용자가 컴퓨터에 설치한 작은 프로그램인 **헬퍼**와 통신합니다(`install.sh`, 공개 GitHub 저장소). 헬퍼는 사용자가 고른 AI 명령줄 도구를 실행하고 그 화면을 사이드 패널에 전달합니다. 원격 코드를 받거나 실행하지 않으며, 확장은 헬퍼에 명령 문자열이 아니라 id만 보낼 수 있습니다.
 

@@ -548,6 +548,12 @@ func TestClaudeSandboxRealSessionRecords(t *testing.T) {
 		if err != nil || len(results) != len(steps) {
 			t.Fatalf("%s: %v, %d results: %s", name, err, len(results), out)
 		}
+		if name == "new conversation" {
+			messages, _, ok := spec.Transcript()
+			if !ok || len(messages) < 2 || messages[0].Role != "user" || messages[len(messages)-1].Role != "assistant" {
+				t.Errorf("missing structured conversation for the isolated Claude session: ok=%v messages=%d", ok, len(messages))
+			}
+		}
 		return results, spec.Args
 	}
 	cat := func(history int) []claudeStep {

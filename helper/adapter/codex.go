@@ -46,10 +46,14 @@ type Codex struct {
 	TempDir    string
 }
 
+// Capabilities: assistant is offered because the six conditions of decision
+// 2-1 hold (profile sandbox, write-denied protected files, session
+// developer_instructions, never-ask approvals with Palinurus's own confirm
+// card, no hooks in the workspace, Verify per CLI).
 func (Codex) Capabilities() session.Capabilities {
 	return session.Capabilities{
 		Tier:     "experimental",
-		Modes:    []string{"developer"},
+		Modes:    []string{"developer", "assistant"},
 		Features: []string{"mcp", "resume"},
 	}
 }
@@ -83,7 +87,7 @@ func (c Codex) paramsFromSession(s *session.Session) LaunchParams {
 	var spec session.LaunchSpec
 	if s != nil {
 		s.PrepareMCP(&spec)
-		return LaunchParams{HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv, Plan: s.Plan, WorkDir: s.Dir, Effort: s.Effort}
+		return LaunchParams{Mode: s.Mode, HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv, Plan: s.Plan, WorkDir: s.Dir, Effort: s.Effort}
 	}
 	return LaunchParams{HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv}
 }
@@ -132,13 +136,19 @@ func (c Codex) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error) 
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
+	// The assistant's top-level instructions go into the session's own
+	// config.toml, never into the workspace.
+	instructions := ""
+	if params.Mode == "assistant" {
+		instructions = SystemPrompt("assistant")
+	}
 	var tempHome string
 	if params.Plan != nil {
 		// The home and config Protect checked; the settings folder is never
 		// opened to the CLI, so it cannot change its own rules.
-		tempHome, err = codexLaunchHome(params.Plan, realHome, codexServerTable(helperPath, env), params.WorkDir)
+		tempHome, err = codexLaunchHome(params.Plan, realHome, codexServerTable(helperPath, env), params.WorkDir, instructions)
 	} else {
-		tempHome, err = buildCodexHome(c.TempDir, realHome, codexServerTable(helperPath, env))
+		tempHome, err = buildCodexHome(c.TempDir, realHome, codexServerTable(helperPath, env), instructions)
 	}
 	if err != nil {
 		return session.LaunchSpec{}, err
@@ -157,11 +167,16 @@ func (c Codex) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error) 
 	if helpOffers(codexPath, codexNoDaemonFlag, cliEnv, searchPath) {
 		args = append(args, codexNoDaemonFlag)
 	}
+	var transcript session.Transcript
+	if params.Plan != nil && params.Plan.ConfigDir() != "" {
+		transcript = codexTranscript(filepath.Join(params.Plan.ConfigDir(), codexSessionHomeName))
+	}
 	return session.LaunchSpec{
-		Path:      codexPath,
-		Args:      args,
-		Env:       append([]string{"CODEX_HOME=" + tempHome}, cliEnv...),
-		TempFiles: []string{tempHome},
+		Transcript: transcript,
+		Path:       codexPath,
+		Args:       args,
+		Env:        append([]string{"CODEX_HOME=" + tempHome}, cliEnv...),
+		TempFiles:  []string{tempHome},
 	}, nil
 }
 
@@ -200,9 +215,14 @@ func (c Codex) knownDirs() []string {
 // buildCodexHome creates a private CODEX_HOME whose config.toml is the user's
 // config (minus any palinurus server of its own) followed by the session's
 // palinurus table, and links the rest of realHome except the daemon state.
-func buildCodexHome(tempRoot, realHome, serverTable string) (string, error) {
+func buildCodexHome(tempRoot, realHome, serverTable, instructions string) (string, error) {
 	return writeCodexHome(tempRoot, realHome, func(user []byte) ([]byte, error) {
-		return slices.Concat(user, []byte(serverTable)), nil
+		config := slices.Concat(user, []byte(serverTable))
+		if instructions == "" {
+			return config, nil
+		}
+		withInstructions, err := withDeveloperInstructions(string(config), instructions)
+		return []byte(withInstructions), err
 	})
 }
 

@@ -202,7 +202,7 @@ describe('TerminalTab', () => {
     expect(host.querySelector('[data-testid="terminal-canvas"]')).toBeNull();
   });
 
-  it('filters experimental agents out in assistant workspaces and allows them in developer workspaces', () => {
+  it('offers experimental agents in assistant workspaces too, since the mode follows the adapter', () => {
     const { ctrl } = makeTerminalMock();
     const adapter = makeFakeAdapter(90, 28);
     act(() =>
@@ -223,11 +223,11 @@ describe('TerminalTab', () => {
     const agentSelect = () => host.querySelector<HTMLSelectElement>('[data-testid="terminal-agent-select"]')!;
     const wsSelect = host.querySelector<HTMLSelectElement>('[data-testid="terminal-workspace-select"]')!;
 
-    // Assistant workspace selected first -> only Claude Code (full), Codex (experimental) excluded
+    // Assistant workspace selected first -> Claude Code and Codex (experimental) both offered
     expect(wsSelect.value).toBe('w-assist');
-    expect([...agentSelect().options].map((o) => o.value)).toEqual(['claude']);
+    expect([...agentSelect().options].map((o) => o.value)).toEqual(['claude', 'codex']);
 
-    // Switch to developer workspace -> both Claude Code and Codex (experimental) available
+    // The developer workspace offers both as well
     act(() => {
       setSelectValue(wsSelect, 'w-dev');
     });
@@ -381,7 +381,7 @@ describe('TerminalTab', () => {
     act(() => {
       adapter.triggerInput('hello\r');
     });
-    expect(ctrl.sendInput).toHaveBeenCalledWith('hello\r');
+    expect(ctrl.sendInput).toHaveBeenCalledWith('hello\r', 's1');
 
     // Output arrives -> written to xterm
     act(() => {

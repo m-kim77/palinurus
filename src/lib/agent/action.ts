@@ -107,6 +107,7 @@ export async function performAction(name: string, args: Record<string, unknown>,
   if (OWN_LIMIT.has(name)) return performUntimed(name, args, ctx, opts);
   const r = await runTimed(ctx, stepWord(name), (run) => performUntimed(name, args, run, opts));
   if ('value' in r) return r.value;
+  if (r.out.aborted) return { status: 'aborted', msg: r.out.text };
   return { status: 'failed', msg: r.out.text, timedOut: true };
 }
 

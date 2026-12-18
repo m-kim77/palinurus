@@ -23,7 +23,7 @@ import type { SnapshotMemo } from '../lib/browser/delta';
 import { endClient, forgetClient } from '../lib/read/store';
 import { MAX_AGENT_TABS } from '../lib/browser/agent-tabs';
 import { TabScope } from '../lib/browser/tabscope';
-import type { FolderSource } from '../lib/files/store';
+import { uniqueNames, type FolderSource } from '../lib/files/store';
 import { laneFolderRights, offeredFolderRights, subscribeLaneGrants } from '../lib/files/rights';
 import { claimTerminalLane, grantProvenTerminalLane, setTerminalGrant } from '../lib/files/terminal-grants';
 import { t } from '../lib/i18n';
@@ -412,6 +412,27 @@ export function useBridge(
         signal,
         // As for the session's own calls, read live before each action of the run (workspaces §8: "every MCP space and its delegations").
         forceConfirm: () => confirmRiskyInForce(false, latest.current.terminal, claim.confirmId),
+        chooseFolders: async (model, task) => {
+          if (!laneId || !latest.current.settings?.sessionScreen) return;
+          const rights = rightsOf(laneId, claim.sessionId);
+          const parent = async (): Promise<import('../lib/delegate').FolderGrant[]> =>
+            latest.current.settings?.sessionScreen ? rights().map(({ folder, right }) => ({ folder, access: right === 'rw' ? 'write' : 'read' })) : [];
+          const available = await parent();
+          const names = uniqueNames(available.map(({ folder }) => folder));
+          const items = available.map(({ folder, access }, i) => ({ id: folder.id, name: names[i].name, writable: access === 'write' }));
+          if (!items.length) return;
+          const key = call.id + ':delegate-folders';
+          const show = laneCard(latest.current.lanes, laneId, 'approval', key, cardQueue.slot(key, 'confirm', { label: client, lane: laneId }));
+          return waitForCard<import('../lib/delegate').DelegateScope | undefined>(signal, undefined, (done) => {
+            show({
+              what: task, client: client + ' → ' + model, kind: 'click',
+              folders: { items, grant: (folders) => done({ folders, parent }) },
+              answer: () => done(undefined),
+            });
+            const clear = attention(key, t('위임할 폴더 권한을 선택하세요.', 'Choose folders for the delegation.'));
+            return () => { show(null); clear(); };
+          });
+        },
         // The requester's lock on saved info holds for its runs too (workspaces §3.3).
         ...(laneId ? { savedInfoLocked: () => latest.current.lanes.store.savedInfoLocked(laneId) } : {}),
         autoAllowHook: delegateAutoAllow(client, (event) => latest.current.terminal?.audit(event, claim.sessionId ?? null)),

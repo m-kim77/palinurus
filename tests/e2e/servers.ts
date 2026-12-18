@@ -490,6 +490,16 @@ export async function startMockLLM() {
         if (step === 1) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Search products'), text: 'macbook', submit: true })]);
         return reply(snap.includes('macbook A') ? 'search ok' : 'search fail');
       }
+      if (firstUser.includes('scenario:project-write')) {
+        const path = 'docs/a.txt';
+        if (step === 0) return reply('', [call('write_file', { path, text: 'second' })]);
+        if (step === 1) return reply('', [call('read_file', { path })]);
+        if (step === 2) {
+          const revision = /revision ([\da-f-]+)/.exec(textOf(messages[messages.length - 1]))?.[1];
+          return reply('', [call('write_file', { path, text: 'edited', revision })]);
+        }
+        return reply('project-done');
+      }
       if (firstUser.includes('scenario:file')) {
         if (step === 0) return reply('', [call('list_files', {})]);
         if (step === 1) {

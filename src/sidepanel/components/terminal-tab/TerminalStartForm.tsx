@@ -4,7 +4,7 @@ import { AGENT_EFFORT_LEVELS, type DetectedAgent, type WorkspaceInfo, type Works
 import type { TerminalViewMode } from '../../../lib/settings';
 import { CliProjectRow } from '../../sessions/CliProjectRow';
 import { defaultAccountId, totalLimitReason } from '../../sessions/newSessionCandidates';
-import { agentTierLabel, terminalViewModeHint, workspaceModeHint, workspaceModeLabel } from '../../terminal';
+import { agentModeUnsupportedMessage, agentTierLabel, terminalViewModeHint, workspaceModeHint, workspaceModeLabel } from '../../terminal';
 
 interface AccountChoice {
   id: string;
@@ -28,6 +28,8 @@ interface Props {
   // The agent, its account and thinking depth.
   agents: readonly DetectedAgent[];
   agentId: string;
+  /** The chosen CLI does not support the workspace's mode. */
+  agentUnsupported: boolean;
   onAgentChange: (agentId: string) => void;
   accounts: readonly AccountChoice[];
   accountId: string;
@@ -123,6 +125,9 @@ export function TerminalStartForm(p: Props) {
       )}
 
       {p.activeWorkspace && <small className="hint" data-testid="terminal-workspace-mode-hint">{workspaceModeHint(p.activeWorkspace.mode)}</small>}
+      {p.agentUnsupported && (
+        <small className="hint" role="alert" data-testid="terminal-agent-unsupported">{agentModeUnsupportedMessage()}</small>
+      )}
       <div className="terminal-setup-row">
         <select
           className="grow"
@@ -139,11 +144,14 @@ export function TerminalStartForm(p: Props) {
                 : t('먼저 작업 공간을 고르세요', 'Select a workspace first')}
             </option>
           ) : (
-            p.agents.map((agent) => (
+            <>
+              {p.agentId === '' && <option value="">{t('에이전트를 고르세요', 'Choose an agent')}</option>}
+              {p.agents.map((agent) => (
               <option key={agent.id} value={agent.id}>
                 {agent.name ?? agent.id} ({agentTierLabel(agent.tier)})
               </option>
-            ))
+              ))}
+            </>
           )}
         </select>
         {p.accounts.length > 0 && (

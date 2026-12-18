@@ -4,6 +4,7 @@
  * into chunks the reader can take, and sent in calls apart from the chat with no tools. The reply is
  * checked: a wrong shape is an error, and every quote must be in the text.
  */
+import { runTimed } from './timed-action';
 import type { BrowserController } from '../browser/actions';
 import { createClient } from '../providers';
 import type { LLMClient, ProviderConfig } from '../providers/types';
@@ -108,7 +109,10 @@ export async function askPageTool(args: Record<string, unknown>, ctx: ToolContex
   const a = askArgs(args);
   if (!a.ok) return { text: a.error, error: true };
   if (ctx.signal?.aborted) return { text: 'Stopped: the run was stopped before the reader model started.', error: true };
-  const src = await sourceText(ctx.browser, a.scope, ctx);
+  // The page can hang. The reader model has its own budget.
+  const source = await runTimed(ctx, 'ask_page', (run) => sourceText(run.browser, a.scope, run));
+  if ('out' in source) return source.out;
+  const src = source.value;
   if ('error' in src) return { text: src.error, error: true };
   if (!src.text.trim()) return { text: 'ask_page: there is no text to read in that scope.', error: true };
   const { cfg, tokens } = await readerConnection({ ...reader, provider: reader.provider });

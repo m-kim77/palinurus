@@ -68,6 +68,33 @@ describe('the 30 s limit of one browser action (workspaces §5.3)', () => {
     vi.useRealTimers();
   });
 
+  it.each(['find', 'screenshot'])('releases a stalled %s and blocks only its tab', async (name) => {
+    const { b } = fakeBrowser({});
+    const pending = executeTool(name, { query: 'button' }, ctxFor({ ...b, [name]: () => new Promise(() => {}) }));
+    await vi.advanceTimersByTimeAsync(ACTION_TIMEOUT_MS + 1);
+    expect(await pending).toMatchObject({ error: true, timedOut: true });
+    expect(tabHealth.isBlocked(9)).toBe(true);
+    expect(tabHealth.isBlocked(10)).toBe(false);
+  });
+
+  it('stops a hung page read immediately even when Chrome ignores the signal', async () => {
+    const { b } = fakeBrowser({ hangSnapshot: true });
+    const stop = new AbortController();
+    const pending = executeTool('get_page', {}, ctxFor(b, { signal: stop.signal }));
+    await vi.advanceTimersByTimeAsync(10);
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toMatchObject({ aborted: true });
+    expect(tabHealth.isBlocked(9)).toBe(false);
+  });
+
+  it('holds a stuck challenge probe to the action deadline before any help card opens', async () => {
+    const { b } = fakeBrowser({});
+    const pending = executeTool('click', { ref: 1 }, ctxFor({ ...b, captchaProbe: () => new Promise(() => {}) }));
+    await vi.advanceTimersByTimeAsync(ACTION_TIMEOUT_MS + 1);
+    expect(await pending).toMatchObject({ timedOut: true });
+  });
+
   it('ends a click that gets no answer as a timeout, unconfirmed, and blocks the tab', async () => {
     const { b } = fakeBrowser({ stuckOn: [1] });
     const pending = executeTool('click', { ref: 1 }, ctxFor(b));

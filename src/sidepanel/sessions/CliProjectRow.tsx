@@ -9,6 +9,7 @@ import { protectionMark } from '../terminal-protection';
 import { ProtectionLine } from './ProtectionLine';
 
 interface Props {
+  compact?: boolean;
   /** False for a session this panel did not start (after a reload): its project and rights are not known, only its protection status. */
   known: boolean;
   /** The project's name, or undefined for "프로젝트 없음". */
@@ -21,12 +22,12 @@ interface Props {
   onOpen?: () => void;
 }
 
-export function CliProjectRow({ known, projectName, folderCount, internet, protection, agentName, onOpen }: Props) {
+export function CliProjectRow({ compact, known, projectName, folderCount, internet, protection, agentName, onOpen }: Props) {
   const summary = !known ? t('폴더 보호', 'Folder protection') : projectName ? t(`${projectName} · 폴더 ${folderCount}개`, `${projectName} · ${folderCount} folders`) : t('프로젝트 없음', 'No project');
   const detail = (
     <>
-      <span aria-hidden>📁</span>
-      <span className="ell" data-testid="cli-project-summary">{summary}</span>
+      {!compact && <span aria-hidden>📁</span>}
+      {(!compact || known || protection?.status !== 'green') && <span className="ell" data-testid="cli-project-summary">{summary}</span>}
       {known && (
         <span className="ss-project-detail ell" data-testid="cli-project-internet">
           {internet ? t('인터넷 켬', 'Internet on') : t('인터넷 끔', 'Internet off')}
@@ -34,7 +35,7 @@ export function CliProjectRow({ known, projectName, folderCount, internet, prote
       )}
       {protection && protection.status !== 'none' && (
         <span className="ss-project-detail" data-testid="cli-project-protection" data-level={protection.status}>
-          {protectionMark(protection.status)}
+          {compact && protection.status === 'green' ? <span style={{ color: 'var(--accent-text)' }}>{t('✓ 폴더 보호 적용', '✓ Folder protection on')}</span> : protectionMark(protection.status)}
         </span>
       )}
     </>
@@ -50,7 +51,7 @@ export function CliProjectRow({ known, projectName, folderCount, internet, prote
           <span className="ss-project-main">{detail}</span>
         )}
       </div>
-      {protection && protection.status !== 'none' && <ProtectionLine status={protection} cliName={agentName} testId="cli-project-protection-detail" />}
+      {protection && protection.status !== 'none' && !(compact && protection.status === 'green') && <ProtectionLine status={protection} cliName={agentName} testId="cli-project-protection-detail" />}
     </div>
   );
 }

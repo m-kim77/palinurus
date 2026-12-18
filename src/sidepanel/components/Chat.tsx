@@ -649,7 +649,10 @@ export function Chat({
             </b>
             {chat.paused.message && <span className="pause-msg">{chat.paused.message}</span>}
           </div>
-          <div className="row tight">
+          <div className="row tight" style={{ flexWrap: 'wrap' }}>
+            {chat.paused.choices ? chat.paused.choices.map((label, i) =>
+              <button key={i} onClick={() => chat.paused?.resume(String(i + 1))}>{label}</button>
+            ) : <>
             <input
               data-testid="pause-note"
               value={pauseNote}
@@ -674,6 +677,7 @@ export function Chat({
             >
               {t('계속', 'Continue')}
             </button>
+            </>}
             <button
               className="danger"
               data-testid="pause-stop"

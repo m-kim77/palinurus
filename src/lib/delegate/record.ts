@@ -84,7 +84,7 @@ function onAssistant(r: DelegateRecord, e: Extract<AgentEvent, { type: 'assistan
   const content = e.content.trim();
   if (e.toolCalls.length) {
     // What this reply's calls type is hidden in its note too: whether the field is a password is not known yet.
-    const typed = e.toolCalls.flatMap((c) => (c.name === 'type' && typeof c.arguments.text === 'string' ? [c.arguments.text] : []));
+    const typed = e.toolCalls.flatMap((c) => ((c.name === 'type' || c.name === 'write_file') && typeof c.arguments.text === 'string' ? [c.arguments.text] : []));
     const notes = content ? [...r.notes, clip(mask.textWith(content, typed), NOTE_CHARS).text].slice(-KEPT_NOTES) : r.notes;
     return { ...r, usage, notes };
   }
@@ -96,7 +96,7 @@ function onAssistant(r: DelegateRecord, e: Extract<AgentEvent, { type: 'assistan
 function onToolStart(r: DelegateRecord, call: ToolCall, mask: RecordMask): DelegateRecord {
   // A typed value may go into a password field: the label never shows it (as the MCP bridge's cards).
   const label = describeCall(call.name, call.name === 'type' ? { ...call.arguments, text: MASK } : call.arguments, mask.text);
-  const step: DelegateStep = { n: r.steps.length + r.omittedSteps + 1, tool: call.name, args: mask.args(call.arguments), label: mask.text(label) };
+  const step: DelegateStep = { n: r.steps.length + r.omittedSteps + 1, tool: call.name, args: mask.args(call.name === 'write_file' ? { path: call.arguments.path } : call.arguments), label: mask.text(label) };
   return keepSteps({ ...r, steps: [...r.steps, step], last: step.label });
 }
 

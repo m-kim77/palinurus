@@ -43,6 +43,7 @@ import { SessionPhotoRow } from '../sessions/SessionPhotoRow';
 import { openSessionsOf, type SessionAccounts } from '../sessions/session-accounts';
 import type { BridgeCard } from '../card-queue';
 import { BridgeConfirmBar, CopyBlock, hasBridgeWaitingCard } from './Bridge';
+import { CliConversation, type CliView } from './terminal-tab/CliConversation';
 import { TerminalCanvas, type TerminalAdapter } from './TerminalCanvas';
 import { TerminalVersionNotice } from './TerminalVersionNotice';
 import { TerminalProtectionPrompt } from './terminal-tab/TerminalProtectionPrompt';
@@ -169,6 +170,20 @@ export function TerminalTab({
   const connected = terminal.connectionState === 'connected' && !!terminal.hello;
   const sessions = terminal.sessions;
   const session = sessions.find((s) => s.session_id === terminal.selectedSessionId) ?? null;
+  const views = useRef(new Map<string, CliView>());
+  const [, refreshView] = useState(0);
+  const view = session ? views.current.get(session.session_id) : undefined;
+  const supportsChat = terminal.hello?.conversation && terminal.conversation && !view?.rawOnly &&
+    (session?.agent === 'claude' || (session?.agent === 'codex' && ['green', 'orange'].includes(session.protection?.status ?? '')));
+  const chatting = !!view?.chat;
+  const structured = chatting && !!supportsChat;
+  const switchView = (chat: boolean) => {
+    if (!session) return;
+    const state = view ?? { chat, draft: '' };
+    state.chat = chat;
+    views.current.set(session.session_id, state);
+    refreshView((n) => n + 1);
+  };
   const atSessionCap = sessions.length >= MAX_HELPER_SESSIONS;
   const { startedOf, expectStarted } = useSessionStarts(sessions, !!terminal.starting, connected);
   // A session on a saved account is named by that account (session-screen §6); the CLI's own login keeps the CLI's name.
@@ -203,6 +218,7 @@ export function TerminalTab({
   const runningKey = sessions.map((s) => s.session_id).join('\n');
   useEffect(() => {
     const live = new Set(runningKey.split('\n'));
+    for (const id of views.current.keys()) if (!live.has(id)) views.current.delete(id);
     const stale = Object.keys(photosRef.current).filter((id) => !live.has(id));
     if (stale.length === 0) return;
     for (const id of stale) for (const photo of photosRef.current[id] ?? []) URL.revokeObjectURL(photo.url);
@@ -246,13 +262,22 @@ export function TerminalTab({
     return filterAgentsForWorkspace(detectedAgents, setupWorkspace.mode);
   }, [detectedAgents, setupWorkspace]);
 
+  // A chosen CLI the mode does not support is reported, not replaced by another one without a word.
+  const unsupportedAgentId = useMemo(() => {
+    const chosen = selectedAgentId || settings.terminal?.defaultAgent || '';
+    if (!chosen || !setupWorkspace) return '';
+    const detected = detectedAgents.some((a) => a.id === chosen);
+    return detected && !compatibleAgents.some((a) => a.id === chosen) ? chosen : '';
+  }, [selectedAgentId, settings.terminal?.defaultAgent, detectedAgents, compatibleAgents, setupWorkspace]);
+
   const effectiveAgentId = useMemo(() => {
+    if (unsupportedAgentId) return '';
     if (selectedAgentId && compatibleAgents.some((a) => a.id === selectedAgentId)) return selectedAgentId;
     if (settings.terminal?.defaultAgent && compatibleAgents.some((a) => a.id === settings.terminal?.defaultAgent)) {
       return settings.terminal.defaultAgent;
     }
     return compatibleAgents[0]?.id ?? '';
-  }, [selectedAgentId, compatibleAgents, settings.terminal?.defaultAgent]);
+  }, [unsupportedAgentId, selectedAgentId, compatibleAgents, settings.terminal?.defaultAgent]);
 
   const agentAccounts = savedAccounts.filter((a) => a.cli === effectiveAgentId);
   const effectiveAccountId = selectedAccountId === defaultAccountId(effectiveAgentId as AccountCli) || agentAccounts.some((a) => a.id === selectedAccountId)
@@ -285,14 +310,14 @@ export function TerminalTab({
     settings.confirmRisky === false && workspaces.find(w => w.workspace_id === id)?.mode !== 'developer';
   const resumeWsId = terminal.exited?.workspace_id || effectiveWsId;
 
-  const handleStart = async (resume = false) => {
-    const wsId = resume ? resumeWsId : effectiveWsId;
-    const agentId = resume ? (terminal.exited?.agent || effectiveAgentId) : effectiveAgentId;
+  const handleStart = async (resume = false, restart = false) => {
+    const wsId = resume || restart ? resumeWsId : effectiveWsId;
+    const agentId = resume || restart ? (terminal.exited?.agent || effectiveAgentId) : effectiveAgentId;
     if (savingStartRef.current || starting || !wsId || !agentId || requiresConfirmation(wsId)) return;
 
     // A resumed session goes back to the account it ran on; a new one to the account picked in the form.
     // The ended session's own record has its account even after the panel was closed; the panel's notes cover the rest.
-    const accountId = resume
+    const accountId = resume || restart
       ? (terminal.exited?.account_id ?? sessionAccounts.accountOf.get(terminal.exited?.session_id ?? '') ?? defaultAccountId(agentId as AccountCli))
       : effectiveAccountId;
     const account = savedAccounts.find((a) => a.id === accountId && a.cli === agentId);
@@ -440,8 +465,11 @@ export function TerminalTab({
         const photo: SessionPhoto = { id: path, name: file.name, path, url: URL.createObjectURL(file) };
         setPhotosBySession((prev) => ({ ...prev, [sid]: [...(prev[sid] ?? []), photo] }));
         count += 1;
-        // The CLI reads the saved file by its path, typed into its input (the user adds the words and sends).
-        terminal.sendInput(`${path} `, sid);
+        // Only the raw view stages the path directly in the terminal. Chat keeps it with the draft.
+        if (chatting && view) {
+          view.attachments = [...(view.attachments ?? []), path];
+          refreshView((n) => n + 1);
+        } else terminal.sendInput(path + ' ', sid);
       } catch (e) {
         setPhotoError(e instanceof Error ? e.message : String(e));
         return;
@@ -452,6 +480,8 @@ export function TerminalTab({
   const handleRemovePhoto = (sid: string, id: string) => {
     const photo = (photosRef.current[sid] ?? []).find((p) => p.id === id);
     if (!photo) return;
+    const state = views.current.get(sid);
+    if (state) state.attachments = state.attachments?.filter((path) => path !== photo.path);
     URL.revokeObjectURL(photo.url);
     setPhotosBySession((prev) => ({ ...prev, [sid]: (prev[sid] ?? []).filter((p) => p.id !== id) }));
     void terminal.removeImage(sid, photo.path).catch((e: unknown) => setPhotoError(e instanceof Error ? e.message : String(e)));
@@ -503,6 +533,7 @@ export function TerminalTab({
       {tabsMode && (
         <TerminalSessionLine
           session={session}
+          chatting={chatting}
           terminal={terminal}
           bridge={bridge}
           menu={menu}
@@ -524,6 +555,7 @@ export function TerminalTab({
 
       {tabsMode && session && (startedOf.has(session.session_id) || (session.protection && session.protection.status !== 'none')) && (
         <CliProjectRow
+          compact={chatting}
           known={startedOf.has(session.session_id)}
           projectName={startedOf.get(session.session_id)?.projectName}
           folderCount={startedOf.get(session.session_id)?.rights.folders.filter((f) => f.access !== 'off').length ?? 0}
@@ -543,7 +575,7 @@ export function TerminalTab({
           onStop={handleStopClick}
         />
       )}
-      {(session || agentTabs.count > 0) && (
+      {((session && !chatting) || agentTabs.count > 0) && (
         <TerminalAgentTabsBar statusText={agentTabStatusText} cleaningUp={cleaningUp} agentTabCount={agentTabs.count} onCleanup={() => void handleCleanupTabs()} />
       )}
 
@@ -604,7 +636,11 @@ export function TerminalTab({
               : terminal.exited.code === undefined
                 ? t('세션이 끝났습니다', 'Session ended')
                 : t(`세션이 끝났습니다 (코드 ${terminal.exited.code})`, `Session exited (code ${terminal.exited.code})`)}
+            <br />{t('이전 출력은 읽기 전용입니다.', 'Previous output is read-only.')}
           </span>
+          <button className="small-btn" data-testid="terminal-restart"
+            disabled={!connected || !workspaces.some(w => w.workspace_id === resumeWsId) || starting || requiresConfirmation(resumeWsId)}
+            onClick={() => void handleStart(false, true)}>{t('새로 시작', 'Restart')}</button>
           <button
             className="small-btn"
             data-testid="terminal-resume"
@@ -637,6 +673,7 @@ export function TerminalTab({
           onAddWorkspace={handleAddWorkspace}
           agents={compatibleAgents}
           agentId={effectiveAgentId}
+          agentUnsupported={unsupportedAgentId !== ''}
           onAgentChange={setSelectedAgentId}
           accounts={agentAccounts}
           accountId={effectiveAccountId}
@@ -703,9 +740,24 @@ export function TerminalTab({
         </div>
       )}
 
-      {session && <SessionPhotoRow photos={shownPhotos} onRemove={(id) => handleRemovePhoto(session.session_id, id)} />}
+      {session && <SessionPhotoRow key={session.session_id} photos={shownPhotos} onRemove={(id) => handleRemovePhoto(session.session_id, id)} />}
 
-      <div className={`terminal-viewport${!session && !terminal.exited ? ' terminal-viewport-idle' : ''}`}>
+      {session && (
+        <div className="cli-switch">
+          <button type="button" data-testid="cli-chat" aria-pressed={chatting} disabled={!connected}
+            title={supportsChat ? t('이 세션의 최근 대화 보기', 'View recent messages for this session') : t('터미널 아래에서 메시지 작성', 'Compose below the terminal')}
+            onClick={() => switchView(true)}>{supportsChat ? t('대화', 'Chat') : t('대화 입력', 'Compose')}</button>
+          <button type="button" data-testid="cli-raw" aria-pressed={!chatting} onClick={() => switchView(false)}>{t('터미널', 'Terminal')}</button>
+          {structured && <span>{t('로그인·선택은 터미널에서', 'Use Terminal for prompts')}</span>}
+          {!supportsChat && <span>{!terminal.hello?.conversation ? t('대화 기록은 helper 업데이트 필요', 'Update helper for chat history') : t('답변은 터미널에 표시', 'Replies appear in Terminal')}</span>}
+        </div>
+      )}
+      {structured && view && session && (
+        <CliConversation key={session.session_id} id={session.session_id} name={activeAgentLabel}
+          view={view} terminal={terminal} photos={shownPhotos} onAttach={(files) => void handleAddPhotos(files)} active={active} blocked={drawerOpen || !connected}
+          onUnavailable={() => { view.rawOnly = true; refreshView((n) => n + 1); }} onRaw={() => switchView(false)} onStop={handleInterrupt} />
+      )}
+      <div style={structured ? { display: 'none' } : undefined} className={`terminal-viewport${!session && !terminal.exited ? ' terminal-viewport-idle' : ''}`}>
         {!session && !terminal.exited && connected && (
           <div className="terminal-onboarding" data-testid="terminal-onboarding">
             <ol>
@@ -716,11 +768,12 @@ export function TerminalTab({
           </div>
         )}
         <TerminalCanvas
-          active={active}
+          active={active && !structured}
+          autoFocus={!chatting}
           sessionId={session?.session_id ?? null}
           drawerOpen={drawerOpen}
           subscribeOutput={terminal.subscribeOutput}
-          onInput={terminal.sendInput}
+          onInput={(data) => { if (session && connected) terminal.sendInput(data, session.session_id); }}
           onResize={terminal.sendResize}
           onSizeReady={(size) => {
             termSizeRef.current = size;
@@ -728,6 +781,11 @@ export function TerminalTab({
           terminalFactory={terminalFactory}
         />
       </div>
+      {chatting && !structured && view && session && (
+        <CliConversation key={session.session_id} composeOnly id={session.session_id} name={activeAgentLabel}
+          view={view} terminal={terminal} photos={shownPhotos} onAttach={(files) => void handleAddPhotos(files)} active={active}
+          blocked={drawerOpen || !connected} onRaw={() => switchView(false)} onStop={handleInterrupt} />
+      )}
     </div>
   );
 }

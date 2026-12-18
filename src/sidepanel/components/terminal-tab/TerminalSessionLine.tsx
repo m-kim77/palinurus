@@ -9,6 +9,7 @@ import type { TerminalController } from '../../terminal';
 import type { SessionPop } from './types';
 
 interface Props {
+  chatting?: boolean;
   session: RunningSessionInfo | null;
   terminal: TerminalController;
   bridge: BridgeState;
@@ -31,6 +32,7 @@ interface Props {
 
 /** The session screen's status line: the activity dot, what runs where, ■ (stop the task) and the Session menu. */
 export function TerminalSessionLine({
+  chatting,
   session,
   terminal,
   bridge,
@@ -58,10 +60,13 @@ export function TerminalSessionLine({
         title={!session ? t('대기 중', 'Ready') : session.activity === 'idle' ? t('조용함 (출력 없음 30초)', 'Idle (no output for 30s)') : t('작업 중', 'Busy')}
       />
       <span className="ss-mode">{modeLabel}</span>
-      <span className="terminal-status-text ell grow">{`${workspaceLabel} · ${agentLabel} · Task: ${taskLabel}`}</span>
+      <span className="terminal-status-text ell grow">
+        {chatting ? [workspaceLabel, taskLabel === '—' ? '' : taskLabel].filter(Boolean).join(' · ') :
+          [workspaceLabel, agentLabel, 'Task: ' + taskLabel].join(' · ')}
+      </span>
       {session && (
         <>
-          <button
+          {!chatting && <button
             type="button"
             className="ghost small-btn"
             data-testid="session-interrupt"
@@ -71,7 +76,7 @@ export function TerminalSessionLine({
             onClick={onInterrupt}
           >
             ■
-          </button>
+          </button>}
           <span className="ss-anchor">
             <button
               type="button"

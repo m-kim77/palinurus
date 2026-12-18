@@ -10,7 +10,7 @@
 import { getFile, listFiles, matchFolder, projectFolderOf, uniqueNames, type FileEntry, type FolderSource } from './store';
 import type { Project, SessionFolderRights } from '../projects/types';
 
-/** ro: list, read, upload to a page. rw: ro plus writing (no file tool writes yet). */
+/** ro: list, read, upload to a page. rw: ro plus verified writes through a directory handle. */
 export type FileRight = 'ro' | 'rw';
 
 export interface RightedFolder {

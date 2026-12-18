@@ -238,7 +238,7 @@ async function startDelegateModel() {
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw) as { messages: { role: string; content: unknown }[] };
     const text = body.messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
-    const task = /dlg-(read|hang|stuck)/.exec(text)?.[1] ?? '';
+    const task = /dlg-(read|hang|stuck|help)/.exec(text)?.[1] ?? '';
     if (task === 'hang') {
       hanging.push(task);
       res.on('close', () => {
@@ -248,6 +248,10 @@ async function startDelegateModel() {
     }
     const toolTurns = body.messages.filter((m) => m.role === 'tool').length;
     // A run whose last call fails: its answer is not trusted, so it is asked why it stalled.
+    if (task === 'help' && toolTurns === 0) {
+      const action = { name: 'request_user_action', arguments: JSON.stringify({ reason: 'login', message: 'Sign in on the target tab' }) };
+      return json({ choices: [{ message: { role: 'assistant', content: '', tool_calls: [{ id: 'help', type: 'function', function: action }] } }] });
+    }
     if (task === 'stuck') {
       if (toolTurns === 0) return json({ choices: [{ message: { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'click', arguments: '{"ref":99999}' } }] } }] });
       return json({ choices: [{ message: { role: 'assistant', content: 'Could not click.' } }] });
@@ -280,6 +284,11 @@ test('a session delegates a task to a chosen model, reads the result, and its ru
 
     // The run borrows the session's T1, reads it with the chat's tools, and answers.
     expect(textOf(await claude.callTool({ name: 'get_page', arguments: {} }))).toContain('Pay now');
+    const help = JSON.parse(textOf(await claude.callTool({ name: 'delegate_task', arguments: { model: 'Fake · gemma', task: 'dlg-help', tab: 'T1' } })));
+    await expect(page.getByTestId('delegate-help')).toContainText('Sign in on the target tab');
+    await page.getByTestId('delegate-help').getByRole('button', { name: '계속' }).click();
+    const continued = JSON.parse(textOf(await claude.callTool({ name: 'get_delegate_result', arguments: { run: help.run, wait_seconds: 15 } })));
+    expect(continued.state).toBe('done');
     const started = JSON.parse(textOf(await claude.callTool({ name: 'delegate_task', arguments: { model: 'Fake · gemma', task: 'dlg-read Read the page', tab: 'T1' } })));
     expect(started).toMatchObject({ run: expect.any(String), state: 'running', model: 'Fake · gemma' });
     expect(started.offered_tools).toContain('get_page');
@@ -376,5 +385,33 @@ test('a delegated run shows in the panel, can be stopped there, and a finished o
   } finally {
     await claude.close();
     await model.close();
+  }
+});
+
+test('T2 can be read, clicked, typed into and captured while the user watches T5', async ({ openPanel }) => {
+  const { page, claude } = await bridge(openPanel);
+  const call = (name: string, args: Record<string, unknown> = {}) => claude.callTool({ name, arguments: args });
+  try {
+    await call('get_page');
+    for (let i = 2; i <= 5; i++) {
+      expect(textOf(await call('open_tab', { url: site.url + '/page2.html?slot=' + i }))).toContain('Opened T' + i);
+    }
+    const t2 = await tabIdOf(page, site.url + '/page2.html?slot=2');
+    const t5 = await tabIdOf(page, site.url + '/page2.html?slot=5');
+    for (const active of [t2, t5]) {
+      await page.evaluate((id) => chrome.tabs.update(id, { active: true }), active);
+      const snap = textOf(await call('get_page', { tab: 'T2' }));
+      const ref = Number(/\[(\d+)\] textbox/.exec(snap)?.[1]);
+      expect(ref, snap).toBeGreaterThan(0);
+      expect((await call('click', { tab: 'T2', ref })).isError).toBeFalsy();
+      const text = active === t2 ? 'visible' : 'behind';
+      expect((await call('type', { tab: 'T2', ref, text })).isError).toBeFalsy();
+      expect(textOf(await call('get_page', { tab: 'T2' }))).toContain(text);
+      expect((await call('screenshot', { tab: 'T2' })).content).toContainEqual(expect.objectContaining({ type: 'image' }));
+      expect(textOf(await call('list_tabs'))).toContain('T5');
+      expect(await page.evaluate(async (id) => (await chrome.tabs.get(id)).active, active)).toBe(true);
+    }
+  } finally {
+    await claude.close();
   }
 });

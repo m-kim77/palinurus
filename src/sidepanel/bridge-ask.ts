@@ -13,6 +13,8 @@ export const ANSWER_WAIT_MS = 10 * 60_000;
 export const MCP_RULE_NAME_MAX = 60;
 
 export interface BridgePending {
+  help?: { choices?: readonly string[]; tabId?: number; resume: (note?: string) => void };
+  folders?: { items: { id: string; name: string; writable: boolean }[]; grant: (choices: import('../lib/delegate').FolderChoice[]) => void };
   what: string;
   kind: AskKind;
   client: string;
