@@ -197,7 +197,7 @@ func (p openCodePaths) hidden() []string {
 // gitSettings are git's own settings, read-only: without them every git
 // command fails on the denied ~/.gitconfig.
 func (p openCodePaths) gitSettings() []string {
-	return []string{filepath.Join(p.home, ".gitconfig"), filepath.Join(p.xdgConfig, "git")}
+	return append([]string{filepath.Join(p.home, ".gitconfig")}, gitConfigFolderReads(filepath.Join(p.xdgConfig, "git"))...)
 }
 
 // openCodeHomeName is the folder in the session's TMPDIR holding OpenCode's

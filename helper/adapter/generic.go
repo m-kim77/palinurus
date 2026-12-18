@@ -207,6 +207,12 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 			home = agySessionHome(params.Plan)
 		}
 		configPath := filepath.Join(home, g.Profile.ConfigRelPath)
+		if g.Profile.ID == OpenCodeProfile.ID {
+			// OpenCode reads its settings from its XDG folder, not always ~/.config.
+			if dirs, err := g.openCodePaths(); err == nil {
+				configPath = filepath.Join(dirs.config, filepath.Base(g.Profile.ConfigRelPath))
+			}
+		}
 		if err := ensureGenericMCPConfig(configPath, format, helperPath, g.Profile.Name); err != nil {
 			return session.LaunchSpec{}, err
 		}

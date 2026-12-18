@@ -445,6 +445,10 @@ func (g GenericCLI) ProtectedPaths() []sandbox.OwnedPath {
 		if dirs, err := g.openCodePaths(); err == nil {
 			targets, _ := openCodeConfigTargets(dirs.config)
 			paths = append(paths, targets...)
+			// The XDG folders may differ from the home-based ones above.
+			for _, dir := range []string{dirs.config, dirs.data, dirs.state, dirs.cache} {
+				paths = append(paths, sandbox.OwnedPath{Path: dir, Owner: g.Profile.ID})
+			}
 		}
 	}
 	if g.Profile.ID == AgyProfile.ID {

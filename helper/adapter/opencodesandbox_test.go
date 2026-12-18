@@ -691,3 +691,43 @@ func TestOpenCodeOtherServersReportsAConfigThatCannotBeRead(t *testing.T) {
 		t.Fatalf("a missing config is not a reason: %v", missing)
 	}
 }
+
+func TestOpenCodeProtectedPathsAndMCPConfigFollowTheShellsXDGFolders(t *testing.T) {
+	// Arrange
+	shellHome := t.TempDir()
+	old := shellEnvironment
+	shellEnvironment = func() map[string]string {
+		return map[string]string{
+			"XDG_CONFIG_HOME": filepath.Join(shellHome, "cfg"), "XDG_DATA_HOME": filepath.Join(shellHome, "d"),
+			"XDG_STATE_HOME": filepath.Join(shellHome, "s"), "XDG_CACHE_HOME": filepath.Join(shellHome, "c"),
+		}
+	}
+	t.Cleanup(func() { shellEnvironment = old })
+	g := openCodeFixture(t, "2.5.1", openCodeHelp)
+
+	// Act
+	protected := g.ProtectedPaths()
+	spec, err := g.BuildLaunchSpec(LaunchParams{MCPEnv: map[string]string{"PALINURUS_TOKEN": "tok", "PALINURUS_PORT": "18741"}})
+
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer removeAll(spec.TempFiles)
+	for _, sub := range []string{"cfg", "d", "s", "c"} {
+		want := filepath.Join(shellHome, sub, "opencode")
+		if !slices.ContainsFunc(protected, func(p sandbox.OwnedPath) bool { return p.Path == want && p.Owner == sandbox.OwnerOpenCode }) {
+			t.Errorf("%s is not protected: %+v", want, protected)
+		}
+	}
+	homeConfig := filepath.Join(g.Home, ".config", "opencode")
+	if !slices.ContainsFunc(protected, func(p sandbox.OwnedPath) bool { return p.Path == homeConfig }) {
+		t.Errorf("the home-based config folder is no longer protected: %+v", protected)
+	}
+	if _, err := os.Stat(filepath.Join(shellHome, "cfg", "opencode", "opencode.json")); err != nil {
+		t.Errorf("MCP entry not written under XDG_CONFIG_HOME: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(g.Home, OpenCodeProfile.ConfigRelPath)); err == nil {
+		t.Error("MCP entry was written to the home-based path too")
+	}
+}
