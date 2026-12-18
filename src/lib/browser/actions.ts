@@ -481,7 +481,7 @@ export class BrowserController {
 
   private async locate(ref: number, opts: { highlight?: boolean; scroll?: boolean } = {}, signal = this.signal): Promise<Required<Pick<ElementPoint, 'x' | 'y'>> & ElementPoint> {
     signal?.throwIfAborted();
-    const p = await exec(this.tabId, locateRef, [ref, opts.highlight ?? true, opts.scroll ?? true]);
+    const p = await exec(this.tabId, locateRef, [ref, opts.highlight ?? true, opts.scroll ?? true, true]);
     if (!p?.ok) throw new Error(p?.error ?? `ref ${ref} not found`);
     this.lastTarget = p.target;
     if (opts.scroll !== false) await sleep(60, signal);

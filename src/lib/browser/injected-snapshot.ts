@@ -26,6 +26,8 @@ export interface SnapshotElement {
   /** id / data-testid / class for controls whose accessible name is empty or meaningless ("1", "×"). */
   hint?: string;
   inView: boolean;
+  /** A person looking at the page cannot see it (tiny, transparent, clipped or off the document). */
+  concealed?: true;
 }
 
 export interface PageSnapshot {
@@ -88,6 +90,68 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
   // Split at separators and camelCase humps: userPwd, user_pw, loginPw1; not passport or bypass.
   const passwordName = (name = '') => PASSWORD_WORD.test(name) || name.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z\d]+/).some((t) => PASSWORD_TOKEN.test(t));
   // PASSWORD_NAME end
+  // CONCEALED: the same in every injected copy (tests/unit/concealed-copies.test.ts compares them).
+  // What a person looking at the page cannot see: tiny, transparent, clipped or parked off the document.
+  const CONCEAL_MIN_BOX = 3;
+  const CONCEAL_MIN_OPACITY = 0.05;
+  const CONCEAL_MIN_FONT = 4;
+  const CONCEAL_CONTROL = 'input:not([type=hidden]),select,textarea,[contenteditable=""],[contenteditable=true],[role=checkbox],[role=radio],[role=switch],[role=textbox],[role=searchbox],[role=combobox],[role=slider]';
+  const concealWin = (el: Element) => el.ownerDocument.defaultView ?? window;
+  const tinyBox = (r: DOMRect) => r.width < CONCEAL_MIN_BOX || r.height < CONCEAL_MIN_BOX;
+  const clippedAway = (st: CSSStyleDeclaration): boolean => {
+    const rect = /^rect\(\s*(-?[\d.]+)(?:px)?[\s,]+(-?[\d.]+)(?:px)?[\s,]+(-?[\d.]+)(?:px)?[\s,]+(-?[\d.]+)(?:px)?\s*\)$/.exec(st.clip ?? '');
+    if (rect && (Number(rect[2]) - Number(rect[4]) < CONCEAL_MIN_BOX || Number(rect[3]) - Number(rect[1]) < CONCEAL_MIN_BOX)) return true;
+    return /^inset\(\s*(?:50|100)%/.test(st.clipPath ?? '');
+  };
+  const boxHidden = (el: Element): boolean => {
+    const win = concealWin(el);
+    const r = el.getBoundingClientRect();
+    if (tinyBox(r)) return true;
+    for (let n: Element | null = el; n; n = n.parentElement) {
+      const st = win.getComputedStyle(n);
+      // Only its own opacity: a faded ancestor is usually a scroll-reveal animation, shown once the page reaches it.
+      if (n === el && st.opacity !== '' && Number(st.opacity) < CONCEAL_MIN_OPACITY) return true;
+      if (clippedAway(st)) return true;
+      const clips = [st.overflow, st.overflowX, st.overflowY].some((v) => !!v && v !== 'visible');
+      if (n !== el && clips && tinyBox(n.getBoundingClientRect())) return true;
+    }
+    return false;
+  };
+  // Parked where no scrolling reaches (left:-9999px). Counted for form controls only: a carousel keeps its other slides there.
+  const offDocument = (el: Element): boolean => {
+    const win = concealWin(el);
+    const r = el.getBoundingClientRect();
+    return r.right + win.scrollX <= 0 || r.bottom + win.scrollY <= 0;
+  };
+  const textHidden = (el: Element): boolean => {
+    const st = concealWin(el).getComputedStyle(el);
+    const color = (st.color ?? '').trim().toLowerCase();
+    if (color === 'transparent') return true;
+    const parts = /^rgba?\(([^)]*)\)$/.exec(color)?.[1].split(/[\s,/]+/).filter(Boolean) ?? [];
+    if (parts.length === 4) {
+      const alpha = parts[3].endsWith('%') ? parseFloat(parts[3]) / 100 : parseFloat(parts[3]);
+      if (alpha < CONCEAL_MIN_OPACITY) return true;
+    }
+    const size = parseFloat(st.fontSize);
+    return !Number.isNaN(size) && size < CONCEAL_MIN_FONT;
+  };
+  const labelShown = (label: Element | null): boolean => !!label && !!(label.textContent ?? '').trim() && !boxHidden(label) && !offDocument(label) && !textHidden(label);
+  const hasShownLabel = (el: Element): boolean => {
+    const labels = Array.from((el as HTMLInputElement).labels ?? []);
+    const wrapping = el.closest('label');
+    if (wrapping) labels.push(wrapping);
+    for (const id of (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)) {
+      const target = el.ownerDocument.getElementById(id);
+      if (target) labels.push(target as HTMLLabelElement);
+    }
+    return labels.some(labelShown);
+  };
+  const concealed = (el: Element): boolean => {
+    if (el.tagName === 'LABEL') return boxHidden(el) || textHidden(el);
+    if (!el.matches(CONCEAL_CONTROL)) return boxHidden(el);
+    return (boxHidden(el) || offDocument(el)) && !hasShownLabel(el);
+  };
+  // CONCEALED end
   const passwordLike = (input: HTMLInputElement): boolean => {
     if (input.type === 'password') {
       wasPassword.add(input);
@@ -368,11 +432,11 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     const role = roleOf(el);
     // A framework can echo the current value into aria-label or data-* on the same element.
     const personal = !!W.__bpPersonalEls?.has(el);
-    const entry: SnapshotElement = { ref, role, name: personal ? '••••' : nameOf(el), inView };
+    const entry: SnapshotElement = { ref, role, name: personal ? '••••' : nameOf(el), inView, ...(concealed(el) ? { concealed: true as const } : {}) };
     const tag = el.tagName.toLowerCase();
     const hp = personal ? undefined : hintPair(el);
     const path = framePath(el);
-    meta.push({ role, name: entry.name, tag, hint: hp?.value, hintAttr: hp?.attr, inputType: tag === 'input' ? (el as HTMLInputElement).type.toLowerCase() : undefined, ...(path.length ? { frames: path } : {}) });
+    meta.push({ role, name: entry.name, tag, ...(entry.concealed ? { concealed: true as const } : {}), hint: hp?.value, hintAttr: hp?.attr, inputType: tag === 'input' ? (el as HTMLInputElement).type.toLowerCase() : undefined, ...(path.length ? { frames: path } : {}) });
     if (tag === 'input' || tag === 'textarea') {
       const input = el as HTMLInputElement;
       const t = (input.type || 'text').toLowerCase();
@@ -440,6 +504,7 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     blockCache.set(el, cur);
     return cur;
   };
+  const HIDDEN_TEXT_MARK = '[hidden from people] ';
   const collect = (root: Node, skip: Element | null, budget: number) => {
     const chunks: string[] = [];
     let total = 0;
@@ -456,6 +521,8 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     });
     let lastParent: Element | null = null;
     let lastBlock: Element | null = null;
+    let lastHidden = false;
+    let markedBlock: Element | null = null;
     for (let n = tw.nextNode(); n; n = tw.nextNode()) {
       const p = n.parentElement!;
       const r = p.getBoundingClientRect();
@@ -465,14 +532,17 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
       if (!t) continue;
       const blk = blockOf(p);
       const block = blk !== lastBlock;
+      if (p !== lastParent) lastHidden = boxHidden(p) || textHidden(p);
+      const mark = lastHidden && markedBlock !== blk ? HIDDEN_TEXT_MARK : '';
+      if (mark) markedBlock = blk;
       lastBlock = blk;
       lastParent = p;
       if (total + t.length > budget) {
         truncated = true;
         break;
       }
-      chunks.push((block && chunks.length ? '\n' : ' ') + t);
-      total += t.length + 1;
+      chunks.push((block && chunks.length ? '\n' : ' ') + mark + t);
+      total += t.length + mark.length + 1;
     }
     return chunks.join('').replace(/^ /, '').replace(/ *\n */g, '\n').replace(/\n{2,}/g, '\n');
   };

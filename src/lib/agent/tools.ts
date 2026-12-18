@@ -393,7 +393,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const found = result.value;
       // The query is not echoed: a part of a hidden value typed as a query would come back verbatim.
       if (!found.length) return { text: 'No visible elements matched the query.' };
-      const lines = found.map((e) => `[${e.ref}] ${e.role}${e.name ? ` "${e.name}"` : ''}${e.hint ? ` {${e.hint}}` : ''}${e.inView ? '' : ' (off-screen)'}`);
+      const lines = found.map((e) => `[${e.ref}] ${e.role}${e.name ? ` "${e.name}"` : ''}${e.hint ? ` {${e.hint}}` : ''}${e.inView ? '' : ' (off-screen)'}${e.concealed ? ' (hidden from people)' : ''}`);
       return { text: `Found ${found.length} element${found.length === 1 ? '' : 's'} matching the query:\n${lines.join('\n')}` };
     }
     if (name === 'get_console') {

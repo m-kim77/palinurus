@@ -165,6 +165,7 @@ function approvalRequest(adapter: IdentityAdapter, probe: IdentityProbe, candida
 function successMessage(profile: IdentityProfile, r: IdentityFillResult, extra: string[]): string {
   const parts = [`Filled identity profile "${profile.label}" on ${r.origin} (${r.filled} fields, values hidden).`];
   if (r.provider) parts.push(`Certificate: ${r.provider}.`);
+  if (r.skippedHidden) parts.push(`Skipped ${r.skippedHidden} optional field${r.skippedHidden === 1 ? '' : 's'} hidden from people on the page; tell the user.`);
   if (r.consented?.length) parts.push(`Ticked required consents: ${r.consented.join(', ')}.`);
   if (r.submitted) parts.push('Pressed the request button: the user now has to approve on their phone. Do not press it again; wait for the user.');
   else if (r.notSubmitted) parts.push(`The request was not sent: ${r.notSubmitted}`);

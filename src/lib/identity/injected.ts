@@ -45,6 +45,8 @@ export interface IdentityFillResult {
   provider?: string;
   consented?: string[];
   submitted?: boolean;
+  /** Optional fields left unfilled because a person cannot see them on the page. */
+  skippedHidden?: number;
   /** Why the request button was not pressed although asked. */
   notSubmitted?: string;
 }
@@ -149,6 +151,69 @@ export async function identityFill(adapter: IdentityAdapter, plan: IdentityFillP
     }
   }
 
+  // CONCEALED: the same in every injected copy (tests/unit/concealed-copies.test.ts compares them).
+  // What a person looking at the page cannot see: tiny, transparent, clipped or parked off the document.
+  const CONCEAL_MIN_BOX = 3;
+  const CONCEAL_MIN_OPACITY = 0.05;
+  const CONCEAL_MIN_FONT = 4;
+  const CONCEAL_CONTROL = 'input:not([type=hidden]),select,textarea,[contenteditable=""],[contenteditable=true],[role=checkbox],[role=radio],[role=switch],[role=textbox],[role=searchbox],[role=combobox],[role=slider]';
+  const concealWin = (el: Element) => el.ownerDocument.defaultView ?? window;
+  const tinyBox = (r: DOMRect) => r.width < CONCEAL_MIN_BOX || r.height < CONCEAL_MIN_BOX;
+  const clippedAway = (st: CSSStyleDeclaration): boolean => {
+    const rect = /^rect\(\s*(-?[\d.]+)(?:px)?[\s,]+(-?[\d.]+)(?:px)?[\s,]+(-?[\d.]+)(?:px)?[\s,]+(-?[\d.]+)(?:px)?\s*\)$/.exec(st.clip ?? '');
+    if (rect && (Number(rect[2]) - Number(rect[4]) < CONCEAL_MIN_BOX || Number(rect[3]) - Number(rect[1]) < CONCEAL_MIN_BOX)) return true;
+    return /^inset\(\s*(?:50|100)%/.test(st.clipPath ?? '');
+  };
+  const boxHidden = (el: Element): boolean => {
+    const win = concealWin(el);
+    const r = el.getBoundingClientRect();
+    if (tinyBox(r)) return true;
+    for (let n: Element | null = el; n; n = n.parentElement) {
+      const st = win.getComputedStyle(n);
+      // Only its own opacity: a faded ancestor is usually a scroll-reveal animation, shown once the page reaches it.
+      if (n === el && st.opacity !== '' && Number(st.opacity) < CONCEAL_MIN_OPACITY) return true;
+      if (clippedAway(st)) return true;
+      const clips = [st.overflow, st.overflowX, st.overflowY].some((v) => !!v && v !== 'visible');
+      if (n !== el && clips && tinyBox(n.getBoundingClientRect())) return true;
+    }
+    return false;
+  };
+  // Parked where no scrolling reaches (left:-9999px). Counted for form controls only: a carousel keeps its other slides there.
+  const offDocument = (el: Element): boolean => {
+    const win = concealWin(el);
+    const r = el.getBoundingClientRect();
+    return r.right + win.scrollX <= 0 || r.bottom + win.scrollY <= 0;
+  };
+  const textHidden = (el: Element): boolean => {
+    const st = concealWin(el).getComputedStyle(el);
+    const color = (st.color ?? '').trim().toLowerCase();
+    if (color === 'transparent') return true;
+    const parts = /^rgba?\(([^)]*)\)$/.exec(color)?.[1].split(/[\s,/]+/).filter(Boolean) ?? [];
+    if (parts.length === 4) {
+      const alpha = parts[3].endsWith('%') ? parseFloat(parts[3]) / 100 : parseFloat(parts[3]);
+      if (alpha < CONCEAL_MIN_OPACITY) return true;
+    }
+    const size = parseFloat(st.fontSize);
+    return !Number.isNaN(size) && size < CONCEAL_MIN_FONT;
+  };
+  const labelShown = (label: Element | null): boolean => !!label && !!(label.textContent ?? '').trim() && !boxHidden(label) && !offDocument(label) && !textHidden(label);
+  const hasShownLabel = (el: Element): boolean => {
+    const labels = Array.from((el as HTMLInputElement).labels ?? []);
+    const wrapping = el.closest('label');
+    if (wrapping) labels.push(wrapping);
+    for (const id of (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)) {
+      const target = el.ownerDocument.getElementById(id);
+      if (target) labels.push(target as HTMLLabelElement);
+    }
+    return labels.some(labelShown);
+  };
+  const concealed = (el: Element): boolean => {
+    if (el.tagName === 'LABEL') return boxHidden(el) || textHidden(el);
+    if (!el.matches(CONCEAL_CONTROL)) return boxHidden(el);
+    return (boxHidden(el) || offDocument(el)) && !hasShownLabel(el);
+  };
+  // CONCEALED end
+  let skippedHidden = 0;
   // 2. Every field is checked before any is written: either all are filled or none.
   const covered = (el: HTMLElement): string | undefined => {
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
@@ -174,6 +239,12 @@ export async function identityFill(adapter: IdentityAdapter, plan: IdentityFillP
     if (!el || !shown(el)) {
       if (f.optional) continue;
       return { ok: false, origin, error: `The form has no visible "${f.value}" field; the page may have changed.` };
+    }
+    // A field a person cannot see is never written: a page can plant one to collect personal details.
+    if (concealed(el)) {
+      if (!f.optional) return { ok: false, origin, error: `Refused: the "${f.value}" field is hidden from people on this page (tiny, transparent or clipped), so nothing was filled.` };
+      skippedHidden++;
+      continue;
     }
     const tag = el.tagName.toLowerCase();
     if ((f.kind === 'select') !== (tag === 'select') || (f.kind === 'text' && tag !== 'input')) return { ok: false, origin, error: `The "${f.value}" field is not the expected kind of control.` };
@@ -218,7 +289,7 @@ export async function identityFill(adapter: IdentityAdapter, plan: IdentityFillP
     t.el.dispatchEvent(new Event('input', { bubbles: true }));
     t.el.dispatchEvent(new Event('change', { bubbles: true }));
   }
-  const result: IdentityFillResult = { ok: true, origin, filled: targets.length, provider, consented: [], submitted: false };
+  const result: IdentityFillResult = { ok: true, origin, filled: targets.length, provider, consented: [], submitted: false, ...(skippedHidden ? { skippedHidden } : {}) };
 
   // 4. Consents: only the required ones the user approved, and only if the page still shows exactly those.
   let consentsDone = false;
