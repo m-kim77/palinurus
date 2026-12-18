@@ -2,11 +2,13 @@ import { PersonalCard } from './PersonalCard';
 import { useEffect, useRef, useState } from 'react';
 import type { LinkStatus } from '../../lib/bridge/link';
 import { t } from '../../lib/i18n';
-import type { BridgeRecord, BridgeState } from '../bridge';
+import type { BridgePending, BridgeRecord, BridgeState } from '../bridge';
+import type { BridgeCard } from '../card-queue';
 import { IdentityConfirm } from './IdentityConfirm';
 import { VaultUnlockCard } from './VaultUnlock';
 import { ConfirmButtons } from './ConfirmButtons';
 import { CaptchaCard } from './CaptchaCard';
+import { TabSlowCard } from './TabSlowCard';
 
 /** Where the bridge script is; the panel cannot know the checkout's path. */
 const SCRIPT = '/path/to/palinurus/mcp-bridge/src/index.ts';
@@ -43,7 +45,7 @@ export function statusText(s: LinkStatus, port: number): { ok: boolean; text: st
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 /** What Claude Code, Codex and other MCP clients did in the browser, newest last. */
-export function BridgeView({ bridge, openSettings, embedded = false }: { bridge: BridgeState; openSettings?: () => void; embedded?: boolean }) {
+export function BridgeView({ bridge, openSettings, embedded = false, canClear = true }: { bridge: BridgeState; openSettings?: () => void; embedded?: boolean; canClear?: boolean }) {
   const listRef = useRef<HTMLDivElement>(null);
   const st = statusText(bridge.status, bridge.port);
   useEffect(() => {
@@ -65,9 +67,11 @@ export function BridgeView({ bridge, openSettings, embedded = false }: { bridge:
             {t('설정', 'Settings')}
           </button>
         )}
-        <button className="ghost" data-testid="bridge-clear" disabled={!bridge.records.length} onClick={bridge.clear}>
-          {t('기록 지우기', 'Clear')}
-        </button>
+        {canClear && (
+          <button className="ghost" data-testid="bridge-clear" disabled={!bridge.records.length} onClick={bridge.clear}>
+            {t('기록 지우기', 'Clear')}
+          </button>
+        )}
       </div>
       <div className="messages" ref={listRef} data-testid="bridge-log">
         {!bridge.records.length && (
@@ -114,18 +118,51 @@ function Record({ r }: { r: BridgeRecord }) {
 }
 
 /** True while the MCP broker has any waiting approval / identity / vault / CAPTCHA card. */
-export function hasBridgeWaitingCard(bridge?: BridgeState): boolean {
-  return !!(bridge?.personalPending || bridge?.pending || bridge?.identityPending || bridge?.unlockPending || bridge?.captchaPending);
+export function hasBridgeWaitingCard(bridge?: BridgeState, only?: (card: BridgeCard) => boolean): boolean {
+  return !!(only ? bridge?.cards.filter(only).length : bridge?.cards.length);
 }
 
-/** Shown above every tab while an MCP client waits for the user's yes or no. */
-export function BridgeConfirmBar({ bridge }: { bridge: BridgeState }) {
-  const p = bridge.pending;
-  if (bridge.personalPending) return <PersonalCard key={bridge.personalPending.id} pending={bridge.personalPending} />;
-  if (bridge.captchaPending) return <CaptchaCard pending={bridge.captchaPending} testPrefix="bridge-captcha" />;
-  if (bridge.unlockPending) return <VaultUnlockCard pending={bridge.unlockPending} testPrefix="bridge-vault-unlock" />;
-  if (bridge.identityPending) return <IdentityConfirm key={`${bridge.identityPending.request.origin} ${bridge.identityPending.request.suggestedId}`} pending={bridge.identityPending} testPrefix="bridge-identity-confirm" />;
-  if (!p) return null;
+/**
+ * Shown above every tab while an MCP client or a delegated run waits for the user: the first
+ * waiting card only, the others after it in the order they came. Each card is its own element
+ * (key = its id), so the click guard starts again whenever the card shown changes, and it says
+ * whose it is.
+ */
+export function BridgeConfirmBar({ bridge, only }: { bridge: BridgeState; only?: (card: BridgeCard) => boolean }) {
+  // With the session screen on, a card shows only on its own session's screen (`only`); the others wait behind the strip.
+  const cards = only ? bridge.cards.filter(only) : bridge.cards;
+  const head = cards[0];
+  if (!head) return null;
+  const more = cards.length - 1;
+  return (
+    <div className="bridge-card" key={head.id} data-testid="bridge-card" data-card-id={head.id}>
+      <small className="muted bridge-card-owner" data-testid="bridge-card-owner">
+        {head.owner.label}
+        {more > 0 && <span data-testid="bridge-card-more">{t(` · 대기 ${more}건 더`, ` · ${more} more waiting`)}</span>}
+      </small>
+      <BridgeCardBody card={head} />
+    </div>
+  );
+}
+
+function BridgeCardBody({ card }: { card: BridgeCard }) {
+  switch (card.kind) {
+    case 'personal':
+      return <PersonalCard pending={card.card} />;
+    case 'captcha':
+      return <CaptchaCard pending={card.card} testPrefix="bridge-captcha" />;
+    case 'unlock':
+      return <VaultUnlockCard pending={card.card} testPrefix="bridge-vault-unlock" />;
+    case 'identity':
+      return <IdentityConfirm pending={card.card} testPrefix="bridge-identity-confirm" />;
+    case 'tabslow':
+      return <TabSlowCard pending={card.card} />;
+    case 'confirm':
+      return <ConfirmCard p={card.card} />;
+  }
+}
+
+function ConfirmCard({ p }: { p: BridgePending }) {
   return (
     <div className="confirm-bar" data-testid="bridge-confirm-bar" role="alertdialog">
       {(p.tab || p.site) && <small className="muted" data-testid="bridge-confirm-target" dir="ltr">{[p.tab, p.site].filter(Boolean).join(' · ')}</small>}

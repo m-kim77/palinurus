@@ -40,6 +40,9 @@ function makeFakeAdapter(initialCols = 80, initialRows = 24): FakeTerminalAdapte
     write: vi.fn((data: string | Uint8Array) => {
       written.push(typeof data === 'string' ? data : decoder.decode(data));
     }),
+    reset: vi.fn(() => {
+      written.length = 0;
+    }),
     fit: vi.fn(() => {
       adapter.fitCalls += 1;
     }),
@@ -65,13 +68,11 @@ function makeBridgeMock(overrides: Partial<BridgeState> = {}): BridgeState {
     enabled: false,
     status: { state: 'off' },
     records: [],
-    pending: null,
-    identityPending: null,
-    unlockPending: null,
-    personalPending: null,
-    captchaPending: null,
+    recordsFor: () => [],
+    cards: [],
     port: 18741,
     clear: vi.fn(),
+    delegates: { runs: [], diagnosisOf: () => undefined, isDiagnosing: () => false, stop: vi.fn() },
     ...overrides,
   };
 }
@@ -90,6 +91,7 @@ function makeAgentTabsMock(overrides: Partial<AgentTabsController> = {}): AgentT
     onRemoved: vi.fn(() => () => {}),
     onReplaced: vi.fn(() => () => {}),
     cleanup: vi.fn(async () => ({ closed: [], ungrouped: [] })),
+    current: () => ({ ids: [], count: 0, max: MAX_AGENT_TABS, discardedCount: 0 }),
     ...overrides,
   };
 }
@@ -112,10 +114,19 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}) {
       { workspace_id: 'w-dev', mode: 'developer', name: 'palinurus', last_used: '2026-12-14T01:00:00Z' },
     ],
     workspacesLoaded: true,
-    session: null,
+    session: overrides.session ?? null,
+    sessions: overrides.session ? [overrides.session] : [],
+    endedSessions: [],
+    selectedSessionId: overrides.session?.session_id ?? null,
+    waitingSessionIds: [],
+    limits: {},
     activity: null,
     task: null,
     exited: null,
+    selectSession: vi.fn(),
+    dismissEnded: vi.fn(),
+    attachImage: vi.fn(async () => '/tmp/photo.png'),
+    removeImage: vi.fn(async () => {}),
     connect: vi.fn(),
     disconnect: vi.fn(),
     listWorkspaces: vi.fn(),
@@ -135,10 +146,10 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}) {
       outputListeners.add(fn);
       return () => outputListeners.delete(fn);
     }),
-    clearError: vi.fn(),
+    clearError: vi.fn(), pickFolder: vi.fn(async () => null), confirmProtection: vi.fn(), dismissProtection: vi.fn(), reportAccount: vi.fn(),
     ...overrides,
   };
-  const emitOutput = (text: string, source: 'event' | 'replay' = 'event') => {
+  const emitOutput = (text: string, source: 'event' | 'replay' | 'reset' = 'event') => {
     const bytes = new TextEncoder().encode(text);
     for (const fn of outputListeners) fn(bytes, source);
   };
@@ -155,6 +166,9 @@ describe('TerminalTab', () => {
   let root: Root;
 
   beforeEach(() => {
+    // happy-dom lays nothing out; the terminal only reports a size from a container that has one.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
     setLang('ko');
     host = document.createElement('div');
     document.body.append(host);
@@ -164,6 +178,7 @@ describe('TerminalTab', () => {
   afterEach(() => {
     act(() => root.unmount());
     host.remove();
+    vi.restoreAllMocks();
   });
 
   it('shows a coming-soon notice when not on macOS', () => {
@@ -298,6 +313,7 @@ describe('TerminalTab', () => {
     expect(savedBridge.token!.length).toBeGreaterThanOrEqual(32);
 
     expect(ctrl.startSession).toHaveBeenCalledWith({
+      account_folders: [],
       workspace_id: 'w-assist',
       agent: 'claude',
       cols: 96,
@@ -426,12 +442,7 @@ describe('TerminalTab', () => {
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock({
-            pending: {
-              what: 'Pay now',
-              kind: 'pay',
-              client: 'Claude Code',
-              answer: vi.fn(),
-            },
+            cards: [{ id: 'c1', kind: 'confirm', owner: { label: 'Claude Code ①' }, card: { what: 'Pay now', kind: 'pay', client: 'Claude Code', answer: vi.fn() } }],
           })}
           openSettings={vi.fn()}
           isMac={true}

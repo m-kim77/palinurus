@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, describe, it } from 'node:test';
@@ -179,6 +180,72 @@ describe('hub', () => {
     assert.deepEqual(await pending, { text: 'Cancelled.', error: true });
     await until('cancel', () => panel.cancels.length === 1);
     assert.equal(panel.cancels[0], panel.calls[0].id);
+  });
+});
+
+describe('the tool list follows the panel (delegate_task, delegate-task §3, §11.5)', () => {
+  const DELEGATE = ['delegate_task', 'get_delegate_result', 'stop_delegate'];
+  const delegateTool = (name: string): WireTool => ({ name, description: name, parameters: { type: 'object', properties: { run: { type: 'string' } } } });
+  const WITH_DELEGATE: WireTool[] = [...TOOLS, ...DELEGATE.map(delegateTool)];
+  const listed = async (client: Client) => (await client.listTools()).tools.map((t) => t.name);
+
+  it('the shipped list for before a panel connects has no delegation tools', async () => {
+    const shipped = JSON.parse(readFileSync(new URL('../src/tools.json', import.meta.url), 'utf8')) as WireTool[];
+    assert.ok(shipped.length > 10);
+    assert.deepEqual(shipped.map((t) => t.name).filter((n) => DELEGATE.includes(n)), []);
+  });
+
+  it('tells the hub and relay clients to list again when the panel adds or drops them, and falls back without them', async () => {
+    const port = await freePort();
+    const claude = startBridge(port);
+    await until('hub', () => claude.role === 'hub');
+    const codex = startBridge(port);
+    await until('relay', () => codex.role === 'relay');
+    const viaClaude = await mcpClient(claude, 'claude-code');
+    const viaCodex = await mcpClient(codex, 'codex-mcp-client');
+    const panel = fakePanel(port);
+    await until('tools reach the relay', () => codex.tools != null);
+    for (const c of [viaClaude, viaCodex]) assert.deepEqual(await listed(c.client), ['get_page', 'click']);
+
+    // A connection is chosen for delegated work: the panel sends the longer list.
+    let seen = [viaClaude.changed.length, viaCodex.changed.length];
+    panel.ws.send(JSON.stringify({ type: 'tools', tools: WITH_DELEGATE }));
+    await until('list_changed', () => viaClaude.changed.length > seen[0] && viaCodex.changed.length > seen[1]);
+    for (const c of [viaClaude, viaCodex]) assert.deepEqual(await listed(c.client), ['get_page', 'click', ...DELEGATE]);
+    const r = await viaCodex.client.callTool({ name: 'get_delegate_result', arguments: { run: 'd1' } });
+    assert.equal((r.content as { text: string }[])[0].text, 'did get_delegate_result');
+
+    // The last connection is unchosen and no run is kept: they go again.
+    seen = [viaClaude.changed.length, viaCodex.changed.length];
+    panel.ws.send(JSON.stringify({ type: 'tools', tools: TOOLS }));
+    await until('list_changed', () => viaClaude.changed.length > seen[0] && viaCodex.changed.length > seen[1]);
+    for (const c of [viaClaude, viaCodex]) assert.deepEqual(await listed(c.client), ['get_page', 'click']);
+
+    // The panel goes: the offline list, which never has them.
+    panel.ws.send(JSON.stringify({ type: 'tools', tools: WITH_DELEGATE }));
+    await until('delegate offered', () => (claude.tools ?? []).length === WITH_DELEGATE.length);
+    await listed(viaClaude.client);
+    seen = [viaClaude.changed.length];
+    panel.ws.terminate();
+    await until('list_changed', () => viaClaude.changed.length > seen[0]);
+    assert.deepEqual(await listed(viaClaude.client), FALLBACK.map((t) => t.name));
+  });
+
+  it('answers a result call while an action of the same client still waits in the panel', async () => {
+    const port = await freePort();
+    const bridge = startBridge(port);
+    await until('hub', () => bridge.role === 'hub');
+    let release = () => {};
+    fakePanel(port, {
+      answer: (c) => (c.name === 'click' ? new Promise((r) => (release = () => r({ text: 'clicked' }))) : { text: `did ${c.name}` }),
+    });
+    await until('panel', () => bridge.tools != null);
+    const { client } = await mcpClient(bridge, 'claude-code');
+    const click = client.callTool({ name: 'click', arguments: { ref: 1 } });
+    const r = await client.callTool({ name: 'get_delegate_result', arguments: { run: 'd1' } });
+    assert.equal((r.content as { text: string }[])[0].text, 'did get_delegate_result');
+    release();
+    assert.equal(((await click).content as { text: string }[])[0].text, 'clicked');
   });
 });
 

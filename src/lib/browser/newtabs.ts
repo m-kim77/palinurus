@@ -10,10 +10,26 @@
  * names the window's active tab when the opener is a background tab, so it is only a fallback.
  */
 import { debuggerManager } from './debugger';
+import { noteOwnSwitch } from './own-switches';
 
 type OnOpened = (tabId: number) => void;
-/** Watched tabs: with a callback the new tab is handed to it, without one it is folded back. */
-const runs = new Map<number, OnOpened | null>();
+/**
+ * A watched tab: with a callback the new tab is handed to it, without one it is folded back.
+ * `ownOpener`: a new tab is its only when Chrome names it as the opener (an MCP lane must never
+ * adopt a tab another tab opened), not by elimination.
+ */
+interface Run {
+  readonly keep: OnOpened | null;
+  readonly ownOpener: boolean;
+  /** Whose run it is (a tab scope): runs of different owners work at once and must never be told apart by elimination. */
+  readonly owner: unknown;
+}
+/** The runs watching each tab, oldest first: scopes that overlap on a tab each end only their own. The newest decides. */
+const runs = new Map<number, Run[]>();
+const runOf = (tabId: number) => runs.get(tabId)?.at(-1);
+const ownOpener = (tabId: number) => runOf(tabId)?.ownOpener === true;
+/** Whether every watched tab belongs to one owner: only then may a new tab be paired by elimination (workspaces §4.1). */
+const soleOwner = () => new Set([...runs.values()].flatMap((rs) => rs.map((r) => r.owner))).size <= 1;
 /** How long a Page.windowOpen and the new tab wait to be paired. */
 const PAIR_MS = 3000;
 /** A new tab no Page.windowOpen named is paired by elimination or openerTabId after this. */
@@ -37,35 +53,58 @@ function prune() {
   created = created.filter((c) => c.at >= since);
 }
 
+/**
+ * The open a new tab belongs to among those that asked for its address: the one by the tab Chrome
+ * names as opener, else the only opener asking. Several tabs asking for the same address (two
+ * workspaces opening the same page) is not decided by the address alone.
+ */
+function pickOpen(matches: typeof opens, chromeOpener: number | undefined) {
+  const named = matches.find((o) => o.opener === chromeOpener);
+  if (named) return named;
+  return new Set(matches.map((o) => o.opener)).size === 1 ? matches[0] : undefined;
+}
+
 /** Pairs every new tab whose URL is the one a watched tab asked to open. */
 function pairByUrl() {
   prune();
   for (const c of [...created]) {
     const url = urlOf(c.tab);
-    const i = opens.findIndex((o) => (isBlank(o.url) ? isBlank(url) : o.url === url));
-    if (i < 0) continue;
-    const [o] = opens.splice(i, 1);
+    const matches = opens.filter((o) => (isBlank(o.url) ? isBlank(url) : o.url === url) && (!ownOpener(o.opener) || c.tab.openerTabId != null));
+    const o = pickOpen(matches, c.tab.openerTabId);
+    if (!o) continue;
+    opens.splice(opens.indexOf(o), 1);
     created = created.filter((x) => x !== c);
     handle(o.opener, c.tab);
   }
 }
 
-/** The URL differed (a redirect, a normalised address): the oldest open takes it; else openerTabId. */
+/**
+ * The URL differed (a redirect, a normalised address): an open of the tab Chrome names as opener
+ * takes it; else, while only one owner is at work, the oldest open of a tab that does not insist on
+ * its own opener; else openerTabId, unless another watched tab's open is waiting (the tab may be its).
+ * With several owners at work a tab nobody's open names stays unclaimed rather than going to whoever
+ * asked first (workspaces §4.1).
+ */
 function pairLate(tab: chrome.tabs.Tab) {
   prune();
   const c = created.find((x) => x.tab.id === tab.id);
   if (!c) return;
   created = created.filter((x) => x !== c);
   // A tab with no opener at all (Ctrl+T, one the extension made) was not opened by a page.
-  if (tab.openerTabId == null) return;
-  const o = opens.shift();
-  if (o) return handle(o.opener, tab);
-  if (tab.openerTabId != null && runs.has(tab.openerTabId)) handle(tab.openerTabId, tab);
+  const opener = tab.openerTabId;
+  if (opener == null) return;
+  const own = opens.findIndex((o) => o.opener === opener);
+  const i = own >= 0 ? own : soleOwner() ? opens.findIndex((o) => runs.has(o.opener) && !ownOpener(o.opener)) : -1;
+  if (i >= 0) {
+    const [o] = opens.splice(i, 1);
+    return handle(o.opener, tab);
+  }
+  if (runs.has(opener) && !opens.some((o) => o.opener !== opener)) handle(opener, tab);
 }
 
 function handle(opener: number, tab: chrome.tabs.Tab) {
   const id = tab.id;
-  const keep = runs.get(opener);
+  const keep = runOf(opener)?.keep;
   if (id == null || keep === undefined) return;
   if (keep) {
     quiet.set(id, Date.now() + PAIR_MS);
@@ -79,7 +118,11 @@ function handle(opener: number, tab: chrome.tabs.Tab) {
 function backToFront(windowId: number, id: number) {
   quiet.delete(id);
   const before = (fronted.get(windowId) ?? []).find((x) => x !== id);
-  if (before != null) chrome.tabs.update(before, { active: true }).catch(() => {});
+  if (before != null) {
+    void noteOwnSwitch(before)
+      .then(() => chrome.tabs.update(before, { active: true }))
+      .catch(() => {});
+  }
 }
 
 /** Automation run: the page the new tab would show is loaded in the run's tab, and the new tab closed. */
@@ -132,13 +175,19 @@ function listen() {
 export const newTabs = {
   /**
    * Watch the tabs this tab opens until end(): handed to `onOpened` when given (and kept in the
-   * background), otherwise loaded in this tab and closed.
+   * background), otherwise loaded in this tab and closed. With `ownOpener`, only tabs Chrome
+   * names this tab as the opener of are its own (never one paired by elimination). `owner`
+   * tells whose run it is: end() with the same owner takes that run away and no other.
    */
-  begin(tabId: number, onOpened?: OnOpened) {
+  begin(tabId: number, onOpened?: OnOpened, opts: { ownOpener?: boolean; owner?: unknown } = {}) {
     listen();
-    runs.set(tabId, onOpened ?? null);
+    runs.set(tabId, [...(runs.get(tabId) ?? []), { keep: onOpened ?? null, ownOpener: opts.ownOpener === true, owner: opts.owner }]);
   },
-  end(tabId: number) {
-    runs.delete(tabId);
+  end(tabId: number, owner?: unknown) {
+    const list = runs.get(tabId) ?? [];
+    const at = list.findLastIndex((r) => r.owner === owner);
+    const rest = at < 0 ? list : [...list.slice(0, at), ...list.slice(at + 1)];
+    if (rest.length) runs.set(tabId, rest);
+    else runs.delete(tabId);
   },
 };

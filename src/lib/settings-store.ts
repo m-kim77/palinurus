@@ -12,6 +12,7 @@ import { DEFAULT_PORT, MIN_TOKEN_LENGTH, randomHex } from '../../mcp-bridge/src/
 import { PAGE_DETAILS, type PageDetail } from './read/detail';
 import { clampCap, clampPerSecond } from './recon/limiter';
 import { isPublicSuffixEntry } from './browser/public-suffix';
+import { normalizeAccounts, normalizeStartWith, type Account, type StartWith } from './accounts';
 
 export interface WebSettings {
   /** Give the chat's AI the web_search tool (default on). */
@@ -188,6 +189,18 @@ export interface Settings {
   resendPerSecond?: number;
   /** resend_request: sends per conversation or MCP session (default 200, 1–1000). */
   resendCap?: number;
+  /** delegate_task: the ids of the saved model connections MCP clients may hand work to (default none). */
+  delegateModels?: string[];
+  /** Ask the model once, with no tools, why a run got stuck (the report button's diagnosis; costs one call). Default on; only `false` turns it off. */
+  diagnoseStuck?: boolean;
+  /** CLI accounts: a CLI with its own login folder (see accounts.ts). */
+  accounts?: Account[];
+  /** What a new empty panel starts with: a saved connection or an account. Unset: the person chooses. */
+  startWith?: StartWith;
+  /** The session screen (several conversation tabs in Chat). Hidden while it is built: off unless set by hand. */
+  sessionScreen?: boolean;
+  /** With the session screen: a Chrome notification when a session waits for the user. On unless set to false. */
+  notifyWaits?: boolean;
 }
 
 const lines = (v: string | undefined) =>
@@ -272,6 +285,8 @@ export const DEFAULT_SETTINGS: Settings = {
   language: 'auto',
   confirmRisky: true,
   showDevtools: false,
+  delegateModels: [],
+  accounts: [],
 };
 
 export const SETTINGS_KEY = 'settings';
@@ -450,7 +465,20 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     resendCap: num(v.resendCap) === undefined ? undefined : clampCap(v.resendCap),
     pageDetail: oneOf(v.pageDetail, PAGE_DETAILS),
     readerModel: str(v.readerModel),
+    delegateModels: normalizeIdList(v.delegateModels),
+    diagnoseStuck: bool(v.diagnoseStuck),
+    accounts: normalizeAccounts(v.accounts),
+    startWith: normalizeStartWith(v.startWith),
+    sessionScreen: bool(v.sessionScreen),
+    notifyWaits: bool(v.notifyWaits),
   });
+}
+
+/** A list of connection ids: strings only, trimmed, each once; undefined when it is not a list. */
+function normalizeIdList(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const ids = v.filter((id): id is string => typeof id === 'string').map((id) => id.trim()).filter(Boolean);
+  return [...new Set(ids)];
 }
 
 export async function loadSettings(): Promise<Settings> {
@@ -490,4 +518,22 @@ export function readerChoice(s: Settings, chat?: ProviderConfig): ReaderChoice |
   }
   const chosen = s.providers.find((p) => p.id === choice);
   return chosen ? { provider: chosen } : { missing: 'The model connection chosen for ask_page in Settings → Model no longer exists. Ask the user to choose another one there (or "Same as the chat").' };
+}
+
+/** The connections MCP clients may hand work to, or why one chosen is gone. */
+export interface DelegateChoice {
+  /** The chosen connections that still exist, in the order of the saved connections. */
+  providers: ProviderConfig[];
+  /** A chosen connection was removed: it is left out, and the user is asked to choose again. */
+  missing?: string;
+}
+
+/** delegate_task's connections: the chosen ids that are still saved connections. */
+export function delegateChoice(s: Settings): DelegateChoice {
+  const chosen = new Set(s.delegateModels ?? []);
+  const providers = s.providers.filter((p) => chosen.has(p.id));
+  const gone = chosen.size - providers.length;
+  return gone > 0
+    ? { providers, missing: 'A model connection chosen for delegated work in Settings → MCP connection no longer exists. Ask the user to choose again there.' }
+    : { providers };
 }

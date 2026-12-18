@@ -92,8 +92,15 @@ export function bridgeAsk({ what, kind, client = '', site, tab, offer, signal, s
   }, waitMs);
 }
 
+let laneNotes = false;
+/** The session screen tells the user about every wait itself (a notification naming the session, a counted badge): `attention` then stays quiet. */
+export function setLaneNotes(on: boolean): void {
+  laneNotes = on;
+}
+
 /** A notification and a badge status report to the service worker until the returned function is called. */
 export function attention(noteId: string, message: string): () => void {
+  if (laneNotes) return () => {};
   chrome.notifications
     ?.create(noteId, { type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title: 'Palinurus', message, requireInteraction: true })
     .catch(() => {});

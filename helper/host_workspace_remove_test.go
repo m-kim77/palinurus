@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/m-kim77/palinurus/helper/session"
 	"github.com/m-kim77/palinurus/helper/workspace"
 )
 
@@ -120,5 +121,70 @@ func TestRemoveWorkspaceReportsDataDeleteFailureAndStillSendsList(t *testing.T) 
 	}
 	if list := client.receive("workspaces"); len(list.Workspaces) != 0 {
 		t.Fatalf("list = %+v", list.Workspaces)
+	}
+}
+
+// blockedStartPreset holds sessions.Start inside the adapter until released.
+type blockedStartPreset struct {
+	testPreset
+	entered, release chan struct{}
+}
+
+func (a blockedStartPreset) Start(s *session.Session) (session.LaunchSpec, error) {
+	close(a.entered)
+	<-a.release
+	return a.testPreset.Start(s)
+}
+
+func TestRemoveWorkspaceDoesNotWaitForASlowStartAndStillGuardsItsData(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	store := workspace.NewStore(workspace.DefaultPath(home), home)
+	record, err := store.Add(dir, "developer", "slow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := store.Add(t.TempDir(), "developer", "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := blockedStartPreset{testPreset{script: "exec /bin/sleep 30"}, make(chan struct{}), make(chan struct{})}
+	client := newTestClient(t, hostConfig{home: home, workspaces: store, presets: []agentPreset{{id: "slow", adapter: blocked}}})
+	client.send(map[string]any{"type": "start", "workspace_id": record.ID, "agent": "slow", "cols": 80, "rows": 24})
+	<-blocked.entered
+
+	// Another workspace is removed at once, while the start is still inside the adapter.
+	client.send(map[string]any{"type": "remove_workspace", "workspace_id": other.ID})
+	if list := client.receive("workspaces"); len(list.Workspaces) != 1 {
+		t.Fatalf("list = %+v", list.Workspaces)
+	}
+	// A workspace whose session is still starting counts as in use.
+	data := seedDataDir(t, home, record.ID)
+	client.send(map[string]any{"type": "remove_workspace", "workspace_id": record.ID, "delete_data": true})
+	if got := client.receive("error").Code; got != "workspace_in_use" {
+		t.Fatalf("code = %q", got)
+	}
+	if _, err := os.Stat(data); err != nil {
+		t.Fatalf("data removed during a start: %v", err)
+	}
+	close(blocked.release)
+	client.receive("started")
+}
+
+// The workspace is marked as soon as the start looks it up, before the CLI is
+// detected, so deleting its data cannot slip in ahead of the session.
+func TestRemoveWorkspaceDataIsRefusedWhileItsStartIsStillPreparing(t *testing.T) {
+	c, slow, workspaceID := slowStartClient(t)
+	c.send(map[string]any{"type": "start", "workspace_id": workspaceID, "agent": "slow", "cols": 80, "rows": 24})
+	c.flood(64) // the loop has moved on; the start is stuck in detection
+	c.send(map[string]any{"type": "remove_workspace", "workspace_id": workspaceID, "delete_data": true})
+	if got := receiveSkippingActivity(c, "error"); got.Code != "workspace_in_use" {
+		t.Fatalf("reply = %+v", got)
+	}
+	close(slow.release)
+	receiveSkippingActivity(c, "started")
+	// Once the start is over the mark is gone: only the running session guards it.
+	c.send(map[string]any{"type": "remove_workspace", "workspace_id": workspaceID, "delete_data": true})
+	if got := receiveSkippingActivity(c, "error"); got.Code != "workspace_in_use" {
+		t.Fatalf("reply = %+v", got)
 	}
 }

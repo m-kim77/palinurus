@@ -25,7 +25,7 @@ describe('resending and intercepting requests are for the person at the panel on
 
   it('a model that makes such a call up gets nothing done', async () => {
     for (const name of ['resend_request', 'intercept_requests', 'continue_request']) {
-      const r = await executeTool(name, { url: 'https://shop.test/' }, { browser: {} as never, folders: [], vision: false });
+      const r = await executeTool(name, { url: 'https://shop.test/' }, { browser: {} as never, vision: false });
       expect(r.error, name).toBe(true);
     }
   });
@@ -42,7 +42,7 @@ describe('auto-allow is switched on and off by the person at the panel only', ()
 
   it('a model that makes such a call up gets nothing done', async () => {
     for (const name of ['set_auto_allow', 'auto_allow', 'enable_auto_allow']) {
-      const r = await executeTool(name, { sites: 'blog.naver.com', hours: 12 }, { browser: {} as never, folders: [], vision: false });
+      const r = await executeTool(name, { sites: 'blog.naver.com', hours: 12 }, { browser: {} as never, vision: false });
       expect(r.error, name).toBe(true);
     }
   });

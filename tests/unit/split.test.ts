@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatMessage, ChatResult, LLMClient, ToolCall, ToolDef } from '../../src/lib/providers/types';
+import { makeSitePolicy } from '../../src/lib/agent/sites';
 
 vi.stubGlobal('chrome', {
   debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } },
   tabs: { onCreated: { addListener: () => {} } },
 });
+const { hasCaptures, saveCapture, forgetCaptures } = await import('../../src/lib/files/captures');
 const { looksLong, parsePlan, runTask, MAX_PLAN_STEPS, PLAN_SYSTEM } = await import('../../src/lib/agent/split');
 type AgentEvent = import('../../src/lib/agent/agent').AgentEvent;
+type RunOptions = import('../../src/lib/agent/agent').RunOptions;
 
 describe('which requests are planned', () => {
   it('leaves short requests and simple chains alone', () => {
@@ -70,7 +73,7 @@ const isPlanner = (c: Call) => c.messages[0].content === PLAN_SYSTEM;
 const isFinal = (c: Call) => userText(c).includes('Now write the final answer');
 const table = (id: string): ToolCall => ({ id, name: 'present_table', arguments: { columns: ['a'], rows: [['1']] } });
 
-async function run(text: string, client: LLMClient, opts: { history?: ChatMessage[]; split?: boolean; signal?: AbortSignal } = {}) {
+async function run(text: string, client: LLMClient, opts: { history?: ChatMessage[]; split?: boolean; signal?: AbortSignal; refresh?: RunOptions['refresh'] } = {}) {
   const events: AgentEvent[] = [];
   const history = opts.history ?? [];
   await runTask({
@@ -78,9 +81,10 @@ async function run(text: string, client: LLMClient, opts: { history?: ChatMessag
     split: opts.split ?? true,
     turn: async (request) => ({ role: 'user', content: `Current page:\n<page_snapshot>\n[1] button "Go"\n</page_snapshot>\n\nUser request: ${request}` }),
     client,
-    ctx: { browser: {} as never, folders: [], vision: false },
+    ctx: { browser: {} as never, vision: false },
     history,
     maxSteps: 5,
+    refresh: opts.refresh,
     signal: opts.signal ?? new AbortController().signal,
     onEvent: (e) => events.push(e),
   });
@@ -88,6 +92,34 @@ async function run(text: string, client: LLMClient, opts: { history?: ChatMessag
 }
 
 const LONG = '1. 상품 표 만들기\n2. 가격 비교하기';
+
+describe('reading the tool rules again (refresh)', () => {
+  const sitesOn: NonNullable<RunOptions['refresh']> = async (c) => ({ ...c, sites: makeSitePolicy('example.com', '')! });
+
+  it('reaches every model call of a request run as one task', async () => {
+    const { client, calls } = model(() => ({ content: 'done' }));
+    const refresh = vi.fn(sitesOn);
+
+    await run('표 만들어줘', client, { refresh });
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(calls[0].messages[0].content).toMatch(/Site limit/);
+  });
+
+  it('reaches every model call of every step, and the final answer', async () => {
+    const { client, calls } = model((c) => {
+      if (isPlanner(c)) return { content: LONG };
+      return { content: isFinal(c) ? 'all done' : 'step done' };
+    });
+    const refresh = vi.fn(sitesOn);
+
+    await run(LONG, client, { refresh });
+
+    // Two steps of one model call each, then the final answer.
+    expect(refresh).toHaveBeenCalledTimes(3);
+    for (const c of calls.filter((x) => !isPlanner(x))) expect(c.messages[0].content).toMatch(/Site limit/);
+  });
+});
 
 describe('running a long request step by step', () => {
   it('each step starts fresh with the plan and the notes so far; the chat keeps only the outcome', async () => {
@@ -176,5 +208,28 @@ describe('running a long request step by step', () => {
     expect(calls.some(isFinal)).toBe(false);
     expect(events.at(-1)).toEqual({ type: 'done', reason: 'aborted' });
     expect(history[0].content).toContain('1. [not done] A');
+  });
+});
+
+describe('captures of a run with no caller of its own', () => {
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+  it('are kept from one step of a plan to the next, and nothing in the run forgets them', async () => {
+    forgetCaptures(undefined);
+    await saveCapture(undefined, 'proof.png', PNG);
+    const seen: boolean[] = [];
+    const { client } = model((c) => {
+      if (isPlanner(c)) return { content: LONG };
+      seen.push(hasCaptures(undefined));
+      return { content: isFinal(c) ? 'all done' : 'step done' };
+    });
+
+    await run(LONG, client);
+
+    expect(seen.length).toBeGreaterThanOrEqual(3);
+    expect(seen.every(Boolean)).toBe(true);
+    // The top-level entry (the automation, the autopilot job) forgets them, not each sub-run.
+    expect(hasCaptures(undefined)).toBe(true);
+    forgetCaptures(undefined);
   });
 });

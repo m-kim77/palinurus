@@ -1,15 +1,16 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { getLang, setLang, t } from '../lib/i18n';
 import { syncAllServed } from '../lib/providers/served';
 import { loadSavedRequests, type SavedRequests } from '../lib/netruns/store';
-import { isBackgroundTabMode, resolveBackgroundGroupStatus } from '../lib/browser/agent-tabs';
+import { backgroundGroupLabel, isBackgroundTabMode, resolveBackgroundGroupStatus } from '../lib/browser/agent-tabs';
 import { terminalViewMode, useSettings } from '../lib/settings';
+import { chatViewGroupBases } from '../lib/lane';
 import { AutomationTab } from './components/AutomationTab';
 import { AutoAllowBar } from './components/autoallow/AutoAllow';
 import { autoAllow } from '../lib/autoallow/store';
 import { BridgeConfirmBar, hasBridgeWaitingCard } from './components/Bridge';
 import { useBridge } from './bridge';
-import { Chat, ChatApproval, useChat } from './components/Chat';
+import { ChatApproval } from './components/Chat';
 import { DevTools, type DevView } from './components/DevTools';
 import { InterceptBar, useInterceptGuard } from './components/devtools/InterceptView';
 import { SettingsView } from './components/Settings';
@@ -21,9 +22,18 @@ import {
   useDetachOnClose,
   useFolders,
   useScopeGroup,
-  useTargetTab,
+  type ViewTarget,
 } from './hooks';
 import { useTerminal } from './terminal';
+import { usePanelLanes } from './lanes';
+import { ChatSessionHost } from './sessions/ChatSessionHost';
+import { useSessionAccounts } from './sessions/session-accounts';
+import type { StartRequest } from './components/TerminalTab';
+import type { AccountCli } from '../lib/accounts';
+import { useChatViews, useViewTargets } from './sessions/chat-views';
+import { laneOfTerminalSession } from './sessions/screen-model';
+import { useSessionScreen } from './sessions/useSessionScreen';
+import { WaitingStrip } from './sessions/WaitingStrip';
 import { terminalNotificationKey } from '../lib/native/notifications';
 
 const LazyTerminalTab = lazy(() => import('./components/TerminalTab'));
@@ -47,12 +57,29 @@ export function App() {
   /** Requests kept from an automation case, opened from its result row ('missing' once they were deleted). */
   const [savedRequests, setSavedRequests] = useState<SavedRequests | 'missing' | null>(null);
   const [settings, saveSettings] = useSettings();
-  const target = useTargetTab();
-  const agentTabs = useAgentTabs(target);
+  // The panel's lanes (workspaces §3): one store while the panel is open. Each conversation tab
+  // (view) of the chat works in its own lane, each MCP session in its own.
+  const lanes = usePanelLanes();
+  // The views' chats live in ChatSessionHost; the rest of the panel reads them from here.
+  const views = useChatViews();
+  // The shown view's target (the bridge's picks and viewed tab) and the first view's (the chat's group).
+  const { shown: chatTarget, first: firstTarget } = useViewTargets(views);
+  const firstLane = views.primary()?.lane.id;
+  // The other top tabs act on the shown chat's first picked tab, else the viewed one, as before lanes.
+  const target: ViewTarget = { tab: chatTarget.tab };
+  const agentTabs = useAgentTabs(lanes);
   const [folders, reloadFolders] = useFolders();
-  const chat = useChat(settings, target, folders);
+  const chats = views.all();
   // Kept by the panel, not the service worker (which Chrome stops when idle): runs while the panel is open.
   const terminal = useTerminal(!!settings?.terminal?.enabled);
+  // Which account each CLI session runs on, and a CLI picked in the Chat tab's ＋ menu or first-start screen (it opens the Terminal tab's start form).
+  const sessionAccounts = useSessionAccounts(terminal.sessions, !!terminal.starting, terminal.reportAccount);
+  const [startRequest, setStartRequest] = useState<StartRequest>();
+  const startCli = useCallback((cli: AccountCli, accountId: string) => {
+    setStartRequest((prev) => ({ cli, accountId, nonce: (prev?.nonce ?? 0) + 1 }));
+    setTab('terminal');
+  }, []);
+  const startHandled = useCallback(() => setStartRequest(undefined), []);
   useEffect(() => {
     const storage = chrome.storage.session;
     if (!storage || !chrome.windows?.getCurrent) return;
@@ -83,7 +110,14 @@ export function App() {
       setNotifiedSessionId(undefined);
     }
   }, [notifiedSessionId, settings?.terminal?.enabled, terminal.session?.session_id]);
-  const bridge = useBridge(settings, target, folders, agentTabs, terminal);
+  const bridge = useBridge(settings, chatTarget, folders, lanes, agentTabs, terminal);
+  // The session screen (behind its setting): the session tab row's state, the waiting strip, the cards of each screen, and following the tab the user switches to.
+  // A CLI session's lane (known from its first confirmed call) gives its tab the lane's colour and number.
+  const cliLaneOf = (sessionId: string) => {
+    const lane = lanes.store.get(laneOfTerminalSession(bridge.records, sessionId, (s) => lanes.store.laneOfTerminalSession(s)) ?? '');
+    return lane && { color: lane.color, number: lane.number };
+  };
+  const screen = useSessionScreen({ enabled: !!settings?.sessionScreen, lanes, views, bridge, terminal, top: chosenTab, showTop: setTab, notify: settings?.notifyWaits !== false });
   useDetachOnClose();
   // The auto-allow rule another panel (or this one, before it was closed) switched on, and its countdown.
   useEffect(() => {
@@ -92,13 +126,13 @@ export function App() {
   }, []);
   useInterceptGuard(target.tab?.id, !!settings?.showDevtools);
   const work = useActivity();
-  const chatActive = chat.running || work.some((w) => w.source === 'chat');
+  const chatActive = chats.some((v) => v.chat.running) || work.some((w) => w.source === 'chat');
   const mcpRunning = work.some((w) => w.source === 'mcp');
   const bgModeActive = isBackgroundTabMode({
     terminalEnabled: !!settings?.terminal?.enabled,
     viewMode: settings ? terminalViewMode(settings) : 'background',
     hasTerminalSession: !!terminal.session,
-    hasTerminalExited: !!terminal.exited && (agentTabs.count > 0 || target.scopeIds.length > 0),
+    hasTerminalExited: !!terminal.exited && (agentTabs.count > 0 || lanes.tabs.length > 0),
     terminalTabActive: chosenTab === 'terminal',
     chatActive,
   });
@@ -113,8 +147,18 @@ export function App() {
         browserWaiting: !!terminal.browserWaiting,
       })
     : null;
-  const { collapseDeferred } = useScopeGroup(target, !!settings && settings.groupTabs !== false, bgModeActive, (id) =>
-    agentTabs.unregister(id),
+  const { collapseDeferred } = useScopeGroup(
+    firstTarget,
+    !!settings && settings.groupTabs !== false,
+    bgModeActive,
+    // Taken out of a group by the user: the group's lane has let go of it already (useScopeGroup).
+    (id) => agentTabs.unregister(id),
+    lanes,
+    work,
+    backgroundStatus ? backgroundGroupLabel(backgroundStatus) : null,
+    firstLane,
+    chatViewGroupBases(lanes.store, firstLane),
+    screen?.waits ?? [],
   );
   useActivityDisplay(settings, work, backgroundStatus);
   // Local servers serve what is loaded in their own app (Unsloth Studio, LM Studio, Ollama):
@@ -197,9 +241,10 @@ export function App() {
           </button>
         )}
       </div>
-      {tab !== 'terminal' && <BridgeConfirmBar bridge={bridge} />}
-      {tab !== 'chat' && <ChatApproval chat={chat} />}
-      <ActivityBar work={work} tabs={[...target.scope, ...(target.viewing ? [target.viewing] : [])]} />
+      {/* With the session screen on a card is answered only on its own session's screen; the strip just goes there (workspaces §7.1). */}
+      {screen ? <WaitingStrip items={screen.strip} onGo={screen.goTo} /> : tab !== 'terminal' && <BridgeConfirmBar bridge={bridge} />}
+      {!screen && tab !== 'chat' && chats.map((v) => <ChatApproval key={v.view} chat={v.chat} />)}
+      <ActivityBar work={work} tabs={[...chatTarget.scope, ...(chatTarget.viewing ? [chatTarget.viewing] : [])]} />
       <InterceptBar
         onOpen={() => {
           setSavedRequests(null);
@@ -211,12 +256,15 @@ export function App() {
       <main className="content">
         {/* Chat and Automation stay mounted while hidden: a run in progress, its results and an unsent draft must survive a look at another tab. */}
         <div className="panel" style={{ display: tab === 'chat' ? 'contents' : 'none' }}>
-          <Chat
+          <ChatSessionHost
+            views={views}
+            lanes={lanes}
+            enabled={!!settings.sessionScreen}
+            screen={screen}
+            cli={{ terminal, accountOf: sessionAccounts.accountOf, onStart: startCli }}
             active={tab === 'chat'}
-            chat={chat}
             settings={settings}
             saveSettings={saveSettings}
-            target={target}
             folders={folders}
             reloadFolders={reloadFolders}
             openSettings={openSettingsAt}
@@ -234,6 +282,11 @@ export function App() {
                 agentTabs={agentTabs}
                 collapseDeferred={collapseDeferred}
                 openSettings={openSettingsAt}
+                cardFilter={screen?.cardsFor(laneOfTerminalSession(bridge.records, terminal.selectedSessionId, (s) => lanes.store.laneOfTerminalSession(s)))}
+                sessionAccounts={sessionAccounts}
+                startRequest={startRequest}
+                onStartRequestHandled={startHandled}
+                laneOf={cliLaneOf}
               />
             </Suspense>
           </div>
@@ -250,6 +303,7 @@ export function App() {
             terminal={terminal}
             target={target}
             folders={folders}
+            lanes={lanes}
             reloadFolders={reloadFolders}
             initialSection={settingsSection}
             onSectionScrolled={() => setSettingsSection(null)}

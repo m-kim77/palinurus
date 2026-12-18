@@ -2,6 +2,8 @@
  * The last ended terminal session, kept so "Resume" survives a closed panel or a Chrome restart
  * (design 0.1.3 section 2, "세션 수명"). Contains session metadata only.
  */
+import { SESSION_ACCOUNT_ID_SHAPE } from './protocol';
+
 export const ENDED_SESSION_KEY = 'terminalEndedSession';
 
 export interface EndedSessionRecord {
@@ -10,6 +12,8 @@ export interface EndedSessionRecord {
   ended_at: string;
   reason?: 'helper_disconnected' | 'user_stopped';
   task_id?: string;
+  /** The account the session ran on (`default:<cli>` for the CLI's own login); absent in records from before it was kept. */
+  account_id?: string;
 }
 
 export interface EndedSessionStore {
@@ -20,7 +24,7 @@ export interface EndedSessionStore {
 
 function parseRecord(raw: unknown): EndedSessionRecord | null {
   if (typeof raw !== 'object' || raw === null) return null;
-  const { workspace_id, agent, ended_at, reason, task_id } = raw as Record<string, unknown>;
+  const { workspace_id, agent, ended_at, reason, task_id, account_id } = raw as Record<string, unknown>;
   if (typeof workspace_id !== 'string' || !workspace_id) return null;
   if (typeof agent !== 'string' || !agent) return null;
   if (typeof ended_at !== 'string') return null;
@@ -28,6 +32,7 @@ function parseRecord(raw: unknown): EndedSessionRecord | null {
     workspace_id, agent, ended_at,
     ...(reason === 'helper_disconnected' || reason === 'user_stopped' ? { reason } : {}),
     ...(typeof task_id === 'string' && task_id ? { task_id } : {}),
+    ...(typeof account_id === 'string' && SESSION_ACCOUNT_ID_SHAPE.test(account_id) ? { account_id } : {}),
   };
 }
 
@@ -51,6 +56,7 @@ export const chromeEndedSessionStore: EndedSessionStore = {
       ended_at: record.ended_at,
       ...(record.reason ? { reason: record.reason } : {}),
       ...(record.task_id ? { task_id: record.task_id } : {}),
+      ...(record.account_id && SESSION_ACCOUNT_ID_SHAPE.test(record.account_id) ? { account_id: record.account_id } : {}),
     };
     await area.set({ [ENDED_SESSION_KEY]: clean });
   },

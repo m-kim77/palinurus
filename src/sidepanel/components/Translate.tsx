@@ -6,7 +6,7 @@ import { cacheClear, cacheStats } from '../../lib/translate/cache';
 import { sendTranslate, translateStatus } from '../../lib/translate/control';
 import { defaultTarget, LANGUAGES } from '../../lib/translate/languages';
 import { STATUS, type Command, type StatusMessage, type TranslateStatus } from '../../lib/translate/protocol';
-import type { TargetTab } from '../hooks';
+import type { ViewTarget } from '../hooks';
 
 function hostOf(url?: string) {
   try {
@@ -32,7 +32,7 @@ function Glossary({ value, onCommit }: { value: string; onCommit: (v: string) =>
   );
 }
 
-export function Translate({ settings, save, target }: { settings: Settings; save: (s: Settings) => Promise<void>; target: TargetTab }) {
+export function Translate({ settings, save, target }: { settings: Settings; save: (s: Settings) => Promise<void>; target: ViewTarget }) {
   const tab = target.tab;
   const tabId = tab?.id;
   const tr = settings.translate ?? {};

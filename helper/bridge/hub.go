@@ -63,9 +63,18 @@ func (b *Bridge) accept(w http.ResponseWriter, r *http.Request) {
 	}
 	p := newPeer(ws, true)
 	defer close(p.done)
-	p.send(Message{"type": "ready", "proof": proof(b.token, "hub", nonce, other)})
+	ready := Message{"type": "ready", "proof": proof(b.token, "hub", nonce, other)}
+	if role == "relay" {
+		// A relay is told its session now, so it can sign its calls for it from the first one.
+		ready["session"] = p.session
+	}
+	p.send(ready)
 	if role == "panel" {
 		b.upstream = p
+		b.panelProves = provesSessions(auth)
+		if b.panelProves {
+			b.registerAllLocked()
+		}
 	} else {
 		b.relays[p] = true
 		p.send(b.currentToolsLocked())
@@ -98,16 +107,22 @@ func (b *Bridge) accept(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		b.mu.Lock()
-		if role == "relay" {
+		switch {
+		case role == "relay":
 			b.fromRelayLocked(p, m)
-		} else if m["type"] == "result" {
+		case m["type"] == "result":
 			b.finishLocked(m)
+		case m["type"] == "challenge":
+			b.challengeLocked(m)
 		}
 		b.mu.Unlock()
 	}
 }
 
 func (b *Bridge) fromRelayLocked(r *peer, m Message) {
+	if b.relaySessionLocked(r, m) {
+		return
+	}
 	id, ok := m["id"].(string)
 	if !ok {
 		return
@@ -162,7 +177,13 @@ func (b *Bridge) detach(p *peer) {
 		delete(b.pending, id)
 		b.upstream.send(Message{"type": "cancel", "id": id})
 	}
+	// A relay that said bye has ended; one that dropped may come back and prove
+	// its key (§3.4). A panel without the session-proof capability knows only session-end.
 	if b.upstream != nil {
-		b.upstream.send(Message{"type": "session-end", "session": p.session})
+		kind := "session-end"
+		if b.panelProves && !p.leaving {
+			kind = "session-drop"
+		}
+		b.upstream.send(Message{"type": kind, "session": p.session})
 	}
 }

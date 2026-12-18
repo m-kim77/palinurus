@@ -71,7 +71,7 @@ describe('pictures of the page while a CAPTCHA is shown', () => {
   it('the screenshot tool says a CAPTCHA is waiting for the user and gives no picture', async () => {
     probe = PLAIN;
     for (const args of [{}, { overview: true }, { part: 1 }]) {
-      const out = await executeTool('screenshot', args, { browser: new BrowserController(7), folders: [], vision: true });
+      const out = await executeTool('screenshot', args, { browser: new BrowserController(7), vision: true });
       expect(out.images ?? []).toEqual([]);
       expect(out.text).toMatch(/^No picture given: a CAPTCHA \(image CAPTCHA\) is shown on this page and is waiting for the user/);
     }
@@ -88,7 +88,7 @@ describe('pictures of the page while a CAPTCHA is shown', () => {
       scroll: async () => {},
       settle: async () => {},
     });
-    const out = await executeTool('scroll', { direction: 'down' }, { browser: fake, folders: [], vision: true });
+    const out = await executeTool('scroll', { direction: 'down' }, { browser: fake, vision: true });
     expect(out.images ?? []).toEqual([]);
     expect(out.text).toMatch(/No picture given: a CAPTCHA \(hCaptcha\) is shown on this page/);
     expect(sent).not.toContain('Page.captureScreenshot');
@@ -101,7 +101,7 @@ describe('pictures of the page while a CAPTCHA is shown', () => {
       readToken: async () => 't1',
     });
     rememberImages(7, { url: 'https://shop.example.com/', token: 't1' }, [{ id: 'i1', url: 'https://shop.example.com/captcha.png', kind: 'img', w: 160, h: 60, inView: true }] as never);
-    const out = await executeTool('view_images', { ids: ['i1'] }, { browser: b, folders: [], vision: true });
+    const out = await executeTool('view_images', { ids: ['i1'] }, { browser: b, vision: true });
     expect(out.images ?? []).toEqual([]);
     expect(out.text).toMatch(/^No picture given: a CAPTCHA \(image CAPTCHA\) is shown on this page/);
   });

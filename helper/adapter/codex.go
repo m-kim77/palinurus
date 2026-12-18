@@ -83,11 +83,21 @@ func (c Codex) paramsFromSession(s *session.Session) LaunchParams {
 	var spec session.LaunchSpec
 	if s != nil {
 		s.PrepareMCP(&spec)
+		return LaunchParams{HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv, Plan: s.Plan, WorkDir: s.Dir, Effort: s.Effort}
 	}
 	return LaunchParams{HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv}
 }
 
+// errCodexResumeProtected refuses to continue an older thread in a protected
+// session: its saved sandbox and approval settings could come back.
+var errCodexResumeProtected = session.NewUserError("codex_resume_protected",
+	"폴더 보호가 적용된 세션에서는 이전 Codex 대화를 이어 갈 수 없습니다. "+
+		"이전 대화에 저장된 권한 설정이 되살아날 수 있기 때문입니다. 새 대화로 시작해 주세요.")
+
 func (c Codex) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error) {
+	if params.Plan != nil && (params.Continue || params.ResumeSessionID != "") {
+		return session.LaunchSpec{}, errCodexResumeProtected
+	}
 	if params.ResumeSessionID != "" {
 		if err := validateResumeSessionID(params.ResumeSessionID); err != nil {
 			return session.LaunchSpec{}, err
@@ -109,6 +119,10 @@ func (c Codex) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error) 
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
+	if exe := params.Plan.HelperExe(); exe != "" {
+		// The profile re-opens the binary by its canonical path.
+		helperPath = exe
+	}
 	env, err := cleanMCPEnv(params.MCPEnv)
 	if err != nil {
 		return session.LaunchSpec{}, err
@@ -118,17 +132,25 @@ func (c Codex) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error) 
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
-	tempHome, err := buildCodexHome(c.TempDir, realHome, codexServerTable(helperPath, env))
+	var tempHome string
+	if params.Plan != nil {
+		// The home and config Protect checked; the settings folder is never
+		// opened to the CLI, so it cannot change its own rules.
+		tempHome, err = codexLaunchHome(params.Plan, realHome, codexServerTable(helperPath, env), params.WorkDir)
+	} else {
+		tempHome, err = buildCodexHome(c.TempDir, realHome, codexServerTable(helperPath, env))
+	}
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
 
-	var args []string
+	// Root options go before the resume subcommand.
+	args := codexEffortArgs(params.Effort)
 	switch {
 	case params.ResumeSessionID != "":
-		args = []string{"resume", params.ResumeSessionID}
+		args = append(args, "resume", params.ResumeSessionID)
 	case params.Continue:
-		args = []string{"resume", "--last"}
+		args = append(args, "resume", "--last")
 	}
 	// Codex 0.177+ otherwise starts a shared app-server daemon from the session's
 	// CODEX_HOME that outlives the session and the deleted temporary folder.
@@ -179,11 +201,30 @@ func (c Codex) knownDirs() []string {
 // config (minus any palinurus server of its own) followed by the session's
 // palinurus table, and links the rest of realHome except the daemon state.
 func buildCodexHome(tempRoot, realHome, serverTable string) (string, error) {
+	return writeCodexHome(tempRoot, realHome, func(user []byte) ([]byte, error) {
+		return slices.Concat(user, []byte(serverTable)), nil
+	})
+}
+
+// readCodexUserConfig returns the user's config.toml without a palinurus
+// server of its own; a missing file is empty.
+func readCodexUserConfig(realHome string) ([]byte, error) {
 	userConfig, err := os.ReadFile(filepath.Join(realHome, codexConfigName))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return withoutPalinurusServer(userConfig)
+}
+
+// writeCodexHome makes a private CODEX_HOME in tempRoot whose config.toml is
+// compose(the user's config without a palinurus server), and links the rest
+// of realHome except the daemon state.
+func writeCodexHome(tempRoot, realHome string, compose func([]byte) ([]byte, error)) (string, error) {
+	userConfig, err := readCodexUserConfig(realHome)
+	if err != nil {
 		return "", err
 	}
-	userConfig, err = withoutPalinurusServer(userConfig)
+	config, err := compose(userConfig)
 	if err != nil {
 		return "", err
 	}
@@ -212,7 +253,6 @@ func buildCodexHome(tempRoot, realHome, serverTable string) (string, error) {
 		}
 	}
 
-	config := slices.Concat(userConfig, []byte(serverTable))
 	if err := os.WriteFile(filepath.Join(tempHome, codexConfigName), config, 0600); err != nil {
 		return fail(err)
 	}
@@ -267,4 +307,17 @@ func parseCodexVersion(raw string) string {
 func withoutPalinurusServer(config []byte) ([]byte, error) {
 	cleaned, err := dropPalinurusServer(string(config))
 	return []byte(cleaned), err
+}
+
+// RealCodexHome is the user's real CODEX_HOME as a session's launch resolves
+// it (the Codex.CodexHome field, the inherited variable, the login shell's,
+// then ~/.codex). The helper reads Codex's rate limits from there.
+func (c Codex) RealCodexHome() (string, error) { return c.realCodexHome() }
+
+// LaunchEnv is the environment this CLI is launched with on top of the
+// helper's own (login-shell PATH, proxy and the profile's ForwardEnv keys),
+// for the helper's own runs of the CLI such as `agy usage`.
+func (g GenericCLI) LaunchEnv(cliPath string) ([]string, error) {
+	env, _, err := cliEnvironmentWithKeys(cliPath, g.knownDirs(), g.Profile.Name, shellEnvironment(), g.Profile.ForwardEnv)
+	return env, err
 }

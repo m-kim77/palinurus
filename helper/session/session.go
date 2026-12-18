@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/m-kim77/palinurus/helper/control"
+	"github.com/m-kim77/palinurus/helper/sandbox"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -27,7 +29,11 @@ const (
 
 type Session struct {
 	ID string
+	// secret is the MCP proof secret (see proof.go): in the private MCP folder and sent to the panel only.
+	secret string
 	StartRequest
+	seq         uint64
+	tempFiles   []string
 	ctl         *controlSocket
 	adapter     Adapter
 	terminal    *os.File
@@ -52,7 +58,16 @@ func (s *Session) launch(spec LaunchSpec) (*exec.Cmd, error) {
 	cmd := exec.Command(spec.Path, spec.Args...)
 	cmd.Dir = s.Dir
 	cmd.Env = append(cmd.Environ(), "TERM=xterm-256color")
+	// The account's variables come first so that the adapter's own (a
+	// sandbox's HOME, a private CODEX_HOME) and TMPDIR below win over them.
+	for _, name := range slices.Sorted(maps.Keys(s.ProfileEnv)) {
+		cmd.Env = append(cmd.Env, name+"="+s.ProfileEnv[name])
+	}
 	cmd.Env = append(cmd.Env, spec.Env...)
+	if dir := s.Plan.TempDir(); dir != "" {
+		// Last, so it wins over the inherited and adapter values.
+		cmd.Env = append(cmd.Env, "TMPDIR="+dir)
+	}
 	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool {
 		// The test-only echo subprocess repeats the host's opt-in check.
 		if s.Agent == "fake-echo" && kv == "PALINURUS_TEST_PRESET=1" {
@@ -60,6 +75,11 @@ func (s *Session) launch(spec LaunchSpec) (*exec.Cmd, error) {
 		}
 		return strings.HasPrefix(kv, "PALINURUS_")
 	})
+	if s.EnvRoot != "" {
+		// After the filter: it names a folder, not a secret, and the MCP
+		// server the CLI starts inherits it to find this session's file.
+		cmd.Env = append(cmd.Env, sandbox.SessionDirEnv+"="+s.EnvRoot)
+	}
 
 	master, slave, err := pty.Open()
 	if err != nil {
@@ -104,7 +124,8 @@ func (s *Session) launch(spec LaunchSpec) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-func (s *Session) run(cmd *exec.Cmd, tempFiles []string, emit func(Event)) {
+// run streams the process; cleanup removes its temp files once it exits.
+func (s *Session) run(cmd *exec.Cmd, cleanup func([]string), emit func(Event)) {
 	output := make(chan []byte)
 	exited := make(chan int, 1)
 	go func() {
@@ -123,7 +144,7 @@ func (s *Session) run(cmd *exec.Cmd, tempFiles []string, emit func(Event)) {
 	go func() {
 		code := waitProcess(cmd, s.stop, s.ctl.end)
 		_ = s.terminal.SetReadDeadline(time.Now().Add(terminalGrace))
-		removeTempFiles(tempFiles)
+		cleanup(s.tempFiles)
 		exited <- code
 	}()
 	go s.stream(output, exited, emit)

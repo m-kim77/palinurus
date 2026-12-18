@@ -1,5 +1,5 @@
 import { ensureTrustedSessionAccess, listSessionValues, PERSONAL_MASK_REFS_KEY, PERSONAL_MASK_TAB } from '../native/session-values';
-import { clearDocumentMasks, releasePersonalSessionMasks, missingPersonalIds, personalMasksByTab, personalMaskVariants, personalTextSecrets, retainPersonalSessionMasks, type PersonalField } from '../vault/personal';
+import { clearDocumentMasks, releasePersonalSessionMasks, missingOnTab, missingPersonalIds, personalMasksByTab, personalMaskVariants, personalTextSecrets, retainPersonalSessionMasks, type PersonalField } from '../vault/personal';
 import { loadPersonalFields } from '../vault/store';
 
 interface Mask {
@@ -119,7 +119,7 @@ export async function restorePersonalMasks(): Promise<void> {
       const previous = personalMasksByTab.get(tabId);
       if (tabs.some(t => t.id === tabId && /^https?:/.test(t.url ?? ''))) {
         if (previous) next.set(tabId, previous);
-        missing.add(String(tabId));
+        missing.add(missingOnTab(tabId));
       }
       return;
     }

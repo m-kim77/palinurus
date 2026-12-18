@@ -2,7 +2,8 @@
  * Unified toolbar badge controller (Service Worker is the sole updater).
  *
  * Priority (highest to lowest):
- *   1. Waiting for user: approval / input / browser_waiting -> "!" (amber)
+ *   1. Waiting for user: approval / input / browser_waiting -> "!" (amber), or the number of waits
+ *      when the session screen counts them (workspaces §7)
  *   2. Terminal working (busy)                              -> "●" (green)
  *   3. Terminal quiet (idle, 30s without output)            -> "●" (gray)
  *   4. Automation run summary (OK / failure count)          -> text + color
@@ -40,10 +41,15 @@ export interface BadgeState {
   taskWaiting: boolean;
   terminalActivity: TerminalActivity;
   automationResult: AutomationBadge | null;
+  /** Some waits are counted (the session screen reports them): the badge shows how many wait, not "!". */
+  countWaits?: boolean;
 }
 
+/** The most the badge counts to; beyond it, "9+". */
+export const BADGE_COUNT_MAX = 9;
+
 export type BadgeUpdateMessage =
-  | { type: typeof BADGE_MSG; kind: 'attention'; id: string; active: boolean }
+  | { type: typeof BADGE_MSG; kind: 'attention'; id: string; active: boolean; counted?: boolean }
   | { type: typeof BADGE_MSG; kind: 'automation'; result: AutomationBadge | null };
 
 export function isBadgeMessage(raw: unknown): raw is BadgeUpdateMessage {
@@ -51,7 +57,7 @@ export function isBadgeMessage(raw: unknown): raw is BadgeUpdateMessage {
   const msg = raw as Record<string, unknown>;
   if (msg.type !== BADGE_MSG) return false;
   if (msg.kind === 'attention') {
-    return typeof msg.id === 'string' && msg.id.length > 0 && typeof msg.active === 'boolean';
+    return typeof msg.id === 'string' && msg.id.length > 0 && typeof msg.active === 'boolean' && (msg.counted === undefined || typeof msg.counted === 'boolean');
   }
   if (msg.kind === 'automation') {
     if (msg.result === null) return true;
@@ -62,9 +68,14 @@ export function isBadgeMessage(raw: unknown): raw is BadgeUpdateMessage {
   return false;
 }
 
+export function waitCountText(waits: number): string {
+  return waits > BADGE_COUNT_MAX ? `${BADGE_COUNT_MAX}+` : String(waits);
+}
+
 export function computeBadge(state: BadgeState): BadgeDisplay {
-  if (state.attentionIds.size > 0 || state.browserWaitingIds.size > 0 || state.taskWaiting) {
-    return { text: BADGE_TEXT.waiting, color: BADGE_COLORS.waiting };
+  const waits = state.attentionIds.size + state.browserWaitingIds.size + (state.taskWaiting ? 1 : 0);
+  if (waits > 0) {
+    return { text: state.countWaits ? waitCountText(waits) : BADGE_TEXT.waiting, color: BADGE_COLORS.waiting };
   }
   if (state.terminalActivity === 'busy') {
     return { text: BADGE_TEXT.dot, color: BADGE_COLORS.busy };
@@ -83,6 +94,8 @@ export function computeBadge(state: BadgeState): BadgeDisplay {
  */
 export class BadgeController {
   private readonly attentionIds = new Set<string>();
+  /** The attention ids the session screen reports one by one: while any is held the badge shows a count. */
+  private readonly countedIds = new Set<string>();
   private readonly browserWaitingIds = new Set<string>();
   private taskWaiting = false;
   private terminalActivity: TerminalActivity = 'none';
@@ -97,6 +110,7 @@ export class BadgeController {
       taskWaiting: this.taskWaiting,
       terminalActivity: this.terminalActivity,
       automationResult: this.automationResult,
+      countWaits: this.countedIds.size > 0,
     };
   }
 
@@ -104,15 +118,18 @@ export class BadgeController {
     return computeBadge(this.getState());
   }
 
-  setAttention(id: string, active: boolean): void {
+  setAttention(id: string, active: boolean, counted = false): void {
     if (active) this.attentionIds.add(id);
     else this.attentionIds.delete(id);
+    if (active && counted) this.countedIds.add(id);
+    else this.countedIds.delete(id);
     this.sync();
   }
 
   clearPanelAttention(): void {
     if (this.attentionIds.size === 0) return;
     this.attentionIds.clear();
+    this.countedIds.clear();
     this.sync();
   }
 
@@ -149,7 +166,7 @@ export class BadgeController {
   handleMessage(msg: unknown): boolean {
     if (!isBadgeMessage(msg)) return false;
     if (msg.kind === 'attention') {
-      this.setAttention(msg.id, msg.active);
+      this.setAttention(msg.id, msg.active, msg.counted === true);
     } else {
       this.setAutomationResult(msg.result);
     }
@@ -179,8 +196,8 @@ export class BadgeController {
 
 // ---------- Panel-side state reporters (never touch chrome.action directly) ----------
 
-export function reportAttention(id: string, active: boolean): void {
-  const msg: BadgeUpdateMessage = { type: BADGE_MSG, kind: 'attention', id, active };
+export function reportAttention(id: string, active: boolean, counted = false): void {
+  const msg: BadgeUpdateMessage = { type: BADGE_MSG, kind: 'attention', id, active, ...(counted ? { counted: true } : {}) };
   chrome.runtime?.sendMessage?.(msg).catch(() => {});
 }
 

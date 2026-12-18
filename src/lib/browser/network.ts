@@ -59,6 +59,8 @@ const ACTION_TAIL_MS = 2500;
 /** A request older than this no longer counts as "in flight" for settling (long-polling, streams). */
 const INFLIGHT_MAX_AGE_MS = 8000;
 const MAX_EXTRA = 500;
+/** The slot of an action that names no tab: it claims requests of any tab no tab-bound action claims. */
+const ANY_TAB = 'any';
 
 type Listener = () => void;
 
@@ -70,7 +72,8 @@ export class NetworkLog {
   readonly frames = new FrameStore();
   private byKey = new Map<string, NetEntry>();
   private redirects = new Map<string, number>();
-  private current: { mark: ActionMark; until: number } | null = null;
+  /** The action each tab runs now (or ran in the last ACTION_TAIL_MS): calls in different workspaces overlap, so one slot would hand one call's requests to another. */
+  private current = new Map<number | typeof ANY_TAB, { mark: ActionMark; until: number }>();
   private listeners = new Set<Listener>();
   private notifyScheduled = false;
   private inflight = new Map<number, Map<string, number>>();
@@ -81,7 +84,10 @@ export class NetworkLog {
 
   constructor() {
     debuggerManager.onEvent((tabId, method, params) => this.handle(tabId, method, params));
-    debuggerManager.onDetach((tabId) => this.inflight.delete(tabId));
+    debuggerManager.onDetach((tabId) => {
+      this.inflight.delete(tabId);
+      // The action stays: the debugger may reconnect mid-action, and ACTION_TAIL_MS after its end clears it.
+    });
   }
 
   subscribe(l: Listener) {
@@ -103,13 +109,19 @@ export class NetworkLog {
   beginAction(label: string, tabId?: number): number {
     const mark: ActionMark = { id: this.nextActionId++, label, startedAt: Date.now(), tabId };
     this.actions.push(mark);
-    this.current = { mark, until: Infinity };
+    this.current.set(tabId ?? ANY_TAB, { mark, until: Infinity });
     this.notify();
     return mark.id;
   }
 
   endAction(id: number) {
-    if (this.current?.mark.id === id) this.current.until = Date.now() + ACTION_TAIL_MS;
+    for (const cur of this.current.values()) if (cur.mark.id === id) cur.until = Date.now() + ACTION_TAIL_MS;
+  }
+
+  /** The action a request of `tabId` made at `now` belongs to: the tab's own, else a tab-less one. */
+  private actionOn(tabId: number, now: number): ActionMark | undefined {
+    const cur = this.current.get(tabId) ?? this.current.get(ANY_TAB);
+    return cur && now <= cur.until ? cur.mark : undefined;
   }
 
   inflightCount(tabId: number) {
@@ -235,7 +247,7 @@ export class NetworkLog {
         if (!this.recording) return;
         if (p.request.url.startsWith('data:')) return;
         const now = Date.now();
-        const act = this.current && now <= this.current.until && (this.current.mark.tabId == null || this.current.mark.tabId === tabId) ? this.current.mark : undefined;
+        const act = this.actionOn(tabId, now);
         const entry: NetEntry = {
           key: this.keyFor(p.requestId),
           requestId: p.requestId,

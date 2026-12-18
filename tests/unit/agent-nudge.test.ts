@@ -29,7 +29,7 @@ async function answer(reply: string, lastTool = 'web_search') {
     { role: 'tool', toolCallId: 'a', name: lastTool, content: lastTool === 'web_search' ? 'Web search "python latest" — Bing, 2 results: …' : 'Navigated to https://github.com/login' },
     { role: 'user', content: 'User request: 한국어로 짧게' },
   ];
-  await runAgent({ client, ctx: { browser: {} as never, folders: [], vision: false }, history, maxSteps: 5, signal: new AbortController().signal, onEvent: () => {} });
+  await runAgent({ client, ctx: { browser: {} as never, vision: false }, history, maxSteps: 5, signal: new AbortController().signal, onEvent: () => {} });
   return client.calls;
 }
 
@@ -48,7 +48,7 @@ describe('the "you told me to click" nudge', () => {
       { role: 'assistant', content: '3.14입니다 [1].' },
       { role: 'user', content: 'Current page:\n<page_snapshot>\n[12] link "Download Python 3.14.0"\n</page_snapshot>\n\nUser request: 다운로드 버튼 눌러줘' },
     ];
-    await runAgent({ client, ctx: { browser: {} as never, folders: [], vision: false }, history, maxSteps: 5, signal: new AbortController().signal, onEvent: () => {} });
+    await runAgent({ client, ctx: { browser: {} as never, vision: false }, history, maxSteps: 5, signal: new AbortController().signal, onEvent: () => {} });
     expect(client.calls).toBe(2);
   });
 

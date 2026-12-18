@@ -19,7 +19,7 @@ function normalizeProviderTargetUrl(raw: string): string {
 }
 
 export interface BackupSecurityChange {
-  kind: 'autonomy' | 'allowRules' | 'confirmRisky' | 'alwaysAskPay' | 'siteLimit' | 'devTools' | 'reconTools' | 'bridge' | 'provider' | 'activeProviderId' | 'readerModel' | 'rawRequestSites' | 'resendLimits';
+  kind: 'autonomy' | 'allowRules' | 'confirmRisky' | 'alwaysAskPay' | 'siteLimit' | 'devTools' | 'reconTools' | 'bridge' | 'provider' | 'activeProviderId' | 'readerModel' | 'delegateModels' | 'rawRequestSites' | 'resendLimits';
   summary: string;
 }
 
@@ -32,10 +32,12 @@ export interface BackupImportReview {
 }
 
 /**
- * Prepares settings for JSON export.
+ * Prepares settings for JSON export, without CLI accounts and the start choice.
  * When `includeSecrets` is false (default), strips providers[].apiKey, bridge.token and web.braveKey.
  */
-export function prepareBackupSettings(settings: Settings, includeSecrets: boolean): Settings {
+export function prepareBackupSettings(full: Settings, includeSecrets: boolean): Settings {
+  // CLI accounts hold absolute paths of this computer, so they and the start choice that names them stay out of every backup.
+  const { accounts: _accounts, startWith: _startWith, ...settings } = full;
   if (includeSecrets) return structuredClone(settings);
   const providers = settings.providers.map(({ apiKey: _k, ...rest }) => rest);
   const bridge = settings.bridge ? (({ token: _t, ...rest }) => rest)(settings.bridge) : undefined;
@@ -70,7 +72,8 @@ function normalizeBridge(b: Settings['bridge']) {
  * current security-relevant fields if the user declines them.
  */
 export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: unknown): BackupImportReview {
-  const incoming = validSettingsFields(rawIncoming);
+  // Accounts and the start choice are never imported: the current ones stay.
+  const { accounts: _accounts, startWith: _startWith, ...incoming } = validSettingsFields(rawIncoming);
   // Personal access belongs to the local workspaces. An imported backup cannot grant it.
   if (incoming.terminal) incoming.terminal.personalWorkspaces = current.terminal?.personalWorkspaces;
   const providers = [...current.providers];
@@ -250,6 +253,24 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     });
   }
 
+  // Which model connections an MCP client may hand work to: only the user widens it.
+  const ids = (v?: string[]) => [...new Set(v ?? [])];
+  const before = ids(current.delegateModels);
+  const after = ids(merged.delegateModels);
+  const addedModels = after.filter((x) => !before.includes(x));
+  const removedModels = before.filter((x) => !after.includes(x));
+  if (addedModels.length || removedModels.length) {
+    const label = (id: string) => merged.providers.find((p) => p.id === id)?.name ?? current.providers.find((p) => p.id === id)?.name ?? id;
+    const list = (xs: string[]) => xs.map(label).join(', ');
+    securityChanges.push({
+      kind: 'delegateModels',
+      summary: t(
+        `위임 가능 모델 변경${addedModels.length ? ` (추가: ${list(addedModels)})` : ''}${removedModels.length ? ` (제거: ${list(removedModels)})` : ''}`,
+        `Models an MCP client may delegate to changed${addedModels.length ? ` (added: ${list(addedModels)})` : ''}${removedModels.length ? ` (removed: ${list(removedModels)})` : ''}`,
+      ),
+    });
+  }
+
   securityChanges.push(...rawSitesChange(current, merged), ...resendLimitsChange(current, merged));
 
   const safeToolGroups =
@@ -266,6 +287,7 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     providers: safeProviders,
     activeProviderId: current.activeProviderId,
     readerModel: current.readerModel,
+    delegateModels: current.delegateModels,
     confirmRisky: current.confirmRisky,
     alwaysAskPay: current.alwaysAskPay,
     siteLimit: current.siteLimit,

@@ -15,7 +15,7 @@ import { readerErrorText } from '../reader/errors';
 import { formatAskResult } from '../reader/format';
 import { probeReader, type ReaderProbe } from '../reader/probe';
 import { readChunks, type ReaderUsage } from '../reader/run';
-import { appendUsageRecord } from '../usage/store';
+import { appendUsageRecord, type RunSource } from '../usage/store';
 import { getHtmlTool } from './html-tool';
 import { readableText } from './read-tools';
 import { sliceChars } from '../read/text-range';
@@ -66,22 +66,26 @@ async function sourceText(b: BrowserController, scope: AskScope, ctx: ToolContex
   return { text: part.text, base: part.start };
 }
 
-function defaultRecord(u: ReaderUsageRecord): Promise<void> {
-  return appendUsageRecord({
-    id: `reader-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-    at: Date.now(),
-    source: 'chat',
-    providerKind: u.providerKind,
-    model: u.model,
-    thinking: u.thinking ?? 'default',
-    llmCalls: u.calls,
-    toolCalls: 0,
-    promptTokens: u.promptTokens,
-    outputTokens: u.outputTokens,
-    totalMs: u.ms,
-    reason: 'reader',
-  });
+/** The usage writer for a reader call: the run that made it is `source` (a delegated run's reads are `delegate`, not chat). */
+export function readerUsageRecorder(source: RunSource): (u: ReaderUsageRecord) => Promise<void> {
+  return (u) =>
+    appendUsageRecord({
+      id: `reader-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      at: Date.now(),
+      source,
+      providerKind: u.providerKind,
+      model: u.model,
+      thinking: u.thinking ?? 'default',
+      llmCalls: u.calls,
+      toolCalls: 0,
+      promptTokens: u.promptTokens,
+      outputTokens: u.outputTokens,
+      totalMs: u.ms,
+      reason: 'reader',
+    });
 }
+
+const defaultRecord = readerUsageRecorder('chat');
 
 async function record(reader: ReaderSetup, cfg: ProviderConfig, usage: ReaderUsage, started: number): Promise<void> {
   if (!usage.calls) return;

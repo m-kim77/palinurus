@@ -15,7 +15,7 @@ const { RECON_TOOLS } = await import('../../src/lib/agent/recon-defs');
 setLang('en');
 
 /** What the tool definitions tell a model matches what the tools do. */
-const defsFor = (extra: object) => getToolDefs({ folders: [], vision: true, ...extra });
+const defsFor = (extra: object) => getToolDefs({ vision: true, ...extra });
 const def = (defs: { name: string }[], name: string) => defs.find((d) => d.name === name) as { name: string; description: string; parameters: { properties: Record<string, { description?: string; enum?: string[]; items?: { description?: string } }> } } | undefined;
 const vault = [{ key: 'shop_pw', label: 'Shop password', kind: 'secret' as const, origins: ['https://shop.test'], value: 'x' }];
 
@@ -35,13 +35,13 @@ describe('list_requests and get_request', () => {
     expect(names).toContain('list_requests');
     expect(names).toContain('get_request');
     const b = { tabId: 7, tab: async () => ({ url: 'https://shop.test/' }) };
-    const r = await executeTool('get_request', { id: 'nope' }, { browser: b as never, folders: [], vision: true, toolGroups: { recon: true, qa: false } });
+    const r = await executeTool('get_request', { id: 'nope' }, { browser: b as never, vision: true, toolGroups: { recon: true, qa: false } });
     expect(r.text).not.toMatch(/turned off/);
   });
 
   it('stay off with both groups off', async () => {
     expect(defsFor({ toolGroups: {} }).map((d) => d.name)).not.toContain('list_requests');
-    const r = await executeTool('list_requests', {}, { browser: { tabId: 7 } as never, folders: [], vision: true, toolGroups: {} });
+    const r = await executeTool('list_requests', {}, { browser: { tabId: 7 } as never, vision: true, toolGroups: {} });
     expect(r.text).toMatch(/turned off/);
   });
 });

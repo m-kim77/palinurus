@@ -116,13 +116,22 @@ func read(ws *websocket.Conn) (Message, error) {
 type peer struct {
 	ws      *websocket.Conn
 	session string
-	out     chan Message
+	out     chan outbound
 	done    chan struct{}
 	alive   atomic.Bool
+	// Guarded by the bridge mutex: the key a relay registered, and whether it said bye.
+	key     string
+	leaving bool
+}
+
+// written is closed once the message has been written (or the writer gave up).
+type outbound struct {
+	m       Message
+	written chan struct{}
 }
 
 func newPeer(ws *websocket.Conn, ping bool) *peer {
-	p := &peer{ws: ws, session: randomHex(6), out: make(chan Message, 64), done: make(chan struct{})}
+	p := &peer{ws: ws, session: randomHex(6), out: make(chan outbound, 64), done: make(chan struct{})}
 	if ping {
 		p.alive.Store(true)
 		ws.SetPongHandler(func(string) error { p.alive.Store(true); return nil })
@@ -133,9 +142,24 @@ func newPeer(ws *websocket.Conn, ping bool) *peer {
 
 func (p *peer) send(m Message) {
 	select {
-	case p.out <- m:
+	case p.out <- outbound{m: m}:
 	default:
 		p.ws.Close()
+	}
+}
+
+// flush sends m and waits until it is written, for at most d: the last word before a clean close.
+func (p *peer) flush(m Message, d time.Duration) {
+	written := make(chan struct{})
+	select {
+	case p.out <- outbound{m: m, written: written}:
+	default:
+		return
+	}
+	select {
+	case <-written:
+	case <-p.done:
+	case <-time.After(d):
 	}
 }
 
@@ -151,9 +175,13 @@ func (p *peer) write(ping bool) {
 		select {
 		case <-p.done:
 			return
-		case m := <-p.out:
+		case o := <-p.out:
 			p.ws.SetWriteDeadline(time.Now().Add(pingInterval))
-			if p.ws.WriteJSON(m) != nil {
+			err := p.ws.WriteJSON(o.m)
+			if o.written != nil {
+				close(o.written)
+			}
+			if err != nil {
 				return
 			}
 		case <-tick:

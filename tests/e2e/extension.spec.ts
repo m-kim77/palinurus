@@ -432,6 +432,22 @@ test('connected folder: model lists and reads a file; node_modules is skipped', 
   expect(tools).toEqual(expect.arrayContaining(['list_files', 'read_file']));
 });
 
+test('settings: create a project, refuse a duplicate name, confirm before delete', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
+  await openSettings(page, 'files');
+  await expect(page.getByTestId('projects-hint')).toContainText('읽을 수 있게 되지는 않습니다');
+  await page.getByTestId('project-create-input').fill('쇼핑몰');
+  await page.getByTestId('project-create-submit').click();
+  await expect(page.getByTestId('project-name')).toHaveText('쇼핑몰');
+  await page.getByTestId('project-create-input').fill('쇼핑몰');
+  await page.getByTestId('project-create-submit').click();
+  await expect(page.getByTestId('project-create-error')).toContainText('같은 이름');
+  await page.getByTestId('project-delete').click();
+  await expect(page.getByTestId('project-delete-confirm')).toBeVisible();
+  await page.getByTestId('project-delete-no').click();
+  await expect(page.getByTestId('project-card')).toHaveCount(1);
+});
+
 test('upload_file puts a file from a connected folder into a file input', async ({ openPanel }) => {
   const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
   await openSettings(page, 'files');
@@ -596,11 +612,15 @@ async function followingPanel(context: import('@playwright/test').BrowserContext
   return { panel, pages, ids, activate };
 }
 
-const lastUserTurn = () => {
-  const msgs = llm.requests.at(-1).body.messages.filter((m: any) => m.role === 'user');
+const userTurnOf = (request: any) => {
+  const msgs = request.body.messages.filter((m: any) => m.role === 'user');
   const c = msgs.at(-1).content;
   return typeof c === 'string' ? c : c.map((p: any) => p.text ?? '').join('');
 };
+// The stuck-diagnosis question (delegate-task §4.8) follows a run that ended after a failed call; it
+// is not the chat's own turn, so these checks look past it.
+const isDiagnosisQuestion = (request: any) => userTurnOf(request).startsWith('The task stopped before it was verified');
+const lastUserTurn = () => userTurnOf(llm.requests.filter((r) => !isDiagnosisQuestion(r)).at(-1));
 
 test('a chat stays in the tab it started in when the user goes to another tab, until New chat', async ({ context, extensionId }) => {
   const { panel, pages, ids, activate } = await followingPanel(context, extensionId, [site.url + '/', site.url + '/page2.html']);

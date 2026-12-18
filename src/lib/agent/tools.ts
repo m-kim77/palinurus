@@ -1,4 +1,5 @@
-import { missingPersonalIds, MASKS_UNAVAILABLE } from '../vault/personal';
+import { SAVED_INFO_LOCKED_TEXT, SAVED_INFO_TOOLS, savedInfoLocked, withoutSavedInfo } from './saved-info-lock';
+import { masksMissingFor, MASKS_UNAVAILABLE } from '../vault/personal';
 import { PERSONAL_TOOLS, runPersonal, type PersonalAccess } from './personal-tools';
 import { formatConsole } from '../browser/net-copy';
 import type { ActivityReporter } from '../activity/activity';
@@ -15,7 +16,8 @@ import { MAX_IMAGE_BYTES } from '../read/image-source';
 import { consoleLog } from '../browser/console';
 import { networkLog, type NetEntry } from '../browser/network';
 import { CAPTURES_DIR, getCaptureFile, hasCaptures, isCapturesPath, listCaptureEntries } from '../files/captures';
-import { formatSize, getFile, isImageFile, isProbablyText, listFiles, readTextFile, fileToDataUrl, type FolderSource } from '../files/store';
+import { formatSize, isImageFile, isProbablyText, readTextFile, fileToDataUrl } from '../files/store';
+import { getFileWithRights, listFilesWithRights, type FolderRights, type RightedFolder } from '../files/rights';
 import { parseBool } from './history';
 import { normalizeTable, type TableData } from './table';
 import { MASK, maskSecrets, type Step } from './steps';
@@ -27,7 +29,9 @@ import type { VaultUnlock } from './saved-fill';
 import type { WebOptions } from '../web/search';
 import { runWebTool } from '../web/tool';
 import { siteRefusal, type SitePolicy } from './sites';
-import { ACTIONS, answerOf, extrasText, performAction } from './action';
+import { ACTIONS, answerOf, extrasText, OWN_LIMIT, performUntimed, stepWord } from './action';
+import { checkBeforeAction, runTimed } from './timed-action';
+import type { ActionClock } from '../browser/action-deadline';
 import { stoppedWhileAsking } from './stopped';
 import { offSite, siteLimitRefusal, siteLimitStop } from './site-guard';
 import { maskContextOf, typedSecretMask } from '../mask/context';
@@ -37,6 +41,7 @@ import { fillFormTool, runStepsTool } from './run-steps-tool';
 import { checkCaptcha, type CaptchaNotice, type CaptchaNoticeHandle } from './captcha-check';
 import { askPageTool, type ReaderSetup } from './ask-tool';
 import { devToolsEnabled, qaToolsEnabled, READ_ONLY, reconToolsEnabled, REQUEST_TOOL_NAMES, requestToolsEnabled, type ToolGroupFlags } from './tool-defs';
+import { withLatestPolicy } from './live-policy';
 import { resendRequestTool } from './resend-tool';
 import { endpointMapTool, securityHeadersTool } from './recon-tools';
 import { RECON_TOOL_NAMES } from './recon-defs';
@@ -48,6 +53,7 @@ import { listImagesTool, pageTextTool, searchTextTool, viewImagesTool } from './
 import { pageShot, screenshotTool } from './screenshot-tool';
 import { readFinishArgs, type FinishCall } from '../autopilot/judge';
 import type { ResultColumn } from '../autopilot/types';
+import { DELEGATE_TOOL_NAMES, REDELEGATION_REFUSED } from './delegated';
 
 export { getToolDefs } from './tool-defs';
 export { describeCall } from './tool-labels';
@@ -80,11 +86,14 @@ export type ConfirmAnswer = boolean | { ok: boolean; note?: string };
 
 export interface ToolContext {
   personal?: PersonalAccess;
+  /** The workspace (MCP session) the run belongs to: slow-tab entries carry it so the panel shows them on its screen. */
+  workspace?: { lane: string; name: string };
   /** The tab actions apply to; with `tabs`, the scope's current tab (switch_tab and open_tab change it). */
   browser: BrowserController;
   /** The tabs a chat may use; absent = only `browser`'s tab (automation runs). */
   tabs?: TabScope;
-  folders: FolderSource[];
+  /** The folders this run may use, read each time a file tool runs. Absent: none. */
+  folderRights?: FolderRights;
   vision: boolean;
   signal?: AbortSignal;
   /** Last full snapshot of this conversation; lets action results send only what changed. */
@@ -132,10 +141,20 @@ export interface ToolContext {
   confirmIdentity?: IdentityConfirm;
   /** Asks the user for the vault password when fill_identity or fill_saved finds the vault locked; absent in unattended runs. */
   unlockVault?: VaultUnlock;
+  /**
+   * The user locked saved info for this run's workspace (workspaces §3.3), read at every call. True refuses the
+   * vault fill tools and personal access, hides vault entries and hints; it never allows more than the vault does.
+   */
+  savedInfoLocked?: () => boolean;
   /** A vault exists but is locked: fill_saved is offered all the same, and opens it through `unlockVault`. */
   vaultLocked?: boolean;
   /** Secret values injected in this session; masked out of all subsequent tool outputs and screenshots. */
   activeSecrets?: Set<string>;
+  /**
+   * Every vault secret value this run has seen, kept after the vault locks or a refresh drops it. Mask-only:
+   * it only grows, is never offered to the model and never fills anything.
+   */
+  seenSecrets?: Set<string>;
   /**
    * Values hidden for this turn only (the user's CAPTCHA answer): masked like activeSecrets while the
    * turn runs, never stored with the chat or its session, and cleared when the turn ends.
@@ -157,7 +176,7 @@ export interface ToolContext {
   captchaPollMs?: number;
   /**
    * Who is calling, for state the read tools keep per caller (load_all's collected text, list_images'
-   * ids): "mcp:<session>" for each MCP client; absent for the side panel's chat and automation runs.
+   * ids): "mcp:<session>" for each MCP client, "chat:<view>" for each of the side panel's chat views; absent for automation runs.
    */
   clientId?: string;
   /** ask_page's reader model; present = a model connection exists and ask_page is offered. */
@@ -177,7 +196,20 @@ export interface ToolContext {
   conversation?: object;
   /** The chat's or MCP client's activity reports: each call shows in the page and the side panel. Absent in automation runs. */
   activity?: ActivityReporter;
+  /**
+   * The user's rules as they are now (Settings, vault), read right before each action and each step
+   * of a batch, so a change made while the run goes on applies at once. Absent: the rules above stand.
+   */
+  livePolicy?: () => Promise<LivePolicy>;
+  /** An MCP client handed this run its task (delegate_task): delegating again is refused. */
+  delegated?: boolean;
 }
+
+/** The part of the rules the user can change while a run goes on, read again before every action. */
+export type LivePolicy = Pick<ToolContext, 'sites' | 'toolGroups' | 'confirm' | 'vaultLocked' | 'rawRequestSites' | 'vault'> & {
+  /** The folders the run may use now (a delegated run's parent can take them back); absent: the run's own. */
+  folders?: readonly RightedFolder[];
+};
 
 export interface ToolOutput {
   text: string;
@@ -195,8 +227,12 @@ export interface ToolOutput {
   sources?: { title: string; url: string; date?: string }[];
   /** The user said no to this action: the run ends here, whatever the model would do next. */
   declined?: boolean;
+  /** The question about this action was withdrawn because the user changed the task (not a "no", not a failure): the run goes on. */
+  voided?: boolean;
   /** The task reported its result (finish_item): the run ends here as finished. */
   final?: boolean;
+  /** The tab did not answer in time or needs the user (frozen, discarded): the action's outcome is unconfirmed and the tab is blocked until a state recheck. */
+  timedOut?: boolean;
   /** The user pressed Stop while a tool was waiting for them (e.g. request_user_action). */
   aborted?: boolean;
   /** Replaces describeCall's label once the action ran (a typed secret is masked). */
@@ -213,7 +249,7 @@ export interface ToolOutput {
 const EVAL_RESULT_CHARS = 4000;
 const QA_TOOL_NAMES = new Set(['check_links', 'check_accessibility', 'get_console']);
 
-function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'turnSecrets' | 'vault'>): ToolOutput {
+function applyActiveSecretMask(out: ToolOutput, ctx: Pick<ToolContext, 'activeSecrets' | 'turnSecrets' | 'seenSecrets' | 'vault'>): ToolOutput {
   const variants = collectMaskSecrets(ctx);
   if (!variants.length) return out;
   const maskedText = maskSecrets(out.text, variants);
@@ -283,16 +319,28 @@ async function savedConsole(run: string, level: 'all' | 'error' | 'warning', que
 const optionalText = (v: unknown): string | undefined => (v == null ? undefined : String(v));
 
 export async function executeTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
-  if (missingPersonalIds.size && !PERSONAL_TOOLS.some(t => t.name === name) &&
+  if (masksMissingFor(ctx.tabs ? ctx.tabs.all() : [ctx.browser.tabId]) && !PERSONAL_TOOLS.some(t => t.name === name) &&
       !['list_files', 'read_file', 'present_table', 'web_search', 'finish_item'].includes(name)) {
     return { text: MASKS_UNAVAILABLE, error: true };
   }
   const t0 = Date.now();
+  // The whole call runs under the user's rules as they are now (site limit, questions, tool groups, vault).
+  const policy = await withLatestPolicy(ctx);
+  // A workspace the user locked for saved info runs without the vault, identity and personal access.
+  const run = savedInfoLocked(ctx) ? withoutSavedInfo(policy) : policy;
   // Indicators are a courtesy: a page that cannot show them does not stop the call.
-  await ctx.activity?.step(name, ctx.browser.tabId).catch(() => undefined);
-  const out = applyActiveSecretMask(await executeToolInner(name, args, ctx), ctx);
+  await run.activity?.step(name, run.browser.tabId).catch(() => undefined);
+  const inner = await executeToolInner(name, args, run);
+  keepTabSwitch(ctx, run);
+  // Masked with the run's own context (its vault and every vault value it has seen): a vault locked mid-run still hides its values.
+  const out = applyActiveSecretMask(inner, ctx);
   out.ms = Date.now() - t0;
   return out;
+}
+
+/** switch_tab, open_tab and close_tab move the run to another tab, as they always did on the run's context. */
+function keepTabSwitch(ctx: ToolContext, run: ToolContext): void {
+  if (run !== ctx && run.browser !== ctx.browser) ctx.browser = run.browser;
 }
 
 /** finish_item: hands the item's result to the autopilot runner, which judges it and writes the ledger. */
@@ -305,6 +353,7 @@ function finishItem(args: Record<string, unknown>, ctx: ToolContext): ToolOutput
 }
 
 async function executeToolInner(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  if (SAVED_INFO_TOOLS.has(name) && savedInfoLocked(ctx)) return { text: SAVED_INFO_LOCKED_TEXT, error: true };
   // Enforced here, not only by leaving the tools out: a model may call a tool it was not given.
   if (ctx.readOnly && !READ_ONLY.has(name)) return { text: `"${name}" is not available here: this run may only look at the page, not change it.`, error: true };
   if (QA_TOOL_NAMES.has(name) && !qaToolsEnabled(ctx)) return { text: `${name} is turned off (Settings → Tool groups → QA).`, error: true };
@@ -313,11 +362,20 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   if (RECON_TOOL_NAMES.has(name) && !reconToolsEnabled(ctx)) return { text: `${name} is turned off (Settings → Developer features → Recon tools).`, error: true };
   if (name === 'web_search' && ctx.sites) return { text: 'Web search is off while the site limit is on: it would read pages of other sites.', error: true };
   if (name === 'finish_item') return finishItem(args, ctx);
+  if (ctx.delegated && DELEGATE_TOOL_NAMES.has(name)) return { text: REDELEGATION_REFUSED, error: true };
   if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab' || name === 'close_tab') return tabTool(name, args, ctx);
   const b = ctx.browser;
+  // A tab that is frozen, discarded or left without an answer gets no page call until the user has looked (§5.2, §5.3).
+  if (PAGE_TOOLS.has(name)) {
+    const needs = await checkBeforeAction(ctx);
+    if (needs) return needs;
+  }
   try {
     if (PERSONAL_TOOLS.some(tool => tool.name === name)) return await runPersonal(name, args, ctx);
-    if (name === 'get_page') return getPage(ctx, args.detail);
+    if (name === 'get_page') {
+      const r = await runTimed(ctx, stepWord(name), (run) => getPage(run, args.detail));
+      return 'out' in r ? r.out : r.value;
+    }
     if (name === 'get_page_text') return await pageTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId);
     if (name === 'search_text') return await searchTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId);
     if (name === 'get_html') return await getHtmlTool(b, args, { detail: resolveDetail(undefined, ctx.pageDetail), rawSites: ctx.rawRequestSites ?? [], mask: typedSecretMask(ctx) });
@@ -387,7 +445,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
         if (!entries.length) return { text: 'No files.' };
         return { text: entries.map((e) => `${e.path} (${formatSize(e.size)})`).join('\n') };
       }
-      const entries = await listFiles(ctx.folders, path);
+      const entries = await listFilesWithRights(ctx.folderRights, path);
       if (!path.trim() && hasCaptures(ctx.clientId)) {
         entries.push({ path: CAPTURES_DIR, kind: 'dir' }, ...listCaptureEntries(ctx.clientId));
       }
@@ -396,7 +454,7 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
     }
     if (name === 'read_file') {
       const path = String(args.path ?? '');
-      const file = isCapturesPath(path) ? getCaptureFile(ctx.clientId, path) : await getFile(ctx.folders, path);
+      const file = isCapturesPath(path) ? getCaptureFile(ctx.clientId, path) : await getFileWithRights(ctx.folderRights, path);
       if (isImageFile(file.name)) {
         if (!ctx.vision) return { text: `${path} is an image; this model has no vision enabled.`, error: true };
         // By its size, before it is read: the whole file would be held as text.
@@ -428,7 +486,8 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
       const note = res.note?.trim();
       const prefix = `User resumed after manual action (${reason}).${note ? `\nUser note: ${note}` : ''}`;
       try {
-        return await withPage(ctx, prefix, false);
+        // The user may have changed the rules (or locked the vault) while the run waited.
+        return await withPage(await withLatestPolicy(ctx), prefix, false);
       } catch (e) {
         return { text: `${prefix}\n\n(Could not read page snapshot: ${(e as Error).message})` };
       }
@@ -442,17 +501,28 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   }
 }
 
+/** The tools that go to the tab's page: checked against the tab's state before they run. */
+const PAGE_TOOLS = new Set([...ACTIONS, 'run_steps', 'fill_form', 'get_page', 'get_page_text', 'screenshot', 'find', 'ask_page', 'search_text', 'get_html']);
+
 /** One action as its own call: the action, then the page (only what changed when possible). */
 async function singleAction(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
-  const r = await performAction(name, args, ctx);
+  if (OWN_LIMIT.has(name)) return singleUntimed(name, args, ctx);
+  // 30 s from the action's start until its page is read (workspaces §5.3); waits for the user stop the clock.
+  const timedRun = await runTimed(ctx, stepWord(name), (run, clock) => singleUntimed(name, args, run, clock));
+  return 'out' in timedRun ? timedRun.out : timedRun.value;
+}
+
+async function singleUntimed(name: string, args: Record<string, unknown>, ctx: ToolContext, clock?: ActionClock): Promise<ToolOutput> {
+  const r = await performUntimed(name, args, ctx);
   if (r.status === 'refused') return { text: r.msg, error: true };
   if (r.status === 'failed') return { text: `Error: ${r.msg}`, error: true, fatal: r.fatal };
   if (r.status === 'declined') return { text: r.msg, error: true, declined: true };
   if (r.status === 'stopped') return { text: r.msg, error: true, fatal: true, step: r.step };
   if (r.status === 'aborted') return { text: r.msg, error: true, aborted: true, ...(r.step ? { step: r.step } : {}) };
   const extras = extrasText(r.extras);
-  const captcha = await checkCaptcha(ctx);
-  const out = await pageAfterAction(ctx, [r.msg, extras, captcha].filter(Boolean).join('\n'), true);
+  const captcha = await (clock ? clock.whilePaused(() => checkCaptcha(ctx)) : checkCaptcha(ctx));
+  // Read again: the site limit may have changed during the action or the CAPTCHA wait.
+  const out = await pageAfterAction(await withLatestPolicy(ctx), [r.msg, extras, captcha].filter(Boolean).join('\n'), true);
   if (out.fatal) return { ...out, step: r.step };
   return {
     ...out,

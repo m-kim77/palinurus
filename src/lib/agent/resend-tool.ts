@@ -22,6 +22,7 @@ import { stoppedWhileAsking } from './stopped';
 import { originOfUrl } from './allow';
 import { isRiskyLabel, isRiskyUrl } from './risky';
 import { isSecretName } from '../browser/redact';
+import { identityRefusal } from './saved-info-lock';
 import type { ToolContext, ToolOutput } from './tools';
 
 export const RESEND_BODY_DEFAULT = 4_000;
@@ -252,6 +253,8 @@ async function prepare(args: Record<string, unknown>, ctx: ToolContext): Promise
   const refused = resendTargetRefusal(entry.url, applied.request.url, ctx.sites);
   if (refused) return { text: refused, error: true };
   const as = typeof args.as === 'string' && args.as.trim() ? args.as.trim() : undefined;
+  const locked = identityRefusal(ctx, as ?? entry.asIdentity);
+  if (locked) return { text: locked, error: true };
   const worn = as ? await wearIdentity(applied.request, as) : await wearCarried(applied.request, entry);
   if ('text' in worn) return worn;
   const request = worn.request;

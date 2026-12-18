@@ -162,7 +162,7 @@ describe('TerminalClient', () => {
 
     // Replay arrives before output subscriber attaches -> buffered and flushed on subscribe
     port.emit({ kind: 'helper', message: { type: 'replay', session_id: 's1', data: 'aGVsbG8=', seq: 0, done: true } });
-    const received: Array<{ text: string; source: 'event' | 'replay' }> = [];
+    const received: Array<{ text: string; source: 'event' | 'replay' | 'reset' }> = [];
     const decoder = new TextDecoder();
     client.subscribeOutput((bytes, source) => {
       received.push({ text: decoder.decode(bytes), source });
@@ -199,7 +199,7 @@ describe('TerminalClient', () => {
       agent: 'claude',
       cols: 80,
       rows: 24,
-      mcp: { port: 18741, token: 'tok-1234567890123456' },
+      mcp: { port: 18741, token: 'tok-1234567890123456' }, account_folders: [],
     });
     expect(port.posted[0]).toEqual({
       kind: 'helper',
@@ -210,6 +210,7 @@ describe('TerminalClient', () => {
         cols: 80,
         rows: 24,
         mcp: { port: 18741, token: 'tok-1234567890123456' },
+        account_folders: [],
       },
     });
 
@@ -326,7 +327,7 @@ describe('TerminalClient', () => {
       agent: 'claude',
       cols: 80,
       rows: 24,
-      mcp: { port: 18741, token: 'tok-1234567890123456' },
+      mcp: { port: 18741, token: 'tok-1234567890123456' }, account_folders: [],
     });
     expect(port.posted).toContainEqual(
       expect.objectContaining({
@@ -385,7 +386,7 @@ describe('TerminalClient', () => {
       agent: 'claude',
       cols: 80,
       rows: 24,
-      mcp: { port: 18741, token: 'tok-1234567890123456' },
+      mcp: { port: 18741, token: 'tok-1234567890123456' }, account_folders: [],
     });
 
     expect(port.posted).toEqual([
@@ -486,6 +487,21 @@ describe('TerminalClient output after reopening the panel', () => {
     port.emit({ kind: 'helper', message: { type: 'started', session_id: 's9', workspace_id: 'w1', agent: 'claude' } });
     port.emit({ kind: 'helper', message: { type: 'event', session_id: 's9', event: 'pty_output', data: Buffer.from('hi').toString('base64') } });
     expect(seen).toEqual(['hi']);
+    client.dispose();
+  });
+
+  it('ignores output and replays of another helper session', () => {
+    const port = makeFakePort();
+    const client = new TerminalClient({ connectPort: () => port as unknown as chrome.runtime.Port, endedSessionStore: makeEndedStore() });
+    client.attach();
+    const seen: string[] = [];
+    client.subscribeOutput((bytes, source) => seen.push(`${source}:${new TextDecoder().decode(bytes)}`));
+    port.emit({ kind: 'helper', message: { type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' } });
+    const b64 = (text: string) => Buffer.from(text).toString('base64');
+    port.emit({ kind: 'helper', message: { type: 'event', session_id: 's2', event: 'pty_output', data: b64('other') } });
+    port.emit({ kind: 'helper', message: { type: 'replay', session_id: 's2', data: b64('other'), seq: 0, done: true } });
+    port.emit({ kind: 'helper', message: { type: 'event', session_id: 's1', event: 'pty_output', data: b64('mine') } });
+    expect(seen).toEqual(['event:mine']);
     client.dispose();
   });
 

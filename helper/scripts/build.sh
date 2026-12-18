@@ -15,5 +15,5 @@ esac
 cd "$helper_dir"
 mkdir -p "$(dirname -- "$output")"
 CGO_ENABLED=0 GOOS=darwin go build -trimpath -ldflags '-s -w' -o "$output" .
-codesign -s - --force "$output"
+codesign -s - --force --options runtime "$output"
 codesign --verify "$output"

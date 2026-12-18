@@ -2,6 +2,9 @@ import { RECON_TOOLS, RECON_READ_ONLY } from './recon-defs';
 import type { ToolDef } from '../providers/types';
 import { WEB_TOOL } from '../web/tool';
 import type { ToolContext } from './tools';
+import { hasFolders } from '../files/rights';
+import { DELEGATE_TOOL_NAMES } from './delegated';
+import { savedInfoLocked } from './saved-info-lock';
 
 export interface ToolGroupFlags {
   /** QA tools: check_links, check_accessibility, get_console. Default off in chat, on in automation. */
@@ -550,9 +553,35 @@ export function finishItemTool(columns: readonly { name: string; required: boole
   };
 }
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'finishItem' | 'reader'>): ToolDef[] {
-  const all = ctx.finishItem ? [...allToolDefs(ctx), finishItemTool(ctx.finishItem.columns)] : allToolDefs(ctx);
-  return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
+export function getToolDefs(ctx: Pick<ToolContext, 'savedInfoLocked' | 'folderRights' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'finishItem' | 'reader' | 'delegated'>): ToolDef[] {
+  // A workspace locked for saved info is offered no vault, identity or personal tool, and fill_form does not mention `saved`
+  // (workspaces §3.3). The call-time refusal stays as the backstop.
+  const base = savedInfoLocked(ctx) ? { ...ctx, vault: undefined, hasVault: false, vaultLocked: false, identity: undefined } : ctx;
+  const all = ctx.finishItem ? [...allToolDefs(base), finishItemTool(ctx.finishItem.columns)] : allToolDefs(base);
+  const offered = ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
+  // A delegated run is never offered the delegation tools, whatever else adds them to the list.
+  return ctx.delegated ? offered.filter((d) => !DELEGATE_TOOL_NAMES.has(d.name)) : offered;
+}
+
+type OfferContext = Parameters<typeof getToolDefs>[0];
+
+const NO_GROUPS: ToolGroupFlags = { qa: false, dev: false, recon: false };
+const ALL_GROUPS: ToolGroupFlags = { qa: true, dev: true, recon: true };
+
+function offers(ctx: OfferContext, name: string, toolGroups: ToolGroupFlags | undefined): boolean {
+  return getToolDefs({ ...ctx, toolGroups }).some((d) => d.name === name);
+}
+
+/** Whether the tool belongs to a tool group: offered with every group on, and not with none. */
+export function inToolGroup(ctx: OfferContext, name: string): boolean {
+  return offers(ctx, name, ALL_GROUPS) && !offers(ctx, name, NO_GROUPS);
+}
+
+/** The refusal of a group tool the run's own groups offer and `toolGroups` (the user's now) no longer do; undefined otherwise. */
+export function toolGroupRefusal(ctx: OfferContext, name: string, toolGroups: ToolGroupFlags | undefined): string | undefined {
+  if (!inToolGroup(ctx, name)) return undefined;
+  if (!offers(ctx, name, ctx.toolGroups) || offers(ctx, name, toolGroups)) return undefined;
+  return `${name} was turned off in Settings (Tool groups) while this run was going on. It was not run.`;
 }
 
 /** fill_form with `saved` documented: offered with the vault, as fill_saved is. */
@@ -575,7 +604,7 @@ function fillFormWithSaved(d: ToolDef): ToolDef {
   };
 }
 
-function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'>): ToolDef[] {
+function allToolDefs(ctx: Pick<ToolContext, 'folderRights' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'>): ToolDef[] {
   const qa = qaToolsEnabled(ctx);
   const dev = devToolsEnabled(ctx);
   const recon = reconToolsEnabled(ctx);
@@ -590,7 +619,7 @@ function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs
     ...(ctx.tabs ? TAB_TOOLS : []),
     ...(ctx.web && !ctx.sites ? [WEB_TOOL] : []),
     ...(ctx.vision ? [SCREENSHOT_TOOL, VIEW_IMAGES_TOOL] : []),
-    ...(ctx.folders.length || ctx.vision ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
+    ...(hasFolders(ctx.folderRights) || ctx.vision ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
     ...(hasVault ? [FILL_SAVED_TOOL] : []),
     ...(ctx.identity?.length ? [FILL_IDENTITY_TOOL] : []),
     ...(ctx.requestUserAction ? [USER_ACTION_TOOL] : []),

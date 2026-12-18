@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
+const detached = vi.hoisted(() => ({ fire: (_tabId: number) => {} }));
 vi.stubGlobal('chrome', {
-  debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } },
+  debugger: {
+    onEvent: { addListener: () => {} },
+    onDetach: { addListener: (f: (source: { tabId: number }, reason: string) => void) => void (detached.fire = (tabId) => f({ tabId }, 'target_closed')) },
+  },
 });
 const { NetworkLog } = await import('../../src/lib/browser/network');
 const { redactBody, redactHeader, redactUrl } = await import('../../src/lib/browser/redact');
@@ -46,6 +50,20 @@ describe('requests during an action', () => {
     const text = log.summarizeAction(id, 1);
     expect(text).toContain('/api/cart');
     expect(text).not.toContain('other.test');
+  });
+});
+
+describe('a debugger detach during an action', () => {
+  it('keeps the action, so the requests after the reconnect are still reported', () => {
+    const log = new NetworkLog();
+    const send = (requestId: string, url: string) =>
+      (log as any).handle(1, 'Network.requestWillBeSent', { requestId, type: 'Fetch', request: { method: 'GET', url, headers: {} } });
+    const id = log.beginAction('Click [3]', 1);
+    send('a', 'http://shop.test/api/before');
+    detached.fire(1);
+    send('b', 'http://shop.test/api/after');
+    log.endAction(id);
+    expect(log.entries.map((e) => e.actionId)).toEqual([id, id]);
   });
 });
 

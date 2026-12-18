@@ -4,6 +4,7 @@
  * handling, the step recorded for replay, and network/console attribution all happen here, so a
  * batch cannot take a shorter path than a single call. The page snapshot is the caller's.
  */
+import { SAVED_INFO_LOCKED_TEXT, SAVED_INFO_TOOLS, savedInfoLocked } from './saved-info-lock';
 import { labelMask, maskContextOf } from '../mask/context';
 import { isLoginId } from '../vault/logins';
 import { policyFor, shown } from '../mask';
@@ -14,13 +15,18 @@ import { dialogs } from '../browser/dialogs';
 import { bringTabToFront } from '../browser/focus';
 import { networkLog } from '../browser/network';
 import { getCaptureFile, isCapturesPath } from '../files/captures';
-import { formatSize, getFile } from '../files/store';
+import { formatSize } from '../files/store';
+import { getFileWithRights } from '../files/rights';
 import { defaultIdentityDeps, runIdentityFill } from '../identity/fill';
 import { isIdentitySubmit } from '../identity/hints';
 import { briefSection, type BriefRaw } from '../read/brief';
 import { sleep } from '../timers';
+import { t } from '../i18n';
+import { runTimed } from './timed-action';
+import { runLock } from './runlock';
 import { isAllowedSecretOrigin, sessionActiveSecrets, touchVaultActivity } from '../vault/store';
-import { openVaultEntries, pickSavedEntry } from './saved-fill';
+import { contextVaultEntries, openVaultEntries, pickSavedEntry, UnlockWithdrawn } from './saved-fill';
+import type { VaultEntry } from '../vault/store';
 import { originOfUrl } from './allow';
 import { parseBool, parseRef } from './history';
 import { loadAllAction } from './read-tools';
@@ -31,7 +37,9 @@ import { frameAddresses, frameLeftSites, newOffSiteFrames, siteLimitRefusal, sit
 import { isSecretField, MASK, type Step } from './steps';
 import { describeCall } from './tool-labels';
 import { typedSecretMask } from '../mask/context';
-import type { ConfirmAnswer, ToolContext } from './tools';
+import { toolGroupRefusal } from './tool-defs';
+import { readLivePolicy, underLivePolicy } from './live-policy';
+import type { ConfirmAnswer, LivePolicy, ToolContext } from './tools';
 
 /** The tools that act on the page (or move it) and go through performAction. */
 /** The settle after load_all, at most: it settled the page in every round already. */
@@ -60,7 +68,8 @@ export interface ActionExtras {
 
 export type ActionResult =
   | { status: 'done'; msg: string; extras: ActionExtras; step?: Step; secretValue?: string; navigated?: boolean }
-  | { status: 'failed'; msg: string; fatal?: boolean; step?: Step }
+  /** `timedOut`: the tab did not answer in time (or is frozen or discarded); whether the action happened is unconfirmed. */
+  | { status: 'failed'; msg: string; fatal?: boolean; step?: Step; timedOut?: boolean }
   /** Refused before anything happened (site limit, look-only run, unattended vault use). */
   | { status: 'refused'; msg: string }
   | { status: 'declined'; msg: string; what: string }
@@ -84,8 +93,25 @@ interface Ran {
   secretValue?: string;
 }
 
-/** Runs one action through every check a single call has. Never throws: a failure is a result. */
+/** The words for what the panel shows while the action waits on its tab. */
+export const stepWord = (name: string): string => (name === 'navigate' || name === 'reload' || name === 'go_back' || name === 'go_forward' ? t('이동 중', 'navigating') : t('화면 읽는 중', 'reading the page'));
+
+/** Tools with a time limit of their own: the 30 s limit would cut them short. */
+export const OWN_LIMIT = new Set(['wait', 'load_all']);
+
+/**
+ * Runs one action under the 30 s limit (workspaces §5.3) through every check a single call has.
+ * Never throws: a failure, a timeout included, is a result.
+ */
 export async function performAction(name: string, args: Record<string, unknown>, ctx: ToolContext, opts: ActionOptions = {}): Promise<ActionResult> {
+  if (OWN_LIMIT.has(name)) return performUntimed(name, args, ctx, opts);
+  const r = await runTimed(ctx, stepWord(name), (run) => performUntimed(name, args, run, opts));
+  if ('value' in r) return r.value;
+  return { status: 'failed', msg: r.out.text, timedOut: true };
+}
+
+/** Runs one action through every check a single call has, without the time limit (the caller holds one). Never throws: a failure is a result. */
+export async function performUntimed(name: string, args: Record<string, unknown>, ctx: ToolContext, opts: ActionOptions = {}): Promise<ActionResult> {
   try {
     return stoppedIfAborted(await performChecked(name, args, ctx, opts), ctx);
   } catch (e) {
@@ -102,9 +128,12 @@ function stoppedIfAborted(r: ActionResult, ctx: ToolContext): ActionResult {
   return r;
 }
 
-/** Refusals before anything happens: unattended vault use, look-only navigation, the site limit. */
-async function preflight(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<string | undefined> {
+/** Refusals before anything happens: a tool group turned off, unattended vault use, look-only navigation, the site limit. */
+async function preflight(name: string, args: Record<string, unknown>, ctx: ToolContext, live?: LivePolicy): Promise<string | undefined> {
   const b = ctx.browser;
+  const turnedOff = live && toolGroupRefusal(ctx, name, live.toolGroups);
+  if (turnedOff) return turnedOff;
+  if (SAVED_INFO_TOOLS.has(name) && savedInfoLocked(ctx)) return SAVED_INFO_LOCKED_TEXT;
   if (ctx.unattended && (name === 'fill_saved' || name === 'fill_identity')) return 'Saved logins and identity profiles are not used in an unattended run.';
   // Dialogs and the network log need the debugger from the first action on, not only once a click
   // or keystroke happens to attach it. Best effort: navigate must still work from a page that can't be attached.
@@ -113,7 +142,8 @@ async function preflight(name: string, args: Record<string, unknown>, ctx: ToolC
     const here = safeOrigin((await b.tab()).url);
     if (!here || safeOrigin(String(args.url ?? '')) !== here) return 'This run may only open pages of the current site.';
   }
-  if (ctx.sites) return siteLimitRefusal(name, args, b, ctx.sites, maskContextOf(ctx));
+  const sites = live ? live.sites : ctx.sites;
+  if (sites) return siteLimitRefusal(name, args, b, sites, maskContextOf(ctx));
   return undefined;
 }
 
@@ -133,9 +163,12 @@ async function askIfRisky(name: string, args: Record<string, unknown>, ctx: Tool
   return answer.ok ? { ok: true, note: answer.note } : { ok: false, what: risky.what, note: answer.note };
 }
 
-async function performChecked(name: string, args: Record<string, unknown>, ctx: ToolContext, opts: ActionOptions): Promise<ActionResult> {
-  const refused = await preflight(name, args, ctx);
+async function performChecked(name: string, args: Record<string, unknown>, runCtx: ToolContext, opts: ActionOptions): Promise<ActionResult> {
+  // Read for every action, also each step of run_steps and fill_form: a change made mid-run applies to the next one.
+  const live = await readLivePolicy(runCtx);
+  const refused = await preflight(name, args, runCtx, live);
   if (refused) return { status: 'refused', msg: refused };
+  const ctx = underLivePolicy(runCtx, live);
   const asked = await askIfRisky(name, args, ctx, opts.stepNote);
   if (ctx.signal?.aborted) return { status: 'aborted', msg: stoppedWhileAsking(name) };
   if (!asked.ok) return { status: 'declined', what: asked.what, msg: `The user declined "${asked.what}". The run was stopped; nothing was done.${asked.note ? ` ${asked.note}` : ''}` };
@@ -146,7 +179,7 @@ async function performChecked(name: string, args: Record<string, unknown>, ctx: 
   const label = describeCall(name, args, labelMask(ctx));
   const actionId = networkLog.beginAction(opts.logLabel ?? label, b.tabId);
   const startedAt = Date.now();
-  consoleLog.setAction(opts.logLabel ?? label);
+  consoleLog.setAction(b.tabId, opts.logLabel ?? label);
   const dialog = parseBool(args.accept_dialog, false);
   dialogs.setAccept(b.tabId, dialog);
   let brief: BriefRaw[] | null = null;
@@ -163,7 +196,7 @@ async function performChecked(name: string, args: Record<string, unknown>, ctx: 
   } finally {
     if (watching) brief = await stopBrief(b);
     networkLog.endAction(actionId);
-    consoleLog.setAction(undefined);
+    consoleLog.setAction(b.tabId, undefined);
     dialogs.setAccept(b.tabId, false);
   }
   const stop = await siteLimitStop(b, ctx, name === 'go_back');
@@ -237,7 +270,7 @@ async function runAction(name: string, args: Record<string, unknown>, ctx: ToolC
       return drag(b, args);
     case 'upload_file': {
       const path = String(args.path ?? '');
-      const file = isCapturesPath(path) ? getCaptureFile(ctx.clientId, path) : await getFile(ctx.folders, path);
+      const file = isCapturesPath(path) ? getCaptureFile(ctx.clientId, path) : await getFileWithRights(ctx.folderRights, path);
       if (file.size > UPLOAD_LIMIT_BYTES) throw new Error(`${file.name} is too large to upload through the extension (${formatSize(file.size)}; limit 20 MB).`);
       const msg = await b.setFile(parseRef(args.ref), file);
       return { msg, step: { action: 'upload', target: b.lastTarget, value: file.name } };
@@ -301,7 +334,7 @@ async function typeText(ctx: ToolContext, args: Record<string, unknown>, dialog:
   return { msg, step: { action: 'type', target: b.lastTarget, value: text, submit, dialog, append: !clear || undefined } };
 }
 
-async function fillSaved(ctx: ToolContext, args: Record<string, unknown>, dialog: boolean): Promise<Ran> {
+async function fillSaved(ctx: ToolContext, args: Record<string, unknown>, dialog: boolean): Promise<Ran | { declined: string }> {
   const b = ctx.browser;
   const ref = parseRef(args.ref);
   const submit = parseBool(args.submit, false);
@@ -309,7 +342,15 @@ async function fillSaved(ctx: ToolContext, args: Record<string, unknown>, dialog
   // The field first: the user is asked for the vault password only for a field that exists, with its site named.
   const info = await b.refOriginInfo(ref);
   if (!info?.ok) throw new Error(info?.error ?? `ref ${ref} not found.`);
-  const liveVault = await openVaultEntries(ctx.unattended ? undefined : ctx.unlockVault, info);
+  // A delegated run takes its entries from its own context only, never from the global vault, and is never offered an unlock.
+  let liveVault: VaultEntry[];
+  try {
+    liveVault = ctx.delegated ? contextVaultEntries(ctx.vault) : await openVaultEntries(ctx.unattended ? undefined : ctx.unlockVault, info);
+  } catch (e) {
+    // The question about opening the vault was taken back by a change of the task: a declined call, not a locked vault.
+    if (e instanceof UnlockWithdrawn) return { declined: 'The question about opening the vault was withdrawn. Nothing was filled.' };
+    throw e;
+  }
   const entry = pickSavedEntry(liveVault, String(args.key ?? '').trim(), info);
   const key = entry.key;
   if (entry.kind === 'secret' && (!info.origin || !isAllowedSecretOrigin(info.origin))) {
@@ -325,6 +366,8 @@ async function fillSaved(ctx: ToolContext, args: Record<string, unknown>, dialog
     ctx.activeSecrets?.add(entry.value);
     sessionActiveSecrets.add(entry.value);
   }
+  // The user may have locked this workspace while the unlock question or the page lookup was open.
+  if (savedInfoLocked(ctx)) return { declined: SAVED_INFO_LOCKED_TEXT };
   if (typeof b.fillSaved === 'function') await b.fillSaved(ref, entry.value, { requirePassword: entry.kind === 'secret', allowedOrigins: entry.origins, submit });
   else await b.type(ref, entry.value, { clear: true, submit });
   if (entry.kind === 'secret') {
@@ -341,12 +384,18 @@ async function fillSaved(ctx: ToolContext, args: Record<string, unknown>, dialog
   return { msg: `Filled saved snippet "${entry.key}" into [${ref}]${submit ? ' and pressed Enter' : ''}`, step: { action: 'type', target: b.lastTarget, value: entry.value, submit, dialog } };
 }
 
+const LOCKED_IDENTITY = 'The vault is locked or empty, so saved identity profiles cannot be used. Tell the user that the identity form needs them.';
+
 async function fillIdentity(ctx: ToolContext, args: Record<string, unknown>): Promise<Ran | { declined: string }> {
   const b = ctx.browser;
+  // A delegated run uses profiles only while its own context's vault is open, and never asks to open it.
+  const delegated = !!ctx.delegated;
+  if (delegated && !ctx.vault) throw new Error(LOCKED_IDENTITY);
   const filled = await runIdentityFill(
-    { browser: b, mode: 'agent', profileLabel: args.profile != null ? String(args.profile) : undefined, confirm: ctx.confirmIdentity, unlock: ctx.unattended ? undefined : ctx.unlockVault },
+    { browser: b, mode: 'agent', profileLabel: args.profile != null ? String(args.profile) : undefined, confirm: ctx.confirmIdentity, unlock: ctx.unattended || delegated ? undefined : ctx.unlockVault, isLocked: () => savedInfoLocked(ctx) },
     {
       ...defaultIdentityDeps,
+      ...(delegated ? { loadProfiles: () => (ctx.vault ? defaultIdentityDeps.loadProfiles() : Promise.resolve(null)) } : {}),
       // Also in the run's own set, which masks its reports and exported scripts.
       registerSecrets: (values) => {
         defaultIdentityDeps.registerSecrets(values);
@@ -357,7 +406,8 @@ async function fillIdentity(ctx: ToolContext, args: Record<string, unknown>): Pr
   if (filled.declined) return { declined: filled.message };
   if (!filled.ok) throw new Error(filled.message);
   // The form often sits in a popup window behind the browser: the user has to see it now.
-  await bringTabToFront(b.tabId);
+  // Another workspace running now: its front tab must not be taken from the user; the notification points them here.
+  if (runLock.activeCount <= 1) await bringTabToFront(b.tabId);
   return { msg: filled.message, step: { action: 'identity', value: filled.profileLabel } };
 }
 

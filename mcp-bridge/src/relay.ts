@@ -1,6 +1,6 @@
 import { WebSocket } from 'ws';
-import { MAX_PAYLOAD, parse, send, toResult, validTools, type Route } from './hub.ts';
-import { CLOSE, makeProof, PROTOCOL_VERSION, randomHex, sameProof, validNonce, type CallResult, type WireTool } from './protocol.ts';
+import { closed, MAX_PAYLOAD, parse, send, toResult, validTools, type Route } from './hub.ts';
+import { CLOSE, makeProof, PROTOCOL_VERSION, proveLaneCall, randomHex, sameProof, validNonce, validSessionId, type CallResult, type SessionKey, type WireTool } from './protocol.ts';
 
 /** Why joining the hub failed. */
 export class JoinError extends Error {
@@ -9,6 +9,13 @@ export class JoinError extends Error {
     super(message);
     this.kind = kind;
   }
+}
+
+export interface RelayOptions {
+  port: number;
+  token: string;
+  /** This process's session key; without one the relay never registers (an older client, in effect). */
+  key?: SessionKey | null;
 }
 
 const JOIN_MS = 4000;
@@ -25,9 +32,11 @@ export class Relay implements Route {
   private listeners = new Set<() => void>();
   private closeListeners = new Set<() => void>();
   private seq = 0;
-  private opts: { port: number; token: string };
+  /** The session the hub gave this connection when it became ready; calls are signed for it. */
+  private session: string | undefined;
+  private opts: RelayOptions;
 
-  constructor(opts: { port: number; token: string }) {
+  constructor(opts: RelayOptions) {
     this.opts = opts;
   }
 
@@ -58,6 +67,7 @@ export class Relay implements Route {
           return;
         }
         this.ws = null;
+        this.session = undefined;
         this.tools = null;
         const left = [...this.pending.values()];
         this.pending.clear();
@@ -78,14 +88,18 @@ export class Relay implements Route {
             // The hub must know the token too; anything else on this port gets nothing from us.
             if (!sameProof(msg.proof, expected)) return fail(new JoinError('auth', `The program on port ${this.opts.port} could not prove it has the token.`));
             ready = true;
+            this.session = validSessionId(msg.session) ? msg.session : undefined;
             settled = true;
             clearTimeout(timer);
             this.ws = ws;
+            // First after ready: the key this process proves its session with (§3.4).
+            if (this.opts.key) send(ws, { type: 'register', key: this.opts.key.publicKey });
             resolve();
           } else fail(new JoinError('not-bridge', 'Unexpected handshake message.'));
           return;
         }
-        if (msg.type === 'tools') {
+        if (msg.type === 'challenge') void this.answer(ws, msg);
+        else if (msg.type === 'tools') {
           this.tools = msg.tools === null ? null : validTools(msg.tools);
           for (const l of this.listeners) l();
         } else if (msg.type === 'result' && typeof msg.id === 'string') {
@@ -108,7 +122,8 @@ export class Relay implements Route {
     this.closeListeners.add(listener);
   }
 
-  call(name: string, args: Record<string, unknown>, client: string | undefined, signal?: AbortSignal): Promise<CallResult> {
+  async call(name: string, args: Record<string, unknown>, client: string | undefined, signal?: AbortSignal): Promise<CallResult> {
+    const proof = await proveLaneCall(this.opts.key, this.session, name, args);
     return new Promise((resolve) => {
       const ws = this.ws;
       if (!ws) return resolve({ text: HUB_LEFT, error: true });
@@ -124,11 +139,24 @@ export class Relay implements Route {
         signal?.removeEventListener('abort', onAbort);
         resolve(r);
       });
-      send(ws, { type: 'call', id, name, args, client });
+      send(ws, { type: 'call', id, name, args, client, ...proof });
     });
   }
 
-  close() {
-    this.ws?.close();
+  /** Says `bye` so the panel ends this session at once, then closes. */
+  async close(): Promise<void> {
+    const ws = this.ws;
+    if (!ws) return;
+    send(ws, { type: 'bye' });
+    ws.close(1000, 'bye');
+    await closed(ws);
+  }
+
+  /** Signs the panel's challenge for the session the hub names. Nothing else ever signs. */
+  private async answer(ws: WebSocket, msg: Record<string, unknown>) {
+    const { session, nonce } = msg;
+    const key = this.opts.key;
+    if (!key || !validSessionId(session) || !validNonce(nonce)) return;
+    send(ws, { type: 'answer', nonce, signature: await key.sign(nonce, session) });
   }
 }

@@ -94,9 +94,12 @@ main() {
 
     chmod 755 "$tmp/$asset"
     # Apple Silicon kills unsigned or broken arm64 binaries, so re-sign ad hoc when needed.
-    if ! codesign --verify "$tmp/$asset" >/dev/null 2>&1; then
-        say "Signature missing or invalid; signing ad hoc ..."
-        codesign -s - --force "$tmp/$asset" || die "codesign failed"
+    # The hardened runtime makes dyld ignore DYLD_* variables for the helper, which the
+    # sandbox lets bind the bridge port; a signature without it is replaced too.
+    if ! codesign --verify "$tmp/$asset" >/dev/null 2>&1 ||
+        ! codesign -dv "$tmp/$asset" 2>&1 | grep -q 'flags=.*runtime'; then
+        say "Signature missing, invalid or without the hardened runtime; signing ad hoc ..."
+        codesign -s - --force --options runtime "$tmp/$asset" || die "codesign failed"
         codesign --verify "$tmp/$asset" || die "signature still invalid after signing"
     fi
 

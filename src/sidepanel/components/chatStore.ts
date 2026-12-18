@@ -7,7 +7,8 @@ import { personalTextSecrets } from '../../lib/vault/personal';
 import { expandSecretVariants } from '../../lib/vault/store';
 import { pruneHistory } from '../../lib/agent/history';
 import { interruptedTurn, type PlanStep } from '../../lib/agent/split';
-import { chatKey, type ChatSurface } from '../../lib/chat-session';
+import { chatKey, FIRST_VIEW, type ChatSurface } from '../../lib/chat-session';
+import { openTabs } from '../lane-scope';
 import { t } from '../../lib/i18n';
 import type { ChatMessage, ToolCall } from '../../lib/providers/types';
 import type { UIItem } from './chatItems';
@@ -91,7 +92,7 @@ export function packChat(chat: ChatSnapshot, maxBytes = MAX_CHAT_BYTES): SavedCh
   return byteSize(small) <= maxBytes ? small : null;
 }
 
-const ITEM_KINDS = new Set<string>(['user', 'assistant', 'tool', 'error', 'info', 'plan', 'table']);
+const ITEM_KINDS = new Set<string>(['user', 'assistant', 'tool', 'error', 'info', 'plan', 'table', 'divider', 'guidance']);
 const ROLES = new Set<string>(['system', 'user', 'assistant', 'tool']);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -158,6 +159,7 @@ function lastRequest(items: UIItem[]): { text: string; plan: PlanStep[] } | null
 
 function settle(item: UIItem): UIItem {
   if (item.kind === 'tool' && item.status === 'running') return { ...item, status: 'error', detail: t('패널이 닫혀 끝나지 않았습니다.', 'Did not finish: the panel was closed.') };
+  if (item.kind === 'guidance' && item.state === 'pending') return { ...item, state: 'discarded' };
   if (item.kind === 'plan') return { ...item, steps: item.steps.map((s) => (s.status === 'running' ? { ...s, status: 'pending' as const } : s)) };
   return item;
 }
@@ -184,17 +186,12 @@ export function restoreChat(saved: SavedChat): RestoredChat {
   };
 }
 
-async function openTabs(ids: number[]): Promise<Set<number>> {
-  const found = await Promise.all(ids.map((id) => chrome.tabs.get(id).then(() => id, () => null)));
-  return new Set(found.filter((id): id is number => id != null));
-}
-
-/** The panel's saved chat, without the tabs closed since. */
-export async function loadChat(surface: ChatSurface): Promise<SavedChat | null> {
-  const key = chatKey(surface);
+/** A view's saved chat, without the tabs closed since. */
+export async function loadChat(surface: ChatSurface, view: string = FIRST_VIEW): Promise<SavedChat | null> {
+  const key = chatKey(surface, view);
   const saved = parseSavedChat((await chrome.storage.session.get(key))[key]);
   if (!saved) return null;
-  const open = await openTabs(saved.lastTabId == null ? saved.scope.ids : [...new Set([...saved.scope.ids, saved.lastTabId])]);
+  const open = new Set(await openTabs(saved.lastTabId == null ? saved.scope.ids : [...new Set([...saved.scope.ids, saved.lastTabId])]));
   return {
     ...saved,
     scope: { ...saved.scope, ids: saved.scope.ids.filter((id) => open.has(id)) },
@@ -204,9 +201,9 @@ export async function loadChat(surface: ChatSurface): Promise<SavedChat | null> 
 
 export type StoreResult = 'saved' | 'cleared' | 'too-big';
 
-/** Saves the panel's chat; an empty chat, or one too big to keep, removes the saved one. */
-export async function storeChat(surface: ChatSurface, chat: ChatSnapshot): Promise<StoreResult> {
-  const key = chatKey(surface);
+/** Saves a view's chat; an empty chat, or one too big to keep, removes the saved one. */
+export async function storeChat(surface: ChatSurface, chat: ChatSnapshot, view: string = FIRST_VIEW): Promise<StoreResult> {
+  const key = chatKey(surface, view);
   const saved = chat.items.length ? packChat(chat) : null;
   if (!saved) {
     await chrome.storage.session.remove(key);
@@ -221,4 +218,19 @@ export async function storeChat(surface: ChatSurface, chat: ChatSnapshot): Promi
     throw e;
   }
   return 'saved';
+}
+
+type DropListener = (key: string) => void;
+const dropListeners = new Set<DropListener>();
+
+/** Calls `listener` with the storage key of every chat dropped by `dropChat`; returns the way to stop. */
+export function onChatDropped(listener: DropListener): () => void {
+  dropListeners.add(listener);
+  return () => void dropListeners.delete(listener);
+}
+
+/** Forgets a view's saved chat: the view was closed. A save still waiting for it is cancelled first. */
+export async function dropChat(surface: ChatSurface, view: string): Promise<void> {
+  dropListeners.forEach((listener) => listener(chatKey(surface, view)));
+  await chrome.storage.session.remove(chatKey(surface, view));
 }

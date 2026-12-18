@@ -7,7 +7,7 @@ import { siteRefusal, type SitePolicy } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
 
 /** The context the stop messages need: the limit, and how addresses are masked. */
-type GuardContext = Pick<ToolContext, 'sites' | 'activeSecrets' | 'turnSecrets' | 'vault' | 'rawRequestSites'>;
+type GuardContext = Pick<ToolContext, 'sites' | 'activeSecrets' | 'turnSecrets' | 'seenSecrets' | 'vault' | 'rawRequestSites'>;
 
 /** Why the site limit refuses this action before it runs, or undefined. */
 export async function siteLimitRefusal(name: string, args: Record<string, unknown>, b: BrowserController, sites: SitePolicy, mctx: MaskContext): Promise<string | undefined> {

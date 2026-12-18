@@ -46,9 +46,9 @@ export function UsageSection() {
       </h3>
 
       <div className="row usage-controls">
-        {(['all', 'chat', 'automation'] as const).map((s) => (
+        {(['all', 'chat', 'automation', 'delegate'] as const).map((s) => (
           <button key={s} className={`chip-btn${source === s ? ' active' : ''}`} data-testid={`usage-filter-${s}`} onClick={() => setSource(s)}>
-            {s === 'all' ? t('전체', 'All') : s === 'chat' ? t('채팅', 'Chat') : t('자동화', 'Automation')}
+            {s === 'all' ? t('전체', 'All') : s === 'chat' ? t('채팅', 'Chat') : s === 'automation' ? t('자동화', 'Automation') : t('위임', 'Delegated')}
           </button>
         ))}
         <span className="spacer" />
@@ -108,6 +108,18 @@ export function UsageSection() {
               <b>{summary.overallSuccessRate != null ? `${summary.overallSuccessRate}%` : '—'}</b>
             </div>
           </div>
+
+          {source === 'all' && (
+            <p className="hint small" data-testid="usage-by-source">
+              {(['chat', 'automation', 'delegate'] as const)
+                .map((s) => {
+                  const b = summary.bySource[s];
+                  const name = s === 'chat' ? t('채팅', 'Chat') : s === 'automation' ? t('자동화', 'Automation') : t('위임', 'Delegated');
+                  return `${name}: ${t(`${b.runs}회`, `${b.runs} ${b.runs === 1 ? 'run' : 'runs'}`)} · ${fmtTokens(b.promptTokens + b.outputTokens)} tok`;
+                })
+                .join('  |  ')}
+            </p>
+          )}
 
           <div className="usage-table-wrap">
             <table className="usage-table" data-testid="usage-table">

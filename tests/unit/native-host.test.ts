@@ -107,7 +107,7 @@ vi.stubGlobal('chrome', {
     },
     session: {
       setAccessLevel: vi.fn(async () => {}),
-      get: vi.fn(async (key?: string) => (key && key in sessionStore ? { [key]: structuredClone(sessionStore[key]) } : {})),
+      get: vi.fn(async (key?: string | string[]) => Object.fromEntries([key ?? []].flat().filter((k) => k in sessionStore).map((k) => [k, structuredClone(sessionStore[k])]))),
       set: vi.fn(async (items: Record<string, unknown>) => {
         Object.assign(sessionStore, structuredClone(items));
       }),
@@ -120,7 +120,7 @@ vi.stubGlobal('chrome', {
 
 const { BADGE_COLORS, BADGE_TEXT, BadgeController } = await import('../../src/lib/badge');
 const { NotificationController } = await import('../../src/lib/native/notifications');
-const { SESSION_VALUES_KEY, getSessionValue, setSessionValue } = await import('../../src/lib/native/session-values');
+const { SESSION_VALUES_KEY, getSessionValue, setSessionValue, setSessionValues, listSessionValues } = await import('../../src/lib/native/session-values');
 const { NativeHostManager } = await import('../../src/lib/native/host');
 
 describe('NativeHostManager', () => {
@@ -265,6 +265,157 @@ describe('NativeHostManager', () => {
     expect(panelPort.posted).toHaveLength(3);
   });
 
+  describe('pick_folder', () => {
+    async function twoPanels() {
+      permissionGranted = true;
+      const { host } = setup();
+      await host.connect();
+      const native = nativePorts[0];
+      const a = makePort('terminal');
+      const b = makePort('terminal');
+      host.attachPanelPort(a as unknown as chrome.runtime.Port);
+      host.attachPanelPort(b as unknown as chrome.runtime.Port);
+      a.posted.length = 0;
+      b.posted.length = 0;
+      return { host, native, a, b };
+    }
+    const picked = (id: string) => ({ type: 'folder_picked', request_id: id, path: '/Users/me/Work', name: 'Work' });
+
+    it('sends the request on and the answers only to the panel that asked', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1', kind: 'project', extra: 1 } });
+      expect(native.posted.at(-1)).toEqual({ type: 'pick_folder', request_id: 'r1', kind: 'project' });
+
+      native.emitMessage(picked('r1'));
+      expect(a.posted).toEqual([{ kind: 'helper', message: picked('r1') }]);
+      expect(b.posted).toEqual([]);
+    });
+
+    it('routes a cancel and an error with a request id the same way, never to the other panel', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'a1' } });
+      native.emitMessage({ type: 'folder_pick_cancelled', request_id: 'a1' });
+      b.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'b1' } });
+      native.emitMessage({ type: 'error', code: 'folder_not_allowed', message: 'x', request_id: 'b1', reason: '고를 수 없습니다.' });
+      expect(a.posted).toEqual([{ kind: 'helper', message: { type: 'folder_pick_cancelled', request_id: 'a1' } }]);
+      expect(b.posted).toEqual([
+        { kind: 'helper', message: { type: 'error', code: 'folder_not_allowed', message: 'x', request_id: 'b1', reason: '고를 수 없습니다.' } },
+      ]);
+    });
+
+    it('answers a request with no id by an id of its own, which the panel does not see', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder' } });
+      const sent = native.posted.at(-1) as { type: string; request_id?: string };
+      expect(sent.type).toBe('pick_folder');
+      expect(sent.request_id).toMatch(/^sw-\d+$/);
+
+      native.emitMessage(picked(sent.request_id!));
+      expect(a.posted).toEqual([{ kind: 'helper', message: { type: 'folder_picked', path: '/Users/me/Work', name: 'Work' } }]);
+      expect(b.posted).toEqual([]);
+
+      // Its own ids never collide with one a panel chose.
+      b.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'sw-2' } });
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder' } });
+      expect((native.posted.at(-1) as { request_id: string }).request_id).not.toBe('sw-2');
+    });
+
+    it('sends check_folders on and its answer only to the panel that asked', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'check_folders', request_id: 'chk-1', paths: ['/Users/me/a'], extra: 1 } });
+      expect(native.posted.at(-1)).toEqual({ type: 'check_folders', request_id: 'chk-1', paths: ['/Users/me/a'] });
+      const answer = { type: 'folders_checked', request_id: 'chk-1', results: [{ path: '/Users/me/a', state: 'ok', canonical: '/Users/me/a' }] };
+      native.emitMessage(answer);
+      expect(a.posted).toEqual([{ kind: 'helper', message: answer }]);
+      expect(b.posted).toEqual([]);
+      // A refusal with the request id goes the same way, and a late answer is dropped.
+      b.emitMessage({ kind: 'helper', message: { type: 'check_folders', request_id: 'chk-2', paths: [] } });
+      native.emitMessage({ type: 'error', code: 'too_many_folders', message: 'x', request_id: 'chk-2' });
+      native.emitMessage(answer);
+      expect(b.posted).toEqual([{ kind: 'helper', message: expect.objectContaining({ type: 'error', code: 'too_many_folders', request_id: 'chk-2' }) }]);
+      expect(a.posted).toHaveLength(1);
+    });
+
+    it('drops an answer once it was delivered, and an answer nobody asked for', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1' } });
+      native.emitMessage(picked('r1'));
+      native.emitMessage(picked('r1'));
+      native.emitMessage(picked('nobody'));
+      native.emitMessage({ type: 'folder_pick_cancelled' });
+      native.emitMessage({ type: 'error', code: 'pick_failed', message: 'x', request_id: 'nobody' });
+      expect(a.posted).toHaveLength(1);
+      expect(b.posted).toEqual([]);
+    });
+
+    it('refuses a request id that is already pending, from either panel, and keeps the first', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'same' } });
+      const sentBefore = native.posted.length;
+      b.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'same' } });
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'same' } });
+      expect(native.posted).toHaveLength(sentBefore);
+      expect(b.posted).toEqual([
+        { kind: 'helper', message: expect.objectContaining({ type: 'error', code: 'pick_request_pending', request_id: 'same' }) },
+      ]);
+      expect(a.posted).toHaveLength(1);
+      a.posted.length = 0;
+      b.posted.length = 0;
+
+      native.emitMessage(picked('same'));
+      expect(a.posted).toEqual([{ kind: 'helper', message: picked('same') }]);
+      expect(b.posted).toEqual([]);
+      // The id is free again after the answer.
+      b.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'same' } });
+      expect(native.posted.at(-1)).toEqual({ type: 'pick_folder', request_id: 'same' });
+    });
+
+    it('forgets a panel\'s pending requests when it disconnects, and its answer reaches nobody', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1' } });
+      a.emitDisconnect();
+      native.emitMessage(picked('r1'));
+      expect(b.posted).toEqual([]);
+      // The id can be used again.
+      b.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1' } });
+      expect(native.posted.at(-1)).toEqual({ type: 'pick_folder', request_id: 'r1' });
+      native.emitMessage(picked('r1'));
+      expect(b.posted).toEqual([{ kind: 'helper', message: picked('r1') }]);
+    });
+
+    it('forgets pending requests when the helper goes away', async () => {
+      const { native, a } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1' } });
+      native.emitDisconnect();
+      expect(a.posted.some((m) => (m as { kind: string }).kind === 'helper')).toBe(false);
+      await vi.advanceTimersByTimeAsync(1100);
+      nativePorts.at(-1)!.emitMessage(picked('r1'));
+      expect(a.posted.some((m) => (m as { kind: string }).kind === 'helper')).toBe(false);
+    });
+
+    it('tells the panel when the helper is not connected, and does not keep the request', async () => {
+      permissionGranted = true;
+      const { host } = setup();
+      const a = makePort('terminal');
+      host.attachPanelPort(a as unknown as chrome.runtime.Port);
+      a.posted.length = 0;
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1' } });
+      expect(a.posted).toEqual([
+        { kind: 'helper', message: { type: 'error', code: 'NOT_CONNECTED', message: 'Native helper is not connected.', request_id: 'r1' } },
+      ]);
+      await host.connect();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'r1' } });
+      expect(nativePorts[0].posted.at(-1)).toEqual({ type: 'pick_folder', request_id: 'r1' });
+    });
+
+    it('still broadcasts an error with no request id', async () => {
+      const { native, a, b } = await twoPanels();
+      native.emitMessage({ type: 'error', code: 'unknown_message', message: 'x' });
+      expect(a.posted).toHaveLength(1);
+      expect(b.posted).toHaveLength(1);
+    });
+  });
+
   it('sends replay chunks only to the panel that asked, until the last chunk; live output still goes to every panel', async () => {
     permissionGranted = true;
     const { host } = setup();
@@ -325,6 +476,28 @@ describe('NativeHostManager', () => {
     expect(localStore['terminalEndedSession']).toBeUndefined();
   });
 
+  it('keeps the account a panel reports with its session, through a new hello, into the ended-session record', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    const panelPort = makePort('terminal');
+    host.attachPanelPort(panelPort as unknown as chrome.runtime.Port);
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'codex' });
+    panelPort.emitMessage({ kind: 'session_account', session_id: 's1', account_id: 'codex2' });
+    // An unknown session, and an id that is not an account id, change nothing.
+    panelPort.emitMessage({ kind: 'session_account', session_id: 'nope', account_id: 'codex2' });
+    panelPort.emitMessage({ kind: 'session_account', session_id: 's1', account_id: '../x' });
+    expect(host.getStatus().sessions).toEqual([expect.objectContaining({ session_id: 's1', account_id: 'codex2' })]);
+    // A later hello (the helper does not know accounts) keeps it.
+    const listed = { session_id: 's1', workspace_id: 'w1', agent: 'codex' };
+    native.emitMessage({ type: 'hello', version: '0.1.3', os: 'darwin', agents: [], session: listed, sessions: [listed] });
+    expect(host.getStatus().sessions?.[0]?.account_id).toBe('codex2');
+    native.emitMessage({ type: 'exit', session_id: 's1', code: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(localStore['terminalEndedSession']).toMatchObject({ workspace_id: 'w1', agent: 'codex', account_id: 'codex2' });
+  });
+
   it('validates messages in both directions and drops malformed helper payloads', async () => {
     permissionGranted = true;
     const { host } = setup();
@@ -370,7 +543,40 @@ describe('NativeHostManager', () => {
     nativePorts[0].emitMessage({ type: 'started', ...session });
     expect(await getSessionValue('email')).toBe('live@example.test');
     nativePorts[0].emitMessage({ type: 'started', ...session, session_id: 'next' });
-    expect(await getSessionValue('email')).toBeUndefined();
+    // A start wipes nothing but what was left under its own id; values nobody owns stay until the last session ends.
+    expect(await getSessionValue('email')).toBe('live@example.test');
+  });
+
+  describe('session values of several sessions', () => {
+    const owned = (id: string, value: string) => setSessionValues([{ id, value, label: id, type: 'text', aiVisible: false, updatedAt: '2026-01-01T00:00:00Z' }], `owner-${id}`, () => {});
+
+    it('keeps another session\'s values when a new session starts', async () => {
+      permissionGranted = true;
+      const { host } = setup();
+      await host.connect();
+      nativePorts[0].emitMessage({ type: 'started', session_id: 'owner-B', workspace_id: 'w1', agent: 'claude' });
+      await owned('B', 'secret-b');
+      nativePorts[0].emitMessage({ type: 'started', session_id: 'owner-C', workspace_id: 'w1', agent: 'claude' });
+      await vi.runAllTimersAsync();
+      expect(Object.keys(await listSessionValues())).toEqual(['B']);
+    });
+
+    it('clears only the ending session\'s values when it is not the latest', async () => {
+      permissionGranted = true;
+      const { host } = setup();
+      await host.connect();
+      nativePorts[0].emitMessage({ type: 'started', session_id: 'owner-B', workspace_id: 'w1', agent: 'claude' });
+      nativePorts[0].emitMessage({ type: 'started', session_id: 'owner-C', workspace_id: 'w1', agent: 'claude' });
+      await vi.runAllTimersAsync();
+      await owned('B', 'secret-b');
+      await owned('C', 'secret-c');
+      nativePorts[0].emitMessage({ type: 'exit', session_id: 'owner-B', code: 0 });
+      await vi.runAllTimersAsync();
+      expect(Object.keys(await listSessionValues())).toEqual(['C']);
+      nativePorts[0].emitMessage({ type: 'exit', session_id: 'owner-C', code: 0 });
+      await vi.runAllTimersAsync();
+      expect(await listSessionValues()).toEqual({});
+    });
   });
 
   it('updates badge, notifies when closed on browser_waiting, and clears session values on exit', async () => {
@@ -505,6 +711,115 @@ describe('NativeHostManager', () => {
     expect(host.getStatus().session?.task_title).toBeUndefined();
   });
 
+  it('tracks every running session and keeps the latest as the current one', async () => {
+    permissionGranted = true;
+    const { badge, host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    native.emitMessage({
+      type: 'hello', version: '0.1.3', os: 'darwin', agents: [],
+      session: { session_id: 's2', workspace_id: 'w1', agent: 'codex', activity: 'busy' },
+      sessions: [
+        { session_id: 's1', workspace_id: 'w1', agent: 'claude', activity: 'idle' },
+        { session_id: 's2', workspace_id: 'w1', agent: 'codex', activity: 'busy' },
+      ],
+    });
+    expect(host.getStatus().session?.session_id).toBe('s2');
+    expect(host.getStatus().sessions.map((s) => s.session_id)).toEqual(['s1', 's2']);
+
+    native.emitMessage({ type: 'started', session_id: 's3', workspace_id: 'w2', agent: 'claude' });
+    native.emitMessage({ type: 'task_changed', session_id: 's1', task_id: 't1', title: 'A', status: 'running' });
+    expect(host.getStatus().session?.session_id).toBe('s3');
+    expect(host.getStatus().sessions.map((s) => s.session_id)).toEqual(['s1', 's2', 's3']);
+    expect(host.getStatus().sessions[0].task_title).toBe('A');
+
+    const panel = makePort('terminal');
+    host.attachPanelPort(panel as unknown as chrome.runtime.Port);
+    expect(panel.posted[0]).toMatchObject({ kind: 'status', session: { session_id: 's3' } });
+    expect((panel.posted[0] as { sessions: unknown[] }).sessions).toHaveLength(3);
+
+    // An older session ends: the current one and the badge stay.
+    panel.posted.length = 0;
+    native.emitMessage({ type: 'exit', session_id: 's1', code: 0 });
+    await badge.flush();
+    expect(host.getStatus().session?.session_id).toBe('s3');
+    expect(host.getStatus().sessions.map((s) => s.session_id)).toEqual(['s2', 's3']);
+    expect(badgeText).toBe(BADGE_TEXT.dot);
+    expect(panel.posted).toContainEqual({ kind: 'helper', message: { type: 'exit', session_id: 's1', code: 0 } });
+
+    // The current one ends: no current session, the other keeps the badge busy.
+    native.emitMessage({ type: 'exit', session_id: 's3', code: 0 });
+    await badge.flush();
+    expect(host.getStatus().session).toBeNull();
+    expect(host.getStatus().sessions.map((s) => s.session_id)).toEqual(['s2']);
+    expect(badgeColor).toBe(BADGE_COLORS.busy);
+
+    native.emitMessage({ type: 'activity', session_id: 's2', state: 'idle' });
+    await badge.flush();
+    expect(badgeColor).toBe(BADGE_COLORS.idle);
+    native.emitMessage({ type: 'exit', session_id: 's2', code: 0 });
+    await badge.flush();
+    expect(badgeText).toBe('');
+    expect(host.getStatus().sessions).toEqual([]);
+  });
+
+  it('keeps waiting state per session: one exit clears only its own waits', async () => {
+    permissionGranted = true;
+    const { badge, host } = setup();
+    await host.connect();
+    const native = nativePorts[0];
+    native.emitMessage({ type: 'started', session_id: 's1', workspace_id: 'w1', agent: 'claude' });
+    native.emitMessage({ type: 'started', session_id: 's2', workspace_id: 'w1', agent: 'codex' });
+    native.emitMessage({ type: 'browser_waiting', session_id: 's1', request_id: 'r1', tool: 'click' });
+    native.emitMessage({ type: 'task_changed', session_id: 's1', task_id: 't1', title: 'A', status: 'waiting_approval' });
+    native.emitMessage({ type: 'browser_waiting', session_id: 's2', request_id: 'r2', tool: 'click' });
+    await vi.runAllTimersAsync();
+    await badge.flush();
+    expect(badgeText).toBe('!');
+    expect(notificationsCreated.size).toBe(3);
+
+    // s2 is the current session; s1 ending clears r1 and t1 only.
+    native.emitMessage({ type: 'exit', session_id: 's1', code: 0 });
+    await vi.runAllTimersAsync();
+    await badge.flush();
+    expect(badge.getState().browserWaitingIds).toEqual(new Set(['r2']));
+    expect(badge.getState().taskWaiting).toBe(false);
+    expect(badgeText).toBe('!');
+    expect([...notificationsCreated.keys()]).toEqual([expect.stringContaining('r2')]);
+
+    native.emitMessage({ type: 'started', session_id: 's3', workspace_id: 'w1', agent: 'claude' });
+    native.emitMessage({ type: 'task_changed', session_id: 's3', task_id: 't3', title: 'C', status: 'waiting_user_input' });
+    // The current session (s3) ends: s2's browser wait stays.
+    native.emitMessage({ type: 'exit', session_id: 's3', code: 0 });
+    await vi.runAllTimersAsync();
+    await badge.flush();
+    expect(badge.getState().browserWaitingIds).toEqual(new Set(['r2']));
+    expect(badge.getState().taskWaiting).toBe(false);
+    expect([...notificationsCreated.keys()]).toEqual([expect.stringContaining('r2')]);
+
+    native.emitMessage({ type: 'browser_resumed', session_id: 's2', request_id: 'r2' });
+    await badge.flush();
+    expect(badgeText).toBe(BADGE_TEXT.dot);
+    expect(badgeColor).toBe(BADGE_COLORS.busy);
+    native.emitMessage({ type: 'exit', session_id: 's2', code: 0 });
+    await badge.flush();
+    expect(badgeText).toBe('');
+  });
+
+  it('treats an older hello without sessions as a list of its one session', async () => {
+    permissionGranted = true;
+    const { host } = setup();
+    await host.connect();
+    nativePorts[0].emitMessage({
+      type: 'hello', version: '0.1.3', os: 'darwin', agents: [],
+      session: { session_id: 's1', workspace_id: 'w1', agent: 'claude', activity: 'idle' },
+    });
+    expect(host.getStatus().session?.session_id).toBe('s1');
+    expect(host.getStatus().sessions.map((s) => s.session_id)).toEqual(['s1']);
+    nativePorts[0].emitMessage({ type: 'hello', version: '0.1.3', os: 'darwin', agents: [], session: null });
+    expect(host.getStatus().sessions).toEqual([]);
+  });
+
   it('retains session values across panel close and reopen, then clears them on session exit', async () => {
     permissionGranted = true;
     const { host } = setup();
@@ -541,5 +856,178 @@ describe('NativeHostManager', () => {
     await expect(host.connect()).resolves.toBe(false);
     expect(host.getStatus().state).toBe('disconnected');
     expect(host.getStatus().error).toContain('nativeMessaging');
+  });
+  describe('attach_image and limits', () => {
+    async function twoPanels() {
+      permissionGranted = true;
+      const { host } = setup();
+      await host.connect();
+      const native = nativePorts[0];
+      const a = makePort('terminal');
+      const b = makePort('terminal');
+      host.attachPanelPort(a as unknown as chrome.runtime.Port);
+      host.attachPanelPort(b as unknown as chrome.runtime.Port);
+      a.posted.length = 0;
+      b.posted.length = 0;
+      return { host, native, a, b };
+    }
+    const attach = (id: string) => ({ type: 'attach_image', session_id: 's1', request_id: id, mime: 'image/png', data_base64: 'iVBORw==' });
+    const attached = (id: string) => ({ type: 'image_attached', request_id: id, path: '/private/var/t/photo-1.png' });
+
+    it('sends the photo on and the path only to the panel that asked', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { ...attach('r1'), extra: 1 } });
+      expect(native.posted.at(-1)).toEqual(attach('r1'));
+      native.emitMessage(attached('r1'));
+      expect(a.posted).toEqual([{ kind: 'helper', message: attached('r1') }]);
+      expect(b.posted).toEqual([]);
+      // Answered once: a repeat reaches nobody.
+      native.emitMessage(attached('r1'));
+      native.emitMessage(attached('nobody'));
+      expect(a.posted).toHaveLength(1);
+      expect(b.posted).toEqual([]);
+    });
+
+    it('sends an error answer only to the panel that asked', async () => {
+      const { native, a, b } = await twoPanels();
+      b.emitMessage({ kind: 'helper', message: attach('r2') });
+      native.emitMessage({ type: 'error', code: 'too_many_files', message: 'x', request_id: 'r2', reason: '사진은 4장까지' });
+      expect(b.posted).toEqual([
+        { kind: 'helper', message: { type: 'error', code: 'too_many_files', message: 'x', request_id: 'r2', reason: '사진은 4장까지' } },
+      ]);
+      expect(a.posted).toEqual([]);
+    });
+
+    it('keeps photo and folder answers apart and refuses an id pending in either', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'same' } });
+      const sent = native.posted.length;
+      b.emitMessage({ kind: 'helper', message: attach('same') });
+      expect(native.posted).toHaveLength(sent);
+      expect(b.posted).toEqual([
+        { kind: 'helper', message: expect.objectContaining({ type: 'error', code: 'attach_request_pending', request_id: 'same' }) },
+      ]);
+      b.posted.length = 0;
+      b.emitMessage({ kind: 'helper', message: attach('img') });
+      a.emitMessage({ kind: 'helper', message: attach('img') });
+      expect(a.posted).toEqual([
+        { kind: 'helper', message: expect.objectContaining({ type: 'error', code: 'attach_request_pending', request_id: 'img' }) },
+      ]);
+      a.posted.length = 0;
+      a.emitMessage({ kind: 'helper', message: { type: 'pick_folder', request_id: 'img' } });
+      expect(a.posted).toEqual([
+        { kind: 'helper', message: expect.objectContaining({ type: 'error', code: 'pick_request_pending', request_id: 'img' }) },
+      ]);
+      a.posted.length = 0;
+      // Each answer finds its own request.
+      native.emitMessage({ type: 'folder_pick_cancelled', request_id: 'same' });
+      native.emitMessage(attached('img'));
+      expect(a.posted).toEqual([{ kind: 'helper', message: { type: 'folder_pick_cancelled', request_id: 'same' } }]);
+      expect(b.posted).toEqual([{ kind: 'helper', message: attached('img') }]);
+    });
+
+    it('forgets a panel\'s pending photo when it disconnects, and the helper going away', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: attach('r1') });
+      a.emitDisconnect();
+      native.emitMessage(attached('r1'));
+      expect(b.posted).toEqual([]);
+      b.emitMessage({ kind: 'helper', message: attach('r2') });
+      native.emitDisconnect();
+      await vi.advanceTimersByTimeAsync(1100);
+      nativePorts.at(-1)!.emitMessage(attached('r2'));
+      expect(b.posted.some((m) => (m as { type?: string }).type === 'image_attached')).toBe(false);
+      expect(JSON.stringify(b.posted)).not.toContain('photo-1.png');
+    });
+
+    it('tells the panel when the helper is not connected', async () => {
+      permissionGranted = true;
+      const { host } = setup();
+      const a = makePort('terminal');
+      host.attachPanelPort(a as unknown as chrome.runtime.Port);
+      a.posted.length = 0;
+      a.emitMessage({ kind: 'helper', message: attach('r1') });
+      expect(a.posted).toEqual([
+        { kind: 'helper', message: { type: 'error', code: 'NOT_CONNECTED', message: 'Native helper is not connected.', request_id: 'r1' } },
+      ]);
+    });
+
+    it('answers remove_image only to the panel that asked, for success and for failure', async () => {
+      const { native, a, b } = await twoPanels();
+      const remove = (id: string) => ({ type: 'remove_image', session_id: 's1', request_id: id, path: '/private/var/t/photo-1.png' });
+      a.emitMessage({ kind: 'helper', message: remove('rm1') });
+      b.emitMessage({ kind: 'helper', message: remove('rm2') });
+      native.emitMessage({ type: 'image_removed', request_id: 'rm1' });
+      native.emitMessage({ type: 'error', code: 'outside_folder', message: 'x', request_id: 'rm2', session_id: 's1' });
+      expect(a.posted).toEqual([{ kind: 'helper', message: { type: 'image_removed', request_id: 'rm1' } }]);
+      expect(b.posted).toEqual([
+        { kind: 'helper', message: { type: 'error', code: 'outside_folder', message: 'x', request_id: 'rm2', session_id: 's1' } },
+      ]);
+    });
+
+    describe('limits cache', () => {
+      const limits = (id: string, pct = 12) => ({ type: 'limits', session_id: id, windows: [{ window: '5h', used_percent: pct }] });
+      const started = (id: string) => ({ type: 'started', session_id: id, workspace_id: 'w1', agent: 'codex' });
+      const helperMessages = (port: ReturnType<typeof makePort>) =>
+        port.posted.filter((m) => (m as { kind: string }).kind === 'helper').map((m) => (m as { message: unknown }).message);
+
+      it('sends the last limits of each running session to a panel opened later', async () => {
+        const { host, native } = await twoPanels();
+        native.emitMessage(started('s1'));
+        native.emitMessage(started('s2'));
+        native.emitMessage(limits('s1', 10));
+        native.emitMessage(limits('s1', 20));
+        native.emitMessage(limits('s2', 30));
+        const late = makePort('terminal');
+        host.attachPanelPort(late as unknown as chrome.runtime.Port);
+        expect(helperMessages(late)).toEqual([limits('s1', 20), limits('s2', 30)]);
+      });
+
+      it('forgets a session\'s limits when it exits', async () => {
+        const { host, native } = await twoPanels();
+        native.emitMessage(started('s1'));
+        native.emitMessage(started('s2'));
+        native.emitMessage(limits('s1'));
+        native.emitMessage(limits('s2'));
+        native.emitMessage({ type: 'exit', session_id: 's1', code: 0 });
+        const late = makePort('terminal');
+        host.attachPanelPort(late as unknown as chrome.runtime.Port);
+        expect(helperMessages(late)).toEqual([limits('s2')]);
+      });
+
+      it('keeps no limits for a session that is not running, and drops them when a hello omits the session', async () => {
+        const { host, native } = await twoPanels();
+        native.emitMessage(limits('ghost'));
+        native.emitMessage(started('s1'));
+        native.emitMessage(limits('s1'));
+        const first = makePort('terminal');
+        host.attachPanelPort(first as unknown as chrome.runtime.Port);
+        expect(helperMessages(first)).toEqual([limits('s1')]);
+        native.emitMessage({ type: 'hello', version: '0.1.3', os: 'darwin', agents: [], sessions: [] });
+        const second = makePort('terminal');
+        host.attachPanelPort(second as unknown as chrome.runtime.Port);
+        expect(helperMessages(second)).toEqual([]);
+      });
+
+      it('forgets every limit when the helper goes away', async () => {
+        const { host, native } = await twoPanels();
+        native.emitMessage(started('s1'));
+        native.emitMessage(limits('s1'));
+        native.emitDisconnect();
+        const late = makePort('terminal');
+        host.attachPanelPort(late as unknown as chrome.runtime.Port);
+        expect(helperMessages(late)).toEqual([]);
+      });
+    });
+
+    it('sends remove_image on and broadcasts limits to every panel', async () => {
+      const { native, a, b } = await twoPanels();
+      a.emitMessage({ kind: 'helper', message: { type: 'remove_image', session_id: 's1', request_id: 'rm1', path: '/private/var/t/photo-1.png', extra: 1 } });
+      expect(native.posted.at(-1)).toEqual({ type: 'remove_image', session_id: 's1', request_id: 'rm1', path: '/private/var/t/photo-1.png' });
+      const limits = { type: 'limits', session_id: 's1', windows: [{ window: '5h', used_percent: 12, resets_at_ms: 1797522692000 }] };
+      native.emitMessage({ ...limits, extra: 1 });
+      expect(a.posted).toEqual([{ kind: 'helper', message: limits }]);
+      expect(b.posted).toEqual([{ kind: 'helper', message: limits }]);
+    });
   });
 });

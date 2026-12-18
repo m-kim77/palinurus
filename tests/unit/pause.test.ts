@@ -71,7 +71,7 @@ describe('pause/resume at turn boundaries and request_user_action', () => {
     const history: ChatMessage[] = [{ role: 'user', content: '진행해줘' }];
     const runPromise = runAgent({
       client,
-      ctx: { browser, folders: [], vision: false, memo },
+      ctx: { browser, vision: false, memo },
       history,
       waitIfPaused: async () => {
         if (!pauseRequested) return null;
@@ -111,9 +111,9 @@ describe('pause/resume at turn boundaries and request_user_action', () => {
   });
 
   it('exposes request_user_action only when requestUserAction is provided (never in automation or MCP bridge)', async () => {
-    const withInteractive = getToolDefs({ folders: [], vision: false, requestUserAction: async () => ({ resumed: true }) });
-    const withoutInteractive = getToolDefs({ folders: [], vision: false });
-    const mcpTools = bridgeToolDefs({ folders: [] });
+    const withInteractive = getToolDefs({ vision: false, requestUserAction: async () => ({ resumed: true }) });
+    const withoutInteractive = getToolDefs({ vision: false });
+    const mcpTools = bridgeToolDefs({ });
 
     expect(withInteractive.some((d) => d.name === 'request_user_action')).toBe(true);
     expect(withoutInteractive.some((d) => d.name === 'request_user_action')).toBe(false);
@@ -143,7 +143,7 @@ describe('pause/resume at turn boundaries and request_user_action', () => {
       { reason: '2fa', message: '2FA 코드를 입력해 주세요.' },
       {
         browser,
-        folders: [],
+        
         vision: false,
         memo,
         requestUserAction: async (reason, message) => {
@@ -179,10 +179,10 @@ describe('pause/resume at turn boundaries and request_user_action', () => {
       },
     } as any;
 
-    const interactive = await executeTool('get_page', {}, { browser, folders: [], vision: false, requestUserAction: async () => ({ resumed: true }) });
+    const interactive = await executeTool('get_page', {}, { browser, vision: false, requestUserAction: async () => ({ resumed: true }) });
     expect(interactive.text).toContain('request_user_action');
 
-    const unattended = await executeTool('get_page', {}, { browser, folders: [], vision: false });
+    const unattended = await executeTool('get_page', {}, { browser, vision: false });
     expect(unattended.text).not.toContain('request_user_action');
 
     const noCaptchaBrowser = {
@@ -202,7 +202,7 @@ describe('pause/resume at turn boundaries and request_user_action', () => {
         };
       },
     } as any;
-    const cleanOut = await executeTool('get_page', {}, { browser: noCaptchaBrowser, folders: [], vision: false, requestUserAction: async () => ({ resumed: true }) });
+    const cleanOut = await executeTool('get_page', {}, { browser: noCaptchaBrowser, vision: false, requestUserAction: async () => ({ resumed: true }) });
     expect(cleanOut.text).not.toContain('request_user_action');
   });
 
@@ -220,7 +220,7 @@ describe('pause/resume at turn boundaries and request_user_action', () => {
     };
     await runAgent({
       client: client1,
-      ctx: { browser: { tabId: 1 } as any, folders: [], vision: false, requestUserAction: async () => ({ resumed: false }) },
+      ctx: { browser: { tabId: 1 } as any, vision: false, requestUserAction: async () => ({ resumed: false }) },
       history: [{ role: 'user', content: 'login' }],
       signal: new AbortController().signal,
       onEvent: (e) => events1.push(e),
@@ -241,7 +241,7 @@ describe('pause/resume at turn boundaries and request_user_action', () => {
     };
     await runAgent({
       client: client2,
-      ctx: { browser: { tabId: 1, snapshotText: async () => '<page_snapshot></page_snapshot>' } as any, folders: [], vision: false },
+      ctx: { browser: { tabId: 1, snapshotText: async () => '<page_snapshot></page_snapshot>' } as any, vision: false },
       history: [{ role: 'user', content: 'go' }],
       waitIfPaused: async () => ({ resumed: false }),
       signal: new AbortController().signal,
@@ -312,7 +312,7 @@ describe('pause/resume at turn boundaries and request_user_action', () => {
     const history: ChatMessage[] = [{ role: 'user', content: 'do 3 tools' }];
     const runPromise = runAgent({
       client,
-      ctx: { browser, folders: [], vision: false },
+      ctx: { browser, vision: false },
       history,
       waitIfPaused: async () => {
         if (!pauseRequested) return null;
@@ -392,7 +392,7 @@ describe('pause/resume at turn boundaries and request_user_action', () => {
     const history: ChatMessage[] = [{ role: 'user', content: 'go' }];
     await runAgent({
       client,
-      ctx: { browser, folders: [], vision: false, memo, activeSecrets: new Set([secret]) },
+      ctx: { browser, vision: false, memo, activeSecrets: new Set([secret]) },
       history,
       waitIfPaused: async () => {
         if (!pauseRequested) return null;

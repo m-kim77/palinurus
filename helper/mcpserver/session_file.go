@@ -4,9 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 )
@@ -17,11 +15,13 @@ const (
 	maxAncestorDepth     = 16
 )
 
-// loadAncestorSessionEnv walks up the process tree from startPPID looking for
-// a private palinurus-helper-<pid>-* temp root owned by the current user that
-// contains a 0600 session-env.json file. CLIs without per-run MCP env
-// injection (such as agy) use this so secrets stay out of global config files
-// and the CLI's own environment.
+// loadAncestorSessionEnv is the old lookup. It walks up the process tree from
+// startPPID looking for a private palinurus-helper-<pid>-* temp root owned by
+// the current user that holds a 0600 session-env.json. It is used only when
+// the CLI was started without PALINURUS_SESSION_DIR: by a helper that could not
+// make the session its own folder (a temp parent inside the shared /tmp, or
+// none), or by an older helper. That one shared file belongs to one session at
+// a time.
 func loadAncestorSessionEnv(tempDir string, startPPID int, lookupParent func(int) (int, error)) map[string]string {
 	if tempDir == "" || startPPID <= 1 || lookupParent == nil {
 		return nil
@@ -55,23 +55,30 @@ func readHelperSessionEnv(tempDir string, helperPID, uid int) map[string]string 
 		if !isPrivateOwnedDir(dir, uid) {
 			continue
 		}
-		file := filepath.Join(dir, sessionEnvFileName)
-		if !isPrivateOwnedFile(file, uid) {
-			continue
-		}
-		raw, err := os.ReadFile(file)
-		if err != nil {
-			continue
-		}
-		var env map[string]string
-		if err := json.Unmarshal(raw, &env); err != nil {
-			continue
-		}
-		if strings.TrimSpace(env["PALINURUS_TOKEN"]) != "" {
+		if env := readEnvFile(filepath.Join(dir, sessionEnvFileName), uid); env != nil {
 			return env
 		}
 	}
 	return nil
+}
+
+// readEnvFile reads a private session-env.json owned by uid that holds a token.
+func readEnvFile(file string, uid int) map[string]string {
+	if !isPrivateOwnedFile(file, uid) {
+		return nil
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return nil
+	}
+	var env map[string]string
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil
+	}
+	if strings.TrimSpace(env["PALINURUS_TOKEN"]) == "" {
+		return nil
+	}
+	return env
 }
 
 func isPrivateOwnedDir(path string, uid int) bool {
@@ -96,12 +103,4 @@ func isPrivateOwnedFile(path string, uid int) bool {
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && int(stat.Uid) == uid
-}
-
-func lookupParentPID(pid int) (int, error) {
-	out, err := exec.Command("/bin/ps", "-o", "ppid=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return 0, err
-	}
-	return strconv.Atoi(strings.TrimSpace(string(out)))
 }

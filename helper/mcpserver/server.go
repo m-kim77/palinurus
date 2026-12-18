@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/m-kim77/palinurus/helper/bridge"
+	"github.com/m-kim77/palinurus/helper/sandbox"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -44,8 +45,11 @@ type config struct {
 	port                      int
 	token, session, workspace string
 	path, secret, task        string
-	grace, progress, timeout  time.Duration
-	answerGrace               time.Duration
+	// proofSecret is the terminal session's proof secret, read from its private folder
+	// (never from the environment); empty when there is none.
+	proofSecret              string
+	grace, progress, timeout time.Duration
+	answerGrace              time.Duration
 }
 
 func log(msg string) { fmt.Fprintln(os.Stderr, "[palinurus-mcp]", msg) }
@@ -53,14 +57,26 @@ func log(msg string) { fmt.Fprintln(os.Stderr, "[palinurus-mcp]", msg) }
 func environment() config {
 	var sessionEnv map[string]string
 	if strings.TrimSpace(os.Getenv("PALINURUS_TOKEN")) == "" || os.Getenv("PALINURUS_CTL") == "" {
-		sessionEnv = loadAncestorSessionEnv(os.TempDir(), os.Getppid(), lookupParentPID)
+		sessionEnv = findSessionEnv(os.Getenv(sandbox.SessionDirEnv), os.TempDir(), os.Getppid(), lookupParentPID)
 	}
-	return configFromLookup(func(key string) string {
+	c := configFromLookup(func(key string) string {
 		if v := sessionEnv[key]; v != "" {
 			return v
 		}
 		return os.Getenv(key)
 	})
+	if c.session != "" {
+		c.proofSecret = findSessionSecret(c.sessionDir(sessionEnv), os.TempDir(), os.Getppid(), lookupParentPID)
+	}
+	return c
+}
+
+// sessionDir is the session's private folder as the server's env or its session-env.json names it.
+func (c config) sessionDir(sessionEnv map[string]string) string {
+	if v := sessionEnv[sandbox.SessionDirEnv]; v != "" {
+		return v
+	}
+	return os.Getenv(sandbox.SessionDirEnv)
 }
 
 func configFromLookup(lookup func(string) string) config {
@@ -98,7 +114,7 @@ type server struct {
 func serve(parent context.Context, c config, version string, transport mcp.Transport) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	b := bridge.Start(c.port, c.token, log)
+	b := bridge.Start(c.port, c.token, log, bridge.WithTerminalSession(c.session, c.proofSecret))
 	defer b.Close()
 	s := &server{ctx: ctx, config: c, bridge: b, sdk: mcp.NewServer(&mcp.Implementation{Name: "palinurus", Title: "Palinurus", Version: version}, &mcp.ServerOptions{
 		Instructions: instructions, Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{ListChanged: true}},

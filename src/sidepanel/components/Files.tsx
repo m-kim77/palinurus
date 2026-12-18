@@ -11,8 +11,16 @@ import {
   type FolderSource,
 } from '../../lib/files/store';
 import { t } from '../../lib/i18n';
+import type { Project, ProjectsState } from '../../lib/projects/types';
+import { MoveToProject } from './settings/MoveToProject';
 
-export function Files({ folders, reload }: { folders: FolderSource[]; reload: () => Promise<void> }) {
+/** Set in Settings, where a connected folder can be put into a project. Without it (the chat popover) the list is as before. */
+interface ProjectLink {
+  projects?: readonly Project[];
+  onProjectsChanged?: (next: ProjectsState) => void | Promise<void>;
+}
+
+export function Files({ folders, reload, projects, onProjectsChanged }: { folders: FolderSource[]; reload: () => Promise<void> } & ProjectLink) {
   const [err, setErr] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -63,7 +71,7 @@ export function Files({ folders, reload }: { folders: FolderSource[]; reload: ()
       {err && <div className="attach-error">{err}</div>}
       {!folders.length && <p className="empty">{t('연결된 폴더가 없습니다.', 'No folders connected.')}</p>}
       {folders.map((f) => (
-        <FolderCard key={f.id} folder={f} folders={folders} reload={reload} />
+        <FolderCard key={f.id} folder={f} folders={folders} reload={reload} projects={projects} onProjectsChanged={onProjectsChanged} />
       ))}
       <p className="hint small">
         {t(
@@ -75,7 +83,7 @@ export function Files({ folders, reload }: { folders: FolderSource[]; reload: ()
   );
 }
 
-function FolderCard({ folder, folders, reload }: { folder: FolderSource; folders: FolderSource[]; reload: () => Promise<void> }) {
+function FolderCard({ folder, folders, reload, projects, onProjectsChanged }: { folder: FolderSource; folders: FolderSource[]; reload: () => Promise<void> } & ProjectLink) {
   const [open, setOpen] = useState(false);
   const [entries, setEntries] = useState<FileEntry[] | null>(null);
   const [err, setErr] = useState('');
@@ -120,6 +128,7 @@ function FolderCard({ folder, folders, reload }: { folder: FolderSource; folders
           ×
         </button>
       </div>
+      {projects && onProjectsChanged && <MoveToProject folder={folder} projects={projects} onChanged={onProjectsChanged} />}
       {open && (
         <div className="tree">
           {err && <div className="attach-error">{err}</div>}

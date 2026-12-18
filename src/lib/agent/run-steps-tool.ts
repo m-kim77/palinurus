@@ -3,12 +3,14 @@
  * performAction, exactly the path of a single call (site limit, risky-action question or auto-allow,
  * secrets, recorded step, network/console attribution); only the page snapshot is taken once, at the end.
  */
-import { extrasLines, performAction, type ActionResult } from './action';
+import { extrasLines, performAction, stepWord, type ActionResult } from './action';
 import { fieldCall, fieldLines, formatFillHead, validateFields, type FieldMeta, type FieldOutcome, type PlannedField } from './fill-form';
 import { formatRunHead, outcomeLines, stopsRun, tagPart, validateSteps, type PlannedStep, type StepOutcome } from './run-steps';
 import { MASK, type Step } from './steps';
 import { describeCall } from './tool-labels';
 import { captchaShown, checkCaptcha } from './captcha-check';
+import { withLatestPolicy } from './live-policy';
+import { runTimed } from './timed-action';
 import type { ToolContext, ToolOutput } from './tools';
 
 /**
@@ -74,7 +76,11 @@ async function finish(ctx: ToolContext, pageAfter: PageAfter, body: string, got:
   // After a decline the run is over: nobody is waited for.
   const captcha = ctx.signal?.aborted || flags.declined ? '' : await checkCaptcha(ctx);
   const prefix = [body, ...got.extras, captcha].filter(Boolean).join('\n');
-  const page = await pageAfter(ctx, prefix, !flags.navigated, got.acted);
+  // Read again: the site limit may have changed during the steps or the CAPTCHA wait.
+  // The final read is held to the same 30 s limit as a single action's read.
+  const timedRun = await runTimed(ctx, stepWord('get_page'), async (run) => pageAfter(await withLatestPolicy(run), prefix, !flags.navigated, got.acted));
+  if ('out' in timedRun) return { ...timedRun.out, text: [body, ...got.extras, timedRun.out.text].filter(Boolean).join('\n'), ...batchRecord(got, flags.label) };
+  const page = timedRun.value;
   return {
     ...page,
     ...(flags.failed || flags.declined ? { error: true } : {}),
@@ -100,6 +106,8 @@ export async function runStepsTool(args: Record<string, unknown>, ctx: ToolConte
     const r = await performAction(step.tool, step.args, ctx, { logLabel: `run_steps ${n}/${total}: ${labelOf(step.tool, step.args, true)}`, trackDocument: true, stepNote: `step ${n} of ${total} of run_steps` });
     got = collect(got, n, r);
     if (r.status === 'stopped') return { text: `${formatRunHead([...outcomes, { n, label: labelOf(step.tool, step.args, true), status: 'failed', detail: r.msg }])}\n${r.msg}`, error: true, fatal: true, ...(got.steps.length ? { steps: got.steps } : {}) };
+    // The tab did not answer: the page is not read again (it would hang too); the steps after it are not run.
+    if (r.status === 'failed' && r.timedOut) return timedOutRun(check.steps, n, r, outcomes, got);
     if (r.status === 'failed' && r.fatal) return { text: `Error: ${r.msg}`, error: true, fatal: true, ...(got.steps.length ? { steps: got.steps } : {}) };
     const outcome = await withCaptchaStop(ctx, outcomeOf(n, step, r), n < total);
     outcomes.push(outcome);
@@ -109,6 +117,13 @@ export async function runStepsTool(args: Record<string, unknown>, ctx: ToolConte
   const body = [formatRunHead(outcomes), outcomeLines(outcomes), declined ? `Step ${ended!.n}: ${DECLINED_TAIL}` : ''].filter(Boolean).join('\n');
   const label = `${describeCall('run_steps', args)}`;
   return finish(ctx, pageAfter, body, got, { navigated: outcomes.some((o) => o.navigated), declined, failed: ended?.status === 'failed', stopped: ended?.status === 'stopped', label });
+}
+
+/** run_steps ended by a step that timed out: what ran, where it stopped, and the unconfirmed outcome of that step. */
+function timedOutRun(steps: readonly PlannedStep[], n: number, r: Extract<ActionResult, { status: 'failed' }>, done: StepOutcome[], got: Collected): ToolOutput {
+  const rest = steps.slice(n).map((s, i): StepOutcome => ({ n: n + i + 1, label: labelOf(s.tool, s.args, true), status: 'not_run', detail: '' }));
+  const outcomes: StepOutcome[] = [...done, { n, label: labelOf(steps[n - 1].tool, steps[n - 1].args, true), status: 'failed', detail: r.msg }, ...rest];
+  return { text: `${formatRunHead(outcomes)}\n${outcomeLines(outcomes)}\nStep ${n} is unconfirmed: it may or may not have been done.`, error: true, timedOut: true, ...(got.steps.length ? { steps: got.steps } : {}) };
 }
 
 /** A step that brought up a CAPTCHA ends the run: the later steps would act on the challenge page. */
@@ -153,6 +168,7 @@ export async function fillFormTool(args: Record<string, unknown>, ctx: ToolConte
     }
     const { outcome, result } = await fillOne(ctx, field, i + 1, total);
     if (result) got = collect(got, i + 1, result);
+    if (result?.status === 'failed' && result.timedOut) return { text: result.msg, error: true, timedOut: true, ...(got.steps.length ? { steps: got.steps } : {}) };
     if (result?.status === 'stopped' || (result?.status === 'failed' && result.fatal)) return { text: result.msg, error: true, fatal: true, ...(got.steps.length ? { steps: got.steps } : {}) };
     outcomes.push(outcome);
     if (outcome.status === 'declined') stopNote = `[${field.ref}]: ${DECLINED_TAIL.replace('the steps', 'the fields')}`;

@@ -11,3 +11,6 @@ dist-run/
 dist-delta/
 # Personal design scratch (concept images, old mockups, notes): kept on this machine only
 design/local/
+
+# built helper binary
+/helper/helper

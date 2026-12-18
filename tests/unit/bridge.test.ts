@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readOnlyAll } from '../../src/lib/files/rights';
 import { clientLabel, makeProof, randomHex, sameProof } from '../../mcp-bridge/src/protocol';
 import { makeSitePolicy } from '../../src/lib/agent/sites';
 import { normalizeSettings } from '../../src/lib/settings-store';
@@ -14,7 +15,8 @@ vi.stubGlobal('chrome', {
     onReplaced: { addListener: () => {}, removeListener: () => {} },
   },
 });
-const { bridgeToolDefs, personalSession } = await import('../../src/lib/bridge/tools');
+const { bridgeToolDefs } = await import('../../src/lib/bridge/tools');
+const { personalSessionIds } = await import('../../src/lib/bridge/terminal-mode');
 
 const FOLDER = { name: 'Docs' } as FolderSource;
 const FULL_TOOL_CONTEXT = {
@@ -54,41 +56,41 @@ describe('bridge handshake proofs', () => {
 
 describe('bridge tools', () => {
   it("are the chat's tools under the same settings, without web search and the table tool", () => {
-    const all = names(bridgeToolDefs({ folders: [FOLDER], toolGroups: { qa: true, dev: true } }));
+    const all = names(bridgeToolDefs({ folderRights: readOnlyAll(() => [FOLDER]), toolGroups: { qa: true, dev: true } }));
     expect(all).toEqual(expect.arrayContaining(['get_page', 'click', 'type', 'navigate', 'go_forward', 'reload', 'drag', 'find', 'list_tabs', 'switch_tab', 'open_tab', 'close_tab', 'screenshot', 'check_links', 'get_console', 'evaluate_js', 'list_files', 'upload_file']));
     expect(all).not.toContain('present_table');
     expect(all).not.toContain('web_search');
-    const plain = names(bridgeToolDefs({ folders: [], toolGroups: { qa: false, dev: false } }));
+    const plain = names(bridgeToolDefs({ toolGroups: { qa: false, dev: false } }));
     expect(plain).not.toContain('check_links');
     expect(plain).not.toContain('get_console');
     expect(plain).not.toContain('evaluate_js');
     // File & upload tools stay available for session screenshot captures (captures/) even without connected local folders.
     expect(plain).toContain('list_files');
     expect(plain).toContain('upload_file');
-    expect(names(bridgeToolDefs({ folders: [], sites: makeSitePolicy('example.com', ''), toolGroups: { qa: true } }))).toContain('navigate');
+    expect(names(bridgeToolDefs({ sites: makeSitePolicy('example.com', ''), toolGroups: { qa: true } }))).toContain('navigate');
   });
 
   it('offers ask_page only when a reader model connection exists', () => {
-    expect(names(bridgeToolDefs({ folders: [], toolGroups: {} }))).not.toContain('ask_page');
+    expect(names(bridgeToolDefs({ toolGroups: {} }))).not.toContain('ask_page');
     const reader = { provider: { id: 'p', name: 'Local', kind: 'openai' as const, baseUrl: 'http://localhost:1234/v1', model: 'm' } };
-    expect(names(bridgeToolDefs({ folders: [], toolGroups: {}, reader }))).toContain('ask_page');
+    expect(names(bridgeToolDefs({ toolGroups: {}, reader }))).toContain('ask_page');
   });
 
   it('requires a live assistant workspace or explicit per-workspace developer opt-in', () => {
     const session = { session_id: 's', workspace_id: 'w', agent: 'agent' };
     const workspace = { workspace_id: 'w', name: 'work', mode: 'developer' as const, last_used: '' };
     const terminal = { session, workspaces: [workspace] };
-    expect(personalSession(terminal, { enabled: true })).toBeUndefined();
-    expect(personalSession(terminal, { enabled: true, personalWorkspaces: ['other'] })).toBeUndefined();
-    expect(personalSession(terminal, { enabled: true, personalWorkspaces: ['w'] })).toBe('s');
-    expect(personalSession({ session, workspaces: [{ ...workspace, mode: 'assistant' }] }, { enabled: true })).toBe('s');
-    expect(personalSession({ session, workspaces: [] }, { enabled: true })).toBeUndefined();
+    expect(personalSessionIds(terminal, { enabled: true })).toEqual([]);
+    expect(personalSessionIds(terminal, { enabled: true, personalWorkspaces: ['other'] })).toEqual([]);
+    expect(personalSessionIds(terminal, { enabled: true, personalWorkspaces: ['w'] })).toEqual(['s']);
+    expect(personalSessionIds({ session, workspaces: [{ ...workspace, mode: 'assistant' }] }, { enabled: true })).toEqual(['s']);
+    expect(personalSessionIds({ session, workspaces: [] }, { enabled: true })).toEqual([]);
   });
 
   it('gates the three personal tools as one group', () => {
     const personal = ['list_personal', 'fill_personal', 'ask_user_info'];
-    expect(names(bridgeToolDefs({ folders: [], personal: true }))).toEqual(expect.arrayContaining(personal));
-    expect(names(bridgeToolDefs({ folders: [], personal: false })).filter(n => personal.includes(n))).toEqual([]);
+    expect(names(bridgeToolDefs({ personal: true }))).toEqual(expect.arrayContaining(personal));
+    expect(names(bridgeToolDefs({ personal: false })).filter(n => personal.includes(n))).toEqual([]);
   });
 
   it("the bridge's list for before the panel connects is the full list (vitest run -u rewrites it)", async () => {
@@ -100,7 +102,12 @@ describe('bridge tools', () => {
   it('classifies every MCP bridge tool for assistant workspace initialization', async () => {
     const { WORKSPACE_TOOLS } = await import('../../src/lib/native/workspace-tools');
     const categorized = new Set(WORKSPACE_TOOLS.filter(({ category }) => category).map(({ name }) => name));
-    expect(names(bridgeToolDefs(FULL_TOOL_CONTEXT)).filter((name) => !categorized.has(name))).toEqual([]);
+    // With the delegation tools too: the static lists leave them out, a workspace may still be offered them.
+    const offered = names(bridgeToolDefs({ ...FULL_TOOL_CONTEXT, delegate: { models: ['m'], kept: true } }));
+    expect(offered).toEqual(expect.arrayContaining(['delegate_task', 'get_delegate_result', 'stop_delegate']));
+    expect(offered.filter((name) => !categorized.has(name))).toEqual([]);
+    const categories = new Map(WORKSPACE_TOOLS.map(({ name, category }) => [name, category]));
+    expect([categories.get('get_delegate_result'), categories.get('stop_delegate'), categories.get('delegate_task')]).toEqual(['read', 'action', 'high_risk']);
     expect(new Set(names(WORKSPACE_TOOLS)).size).toBe(WORKSPACE_TOOLS.length);
   });
 

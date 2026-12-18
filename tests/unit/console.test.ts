@@ -14,7 +14,7 @@ const emit = (method: string, params: unknown) => handlers.forEach((h) => h({ ta
 describe('console log', () => {
   it('reports uncaught exceptions and console.error during an action, collapsing repeats', () => {
     const t0 = Date.now();
-    consoleLog.setAction('클릭 [3]');
+    consoleLog.setAction(7, '클릭 [3]');
     emit('Runtime.exceptionThrown', {
       exceptionDetails: {
         text: 'Uncaught',
@@ -27,7 +27,7 @@ describe('console log', () => {
     emit('Runtime.consoleAPICalled', { type: 'error', args: [{ type: 'string', value: 'save failed' }, { type: 'number', value: 500 }] });
     emit('Runtime.consoleAPICalled', { type: 'log', args: [{ type: 'string', value: 'ignored' }] });
     emit('Log.entryAdded', { entry: { level: 'error', source: 'network', text: 'Failed to load resource' } });
-    consoleLog.setAction(undefined);
+    consoleLog.setAction(7, undefined);
     const s = consoleLog.summarize(7, t0, { rawSites: [] });
     expect(s).toContain('JavaScript errors on the page during this action');
     expect(s).toContain("Uncaught TypeError: Cannot set properties of null (setting 'textContent') (/:94)");

@@ -231,8 +231,34 @@ Triggered by the MCP client aborting the request (the `AbortSignal`, R:117-122, 
 ```json
 { "type": "session-end", "session": "3fa9c01b22de" }
 ```
-Sent when a relay's socket closes and a panel is connected: the panel drops what it kept for that session (L:117-118).
-The hub's own client has no `session-end`; its session ends when the hub closes and the panel's socket closes with it.
+Sent when a session ended for good: a relay said `bye` before closing, the hub itself is closing cleanly (for its own session),
+or a relay's socket closed while the panel did not announce `session-proof` (an older panel: every close is an end, as before).
+The panel ends that session's lane at once (§5.9).
+
+### 5.9 Session identity across a relay change (0.1.3, workspaces §3.4)
+
+Each MCP process makes one ECDSA P-256 key pair at start; the private key stays in memory and is never written or logged.
+A panel that understands this says so in its `auth`: `"caps": ["session-proof"]`. Older hubs ignore the field; older panels
+do not send it and get none of the messages below (only `session-end`, as before).
+
+| Message | Direction | Fields | Meaning |
+|---|---|---|---|
+| `auth.caps` | panel → hub | `caps: ["session-proof"]` | The panel checks session proofs. |
+| `register` | relay → hub | `key` | The relay process's public key, raw uncompressed point, hex (`04` + 128 hex). Sent once, right after `ready`; a second one is ignored. |
+| `register` | hub → panel | `session`, `key` | A session's key: each relay's when it registers (and again for every relay when a panel attaches), and the hub's own. |
+| `challenge` | panel → hub | `session`, `nonce` | A one-time challenge (16 random bytes, hex) for that session. |
+| `challenge` | hub → relay | `session`, `nonce` | The challenge, with the relay's current session id. The hub's own session is signed by the hub itself. |
+| `answer` | relay → hub | `nonce`, `signature` | ECDSA-SHA-256 over `palinurus-session/1\n<nonce>\n<session>`, IEEE P1363 `r‖s`, hex (128). |
+| `answer` | hub → panel | `session`, `nonce`, `signature` | The answer, with the hub-owned `session` of the relay that sent it. |
+| `bye` | relay → hub | — | The relay is closing on purpose (its MCP client exited): its close is an end, not a drop. |
+| `session-drop` | hub → panel | `session` | The session's connection went without `bye` (killed, frozen, network): the panel keeps its lane for the grace time. |
+| `session-end` | hub → panel | `session` | §5.5. |
+
+The panel accepts a proof once: the challenge must be the session's latest, unexpired (30 s) and unused (any answer uses it), and
+the signature must verify with the key registered for that session, over that session id. A session that proves a key some live
+lane was proven with (dropped and in its grace time, or on an older connection) gets that lane back; any other session gets a new lane.
+Old approvals and unanswered operations are not carried over. A relay that never registers (an older bridge) always gets a new lane.
+The proof only protects against other MCP processes: the hub is trusted with the session ids it names, as before.
 
 ### 5.6 Progress
 
@@ -273,9 +299,9 @@ All are `{ text, error: true }`.
 | Event | Hub does | Peer does |
 |---|---|---|
 | Panel socket closes (H:197-208) | If it is the current panel: clears it, answers **every** pending call (hub's own and relays') with `PANEL_LEFT`, sets tools to `null` (relays get `{type:"tools",tools:null}`) | Panel (L:121-130): aborts running calls, reports disconnect, reconnects after the retry delay |
-| Relay socket closes (H:213-224) | Removes it; for each of its pending calls removes the entry and sends `cancel` to the panel; sends `session-end` for its session | — |
+| Relay socket closes (H:213-224) | Removes it; for each of its pending calls removes the entry and sends `cancel` to the panel; sends `session-end` for its session if it said `bye` (or the panel is older), else `session-drop` (§5.9) | — |
 | Hub socket closes (R:60-65) | — | Relay: tools → `null`, every pending call gets `HUB_LEFT`, then close listeners fire (§7) |
-| Hub `close()` (H:153-158) | `terminate()`s every socket (no close frame with a code), closes the listener | all of the above happen on the peers |
+| Hub `close()` (H:153-158) | `terminate()`s every relay socket, closes the listener, sends `session-end` for its own session to the panel and closes the panel's socket | all of the above happen on the peers |
 
 **Observed behavior:** the hub's own pending calls survive a relay leaving; a relay's pending calls are *removed* without a result
 (its socket is gone). A panel socket that is replaced is not possible (a second panel gets 4002), so "panel reconnects" always means the old socket closed first.
@@ -360,7 +386,7 @@ and a Go relay (against a raw hub or the Node hub). "Peer" = a raw WebSocket cli
 | C14 | Relay `call` while no panel is connected. | Immediate `result {id, text: NOT_CONNECTED, error:true}`; nothing sent to a panel. |
 | C15 | Relay `call`, then `cancel` with the same id. | Panel gets `cancel` with the **hub** id of that call; relay gets `result {text:"Cancelled.",error:true}`. |
 | C16 | Relay call pending; the panel closes. | Relay gets `result` with `error:true` and text mentioning "side panel disconnected during this call"; then `tools:null`. |
-| C17 | Relay call pending; the relay closes. | Panel gets `cancel` (hub id) and then `session-end` with that call's `session`. |
+| C17 | Relay call pending; the relay closes. | Panel gets `cancel` (hub id) and then `session-end` with that call's `session` (a panel without `session-proof`; one with it gets `session-drop` unless the relay said `bye`). |
 | C18 | Hub H1 with relay R1 and a panel; H1 exits. Panel reconnects. | R1 becomes hub; the panel can authenticate to it and a call on R1's own client reaches the panel and returns. |
 | C19 | Hub with three relays; the hub exits. | Exactly one relay becomes the hub within 10 s; the other two are relays of it. |
 | C20 | Relay call pending; the hub exits. | The call resolves with `error:true` and the `HUB_LEFT` text. |

@@ -3,16 +3,41 @@ import { effectiveQuickPrompts, type Settings } from '../../../lib/settings';
 import { Check, LimitField } from './fields';
 import { QuickPromptsEditor } from './QuickPromptsEditor';
 import { PageDetailField } from './PageDetailField';
+import { StartWithField } from './StartWithField';
+import type { TerminalController } from '../../terminal-hook';
 
 interface SectionProps {
   settings: Settings;
   save: (s: Settings) => Promise<void>;
+  /** The helper's state: which CLIs the "시작할 AI" list can offer. */
+  terminal?: Pick<TerminalController, 'connectionState' | 'hello' | 'sessions'>;
 }
 
 /** How a chat request is carried out and shown. */
-export function ChatSection({ settings, save }: SectionProps) {
+export function ChatSection({ settings, save, terminal }: SectionProps) {
   return (
     <>
+      <section id="set-session-screen">
+        <Check
+          testId="session-screen"
+          checked={!!settings.sessionScreen}
+          onChange={(on) => save({ ...settings, sessionScreen: on })}
+          label={t('새 세션 화면 (미리보기)', 'New session screen (preview)')}
+          desc={t('채팅 보기 여러 개, 프로젝트와 폴더 권한, 터미널 세션 탭(최대 8개)을 씁니다.', 'Several chat views, projects and folder rights, and terminal session tabs (up to 8).')}
+        />
+      </section>
+      {settings.sessionScreen && (
+        <section id="set-start-with">
+          <StartWithField settings={settings} save={save} terminal={terminal} />
+          <Check
+            testId="notify-waits"
+            checked={settings.notifyWaits !== false}
+            onChange={(on) => save({ ...settings, notifyWaits: on })}
+            label={t('세션이 기다리면 알림 보내기', 'Notify when a session waits')}
+            desc={t('승인, 도움, 막힘, 끝난 위임이 있으면 Chrome 알림으로 알립니다. 아이콘 배지와 탭 묶음 표시는 항상 켜져 있습니다.', 'A Chrome notification for an approval, a request for help, a stuck run or a finished delegate. The icon badge and the tab group mark are always on.')}
+          />
+        </section>
+      )}
       <section id="set-agent">
         <Check checked={settings.autoAttachPage} onChange={(on) => save({ ...settings, autoAttachPage: on })} label={t('페이지 자동 첨부', 'Attach the page')} desc={t('메시지마다 현재 페이지 내용을 함께 보냅니다.', 'Sends the current page with every message.')} />
         <Check

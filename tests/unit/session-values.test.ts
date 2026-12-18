@@ -37,6 +37,7 @@ const {
   listSessionValueMeta,
   listSessionValues,
   setSessionValue,
+  setSessionValues,
 } = await import('../../src/lib/native/session-values');
 
 describe('session-values store (chrome.storage.session)', () => {
@@ -103,6 +104,21 @@ describe('session-values store (chrome.storage.session)', () => {
     await expect(listSessionValues()).resolves.toEqual({});
     expect(store['chat:window:1']).toEqual({ messages: ['keep me'] });
     expect(store['vaultKey']).toBe('keep-vault-key');
+  });
+
+  it('clears only one owner\'s values and mask references when given an owner', async () => {
+    const entry = (value: string) => ({ value, label: 'L', type: 'text' as const, aiVisible: false, updatedAt: '2026-01-01T00:00:00Z' });
+    await setSessionValues([{ id: 'a', ...entry('A') }], 'sA', () => {});
+    await setSessionValues([{ id: 'b', ...entry('B') }], 'sB', () => {});
+    store['personalSessionMaskRefs'] = { sA: { vault: [], session: ['a'] }, sB: { vault: [], session: ['b'] } };
+
+    await clearSessionValues('sA');
+
+    expect(Object.keys(await listSessionValues())).toEqual(['b']);
+    expect(store['personalSessionMaskRefs']).toEqual({ sB: { vault: [], session: ['b'] } });
+    await clearSessionValues('sB');
+    expect(SESSION_VALUES_KEY in store).toBe(false);
+    expect('personalSessionMaskRefs' in store).toBe(false);
   });
 
   it('ensures TRUSTED_CONTEXTS before writing values', async () => {

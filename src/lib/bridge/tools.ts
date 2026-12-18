@@ -1,9 +1,8 @@
-import type { RunningSessionInfo, WorkspaceInfo } from '../native/protocol';
-import type { TerminalSettings } from '../settings-store';
 import { PERSONAL_TOOLS } from '../agent/personal-tools';
 import { getToolDefs, type ToolContext } from '../agent/tools';
 import { TabScope } from '../browser/tabscope';
 import type { ToolDef } from '../providers/types';
+import { delegateToolDefs, type DelegateOffer } from './delegate';
 import { getVaultStatus, loadVaultEntries, type VaultEntry } from '../vault/store';
 
 /**
@@ -18,10 +17,14 @@ const SOME_TABS = new TabScope([], 0, new Map());
 /** Calls that may return images. Other results stay text: a screenshot with every action would be costly for the client. */
 export const IMAGE_TOOLS = new Set(['screenshot', 'read_file', 'view_images']);
 
-/** The tools an MCP client gets: the chat's (getToolDefs) under the same site limit, vault and tool-group settings. */
-export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'> & { personal?: boolean }): ToolDef[] {
+/**
+ * The tools an MCP client gets: the chat's (getToolDefs) under the same site limit, vault and
+ * tool-group settings, and the delegation tools while there is a connection to delegate to or a
+ * run kept. A list for lanes that are all locked for saved info (`savedInfoHidden`) leaves those tools out. The list for before a panel connects (tools.json) is made without `delegate`.
+ */
+export function bridgeToolDefs(ctx: Pick<ToolContext, 'folderRights' | 'sites' | 'linkCheck' | 'toolGroups' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'> & { personal?: boolean; delegate?: DelegateOffer; /** Every live session's lane is locked for saved info: the saved-info tools are left out. */ savedInfoHidden?: boolean }): ToolDef[] {
   const defs = getToolDefs({
-    folders: ctx.folders,
+    folderRights: ctx.folderRights,
     vision: true,
     tabs: SOME_TABS,
     sites: ctx.sites,
@@ -32,8 +35,10 @@ export function bridgeToolDefs(ctx: Pick<ToolContext, 'folders' | 'sites' | 'lin
     vaultLocked: ctx.vaultLocked,
     identity: ctx.identity,
     reader: ctx.reader,
+    ...(ctx.savedInfoHidden ? { savedInfoLocked: () => true } : {}),
   }).filter((d) => !LEFT_OUT.has(d.name));
-  return ctx.personal ? [...defs, ...PERSONAL_TOOLS] : defs;
+  const delegated = ctx.delegate ? delegateToolDefs(ctx.delegate) : [];
+  return [...defs, ...(ctx.personal && !ctx.savedInfoHidden ? PERSONAL_TOOLS : []), ...delegated];
 }
 
 /** The vault as an MCP call sees it: the open vault's entries, or that one exists but is locked. */
@@ -50,15 +55,4 @@ export async function bridgeVault(): Promise<BridgeVault> {
   const entries = await loadVaultEntries().catch(() => null);
   if (entries) return { vault: entries, vaultLocked: false };
   return { vaultLocked: (await getVaultStatus().catch(() => 'empty')) === 'locked' };
-}
-
-/** Only a running terminal's own calls can use that workspace's personal permissions. */
-export function personalSession(
-  terminal?: { session: RunningSessionInfo | null; workspaces: WorkspaceInfo[] },
-  enabled?: TerminalSettings,
-): string | undefined {
-  const session = terminal?.session;
-  if (!enabled?.enabled || !session) return;
-  const ws = terminal.workspaces.find(w => w.workspace_id === session.workspace_id);
-  if (ws && (ws.mode === 'assistant' || enabled.personalWorkspaces?.includes(ws.workspace_id))) return session.session_id;
 }

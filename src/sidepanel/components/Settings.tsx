@@ -5,9 +5,8 @@ import { t, type LangSetting } from '../../lib/i18n';
 import { levelText } from '../../lib/autoallow/rules';
 import { activeProvider, effectiveQuickPrompts, sitePolicy, webEnabled, type Settings } from '../../lib/settings';
 import type { BridgeState } from '../bridge';
-import type { TargetTab } from '../hooks';
+import type { ViewTarget } from '../hooks';
 import type { TerminalController } from '../terminal';
-import { Files } from './Files';
 import { Translate } from './Translate';
 import { AutonomySection, useAutoAllow } from './autoallow/AutoAllow';
 import { BackupButtons } from './settings/BackupButtons';
@@ -15,12 +14,15 @@ import { BridgeSection } from './settings/BridgeSection';
 import { ChatSection } from './settings/ChatSection';
 import { DeveloperSection } from './settings/DeveloperSection';
 import { ModelSection } from './settings/ModelSection';
+import { ProjectsAndFolders } from './settings/ProjectsAndFolders';
 import { ProviderForm } from './settings/ProviderForm';
 import { SiteLimitSection } from './settings/SiteLimitSection';
 import { UsageSection } from './settings/UsageSection';
 import { StorageSection } from './settings/StorageSection';
 import { TerminalSection } from './settings/TerminalSection';
 import { VaultSection } from './settings/VaultSection';
+import { SavedInfoLanes } from './settings/SavedInfoLanes';
+import type { PanelLanes } from '../lanes';
 import { WebSearchSection } from './settings/WebSearchSection';
 import { Info } from './settings/Info';
 
@@ -32,6 +34,7 @@ type Screen = 'home' | SettingsGroup;
 const SECTION_GROUP: Record<string, SettingsGroup> = {
   models: 'model',
   agent: 'chat',
+  'start-with': 'chat',
   quick: 'chat',
   vault: 'safety',
   sites: 'safety',
@@ -57,8 +60,10 @@ interface SettingsViewProps {
   save: (s: Settings) => Promise<void>;
   bridge?: BridgeState;
   terminal?: TerminalController;
-  target?: TargetTab;
+  target?: ViewTarget;
   folders?: FolderSource[];
+  /** The panel's lanes: Settings → 비밀번호와 개인정보 lists them for the saved-info lock. */
+  lanes?: PanelLanes;
   reloadFolders?: () => Promise<void>;
   /** A section another screen asked for (e.g. 'mcp', 'translate'). */
   initialSection?: string | null;
@@ -105,7 +110,7 @@ function groupTitle(g: SettingsGroup): string {
   }
 }
 
-export function SettingsView({ settings, save, bridge, terminal, target, folders = [], reloadFolders, initialSection, onSectionScrolled }: SettingsViewProps) {
+export function SettingsView({ settings, save, bridge, terminal, target, folders = [], lanes, reloadFolders, initialSection, onSectionScrolled }: SettingsViewProps) {
   const [screen, setScreen] = useState<Screen>('home');
   const [editing, setEditing] = useState<ProviderConfig | null>(null);
   const [autoDetect, setAutoDetect] = useState(false);
@@ -171,7 +176,7 @@ export function SettingsView({ settings, save, bridge, terminal, target, folders
       settings.terminal?.enabled ? t('터미널 켜짐', 'Terminal on') : t('터미널', 'Terminal'),
       t('번역', 'translate'),
       webEnabled(settings) ? t('웹 검색 켜짐', 'web search on') : t('웹 검색', 'web search'),
-      t('로컬 폴더', 'local folders'),
+      t('프로젝트와 폴더', 'projects and folders'),
       settings.bridge?.enabled ? t('MCP 켜짐', 'MCP on') : 'MCP',
     ].join(' · ');
     const lang = settings.language === 'ko' ? '한국어' : settings.language === 'en' ? 'English' : t('언어 자동', 'language: auto');
@@ -228,10 +233,11 @@ export function SettingsView({ settings, save, bridge, terminal, target, folders
             <AutonomySection settings={settings} save={save} />
             <SiteLimitSection settings={settings} save={save} />
             <VaultSection />
+            {lanes && <SavedInfoLanes lanes={lanes} />}
           </>
         )}
 
-        {screen === 'chat' && <ChatSection settings={settings} save={save} />}
+        {screen === 'chat' && <ChatSection settings={settings} save={save} terminal={terminal} />}
 
         {screen === 'tools' && (
           <>
@@ -239,8 +245,8 @@ export function SettingsView({ settings, save, bridge, terminal, target, folders
             <WebSearchSection settings={settings} save={save} />
             {reloadFolders && (
               <section id="set-files" data-testid="settings-files">
-                <h3>{t('로컬 폴더', 'Local folders')}</h3>
-                <Files folders={folders} reload={reloadFolders} />
+                <h3>{t('프로젝트와 폴더', 'Projects and folders')}</h3>
+                <ProjectsAndFolders folders={folders} reload={reloadFolders} />
               </section>
             )}
             {target && (

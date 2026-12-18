@@ -1,5 +1,5 @@
 import { Hub, NOT_CONNECTED, type Route } from './hub.ts';
-import { MIN_TOKEN_LENGTH, type CallResult, type WireTool } from './protocol.ts';
+import { MIN_TOKEN_LENGTH, newSessionKey, type CallResult, type SessionKey, type WireTool } from './protocol.ts';
 import { JoinError, Relay } from './relay.ts';
 
 export interface BridgeOptions {
@@ -27,6 +27,8 @@ export class Bridge {
   private offRoute?: () => void;
   private closed = false;
   private establishing = false;
+  /** This process's session key, made once at start and kept in memory only (§3.4). */
+  private key: Promise<SessionKey | null> | null = null;
   /** Why there is no route right now, in words for the model. */
   problem = '';
   readonly opts: BridgeOptions;
@@ -57,6 +59,10 @@ export class Bridge {
       this.opts.log?.(NO_TOKEN);
       return;
     }
+    this.key ??= newSessionKey().catch((e: Error) => {
+      this.opts.log?.(`no session key (${e.message}); this client's tabs will not survive a bridge change`);
+      return null;
+    });
     void this.establish();
   }
 
@@ -69,11 +75,13 @@ export class Bridge {
     return this.route.call(name, args, client, signal);
   }
 
-  close() {
+  /** Ends this client's session cleanly; resolves once the last message has left (or a short wait). */
+  close(): Promise<void> {
     this.closed = true;
     this.offRoute?.();
-    this.route?.close();
+    const route = this.route;
     this.route = null;
+    return route?.close() ?? Promise.resolve();
   }
 
   private use(route: Route) {
@@ -98,17 +106,18 @@ export class Bridge {
     if (this.establishing) return;
     this.establishing = true;
     try {
+      const key = await this.key;
       while (!this.closed) {
         const { port, token, log } = this.opts;
-        const hub = new Hub({ port, token, log });
+        const hub = new Hub({ port, token, log, key });
         try {
           await hub.listen();
-          if (this.closed) return hub.close();
+          if (this.closed) return void hub.close();
           log?.(`listening on 127.0.0.1:${port} (hub)`);
           this.use(hub);
           return;
         } catch (e) {
-          hub.close();
+          void hub.close();
           if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE') {
             this.problem = `The Palinurus bridge cannot listen on 127.0.0.1:${port}: ${(e as Error).message}`;
             log?.(this.problem);
@@ -117,10 +126,10 @@ export class Bridge {
           }
         }
         // The port is taken: by the bridge of another MCP client, we hope.
-        const relay = new Relay({ port, token });
+        const relay = new Relay({ port, token, key });
         try {
           await relay.join();
-          if (this.closed) return relay.close();
+          if (this.closed) return void relay.close();
           log?.(`joined the bridge on port ${port} (relay)`);
           relay.onClose(() => {
             log?.('the hub went away; taking over');

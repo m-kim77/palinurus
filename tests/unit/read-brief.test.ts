@@ -73,7 +73,7 @@ describe('brief text in an action result', () => {
 
   it('watches from before the action until after it settled, and appends what came and went', async () => {
     const { b, calls } = watchedBrowser([{ text: 'Saved PIN 4321', ms: 500 }]);
-    const out = await executeTool('click', { ref: 1 }, { browser: b, folders: [], vision: false, activeSecrets: new Set(['4321']) });
+    const out = await executeTool('click', { ref: 1 }, { browser: b, vision: false, activeSecrets: new Set(['4321']) });
     expect(calls).toEqual(['start', 'click', 'settle', 'stop', 'snapshot']);
     expect(out.text).toContain('Shown briefly during this action:\n- "Saved PIN ••••" (visible 0.5 s)');
   });
@@ -81,7 +81,7 @@ describe('brief text in an action result', () => {
   it('adds nothing when the page reported nothing, or a new document has no watch', async () => {
     for (const found of [[], null]) {
       const { b } = watchedBrowser(found);
-      const out = await executeTool('click', { ref: 1 }, { browser: b, folders: [], vision: false });
+      const out = await executeTool('click', { ref: 1 }, { browser: b, vision: false });
       expect(out.text).not.toContain('Shown briefly');
     }
   });
@@ -91,7 +91,7 @@ describe('brief text in an action result', () => {
     (b as unknown as { click: () => Promise<string> }).click = async () => {
       throw new Error('ref 1 not found');
     };
-    const out = await executeTool('click', { ref: 1 }, { browser: b, folders: [], vision: false });
+    const out = await executeTool('click', { ref: 1 }, { browser: b, vision: false });
     expect(out.error).toBe(true);
     expect(calls).toContain('stop');
   });

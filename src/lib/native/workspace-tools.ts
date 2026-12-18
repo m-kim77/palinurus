@@ -56,6 +56,11 @@ const browserTools = {
   compare_access: 'high_risk',
   fill_saved: 'high_risk',
   fill_identity: 'high_risk',
+
+  // Delegation (delegate-task §3): offered only while a connection is chosen for it or a run is kept.
+  get_delegate_result: 'read',
+  stop_delegate: 'action',
+  delegate_task: 'high_risk',
 } satisfies Record<string, ToolCategory>;
 
 // The helper implements these MCP tools but adds permission rules only for names in init_workspace.

@@ -10,6 +10,8 @@ import { collectMaskSecrets } from '../vault/store';
 import { sitePolicyLines } from './sites';
 import { forgetSnapshot, rememberSnapshot } from '../browser/delta';
 import { resolveDetail } from '../read/detail';
+import { folderNames } from '../files/rights';
+import { guidanceMessage, SKIPPED_FOR_GUIDANCE, VOIDED_APPROVAL, type RunGuidance } from './guidance';
 
 /** Today's date in the user's time zone, so the model can tell "latest" from stale. */
 export function todayLine(now = new Date()) {
@@ -50,12 +52,13 @@ const RECON_RULES = `
 - More recon reads that send nothing: get_storage (cookies with their flags, local and session storage; values hidden unless the user opened the site up), search_sources and get_source (the page's loaded scripts: endpoints, key-shaped strings, sinks, TODOs, source maps), list_sockets and get_frames (recorded WebSocket and server-sent event frames; sending frames is not possible).
 - Two-account checks: resend_request with as (an identity name the user saved, or "anonymous") removes every credential header of the recorded account and puts in that login (credential-named URL parameters and body fields stay as recorded; the result names them), and compare_access resends up to 20 GET/HEAD ids as that identity and gives a verdict per request. You only ever see identity names, never their values; if none exists, tell the user how to save one instead of trying to log in yourself.`;
 
-export function buildSystemPrompt(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'finishItem' | 'reader' | 'toolGroups'>, now = new Date()) {
+export function buildSystemPrompt(ctx: Pick<ToolContext, 'folderRights' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'finishItem' | 'reader' | 'toolGroups'>, now = new Date()) {
   const siteRules = ctx.sites
     ? `\n- Site limit (${sitePolicyLines(ctx.sites)}): open, click and navigate only within these sites. Opening another site is refused, and the run stops if a page takes you elsewhere. If the task needs another site, say so instead of trying.`
     : '';
-  const folderLine = ctx.folders.length
-    ? `\nThe user connected these local folders, readable with list_files/read_file: ${ctx.folders.map((f) => f.name).join(', ')}.`
+  const folderNow = folderNames(ctx.folderRights);
+  const folderLine = folderNow.length
+    ? `\nThe user connected these local folders, readable with list_files/read_file: ${folderNow.join(', ')}.`
     : '';
   return `You are Palinurus, an assistant that operates the user's Chrome tab. ${todayLine(now)}
 
@@ -85,11 +88,13 @@ export type AgentEvent =
   /** step: set while a long request runs step by step (split.ts); the step's closing reply is its note. */
   | { type: 'assistant'; content: string; reasoning?: string; toolCalls: ToolCall[]; ms: number; promptTokens?: number; outputTokens?: number; ttftMs?: number; evalMs?: number; step?: number }
   /** A long request was planned as these steps (none: it runs as one task). */
-  | { type: 'plan'; steps: string[]; ms: number }
+  | { type: 'plan'; steps: string[]; ms: number; promptTokens?: number; outputTokens?: number }
   | { type: 'step'; index: number; status: StepStatus; note?: string }
   | { type: 'context-full'; used: number; limit: number }
   | { type: 'tool-start'; call: ToolCall }
   | { type: 'tool-end'; call: ToolCall; output: ToolOutput }
+  /** The tools offered to the model changed since its previous call (the user changed a setting, or the vault, mid-run). */
+  | { type: 'tools-changed'; added: string[]; removed: string[] }
   /** declined: the user said no to an action; the run ends without asking the model again.
    *  repeating: the model kept doing the same thing with the same result, even after a warning. */
   | { type: 'done'; reason: 'answer' | 'max-steps' | 'repeating' | 'aborted' | 'error' | 'declined'; error?: string };
@@ -110,6 +115,18 @@ export interface RunOptions {
    * Returns null when not paused; otherwise resolves once the user clicks Resume or Stop.
    */
   waitIfPaused?: () => Promise<UserActionResult | null>;
+  /**
+   * Reads the tool rules again before each model call (the user may change settings or the vault
+   * mid-run). The result gives that call its tools and system prompt and is used by its tool calls.
+   */
+  refresh?: (current: ToolContext) => Promise<ToolContext>;
+  /**
+   * Instructions the user sends while the run goes (session-screen §4.1). Taken up after the current action, before the next one runs.
+   * Only the direct chat passes it.
+   */
+  guidance?: RunGuidance;
+  /** This run is one step of a plan: a change of the task ends it so the plan runner can start over (guidance.takeRevision). */
+  planned?: boolean;
   signal: AbortSignal;
   onEvent: (e: AgentEvent) => void;
 }
@@ -185,18 +202,68 @@ function warnRepeat(history: ChatMessage[]) {
   appendToLastTool(history, REPEAT_WARNING);
 }
 
-export async function runAgent({ client, contextLimit, ctx, history, maxSteps, stream = true, waitIfPaused, signal, onEvent }: RunOptions) {
+/** What one model call is given: the tool context its tool calls use, its tools and its system message. */
+interface CallRules {
+  ctx: ToolContext;
+  tools: ToolDef[];
+  system: ChatMessage;
+}
+
+function rulesOf(ctx: ToolContext): CallRules {
+  return { ctx, tools: getToolDefs(ctx), system: { role: 'system', content: buildSystemPrompt(ctx) } };
+}
+
+/** The tool names offered now and not before (added), and before and not now (removed). */
+function toolsChange(before: ToolDef[], after: ToolDef[]): { added: string[]; removed: string[] } {
+  const was = new Set(before.map((d) => d.name));
+  const now = new Set(after.map((d) => d.name));
+  return { added: [...now].filter((n) => !was.has(n)), removed: [...was].filter((n) => !now.has(n)) };
+}
+
+/** The rules read again for the next model call; a change in offered tools since the previous call is told through onEvent. */
+async function refreshRules(prev: CallRules | undefined, start: ToolContext, refresh: NonNullable<RunOptions['refresh']>, onEvent: RunOptions['onEvent']): Promise<CallRules> {
+  const next = rulesOf(await refresh(prev?.ctx ?? start));
+  if (!prev) return next;
+  const { added, removed } = toolsChange(prev.tools, next.tools);
+  if (added.length || removed.length) onEvent({ type: 'tools-changed', added, removed });
+  return next;
+}
+
+/** After the user resumed a paused run: their note and a fresh snapshot (and screenshot) go into the last tool result. */
+async function appendResumed(history: ChatMessage[], ctx: ToolContext, resumed: UserActionResult): Promise<void> {
+  if (ctx.memo) forgetSnapshot(ctx.memo);
+  const maskList = collectMaskSecrets(ctx);
+  let snap = '';
+  try {
+    const detail = resolveDetail(undefined, ctx.pageDetail);
+    const rawSnap = await ctx.browser.snapshotText(detail, ctx.rawRequestSites, maskList.length ? (s: string) => maskSecrets(s, maskList) : undefined);
+    // Store raw unmasked snapshot in memo so future diff baselines do not drift.
+    if (ctx.memo) rememberSnapshot(ctx.memo, ctx.browser.tabId, rawSnap, detail);
+    snap = maskList.length ? maskSecrets(rawSnap, maskList) : rawSnap;
+  } catch {
+    /* keep going even if the current page is temporarily uncontrollable */
+  }
+  const img = ctx.vision ? await ctx.browser.screenshot(collectMaskSecrets(ctx, 'screenshot')).catch(() => '') : '';
+  const note = resumed.note?.trim();
+  const extra = ['[User paused and resumed]', note ? `User note: ${note}` : '', snap].filter(Boolean).join('\n\n');
+  appendToLastTool(history, extra, img || undefined, !!snap);
+}
+
+export async function runAgent({ client, contextLimit, ctx: startCtx, history, maxSteps, stream = true, waitIfPaused, refresh, guidance, planned, signal, onEvent }: RunOptions) {
   let warned = false;
   let nudged = false;
   let repeatWarned = false;
   let seen: readonly string[] = [];
   const hasStepLeft = (step: number) => maxSteps == null || step < maxSteps;
-  const tools = getToolDefs(ctx);
-  const system: ChatMessage = { role: 'system', content: buildSystemPrompt(ctx) };
+  // Without refresh: read once, for the whole run.
+  let rules: CallRules | undefined = refresh ? undefined : rulesOf(startCtx);
   const onDelta = stream ? (d: ChatDelta) => onEvent({ type: 'delta', ...d }) : undefined;
   try {
     for (let step = 0; hasStepLeft(step); step++) {
       if (signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
+      rules = refresh ? await refreshRules(rules, startCtx, refresh, onEvent) : (rules ?? rulesOf(startCtx));
+      if (signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
+      const { ctx, tools, system } = rules;
       onEvent({ type: 'thinking' });
       const t0 = Date.now();
       const res = await chatWithRetry(client, [system, ...pruneHistory(history)], tools, signal, onDelta, () => onEvent({ type: 'thinking' }));
@@ -221,6 +288,17 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
         evalMs: res.evalMs,
       });
       if (!calls.length) {
+        // An instruction that came in while the model was answering counts before the run is allowed to end.
+        const late = guidance?.take();
+        if (late) {
+          if (planned && late.change) {
+            guidance?.setRevision(late);
+            return onEvent({ type: 'done', reason: 'answer' });
+          }
+          history.push({ role: 'user', content: guidanceMessage(late) });
+          seen = [];
+          continue;
+        }
         // Small models often announce the next step ("I'll go to…"), tell the user to
         // click an element themselves, or run out of tokens while thinking and return
         // nothing at all. Nudge once.
@@ -273,8 +351,15 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
             continue;
           }
         }
+        // An instruction sent meanwhile is taken up before the next action runs, not after it.
+        if (guidance?.hasPending()) {
+          history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: SKIPPED_FOR_GUIDANCE });
+          continue;
+        }
         onEvent({ type: 'tool-start', call });
-        const output = await runCall(call, res.truncated, ctx);
+        const ran = await runCall(call, res.truncated, ctx);
+        // A question to the user that a change of the task withdrew is not the user's "no": the run goes on.
+        const output: ToolOutput = ran.declined && guidance?.consumeVoided() ? { text: VOIDED_APPROVAL, error: true, voided: true } : ran;
         results.push(output.text + (output.images ?? []).join(''));
         history.push({ role: 'tool', toolCallId: call.id, name: call.name, content: output.text, images: output.images });
         onEvent({ type: 'tool-end', call, output });
@@ -289,6 +374,16 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
       if (declined) return onEvent({ type: 'done', reason: 'declined' });
       // finish_item closed the task: nothing more is asked of the model.
       if (finished) return onEvent({ type: 'done', reason: 'answer' });
+      const applied = guidance?.take();
+      if (applied) {
+        if (planned && applied.change) {
+          guidance?.setRevision(applied);
+          return onEvent({ type: 'done', reason: 'answer' });
+        }
+        history.push({ role: 'user', content: guidanceMessage(applied) });
+        seen = [];
+        continue;
+      }
       if (!pausedResult) {
         seen = rememberStep(seen, stepSignature(calls, results));
         if (isRepeating(seen)) {
@@ -304,22 +399,9 @@ export async function runAgent({ client, contextLimit, ctx, history, maxSteps, s
       if (pausedResult) {
         if (!pausedResult.resumed || signal.aborted) return onEvent({ type: 'done', reason: 'aborted' });
         if (hasStepLeft(step + 1)) {
-          if (ctx.memo) forgetSnapshot(ctx.memo);
-          const maskList = collectMaskSecrets(ctx);
-          let snap = '';
-          try {
-            const detail = resolveDetail(undefined, ctx.pageDetail);
-            const rawSnap = await ctx.browser.snapshotText(detail, ctx.rawRequestSites, maskList.length ? (s: string) => maskSecrets(s, maskList) : undefined);
-            // Store raw unmasked snapshot in memo so future diff baselines do not drift.
-            if (ctx.memo) rememberSnapshot(ctx.memo, ctx.browser.tabId, rawSnap, detail);
-            snap = maskList.length ? maskSecrets(rawSnap, maskList) : rawSnap;
-          } catch {
-            /* keep going even if the current page is temporarily uncontrollable */
-          }
-          const img = ctx.vision ? await ctx.browser.screenshot(collectMaskSecrets(ctx, 'screenshot')).catch(() => '') : '';
-          const note = pausedResult.note?.trim();
-          const extra = ['[User paused and resumed]', note ? `User note: ${note}` : '', snap].filter(Boolean).join('\n\n');
-          appendToLastTool(history, extra, img || undefined, !!snap);
+          // The user may have changed the rules or the vault while paused: the page is read under the new ones.
+          if (refresh) rules = await refreshRules(rules, startCtx, refresh, onEvent);
+          await appendResumed(history, rules.ctx, pausedResult);
         }
       }
     }

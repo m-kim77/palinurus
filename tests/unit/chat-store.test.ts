@@ -211,3 +211,30 @@ describe('restoring a chat', () => {
     expect(back.history).toEqual([{ role: 'user', content: 'User request: Hi' }]);
   });
 });
+
+describe('the session screen\'s chat items are kept (model divider, instructions, answer header and statistics)', () => {
+  const items: UIItem[] = [
+    { id: 1, kind: 'user', text: 'Compare prices', attachments: [] },
+    { id: 2, kind: 'assistant', text: 'Done', model: { name: 'OpenAI', model: 'gpt-x', local: false }, stats: { promptTokens: 1000, outputTokens: 200, tokPerSec: 30 } },
+    { id: 3, kind: 'divider', model: { name: 'Ollama', model: 'qwen3:14b', local: true } },
+    { id: 4, kind: 'guidance', mode: 'add', text: 'also mobile', state: 'applied' },
+    { id: 5, kind: 'guidance', mode: 'change', text: 'only prices', state: 'pending' },
+  ];
+
+  it('are valid in a saved chat, and an instruction still pending when the chat is stored is marked as not delivered', async () => {
+    const { prepareSessionForSave, isValidStoredItem } = await import('../../src/lib/chats/store');
+    const saved = prepareSessionForSave({ items, history: [{ role: 'user', content: 'x' }] });
+    expect(saved.items.every(isValidStoredItem)).toBe(true);
+    expect(saved.items.slice(1, 4)).toEqual(items.slice(1, 4));
+    expect(saved.items[4]).toMatchObject({ kind: 'guidance', state: 'discarded' });
+    expect(isValidStoredItem({ id: 6, kind: 'divider', model: {} })).toBe(false);
+    expect(isValidStoredItem({ id: 6, kind: 'guidance', mode: 'later', text: 'x', state: 'pending' })).toBe(false);
+  });
+
+  it('come back from the panel\'s session storage, with an instruction that was waiting marked as not delivered', () => {
+    // The panel was closed while the run went (runFrom): what was waiting is not delivered to anything.
+    const restored = restoreChat(parseSavedChat(stored(packChat(chat({ items, runFrom: 0 }))))!);
+    expect(restored.items.slice(0, 4)).toEqual(items.slice(0, 4));
+    expect(restored.items[4]).toMatchObject({ kind: 'guidance', state: 'discarded' });
+  });
+});
