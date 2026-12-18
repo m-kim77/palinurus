@@ -55,6 +55,9 @@ import { DEFAULT_PAGE_DETAIL, snapshotOptions, type PageDetail, type SnapshotOpt
 import { shownSnapshot } from '../mask/snapshot';
 import { hiddenItems } from './hidden-items';
 import { pageSize } from './injected-page-size';
+import { endPixelCheck, hidePixelSet, preparePixelCheck, probePixelValue } from './injected-pixels';
+import { pixelVisibility, type PixelPorts } from './pixel-check';
+import { decodePixels } from './pixel-decode';
 import type { SummaryPort } from './hidden-summary';
 
 /** What a snapshot is taken with: the page-side limits, plus how its credential-like values are masked. */
@@ -67,6 +70,10 @@ export interface SnapshotRequest extends SnapshotOptions {
 import { t } from '../i18n';
 import { glide, scrollSteps, withIndicatorsHidden } from '../activity/activity';
 import { CASE_CHECK_TIMEOUT, matchesCaseCheck, type CaseCheck } from '../agent/case-checks';
+
+/** The refusal when hiding a control changes nothing a person can see. */
+export const HIDDEN_ON_SCREEN = (ref: number) =>
+  `Element [${ref}] is not visible to people on this page (hiding it does not change what the screen shows). Palinurus does not fill, check or click hidden elements; tell the user about it instead.`;
 
 async function exec<A extends any[], R>(tabId: number, func: (...args: A) => R, args: A): Promise<R> {
   try {
@@ -439,6 +446,7 @@ export class BrowserController {
 
   /** Atomically validates origin, overlay coverage and password-field requirement, then sets value directly on [ref]. */
   async fillSaved(ref: number, value: string, opts: { requirePassword: boolean; allowedOrigins: string[]; submit?: boolean; personal?: boolean; documentId?: string }): Promise<void> {
+    await this.assertVisibleToPeople(ref, { scroll: true, personal: opts.personal, documentId: opts.documentId });
     const args = [ref, value, opts.requirePassword, opts.allowedOrigins, !!opts.personal] as const;
     const r = opts.personal
       ? await this.inDocument(opts.documentId, fillSavedDirect, [...args])
@@ -507,6 +515,31 @@ export class BrowserController {
     // The watch gave up (or the page navigated) before the network went quiet: late
     // responses may still be rendering, so look once more.
     if (!domQuietAt || domQuietAt < netIdleAt - 100) await exec(this.tabId, waitForDomQuiet, [300, 1500]).catch(() => {});
+  }
+
+  /**
+   * Right before a value goes into, a box is ticked in or a press lands on a form control (or its
+   * label): checks with real screen pixels that a person can see it (see visible-pixels.ts). Throws
+   * when hiding it changes nothing on the screen; when nothing can be compared, the DOM rule stands.
+   */
+  private async assertVisibleToPeople(ref: number, opts: { onlyControls?: boolean; scroll?: boolean; documentId?: string; personal?: boolean } = {}): Promise<void> {
+    const run = <A extends unknown[], R>(func: (...args: A) => R, args: A): Promise<R | undefined> => (opts.personal ? this.inDocument(opts.documentId, func, args) : exec(this.tabId, func, args));
+    const ports: PixelPorts = {
+      prepare: async () => {
+        const p = await run(preparePixelCheck, [ref, !!opts.onlyControls, !!opts.scroll]);
+        return p?.applies && p.region ? { region: p.region, mode: p.mode ?? 'hide', frame: !!p.frame, drawn: !!p.drawn, dots: !!p.dots } : null;
+      },
+      setHidden: async (hidden, scope = 'set') => void (await run(hidePixelSet, [hidden, scope])),
+      setProbe: async (on) => void (await run(probePixelValue, [on])),
+      finish: async () => void (await run(endPixelCheck, [])),
+      capture: async (region) => {
+        const shot = await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', { format: 'png', clip: { ...region, scale: 1 }, captureBeyondViewport: false });
+        return decodePixels(shot.data, region.width);
+      },
+    };
+    const verdict = await withIndicatorsHidden(this.tabId, () => pixelVisibility(ports));
+    this.signal?.throwIfAborted();
+    if (verdict === 'hidden') throw new Error(HIDDEN_ON_SCREEN(ref));
   }
 
   private async locate(ref: number, opts: { highlight?: boolean; scroll?: boolean } = {}, signal = this.signal): Promise<Required<Pick<ElementPoint, 'x' | 'y'>> & ElementPoint> {
@@ -629,6 +662,7 @@ export class BrowserController {
     signal?.throwIfAborted();
     const p = await this.locateWithGlide(ref, true, signal);
     signal?.throwIfAborted();
+    await this.assertVisibleToPeople(ref, { onlyControls: true });
     if (this.keepNewTabs) {
       await exec(this.tabId, keepInTab, [ref]);
       signal?.throwIfAborted();
@@ -644,6 +678,7 @@ export class BrowserController {
     this.signal?.throwIfAborted();
     // Typing starts with a click on the element: on a button or link that click would press it.
     if (p.kind === 'control') throw new Error(`[${ref}] is not a text field (it is <${p.tag}>): nothing was typed or clicked. Pick an input/textbox ref, or use click to press it.`);
+    await this.assertVisibleToPeople(ref);
     await this.mouseClick(p.x, p.y, 1, this.signal);
     await sleep(50, this.signal);
     this.signal?.throwIfAborted();
@@ -734,6 +769,7 @@ export class BrowserController {
 
   /** Chooses `file` in the file input [ref] (or the file input behind a styled upload button). */
   async setFile(ref: number, file: File): Promise<string> {
+    await this.assertVisibleToPeople(ref, { scroll: true });
     const bytes = new Uint8Array(await file.arrayBuffer());
     let bin = '';
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -747,6 +783,7 @@ export class BrowserController {
   lastSelected?: { value: string; label: string };
 
   async select(ref: number, option: string): Promise<string> {
+    await this.assertVisibleToPeople(ref, { scroll: true });
     const r = await exec(this.tabId, selectOption, [ref, option]);
     if (!r.ok) throw new Error(r.error);
     this.lastTarget = r.target;

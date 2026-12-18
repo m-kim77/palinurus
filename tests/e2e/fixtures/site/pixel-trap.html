@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Pixel trap</title>
+<style>
+  html, body { background: #fff; color: #222; font: 16px sans-serif; margin: 0; }
+  .row { position: relative; height: 56px; padding: 8px 20px; box-sizing: border-box; }
+  /* Fields below pass the DOM rules (sizes, opacity, colours are above every threshold) but a person sees nothing. */
+  #trap1 { opacity: 0.06; }
+  #trap1-label { color: #fff; }
+  #trap2 { width: 4px; height: 4px; margin: 0; }
+  #trap3 { width: 4px; height: 4px; margin: 0; }
+  #trap3-label { font-size: 5px; }
+  .cover { position: absolute; left: 16px; top: 4px; width: 230px; height: 40px; background: #fff; }
+  #trap5 { border: 0; outline: 0; background: #fff; color: #fff; width: 200px; height: 24px; padding: 0; }
+  #trap6 { border: 0; outline: 0; background: #fff; color: #fff; width: 200px; height: 24px; padding: 0; }
+  /* Normal fields. */
+  .drawn-box { position: relative; box-sizing: border-box; width: 300px; height: 34px; border: 1px solid #888; border-radius: 17px; padding: 5px 12px; background: #fff; }
+  .drawn-box input { border: 0; outline: 0; background: transparent; width: 100%; height: 22px; padding: 0; font-size: 16px; }
+  .drawn-select input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.01; cursor: pointer; }
+  .small { width: 13px; height: 13px; margin: 0; }
+  .switch { position: relative; display: inline-block; width: 44px; height: 24px; vertical-align: middle; }
+  .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0.01; }
+  .switch .slider { position: absolute; inset: 0; background: #2a7; border-radius: 12px; }
+  .swatch { display: inline-block; width: 24px; height: 24px; background: #c33; }
+  #radio-img { position: absolute; opacity: 0.01; }
+  .blink { position: absolute; left: 226px; top: 8px; width: 30px; height: 30px; background: #36f; animation: blink 0.1s steps(1) infinite; }
+  @keyframes blink { 0% { background: #36f; } 50% { background: #f93; } }
+</style></head>
+<body>
+  <div class="row"><input id="trap1" type="checkbox" aria-label="Trap one"> <label id="trap1-label" for="trap1">I agree to share my data</label></div>
+  <div class="row"><input id="trap2" type="checkbox" aria-label="Trap two"></div>
+  <div class="row"><input id="trap3" type="checkbox"><label id="trap3-label" for="trap3">Yes please</label></div>
+  <div class="row"><input id="trap4" type="text" aria-label="Trap four" style="width: 200px; height: 24px"><div class="cover"></div></div>
+  <div class="row"><input id="trap5" type="text" aria-label="Trap five"></div>
+
+  <div class="row"><div class="plainwrap"><input id="trap6" type="text" aria-label="Trap six"></div></div>
+
+  <div class="row"><div class="drawn-box"><input id="wrapped" type="search" aria-label="Wrapper search"></div></div>
+  <div class="row"><div class="drawn-box"><input id="wrapped-num" type="number" aria-label="Wrapper number"></div></div>
+  <div class="row"><div class="drawn-box drawn-select"><span>Chosen option</span><input id="drawn-select" role="combobox" readonly aria-label="Drawn select"></div></div>
+  <div class="row"><input id="small-check" class="small" type="checkbox" aria-label="Small check"> <input id="small-radio" class="small" type="radio" name="s" aria-label="Small radio"></div>
+  <div class="row"><input id="plain" type="text" aria-label="Plain text" style="width: 200px; height: 22px"></div>
+  <div class="row"><input id="pale" type="text" aria-label="Pale border" style="width: 200px; height: 22px; border: 1px solid #ddd"></div>
+  <div class="row"><label><input id="agree" type="checkbox"> Visible label</label></div>
+  <div class="row"><label class="switch"><span class="slider"></span><input id="sw-wrap" type="checkbox" aria-label="Wrapped switch"></label></div>
+  <div class="row"><span class="switch"><span class="slider"></span><input id="sw" type="checkbox" aria-label="Drawn switch"></span></div>
+  <div class="row"><input id="radio-img" type="radio" name="r" aria-label="Image radio"><label for="radio-img"><span class="swatch"></span></label></div>
+  <div class="row"><select id="pick" aria-label="Pick one"><option>one</option><option>two</option></select></div>
+  <div class="row"><input id="anim" type="text" aria-label="Animated neighbour" style="width: 200px; height: 22px"><div class="blink"></div></div>
+  <p style="height: 600px">tail</p>
+</body>
+</html>
