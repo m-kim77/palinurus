@@ -69,6 +69,8 @@ export class LaneStore {
   private readonly endListeners = new Set<(lane: LaneId) => void>();
   /** Lanes the user locked for saved info (workspaces §3.3). Only the panel's own UI sets it: no tool does. */
   private readonly savedInfoLocks = new Set<LaneId>();
+  /** Lanes of calls no key vouched for (§3.4): saved info is locked for them and the user cannot unlock it. */
+  private readonly unprovenLanes = new Set<LaneId>();
   /** The helper terminal session each terminal lane was proven to belong to (per-call proof), from its first proven call on. */
   private readonly terminalSessions = new Map<LaneId, string>();
 
@@ -155,6 +157,7 @@ export class LaneStore {
     this.table = dropped.state;
     this.endedTabs.set(id, dropped.result);
     this.savedInfoLocks.delete(id);
+    this.unprovenLanes.delete(id);
     this.terminalSessions.delete(id);
     for (const tab of dropped.result) this.left({ lane: id, tab, reason: 'ended' });
     for (const fn of this.endListeners) fn(id);
@@ -200,14 +203,21 @@ export class LaneStore {
    * narrow what the vault and the settings allow. A delegated run's lane is locked while its parent is.
    */
   savedInfoLocked(id: LaneId): boolean {
-    if (this.savedInfoLocks.has(id)) return true;
+    if (this.savedInfoLocks.has(id) || this.unprovenLanes.has(id)) return true;
     const owner = this.get(id)?.owner;
     return owner?.kind === 'delegate' && owner.parent !== id && this.savedInfoLocked(owner.parent);
   }
 
-  /** The user's choice in the panel. A lane that is not live keeps no choice. */
+  /** The lane belongs to calls that were not proven to be their session's own: it is locked for saved info for good. */
+  markUnproven(id: LaneId): void {
+    if (!this.live(id) || this.unprovenLanes.has(id)) return;
+    this.unprovenLanes.add(id);
+    this.savedInfoChanged();
+  }
+
+  /** The user's choice in the panel. A lane that is not live keeps no choice; an unproven lane stays locked. */
   setSavedInfoLocked(id: LaneId, locked: boolean): boolean {
-    if (!this.live(id) || this.savedInfoLocks.has(id) === locked) return false;
+    if (!this.live(id) || this.unprovenLanes.has(id) || this.savedInfoLocks.has(id) === locked) return false;
     if (locked) this.savedInfoLocks.add(id);
     else this.savedInfoLocks.delete(id);
     this.savedInfoChanged();

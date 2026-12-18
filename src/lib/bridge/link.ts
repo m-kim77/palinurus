@@ -46,6 +46,8 @@ export interface BridgeCall {
   laneProven?: boolean;
   /** Set by `proveCall` when the proof checked: the call is for this terminal session and `args` are the proven ones. */
   provenSessionId?: string;
+  /** Set by `proveCall` when the call must not run, and why (the text is its error result). */
+  refused?: string;
 }
 
 export interface LinkOptions {
@@ -244,7 +246,7 @@ export class BridgeLink {
    */
   private enqueue(ws: WebSocket, call: BridgeCall, ctrl: AbortController) {
     const turn = async () => {
-      await this.opts.admit?.(call, ctrl.signal).catch(() => undefined);
+      if (!call.refused) await this.opts.admit?.(call, ctrl.signal).catch(() => undefined);
       await this.answer(ws, call, ctrl);
     };
     if (this.opts.direct?.(call)) return void turn();
@@ -254,6 +256,7 @@ export class BridgeLink {
   private async answer(ws: WebSocket, call: BridgeCall, ctrl: AbortController) {
     let r: CallResult;
     if (ctrl.signal.aborted) r = { text: 'Cancelled.', error: true };
+    else if (call.refused) r = { text: call.refused, error: true };
     else {
       try {
         r = await this.opts.run(call, ctrl.signal);

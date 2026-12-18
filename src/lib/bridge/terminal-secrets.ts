@@ -7,7 +7,7 @@
  */
 import type { BridgeCall } from './link';
 import { validTerminalSecret, verifyCallProof } from '../../../mcp-bridge/src/protocol';
-import { CALL_PROOF_WINDOW_MS, parseArgsText, StampBook } from './call-stamps';
+import { CALL_PROOF_WINDOW_MS, callStamps, parseArgsText, StampBook } from './call-stamps';
 
 export { CALL_PROOF_WINDOW_MS };
 
@@ -22,8 +22,8 @@ export interface CallProof {
 
 export class TerminalSecrets {
   private secrets: ReadonlyMap<string, string> = new Map();
-  /** Stamps of proven calls: a proof is good for one call. */
-  private readonly stamps = new StampBook();
+  /** Stamps of proven calls: a proof is good for one call. Shared with the lane proofs (see callStamps). */
+  constructor(private readonly stamps: StampBook = new StampBook()) {}
 
   /** Keeps the secret of a session the panel learned of. A malformed one is ignored. */
   set(sessionId: string, secret: unknown): void {
@@ -55,15 +55,15 @@ export class TerminalSecrets {
   /**
    * Whether the call is proven to come from the terminal session it names: its proof is made with
    * that session's secret over exactly this session, stamp, tool and argument text, the stamp is
-   * recent and not used before. False for a session the panel did not start, or has forgotten.
+   * recent and not used before (`stampSpent`: this very call's lane proof just spent it). False for a session the panel did not start, or has forgotten.
    * A stamp counts as used only once its proof checked, so a forged one cannot burn a real one.
    */
-  async verifyCall(call: CallProof, now: number = Date.now()): Promise<boolean> {
+  async verifyCall(call: CallProof, now: number = Date.now(), stampSpent = false): Promise<boolean> {
     const secret = this.secrets.get(call.terminalId);
-    if (secret === undefined || !this.stamps.isFresh(call.stamp, now)) return false;
+    if (secret === undefined || (!stampSpent && !this.stamps.isFresh(call.stamp, now))) return false;
     if (!(await verifyCallProof(secret, call.terminalId, call.stamp, call.name, call.argsText, call.proof))) return false;
     // Another copy of the same call may have been proven while this one was checked.
-    return this.stamps.spend(call.stamp, now);
+    return stampSpent || this.stamps.spend(call.stamp, now);
   }
 
   /**
@@ -72,14 +72,14 @@ export class TerminalSecrets {
    * or with arguments that are not an object, it is the call without the proof, a call that
    * claims a session it cannot prove, which the panel treats as no claim.
    */
-  async prove(call: BridgeCall): Promise<BridgeCall> {
+  async prove(call: BridgeCall, stampSpent = false): Promise<BridgeCall> {
     const { callProof, ...plain } = call;
     if (!callProof?.proof || !call.sessionId) return plain;
-    const proven = await this.verifyCall({ terminalId: call.sessionId, stamp: callProof.stamp, name: call.name, argsText: callProof.argsText, proof: callProof.proof });
+    const proven = await this.verifyCall({ terminalId: call.sessionId, stamp: callProof.stamp, name: call.name, argsText: callProof.argsText, proof: callProof.proof }, Date.now(), stampSpent);
     const args = proven ? parseArgsText(callProof.argsText) : undefined;
     return args ? { ...plain, args, provenSessionId: call.sessionId } : plain;
   }
 }
 
 /** The panel's secrets: terminal-client.ts fills them, the bridge reads them. */
-export const terminalSecrets = new TerminalSecrets();
+export const terminalSecrets = new TerminalSecrets(callStamps);

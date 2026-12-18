@@ -13,6 +13,8 @@ import { ownerOf, recordFailure, recordOutcome, recordsFor, runRecorded, type Ca
 import { MASK } from '../lib/agent/steps';
 import { BridgeLink, type BridgeCall, type LinkStatus } from '../lib/bridge/link';
 import { bridgeToolDefs, bridgeVault, IMAGE_TOOLS } from '../lib/bridge/tools';
+import { callStamps } from '../lib/bridge/call-stamps';
+import { proveBridgeCall } from '../lib/bridge/prove-call';
 import { terminalSecrets } from '../lib/bridge/terminal-secrets';
 import { verifyTerminalClaim, type VerifiedSession } from '../lib/bridge/terminal-binding';
 import { confirmRiskyInForce, endedTerminalSessions, personalSessionIds } from '../lib/bridge/terminal-mode';
@@ -694,6 +696,9 @@ export function useBridge(
     sessions.current = new Map();
     const lanes = new McpLanes({
       store: latest.current.lanes.store,
+      // The link announces SESSION_PROOF_CAP: a session without a key then never had its `register` forwarded.
+      stamps: callStamps,
+      requireKeys: true,
       challenge: (session, nonce) => link.current?.challenge(session, nonce),
       // The session's delegated runs go on through a drop, and stop when it ends or does not come back in time (delegate-task §4.6).
       lifecycle: {
@@ -748,8 +753,8 @@ export function useBridge(
       },
       onRegister: (session, key) => lanes.register(session, key),
       onAnswer: (session, nonce, signature) => void lanes.answer(session, nonce, signature),
-      // The lane's signature first (it keeps the claim), then the terminal's, which takes the claim away.
-      proveCall: async (call) => terminalSecrets.prove(await lanes.proveCall(call)),
+      // The lane's signature decides whose call it is; the terminal's adds its claim only on top of it.
+      proveCall: (call) => proveBridgeCall(lanes, terminalSecrets, call),
       // A client that said it is done takes its lane with it at once.
       onSessionEnd: (session) => lanes.end(session),
       // A client whose connection dropped keeps its lane for a while; it gets it back by proving its key.

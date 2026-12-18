@@ -50,6 +50,14 @@ export interface McpLanesDeps {
   timers?: Timers;
   graceMs?: number;
   challengeTtlMs?: number;
+  /** The stamp book calls are spent in; the panel shares it with the terminal proofs (callStamps). */
+  stamps?: StampBook;
+  /**
+   * The panel announced SESSION_PROOF_CAP, so every session that has no key is one whose hub did not
+   * forward its `register` (an old relay or hub, or a hostile hub): its calls are all unproven. Without
+   * it a keyless session keeps one lane, as before the cap existed.
+   */
+  requireKeys?: boolean;
   lifecycle?: SessionLifecycle;
   /** The lane ended: what the panel kept for it can go. `released` are its tabs, still open. */
   onEnded?: (lane: LaneId, released: readonly TabId[]) => void;
@@ -108,9 +116,10 @@ export class McpLanes {
   private readonly verify: Verify;
   private readonly verifyCall: VerifyCall;
   /** Stamps of calls proven as a lane's own: a signature is good for one call. */
-  private readonly stamps = new StampBook();
+  private readonly stamps: StampBook;
 
   constructor(private readonly deps: McpLanesDeps) {
+    this.stamps = deps.stamps ?? new StampBook();
     this.timers = deps.timers ?? realTimers;
     this.verify = deps.verify ?? verifySessionAnswer;
     this.verifyCall = deps.verifyCall ?? verifyLaneCall;
@@ -264,9 +273,22 @@ export class McpLanes {
     return outcome === 'cancelled' ? 'cancelled' : 'settled';
   }
 
-  /** A session with a key has a second, unproven lane for the calls that are not proven its own. Without a key it has just one. */
+  /**
+   * A session with a key has a second, unproven lane for the calls that are not proven its own. Without a
+   * key it has just one, unless the panel announced session proofs (`requireKeys`): then a keyless session
+   * is one whose key was suppressed or never sent, and all its calls are unproven.
+   */
   private unprovenScope(session: string, scope: LaneScope): boolean {
-    return !!scope.unproven && this.conns.get(session)?.key !== undefined;
+    return !!scope.unproven && (this.requiresKeys || this.conns.get(session)?.key !== undefined);
+  }
+
+  get requiresKeys(): boolean {
+    return !!this.deps.requireKeys;
+  }
+
+  /** Whether the session registered a key (proven or not yet). */
+  hasKey(session: string): boolean {
+    return this.conns.get(session)?.key !== undefined;
   }
 
   /** An ended session's unproven lane goes with it at once: nothing can ever take it back. */
@@ -278,6 +300,8 @@ export class McpLanes {
   private open(session: string, conn: Conn, client: string | undefined, unproven = false): Lane {
     const lane = this.deps.store.open({ kind: 'mcp', session, client: clientLabel(client) });
     if (unproven) {
+      // No grants by design (§3.4): saved info stays locked for it, whatever the user chose for other lanes.
+      this.deps.store.markUnproven(lane.id);
       this.setConn(session, { ...conn, unprovenLane: lane.id });
       this.setBinding(lane.id, { session });
       this.deps.onChange?.();
