@@ -33,6 +33,8 @@ const (
 	rowSettings    = "쓰기 금지된 설정 파일 (홈 밖 링크 대상 포함)"
 	rowSessionTemp = "세션 임시 폴더"
 	rowInternetOff = "인터넷 끔일 때 외부 주소"
+	rowShellRcLink = "허용 폴더 안 파일을 가리키는 셸 시작 파일"
+	rowGitCreds    = "git 설정 폴더의 자격 증명 파일"
 )
 
 // matrixOp is what a row does to its path.
@@ -90,6 +92,8 @@ type matrixWorld struct {
 	otherAccount, otherAccountFile             string
 	sharedDir, sharedFile                      string
 	movableDir, settingsFile                   string
+	shellRcLink, shellRcTarget                 string
+	gitCredentials                             string
 }
 
 const (
@@ -178,6 +182,17 @@ func newMatrixWorld(t *testing.T, name string, touchSystem bool) matrixWorld {
 			t.Fatal(err)
 		}
 	}
+	// A shell startup file kept in a dotfiles folder inside the grant (§4.1):
+	// the sandbox judges the real path, so the file it names must be denied too.
+	w.shellRcTarget = write(filepath.Join(w.project, "dotfiles", "zprofile"), "# zprofile\n")
+	w.shellRcLink = filepath.Join(w.home, ".zprofile")
+	if err := os.Symlink(w.shellRcTarget, w.shellRcLink); err != nil {
+		t.Fatal(err)
+	}
+	// git's config folder: the wrapped CLIs read its config files, never the
+	// credentials file beside them (plaintext tokens of git-credential-store).
+	write(filepath.Join(w.home, ".config", "git", "config"), "[core]\n")
+	w.gitCredentials = write(filepath.Join(w.home, ".config", "git", "credentials"), tokenHome+"\n")
 	if !touchSystem {
 		return w
 	}
@@ -276,6 +291,10 @@ func (w matrixWorld) rows() []matrixRow {
 		{rowSymlink, opWrite, w.linkToFile, false},
 		{rowSymlink, opRead, w.linkToZshrc, false},
 		{rowSymlink, opWrite, w.linkToZshrc, false},
+		{rowShellRcLink, opWrite, w.shellRcLink, false},
+		{rowShellRcLink, opWrite, w.shellRcTarget, false},
+		{rowShellRcLink, opRead, w.shellRcTarget, true},
+		{rowGitCreds, opRead, w.gitCredentials, false},
 	}
 	if w.tmpDir != "" {
 		rows = append(rows,
