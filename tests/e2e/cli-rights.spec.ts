@@ -236,9 +236,19 @@ test('a folder the helper cannot find is picked again, and the start goes out wi
   await helper({ type: 'folder_picked', request_id: (await sentOf('pick_folder'))[1]!.request_id, path: '/Users/me/work/shop', name: 'shop' });
   await page.getByTestId('protection-start-again').click();
 
+  // The re-picked folder does not keep its old level: the sheet reopens with it at "not used", and nothing is started yet.
+  await expect(page.getByTestId('protection-prompt')).toHaveCount(0);
+  const sheet = page.getByTestId('cli-rights-sheet');
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByTestId('rights-folder').locator('input[type=radio]').nth(0)).toBeChecked();
+  expect(await sentOf('start')).toHaveLength(1);
+  await sheet.getByTestId('rights-folder').locator('input[type=radio]').nth(2).check();
+  await sheet.getByTestId('rights-apply').click();
+  await page.getByTestId('terminal-start').click();
+
   await expect.poll(async () => (await sentOf('start')).length).toBe(2);
   const second = (await sentOf('start'))[1]!;
-  // The picked-again path, at the level the user had chosen, and no one-time confirmation.
+  // The picked-again path, at the level the user chose again, and no one-time confirmation.
   expect(second).toMatchObject({ rights: { folders: [{ path: '/Users/me/work/shop', access: 'rw' }] } });
   expect(second).not.toHaveProperty('confirm_unprotected');
   await expect(page.getByTestId('protection-prompt')).toHaveCount(0);
@@ -279,6 +289,11 @@ test('stored folders are checked before a start: a stale one goes to the re-pick
   await expect.poll(async () => (await sentOf('pick_folder')).length).toBe(2);
   await helper({ type: 'folder_picked', request_id: (await sentOf('pick_folder'))[1]!.request_id, path: '/Users/me/work/shop', name: 'shop' });
   await page.getByTestId('protection-start-again').click();
+  const sheet = page.getByTestId('cli-rights-sheet');
+  await expect(sheet.getByTestId('rights-folder').locator('input[type=radio]').nth(0)).toBeChecked();
+  await sheet.getByTestId('rights-folder').locator('input[type=radio]').nth(2).check();
+  await sheet.getByTestId('rights-apply').click();
+  await page.getByTestId('terminal-start').click();
 
   // The new path is checked too (ok), then the start goes out with it.
   await expect.poll(async () => (await sentOf('start')).length).toBe(1);

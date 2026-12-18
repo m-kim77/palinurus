@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useEffect, useState, type MutableRefObject } from 'react';
 import { repickFolderPath } from '../../../lib/projects/store';
 import type { ProjectsState } from '../../../lib/projects/types';
 import { staleFolders, type StaleFolder } from '../../sessions/stale-folders';
@@ -24,8 +24,8 @@ interface Args {
   refreshProjects: (next?: ProjectsState) => Promise<void>;
   sessionAccounts: SessionAccounts;
   expectStarted: (agentId: string, started: StartedRights) => void;
-  /** Starts again from the stored projects. */
-  onStart: (resume: boolean) => void;
+  /** The user is done picking: these folders are new paths, so the rights sheet opens for them to choose a level again. */
+  onRepicked: (folderIds: ReadonlySet<string>) => void;
   /** The user chose not to start: the start form opens again. */
   onDecline: () => void;
 }
@@ -45,7 +45,7 @@ export interface ProtectionFlow {
  * A refused start (the helper's, or the panel's own check before it) that lists a folder moved or deleted since it was picked
  * (the stored path is stale): the user picks it again in the helper's dialog, and only the helper's canonical answer is stored.
  */
-export function useProtectionFlow({ terminal, prompt, lastStartRef, projects, refreshProjects, sessionAccounts, expectStarted, onStart, onDecline }: Args): ProtectionFlow {
+export function useProtectionFlow({ terminal, prompt, lastStartRef, projects, refreshProjects, sessionAccounts, expectStarted, onRepicked, onDecline }: Args): ProtectionFlow {
   /** Folders the user picked again after a refused start named them as gone; and why a pick did not work. */
   const [repicked, setRepicked] = useState<ReadonlySet<string>>(new Set());
   const [repickError, setRepickError] = useState<string | undefined>();
@@ -57,9 +57,6 @@ export function useProtectionFlow({ terminal, prompt, lastStartRef, projects, re
       setRepickError(undefined);
     }
   }, [protectionOpen]);
-  const startRef = useRef(onStart);
-  startRef.current = onStart;
-
   const promptApplied = lastStartRef.current?.started?.applied;
   const promptProject = promptApplied && projects.projects.find((p) => p.id === promptApplied.projectId);
   const staleNow = prompt && promptProject ? staleFolders(promptProject.folders, prompt.status.reasons, prompt.stalePaths, repicked) : [];
@@ -77,11 +74,11 @@ export function useProtectionFlow({ terminal, prompt, lastStartRef, projects, re
       setRepickError(e instanceof Error ? e.message : String(e));
     }
   };
-  /** The folders are picked again: the refused start is dropped and started anew from the stored projects. */
+  /** The folders are picked again: the refused start is dropped, and the user chooses the level of each new path before starting again. */
   const startAgain = () => {
-    const resume = lastStartRef.current?.resume ?? false;
+    const picked = repicked;
     terminal.dismissProtection();
-    startRef.current(resume);
+    onRepicked(picked);
   };
   /** The user answered a refused start: it goes out again with that one confirmation, which is not kept anywhere. */
   const confirmProtection = () => {

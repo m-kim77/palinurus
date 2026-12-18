@@ -36,7 +36,7 @@ export function TerminalProtectionPrompt({ prompt, flow, cliName, starting }: Pr
           {repickError && <p className="hint small" role="alert" data-testid="protection-repick-error">{repickError}</p>}
           {staleLeft.length === 0 && (
             <button type="button" className="small-btn" data-testid="protection-start-again" disabled={starting} onClick={startAgain}>
-              {t('다시 고른 폴더로 시작', 'Start with the folders picked again')}
+              {t('다시 고른 폴더의 권한 정하기', 'Choose rights for the folders picked again')}
             </button>
           )}
         </div>

@@ -32,6 +32,7 @@ import { defaultInternet } from '../terminal-protection';
 import { candidatesFor } from '../sessions/candidates-input';
 import { CliProjectRow } from '../sessions/CliProjectRow';
 import { CliRightsSheet } from '../sessions/CliRightsSheet';
+import { withoutFolderRights } from '../sessions/applied-project';
 import { startedRightsFor, type CliRightsChoice } from '../sessions/cli-start-rights';
 import { useSessionStarts } from '../sessions/session-starts';
 import { useEffortChoices } from '../sessions/useEffortChoices';
@@ -362,7 +363,10 @@ export function TerminalTab({
     refreshProjects,
     sessionAccounts,
     expectStarted,
-    onStart: (resume) => void handleStart(resume),
+    onRepicked: (folderIds) => {
+      setRightsChoice((now) => (now.applied ? { ...now, applied: withoutFolderRights(now.applied, folderIds) } : now));
+      setRightsOpen(true);
+    },
     onDecline: () => setNewOpen(true),
   });
 
