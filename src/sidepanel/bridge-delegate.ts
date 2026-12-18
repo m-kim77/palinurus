@@ -9,6 +9,7 @@ import { hostOfUrl } from '../lib/agent/allow';
 import { MAX_AGENT_TABS } from '../lib/browser/agent-tabs';
 import { TabScope } from '../lib/browser/tabscope';
 import { DelegateManager, type DelegateLease, type DelegateRecord, type DelegateTabs, type DelegateUser } from '../lib/delegate';
+import { holdingRunLock } from '../lib/delegate/run-hold';
 import type { Diagnosis } from '../lib/delegate/diagnose';
 import { LaneScopeSync } from '../lib/bridge/lane-tabs';
 import { loadIdentityHints } from '../lib/identity/store';
@@ -153,7 +154,7 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
     endLease,
   });
 
-  const tabs: DelegateTabs = {
+  const laneTabs: DelegateTabs = {
     async lease(run, want) {
       const lease = await lanesTabs.lease(run, want);
       try {
@@ -175,6 +176,9 @@ export function createPanelDelegates(deps: PanelDelegatesDeps): PanelDelegates {
       deps.lanes().changed();
     },
   };
+
+  // Each run holds the run lock for its life: no whole-panel job starts beside it.
+  const tabs = holdingRunLock(laneTabs);
 
   const recordOf = (run: string): DelegateRecord | undefined => manager.records().find((r) => r.run === run);
   /** "Claude Code → LM Studio · gemma (위임)": who asked and who works, on every card of the run. */
