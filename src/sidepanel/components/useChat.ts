@@ -446,15 +446,28 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
       if (!pauseRequestedRef.current) return null;
       return waitForResume('user');
     };
-    // A local server answers with the model loaded in its own app; use that one, and say so.
-    const served = await syncServedModel(saved);
-    const provider = served.provider;
-    if (chatGen.current !== sendGen) {
+    // Before the run starts, any way out (a stale send, a lost tab, a failed read) lets go of what it took.
+    const abandonRun = () => {
+      unregisterStop();
       watch.dispose();
       releaseLock.current?.();
       releaseLock.current = undefined;
       setRunning(false);
       if (abort.current === ctrl) abort.current = null;
+    };
+    const orAbandon = async <T,>(pending: Promise<T>): Promise<T> => {
+      try {
+        return await pending;
+      } catch (err) {
+        abandonRun();
+        throw err;
+      }
+    };
+    // A local server answers with the model loaded in its own app; use that one, and say so.
+    const served = await orAbandon(syncServedModel(saved));
+    const provider = served.provider;
+    if (chatGen.current !== sendGen) {
+      abandonRun();
       return;
     }
     if (served.switched) push({ kind: 'info', text: servedNote(provider.name, served.switched.from, served.switched.to) });
@@ -466,18 +479,14 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     // Locked, not absent: the AI may still log in with what is saved, once the user opens the vault in the chat.
     const vaultLocked = !vault && (await getVaultStatus().catch(() => 'empty')) === 'locked';
     // Labels and sites only: the profile values never enter the run's context.
-    const identity = await loadIdentityHints();
+    const identity = await orAbandon(loadIdentityHints());
     // Read again after those waits: a tab the chat lost meanwhile is not the chat's to use.
     const runIds = ownTabs(store, laneId, ids);
     if (!runIds.includes(startId)) {
-      watch.dispose();
       const to = otherOwner(store, laneId, startId);
       if (chatGen.current === sendGen) push({ kind: 'info', text: to ? tookTab(to, alias(startId)) : leftChat(alias(startId)) });
       runFrom.current = null;
-      releaseLock.current?.();
-      releaseLock.current = undefined;
-      setRunning(false);
-      if (abort.current === ctrl) abort.current = null;
+      abandonRun();
       return;
     }
     // The run's tabs and the chat's lane kept in step: what the run gains is claimed, what it closes is let go of.

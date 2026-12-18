@@ -22,4 +22,16 @@ describe('laneStops', () => {
     laneStops.stop('z');
     expect(a).not.toHaveBeenCalled();
   });
+
+  it('keeps the other stops of the lane when one is unregistered twice', () => {
+    const a = vi.fn();
+    const b = vi.fn();
+    const offA = laneStops.register('w', a);
+    laneStops.register('w', b);
+    offA();
+    offA();
+    laneStops.stop('w');
+    expect(a).not.toHaveBeenCalled();
+    expect(b).toHaveBeenCalledOnce();
+  });
 });
