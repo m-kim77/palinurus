@@ -108,10 +108,19 @@ func (h *host) checkPath(path string) folderCheck {
 	unavailable := folderCheck{Path: path, State: folderUnavailable}
 	// A link inside the home may lead out of it: the place the path really
 	// names (as far as it exists) must be inside too before anything is said.
-	if !h.inCheckScope(path) || !h.inCheckScope(canonical(path)) {
+	// A picked path is always clean. "..", "." and doubled separators are
+	// refused rather than read: after a link "..", means the link's own
+	// parent, which the text does not show, so the scope test and the open
+	// below could look at two different places.
+	if path != filepath.Clean(path) {
 		return unavailable
 	}
-	folders, err := sandbox.Resolve(sandbox.Rights{Folders: []sandbox.FolderRight{{Path: path, Access: sandbox.ReadOnly}}})
+	opened := canonical(path)
+	if !h.inCheckScope(path) || !h.inCheckScope(opened) {
+		return unavailable
+	}
+	// Open the place the scope test saw, not the text again.
+	folders, err := sandbox.Resolve(sandbox.Rights{Folders: []sandbox.FolderRight{{Path: opened, Access: sandbox.ReadOnly}}})
 	if err != nil {
 		var rights *sandbox.RightsError
 		switch {

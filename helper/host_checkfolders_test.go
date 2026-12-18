@@ -179,3 +179,41 @@ func TestRefusedStartForAnotherReasonListsNoFolders(t *testing.T) {
 		t.Fatalf("refusal = %s", frame)
 	}
 }
+
+// A path with "." or ".." parts is looked at as the kernel opens it, which
+// for ".." after a link is not what the text says: home/link/../x may open a
+// folder outside the home. Nothing is answered for such a path.
+func TestCheckFoldersAnswersNothingForAnUncleanPath(t *testing.T) {
+	c, home := checkClient(t)
+	outside := outsideTempDir(t)
+	deep := filepath.Join(outside, "dir", "deep")
+	secret := filepath.Join(outside, "dir", "secretdir")
+	for _, dir := range []string{deep, secret, filepath.Join(home, "work", "ok")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(home, "lnk")
+	if err := os.Symlink(deep, link); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{
+		link + "/../secretdir",                      // exists only outside the home
+		link + "/../no-such-dir",                    // would tell that nothing is there
+		home + "/work/../work/ok",                   // lexically the same folder
+		home + "/work/./ok",                         // a dot part
+		home + "/work/ok/",                          // a trailing separator
+		home + "//work/ok",                          // a doubled separator
+		filepath.Join(home, "work", "ok") + "/./..", // up to a parent
+	}
+	c.send(map[string]any{"type": "check_folders", "request_id": "unclean", "paths": paths})
+	reply := checkRead(c)
+	if reply.Type != "folders_checked" || len(reply.Results) != len(paths) {
+		t.Fatalf("reply = %+v", reply)
+	}
+	for i, result := range reply.Results {
+		if result.State != folderUnavailable || result.Canonical != "" {
+			t.Errorf("%s: %+v, want unavailable with nothing said", paths[i], result)
+		}
+	}
+}
