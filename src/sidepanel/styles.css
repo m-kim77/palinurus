@@ -645,6 +645,13 @@ details.fold[open] > summary { border-bottom: 1px solid var(--border); }
 .confirm-main { display: flex; gap: 8px; }
 .confirm-main button { flex: 1; min-width: 0; min-height: 30px; overflow: hidden; text-overflow: ellipsis; background: var(--bg); font-weight: 600; }
 .confirm-main button.allow { border-color: var(--accent); color: var(--accent-text); }
+/* Notice: form fields a person cannot see. Compact; the list scrolls so the card stays small above a chat. */
+.hidden-items-card .hidden-items-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; max-height: 190px; overflow-y: auto; }
+.hidden-item { padding: 6px 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; color: var(--fg); }
+.hidden-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.hidden-item-head button { margin-left: auto; min-height: 26px; }
+.hidden-item-n { display: inline-block; min-width: 18px; padding: 0 4px; border-radius: 9px; background: #ff2d95; color: #fff; font-weight: 700; font-size: 11.5px; line-height: 18px; text-align: center; }
+.hidden-from-page { display: flex; flex-direction: column; gap: 1px; margin-top: 4px; padding-left: 6px; border-left: 3px solid var(--border); color: var(--muted); word-break: break-word; }
 .confirm-more { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; }
 .confirm-more button.link { color: var(--warn); white-space: normal; }
 .allowed-sites { margin: 6px 0 2px; padding-top: 8px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }

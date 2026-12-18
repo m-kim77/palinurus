@@ -48,6 +48,8 @@ import { freshCards, useCardQueue, type CardKind, type CardKinds } from './card-
 import type { PanelLanes } from './lanes';
 import { DELEGATE_TOOL_NAMES, DIRECT_DELEGATE_TOOLS, isDirectCall, delegateAutoAllow, delegateLabels, delegateToolDefs, describeDelegateCall, runDelegateCall } from '../lib/bridge/delegate';
 import { followTabHealth } from './tab-slow-ask';
+import { followHiddenItems } from './hidden-items-ask';
+import { hiddenItems } from '../lib/browser/hidden-items';
 import { goToTab } from './captcha-ask';
 import { listTabsOutput } from './bridge-list-tabs';
 import { maskContextOf } from '../lib/mask/context';
@@ -178,13 +180,20 @@ export function useBridge(
       lanes: () => latest.current.lanes,
       goTo: (tabId) => void goToTab(tabId),
     });
-    const onUpdated = (tabId: number, info: { discarded?: boolean; frozen?: boolean }) => {
+    // The fields a person cannot see on a page the AI reads: a notice per tab, gone when the tab navigates or closes.
+    const stopHidden = followHiddenItems({ cards: cardQueue, goTo: (tabId) => void goToTab(tabId) });
+    const onUpdated = (tabId: number, info: { discarded?: boolean; frozen?: boolean; url?: string }) => {
       if (info.discarded !== undefined || info.frozen !== undefined) void tabHealth.onTabChanged(tabId);
+      if (info.url) hiddenItems.clear(tabId);
     };
+    const onRemoved = (tabId: number) => hiddenItems.clear(tabId);
     chrome.tabs?.onUpdated?.addListener(onUpdated);
+    chrome.tabs?.onRemoved?.addListener(onRemoved);
     return () => {
       stopFollowing();
+      stopHidden();
       chrome.tabs?.onUpdated?.removeListener(onUpdated);
+      chrome.tabs?.onRemoved?.removeListener(onRemoved);
     };
   }, [cardQueue]);
   useEffect(() => {

@@ -30,6 +30,24 @@ export interface SnapshotElement {
   concealed?: true;
 }
 
+export type HiddenReason = 'tiny' | 'transparent' | 'clipped' | 'off-page';
+
+/** A form control a person looking at the page cannot see, for the user's own notice (never filled, checked or clicked). */
+export interface HiddenItem {
+  /** The snapshot ref, when the control is among the listed elements. */
+  ref?: number;
+  role: string;
+  name: string;
+  label: string;
+  /** Checkbox / radio value attribute only; never a typed value. */
+  value?: string;
+  reason: HiddenReason;
+  /** Page coordinates (scroll and frame offsets included). */
+  rect: { left: number; top: number; width: number; height: number };
+  /** Hidden text near the control (a heading or sentence a person never sees). */
+  nearText: string;
+}
+
 export interface PageSnapshot {
   url: string;
   title: string;
@@ -52,6 +70,10 @@ export interface PageSnapshot {
   tables?: SnapshotTable[];
   /** Full detail only: each form's action, method and hidden inputs. */
   forms?: SnapshotForm[];
+  /** Concealed form controls, for the user's panel; absent when there are none. */
+  hiddenItems?: HiddenItem[];
+  /** Concealed controls beyond the listed ones. */
+  moreHiddenItems?: number;
 }
 
 export interface SnapshotHeading {
@@ -103,17 +125,24 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     if (rect && (Number(rect[2]) - Number(rect[4]) < CONCEAL_MIN_BOX || Number(rect[3]) - Number(rect[1]) < CONCEAL_MIN_BOX)) return true;
     return /^inset\(\s*(?:50|100)%/.test(st.clipPath ?? '');
   };
-  const boxHidden = (el: Element): boolean => {
+  const boxHidden = (el: Element, ownOpacity = true): boolean => {
     const win = concealWin(el);
-    const r = el.getBoundingClientRect();
-    if (tinyBox(r)) return true;
+    if (tinyBox(el.getBoundingClientRect())) return true;
     for (let n: Element | null = el; n; n = n.parentElement) {
       const st = win.getComputedStyle(n);
       // Only its own opacity: a faded ancestor is usually a scroll-reveal animation, shown once the page reaches it.
-      if (n === el && st.opacity !== '' && Number(st.opacity) < CONCEAL_MIN_OPACITY) return true;
+      if (ownOpacity && n === el && st.opacity !== '' && Number(st.opacity) < CONCEAL_MIN_OPACITY) return true;
       if (clippedAway(st)) return true;
+    }
+    return false;
+  };
+  // Inside a box folded to nothing. Counted for form controls only: closed tab panels and accordions fold their links away too.
+  const collapsedAway = (el: Element): boolean => {
+    const win = concealWin(el);
+    for (let n = el.parentElement; n; n = n.parentElement) {
+      const st = win.getComputedStyle(n);
       const clips = [st.overflow, st.overflowX, st.overflowY].some((v) => !!v && v !== 'visible');
-      if (n !== el && clips && tinyBox(n.getBoundingClientRect())) return true;
+      if (clips && tinyBox(n.getBoundingClientRect())) return true;
     }
     return false;
   };
@@ -121,6 +150,14 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
   const offDocument = (el: Element): boolean => {
     const win = concealWin(el);
     const r = el.getBoundingClientRect();
+    // Measured inside the nearest box that scrolls: a sidebar scrolled past its search field still reaches it.
+    for (let n = el.parentElement; n; n = n.parentElement) {
+      const st = win.getComputedStyle(n);
+      if (![st.overflowX, st.overflowY].some((v) => v === 'auto' || v === 'scroll' || v === 'hidden')) continue;
+      if (n.scrollHeight <= n.clientHeight + 1 && n.scrollWidth <= n.clientWidth + 1) continue;
+      const q = n.getBoundingClientRect();
+      return r.right - q.left + n.scrollLeft <= 0 || r.bottom - q.top + n.scrollTop <= 0;
+    }
     return r.right + win.scrollX <= 0 || r.bottom + win.scrollY <= 0;
   };
   const textHidden = (el: Element): boolean => {
@@ -135,7 +172,8 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     const size = parseFloat(st.fontSize);
     return !Number.isNaN(size) && size < CONCEAL_MIN_FONT;
   };
-  const labelShown = (label: Element | null): boolean => !!label && !!(label.textContent ?? '').trim() && !boxHidden(label) && !offDocument(label) && !textHidden(label);
+  // A label without text still shows when it has a box: a photo to pick, a drawn switch.
+  const labelShown = (label: Element | null): boolean => !!label && !boxHidden(label) && !offDocument(label) && !collapsedAway(label) && (!(label.textContent ?? '').trim() || !textHidden(label));
   const hasShownLabel = (el: Element): boolean => {
     const labels = Array.from((el as HTMLInputElement).labels ?? []);
     const wrapping = el.closest('label');
@@ -146,10 +184,24 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     }
     return labels.some(labelShown);
   };
+  // A transparent control laid over what the person does see (a drawn switch, an upload button) is that thing's click target.
+  const coversVisual = (el: Element): boolean => {
+    const p = el.parentElement;
+    if (!p) return false;
+    if (Array.from(p.childNodes).some((n) => n.nodeType === 3 && !!(n.nodeValue ?? '').trim()) && !boxHidden(p) && !textHidden(p)) return true;
+    const r = el.getBoundingClientRect();
+    const over = (o: Element): boolean => {
+      const q = o.getBoundingClientRect();
+      return q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top;
+    };
+    return Array.from(p.children).some((c) => c !== el && !c.matches(CONCEAL_CONTROL) && over(c) && !boxHidden(c));
+  };
   const concealed = (el: Element): boolean => {
     if (el.tagName === 'LABEL') return boxHidden(el) || textHidden(el);
     if (!el.matches(CONCEAL_CONTROL)) return boxHidden(el);
-    return (boxHidden(el) || offDocument(el)) && !hasShownLabel(el);
+    if (hasShownLabel(el)) return false;
+    if (boxHidden(el, false) || offDocument(el) || collapsedAway(el)) return true;
+    return boxHidden(el) && !coversVisual(el);
   };
   // CONCEALED end
   const passwordLike = (input: HTMLInputElement): boolean => {
@@ -611,6 +663,72 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
         }),
       }
     : {};
+  // Hidden form controls for the user's notice. A control that is not displayed at all (display:none) is no trap.
+  const MAX_HIDDEN_ITEMS = 20;
+  const MAX_NEAR_LEVELS = 3;
+  const HIDDEN_OWN_TEXT = 'label,select,textarea,option,script,style,noscript,template';
+  const rendered = (el: Element): boolean => {
+    const win = concealWin(el);
+    if (win.getComputedStyle(el).visibility === 'hidden') return false;
+    for (let n: Element | null = el; n; n = n.parentElement) if (n.hasAttribute('hidden') || win.getComputedStyle(n).display === 'none') return false;
+    return true;
+  };
+  const hiddenReason = (el: Element): HiddenReason => {
+    if (tinyBox(el.getBoundingClientRect())) return 'tiny';
+    const opacity = concealWin(el).getComputedStyle(el).opacity;
+    if (opacity !== '' && Number(opacity) < CONCEAL_MIN_OPACITY) return 'transparent';
+    return boxHidden(el) || collapsedAway(el) ? 'clipped' : 'off-page';
+  };
+  // A control only folded away with its panel (a closed accordion) is refused like the rest but is no news for the user.
+  const foldedOnly = (el: Element): boolean => collapsedAway(el) && !boxHidden(el) && !offDocument(el);
+  // An off-canvas menu parks its whole panel, links and all, off the page until it is opened.
+  const parkedPanel = (el: Element): boolean => {
+    if (!offDocument(el) || boxHidden(el)) return false;
+    let panel: Element = el;
+    for (let n = el.parentElement; n && offDocument(n); n = n.parentElement) panel = n;
+    return panel !== el && !!panel.querySelector('a[href],button');
+  };
+  const nearHidden = new Map<Element, string>();
+  const hiddenTextNear = (el: Element): string => {
+    let box: Element = el;
+    for (let i = 0; i < MAX_NEAR_LEVELS && box.parentElement && box.parentElement !== el.ownerDocument.body; i++) box = box.parentElement;
+    const cached = nearHidden.get(box);
+    if (cached !== undefined) return cached;
+    const parts: string[] = [];
+    const tw = box.ownerDocument.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    for (let n = tw.nextNode(); n && parts.length < 40; n = tw.nextNode()) {
+      const p = n.parentElement;
+      const text = clean(n.nodeValue, 200);
+      if (p && text && !p.closest(HIDDEN_OWN_TEXT) && (boxHidden(p) || textHidden(p))) parts.push(text);
+    }
+    const near = clean(parts.join(' '), 200);
+    nearHidden.set(box, near);
+    return near;
+  };
+  const hiddenLabel = (el: Element): string => {
+    const labels = new Set<Element>(Array.from((el as HTMLInputElement).labels ?? []));
+    const wrapping = el.closest('label');
+    if (wrapping) labels.add(wrapping);
+    return clean(Array.from(labels).map((l) => l.textContent).join(' ') || el.getAttribute('aria-label'), 80);
+  };
+  const hiddenItemOf = (el: Element): HiddenItem => {
+    const r = rectOf(el);
+    const type = el.tagName === 'INPUT' ? (el as HTMLInputElement).type : '';
+    const value = (type === 'checkbox' || type === 'radio') && el.hasAttribute('value') ? clean(el.getAttribute('value'), 40) : '';
+    const ref = refs.findIndex((w) => w.deref() === el) + 1;
+    return {
+      ...(ref ? { ref } : {}),
+      role: roleOf(el),
+      name: clean(el.getAttribute('name') || el.id, 40),
+      label: hiddenLabel(el),
+      ...(value ? { value } : {}),
+      reason: hiddenReason(el),
+      rect: { left: Math.round(r.left + window.scrollX), top: Math.round(r.top + window.scrollY), width: Math.round(r.width), height: Math.round(r.height) },
+      nearText: hiddenTextNear(el),
+    };
+  };
+  const hiddenControls = found.filter((el) => el.matches(CONCEAL_CONTROL) && rendered(el) && concealed(el) && !foldedOnly(el) && !parkedPanel(el));
+  const hiddenItems = hiddenControls.slice(0, MAX_HIDDEN_ITEMS).map(hiddenItemOf);
   return {
     ...extras,
     url: location.href,
@@ -625,6 +743,7 @@ export function domSnapshot(opts: { maxElements: number; maxOffscreen: number; m
     textTruncated: truncated,
     focused,
     ...(captcha ? { captcha: true } : {}),
+    ...(hiddenItems.length ? { hiddenItems, ...(hiddenControls.length > hiddenItems.length ? { moreHiddenItems: hiddenControls.length - hiddenItems.length } : {}) } : {}),
     ...(opts.includeMeta ? { meta } : {}),
   };
 }

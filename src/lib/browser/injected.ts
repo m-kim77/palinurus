@@ -241,17 +241,24 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
     if (rect && (Number(rect[2]) - Number(rect[4]) < CONCEAL_MIN_BOX || Number(rect[3]) - Number(rect[1]) < CONCEAL_MIN_BOX)) return true;
     return /^inset\(\s*(?:50|100)%/.test(st.clipPath ?? '');
   };
-  const boxHidden = (el: Element): boolean => {
+  const boxHidden = (el: Element, ownOpacity = true): boolean => {
     const win = concealWin(el);
-    const r = el.getBoundingClientRect();
-    if (tinyBox(r)) return true;
+    if (tinyBox(el.getBoundingClientRect())) return true;
     for (let n: Element | null = el; n; n = n.parentElement) {
       const st = win.getComputedStyle(n);
       // Only its own opacity: a faded ancestor is usually a scroll-reveal animation, shown once the page reaches it.
-      if (n === el && st.opacity !== '' && Number(st.opacity) < CONCEAL_MIN_OPACITY) return true;
+      if (ownOpacity && n === el && st.opacity !== '' && Number(st.opacity) < CONCEAL_MIN_OPACITY) return true;
       if (clippedAway(st)) return true;
+    }
+    return false;
+  };
+  // Inside a box folded to nothing. Counted for form controls only: closed tab panels and accordions fold their links away too.
+  const collapsedAway = (el: Element): boolean => {
+    const win = concealWin(el);
+    for (let n = el.parentElement; n; n = n.parentElement) {
+      const st = win.getComputedStyle(n);
       const clips = [st.overflow, st.overflowX, st.overflowY].some((v) => !!v && v !== 'visible');
-      if (n !== el && clips && tinyBox(n.getBoundingClientRect())) return true;
+      if (clips && tinyBox(n.getBoundingClientRect())) return true;
     }
     return false;
   };
@@ -259,6 +266,14 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
   const offDocument = (el: Element): boolean => {
     const win = concealWin(el);
     const r = el.getBoundingClientRect();
+    // Measured inside the nearest box that scrolls: a sidebar scrolled past its search field still reaches it.
+    for (let n = el.parentElement; n; n = n.parentElement) {
+      const st = win.getComputedStyle(n);
+      if (![st.overflowX, st.overflowY].some((v) => v === 'auto' || v === 'scroll' || v === 'hidden')) continue;
+      if (n.scrollHeight <= n.clientHeight + 1 && n.scrollWidth <= n.clientWidth + 1) continue;
+      const q = n.getBoundingClientRect();
+      return r.right - q.left + n.scrollLeft <= 0 || r.bottom - q.top + n.scrollTop <= 0;
+    }
     return r.right + win.scrollX <= 0 || r.bottom + win.scrollY <= 0;
   };
   const textHidden = (el: Element): boolean => {
@@ -273,7 +288,8 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
     const size = parseFloat(st.fontSize);
     return !Number.isNaN(size) && size < CONCEAL_MIN_FONT;
   };
-  const labelShown = (label: Element | null): boolean => !!label && !!(label.textContent ?? '').trim() && !boxHidden(label) && !offDocument(label) && !textHidden(label);
+  // A label without text still shows when it has a box: a photo to pick, a drawn switch.
+  const labelShown = (label: Element | null): boolean => !!label && !boxHidden(label) && !offDocument(label) && !collapsedAway(label) && (!(label.textContent ?? '').trim() || !textHidden(label));
   const hasShownLabel = (el: Element): boolean => {
     const labels = Array.from((el as HTMLInputElement).labels ?? []);
     const wrapping = el.closest('label');
@@ -284,10 +300,24 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
     }
     return labels.some(labelShown);
   };
+  // A transparent control laid over what the person does see (a drawn switch, an upload button) is that thing's click target.
+  const coversVisual = (el: Element): boolean => {
+    const p = el.parentElement;
+    if (!p) return false;
+    if (Array.from(p.childNodes).some((n) => n.nodeType === 3 && !!(n.nodeValue ?? '').trim()) && !boxHidden(p) && !textHidden(p)) return true;
+    const r = el.getBoundingClientRect();
+    const over = (o: Element): boolean => {
+      const q = o.getBoundingClientRect();
+      return q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top;
+    };
+    return Array.from(p.children).some((c) => c !== el && !c.matches(CONCEAL_CONTROL) && over(c) && !boxHidden(c));
+  };
   const concealed = (el: Element): boolean => {
     if (el.tagName === 'LABEL') return boxHidden(el) || textHidden(el);
     if (!el.matches(CONCEAL_CONTROL)) return boxHidden(el);
-    return (boxHidden(el) || offDocument(el)) && !hasShownLabel(el);
+    if (hasShownLabel(el)) return false;
+    if (boxHidden(el, false) || offDocument(el) || collapsedAway(el)) return true;
+    return boxHidden(el) && !coversVisual(el);
   };
   // CONCEALED end
   const CREDENTIAL_PARAM = /([?&#;][^=&#]*(?:token|secret|pass|key|auth|session|sid|sig|code|csrf|xsrf|jwt|nonce|ticket)[^=&#]*=)[^&#]*/gi;

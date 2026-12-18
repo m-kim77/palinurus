@@ -88,6 +88,15 @@ describe('elements a person cannot see', () => {
     expect(s.elements.every((e) => !e.concealed)).toBe(true);
   });
 
+  it('does not flag a hidden radio whose label is a picture', () => {
+    document.body.innerHTML = '<label id="l"><input type="radio" name="photo" value="01" style="opacity:0.01"><img src="a.jpg" alt="Cover"></label>';
+    size(document.getElementById('l')!, 200, 210);
+    size(document.querySelector('input')!, 1, 1);
+    const s = snap();
+    expect(s.elements.some((e) => e.concealed)).toBe(false);
+    expect(s.hiddenItems).toBeUndefined();
+  });
+
   it('does not flag a carousel slide waiting left of the page', () => {
     document.body.innerHTML = '<button style="opacity:1">Next place</button>';
     size(document.querySelector('button')!, 460, 441, -664, 10);

@@ -9,6 +9,7 @@ import type { BridgePending } from './bridge-ask';
 import type { CaptchaPending } from './captcha-ask';
 import type { PersonalPending } from './components/PersonalCard';
 import type { IdentityPending, UnlockPending } from './identity-ask';
+import type { HiddenItemsPending } from './hidden-items-ask';
 import type { TabSlowPending } from './tab-slow-ask';
 
 export interface CardKinds {
@@ -18,6 +19,7 @@ export interface CardKinds {
   unlock: UnlockPending;
   personal: PersonalPending;
   tabslow: TabSlowPending;
+  hiddenitems: HiddenItemsPending;
 }
 
 export type CardKind = keyof CardKinds;
@@ -29,6 +31,9 @@ export interface CardOwner {
 }
 
 export type BridgeCard = { [K in CardKind]: { id: string; kind: K; card: CardKinds[K]; owner: CardOwner } }[CardKind];
+
+/** Cards that only inform: nothing waits on the user. */
+export const isNotice = (c: { kind: CardKind }): boolean => c.kind === 'tabslow' || c.kind === 'hiddenitems';
 
 let seq = 1;
 
@@ -62,9 +67,9 @@ export class CardQueue {
   private cards: readonly BridgeCard[] = [];
   private readonly listeners = new Set<() => void>();
 
-  /** The cards in the order they came; the first is the one shown. A slow-tab notice never hides a question: it comes after them. */
+  /** The cards in the order they came; the first is the one shown. A notice (slow tab, hidden fields) never hides a question: it comes after them. */
   all(): readonly BridgeCard[] {
-    return [...this.cards.filter((c) => c.kind !== 'tabslow'), ...this.cards.filter((c) => c.kind === 'tabslow')];
+    return [...this.cards.filter((c) => !isNotice(c)), ...this.cards.filter(isNotice)];
   }
 
   /**

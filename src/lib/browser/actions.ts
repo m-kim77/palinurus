@@ -53,6 +53,7 @@ import { parseKeyCombo } from './keys';
 import { networkLog } from './network';
 import { DEFAULT_PAGE_DETAIL, snapshotOptions, type PageDetail, type SnapshotOptions } from '../read/detail';
 import { shownSnapshot } from '../mask/snapshot';
+import { hiddenItems } from './hidden-items';
 
 /** What a snapshot is taken with: the page-side limits, plus how its credential-like values are masked. */
 export interface SnapshotRequest extends SnapshotOptions {
@@ -191,6 +192,8 @@ export class BrowserController {
     }
     const { rawSites, mask, ...opts } = request;
     const snap = await exec(this.tabId, domSnapshot, [opts]);
+    // The user is told what a person cannot see on this page; the AI's work goes on (the address is the tab's own, not the page's claim).
+    hiddenItems.publish(this.tabId, { url: tab.url ?? '', title: tab.title ?? '', items: snap.hiddenItems, more: snap.moreHiddenItems });
     // Every address in it (the page's, links', forms') is masked under its own site's policy.
     return shownSnapshot(snap, { rawSites: rawSites ?? [], mask });
   }

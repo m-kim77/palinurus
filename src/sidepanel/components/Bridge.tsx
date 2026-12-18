@@ -10,6 +10,7 @@ import { VaultUnlockCard } from './VaultUnlock';
 import { ConfirmButtons } from './ConfirmButtons';
 import { CaptchaCard } from './CaptchaCard';
 import { TabSlowCard } from './TabSlowCard';
+import { HiddenItemsCard } from './HiddenItemsCard';
 
 /** Where the bridge script is; the panel cannot know the checkout's path. */
 const SCRIPT = '/path/to/palinurus/mcp-bridge/src/index.ts';
@@ -118,9 +119,10 @@ function Record({ r }: { r: BridgeRecord }) {
   );
 }
 
-/** True while the MCP broker has any waiting approval / identity / vault / CAPTCHA card. */
+/** True while the MCP broker has any waiting approval / identity / vault / CAPTCHA card. The hidden-fields notice waits for no one. */
 export function hasBridgeWaitingCard(bridge?: BridgeState, only?: (card: BridgeCard) => boolean): boolean {
-  return !!(only ? bridge?.cards.filter(only).length : bridge?.cards.length);
+  const waiting = (bridge?.cards ?? []).filter((card) => card.kind !== 'hiddenitems' && (!only || only(card)));
+  return waiting.length > 0;
 }
 
 /**
@@ -158,6 +160,8 @@ function BridgeCardBody({ card }: { card: BridgeCard }) {
       return <IdentityConfirm pending={card.card} testPrefix="bridge-identity-confirm" />;
     case 'tabslow':
       return <TabSlowCard pending={card.card} />;
+    case 'hiddenitems':
+      return <HiddenItemsCard pending={card.card} testPrefix="bridge-hidden" />;
     case 'confirm':
       return <ConfirmCard p={card.card} />;
   }
