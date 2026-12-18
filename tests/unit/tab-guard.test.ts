@@ -106,12 +106,38 @@ describe('tabGuard', () => {
   });
 
   it('does not set a tab that was already false back to true after a move', async () => {
-    tabs.set(1, { id: 1, autoDiscardable: false });
-    tabs.set(9, { id: 9, autoDiscardable: true });
+    tabs.set(1, { id: 1, autoDiscardable: true });
+    tabs.set(9, { id: 9, autoDiscardable: false });
     const a = {};
     await tabGuard.acquire(1, a);
     await tabGuard.move(1, 9, a);
     tabGuard.release(9, a);
     expect(tabs.get(9)!.autoDiscardable).toBe(false);
+  });
+
+  it('reads the new tab itself on a move: the old tab being false does not stop it from being given back', async () => {
+    tabs.set(1, { id: 1, autoDiscardable: false });
+    tabs.set(9, { id: 9, autoDiscardable: true });
+    const a = {};
+    await tabGuard.acquire(1, a);
+    await tabGuard.move(1, 9, a);
+    expect(tabs.get(9)!.autoDiscardable).toBe(false);
+    tabGuard.release(9, a);
+    expect(tabs.get(9)!.autoDiscardable).toBe(true);
+  });
+
+  it('records a failed update on the new tab and gives nothing back', async () => {
+    tabs.set(1, { id: 1, autoDiscardable: true });
+    tabs.set(9, { id: 9, autoDiscardable: true });
+    const a = {};
+    await tabGuard.acquire(1, a);
+    failUpdate = true;
+    await tabGuard.move(1, 9, a);
+    failUpdate = false;
+    expect(tabGuard.failure(9)).toBeDefined();
+    updates.length = 0;
+    tabGuard.release(9, a);
+    await flush();
+    expect(updates).toHaveLength(0);
   });
 });

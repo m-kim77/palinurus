@@ -86,15 +86,8 @@ export const tabGuard = {
     const target = entries.get(newId);
     if (target) target.owners.add(owner);
     else {
-      const moved: GuardEntry = { owners: new Set([owner]), original: old.original, changed: old.changed, settled: false, setup: Promise.resolve() };
-      moved.setup = old.setup.then(async () => {
-        moved.original = old.original;
-        moved.changed = old.changed;
-        const ok = await chrome.tabs.update(newId, { autoDiscardable: false }).catch(() => null);
-        if (!ok) failures.set(newId, 'autoDiscardable could not be set');
-        moved.settled = true;
-      });
-      entries.set(newId, moved);
+      // The new tab is its own: its value is read now, not copied from the old one.
+      entries.set(newId, newEntry(newId, owner));
     }
     if (old.owners.size === 0) {
       entries.delete(oldId);
