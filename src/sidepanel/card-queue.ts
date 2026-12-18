@@ -9,6 +9,7 @@ import type { BridgePending } from './bridge-ask';
 import type { CaptchaPending } from './captcha-ask';
 import type { PersonalPending } from './components/PersonalCard';
 import type { IdentityPending, UnlockPending } from './identity-ask';
+import type { TabSlowPending } from './tab-slow-ask';
 
 export interface CardKinds {
   confirm: BridgePending;
@@ -16,6 +17,7 @@ export interface CardKinds {
   identity: IdentityPending;
   unlock: UnlockPending;
   personal: PersonalPending;
+  tabslow: TabSlowPending;
 }
 
 export type CardKind = keyof CardKinds;
@@ -60,9 +62,9 @@ export class CardQueue {
   private cards: readonly BridgeCard[] = [];
   private readonly listeners = new Set<() => void>();
 
-  /** The cards in the order they came; the first is the one shown. */
+  /** The cards in the order they came; the first is the one shown. A slow-tab notice never hides a question: it comes after them. */
   all(): readonly BridgeCard[] {
-    return this.cards;
+    return [...this.cards.filter((c) => c.kind !== 'tabslow'), ...this.cards.filter((c) => c.kind === 'tabslow')];
   }
 
   /**

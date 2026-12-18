@@ -29,7 +29,9 @@ import type { VaultUnlock } from './saved-fill';
 import type { WebOptions } from '../web/search';
 import { runWebTool } from '../web/tool';
 import { siteRefusal, type SitePolicy } from './sites';
-import { ACTIONS, answerOf, extrasText, performAction } from './action';
+import { ACTIONS, answerOf, extrasText, OWN_LIMIT, performUntimed, stepWord } from './action';
+import { checkBeforeAction, runTimed } from './timed-action';
+import type { ActionClock } from '../browser/action-deadline';
 import { stoppedWhileAsking } from './stopped';
 import { offSite, siteLimitRefusal, siteLimitStop } from './site-guard';
 import { maskContextOf, typedSecretMask } from '../mask/context';
@@ -84,6 +86,8 @@ export type ConfirmAnswer = boolean | { ok: boolean; note?: string };
 
 export interface ToolContext {
   personal?: PersonalAccess;
+  /** The workspace (MCP session) the run belongs to: slow-tab entries carry it so the panel shows them on its screen. */
+  workspace?: { lane: string; name: string };
   /** The tab actions apply to; with `tabs`, the scope's current tab (switch_tab and open_tab change it). */
   browser: BrowserController;
   /** The tabs a chat may use; absent = only `browser`'s tab (automation runs). */
@@ -227,6 +231,8 @@ export interface ToolOutput {
   voided?: boolean;
   /** The task reported its result (finish_item): the run ends here as finished. */
   final?: boolean;
+  /** The tab did not answer in time or needs the user (frozen, discarded): the action's outcome is unconfirmed and the tab is blocked until a state recheck. */
+  timedOut?: boolean;
   /** The user pressed Stop while a tool was waiting for them (e.g. request_user_action). */
   aborted?: boolean;
   /** Replaces describeCall's label once the action ran (a typed secret is masked). */
@@ -359,9 +365,17 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   if (ctx.delegated && DELEGATE_TOOL_NAMES.has(name)) return { text: REDELEGATION_REFUSED, error: true };
   if (name === 'list_tabs' || name === 'switch_tab' || name === 'open_tab' || name === 'close_tab') return tabTool(name, args, ctx);
   const b = ctx.browser;
+  // A tab that is frozen, discarded or left without an answer gets no page call until the user has looked (§5.2, §5.3).
+  if (PAGE_TOOLS.has(name)) {
+    const needs = await checkBeforeAction(ctx);
+    if (needs) return needs;
+  }
   try {
     if (PERSONAL_TOOLS.some(tool => tool.name === name)) return await runPersonal(name, args, ctx);
-    if (name === 'get_page') return getPage(ctx, args.detail);
+    if (name === 'get_page') {
+      const r = await runTimed(ctx, stepWord(name), (run) => getPage(run, args.detail));
+      return 'out' in r ? r.out : r.value;
+    }
     if (name === 'get_page_text') return await pageTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId);
     if (name === 'search_text') return await searchTextTool(b, args, typedSecretMask(ctx), ctx.sites, ctx.clientId);
     if (name === 'get_html') return await getHtmlTool(b, args, { detail: resolveDetail(undefined, ctx.pageDetail), rawSites: ctx.rawRequestSites ?? [], mask: typedSecretMask(ctx) });
@@ -487,16 +501,26 @@ async function executeToolInner(name: string, args: Record<string, unknown>, ctx
   }
 }
 
+/** The tools that go to the tab's page: checked against the tab's state before they run. */
+const PAGE_TOOLS = new Set([...ACTIONS, 'run_steps', 'fill_form', 'get_page', 'get_page_text', 'screenshot', 'find', 'ask_page', 'search_text', 'get_html']);
+
 /** One action as its own call: the action, then the page (only what changed when possible). */
 async function singleAction(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
-  const r = await performAction(name, args, ctx);
+  if (OWN_LIMIT.has(name)) return singleUntimed(name, args, ctx);
+  // 30 s from the action's start until its page is read (workspaces §5.3); waits for the user stop the clock.
+  const timedRun = await runTimed(ctx, stepWord(name), (run, clock) => singleUntimed(name, args, run, clock));
+  return 'out' in timedRun ? timedRun.out : timedRun.value;
+}
+
+async function singleUntimed(name: string, args: Record<string, unknown>, ctx: ToolContext, clock?: ActionClock): Promise<ToolOutput> {
+  const r = await performUntimed(name, args, ctx);
   if (r.status === 'refused') return { text: r.msg, error: true };
   if (r.status === 'failed') return { text: `Error: ${r.msg}`, error: true, fatal: r.fatal };
   if (r.status === 'declined') return { text: r.msg, error: true, declined: true };
   if (r.status === 'stopped') return { text: r.msg, error: true, fatal: true, step: r.step };
   if (r.status === 'aborted') return { text: r.msg, error: true, aborted: true, ...(r.step ? { step: r.step } : {}) };
   const extras = extrasText(r.extras);
-  const captcha = await checkCaptcha(ctx);
+  const captcha = await (clock ? clock.whilePaused(() => checkCaptcha(ctx)) : checkCaptcha(ctx));
   // Read again: the site limit may have changed during the action or the CAPTCHA wait.
   const out = await pageAfterAction(await withLatestPolicy(ctx), [r.msg, extras, captcha].filter(Boolean).join('\n'), true);
   if (out.fatal) return { ...out, step: r.step };

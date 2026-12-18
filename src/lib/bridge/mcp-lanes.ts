@@ -122,6 +122,11 @@ export class McpLanes {
   }
 
   /** The lane a session works in now, if it has one. */
+  /** The hub sessions that work in `lane` now (more than one while a replaced connection lingers). */
+  sessionsOf(lane: LaneId): string[] {
+    return [...this.conns].filter(([, c]) => c.lane === lane).map(([session]) => session);
+  }
+
   laneOf(session: string): LaneId | undefined {
     const lane = this.conns.get(session)?.lane;
     return lane && this.isLive(lane) ? lane : undefined;

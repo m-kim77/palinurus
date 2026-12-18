@@ -22,6 +22,12 @@ export { DELEGATE_TOOL_NAMES };
 /** Answered beside the action queue and without the run lock: they read or stop a run, never a tab (§4.5). */
 export const DIRECT_DELEGATE_TOOLS: ReadonlySet<string> = new Set(['get_delegate_result', 'stop_delegate']);
 
+/**
+ * Calls answered beside the session's action queue and the workspace lock: a delegated run's result
+ * and stop, and list_tabs (workspaces §5.3), so a stuck action never holds them up.
+ */
+export const isDirectCall = (name: string): boolean => DIRECT_DELEGATE_TOOLS.has(name) || name === 'list_tabs';
+
 /** What the offered delegation tools depend on. */
 export interface DelegateOffer {
   /** The labels of the connections chosen for delegated work. */

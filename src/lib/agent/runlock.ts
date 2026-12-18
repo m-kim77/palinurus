@@ -42,6 +42,10 @@ export const runLock = {
   get busy() {
     return anyBusy();
   },
+  /** How many workspaces (or the whole panel) hold a lock now. */
+  get activeCount() {
+    return held.size + (everything ? 1 : 0);
+  },
   /** Something that would overlap the workspace `key` runs: the whole panel is held, or that workspace is. */
   busyFor(key: string) {
     return everything || held.has(key);

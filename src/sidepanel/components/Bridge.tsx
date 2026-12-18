@@ -8,6 +8,7 @@ import { IdentityConfirm } from './IdentityConfirm';
 import { VaultUnlockCard } from './VaultUnlock';
 import { ConfirmButtons } from './ConfirmButtons';
 import { CaptchaCard } from './CaptchaCard';
+import { TabSlowCard } from './TabSlowCard';
 
 /** Where the bridge script is; the panel cannot know the checkout's path. */
 const SCRIPT = '/path/to/palinurus/mcp-bridge/src/index.ts';
@@ -154,6 +155,8 @@ function BridgeCardBody({ card }: { card: BridgeCard }) {
       return <VaultUnlockCard pending={card.card} testPrefix="bridge-vault-unlock" />;
     case 'identity':
       return <IdentityConfirm pending={card.card} testPrefix="bridge-identity-confirm" />;
+    case 'tabslow':
+      return <TabSlowCard pending={card.card} />;
     case 'confirm':
       return <ConfirmCard p={card.card} />;
   }

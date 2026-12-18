@@ -42,7 +42,12 @@ import { laneReadClient, laneRunTabs } from './bridge-lane';
 import { laneCard } from './bridge-pending';
 import { freshCards, useCardQueue, type CardKind, type CardKinds } from './card-queue';
 import type { PanelLanes } from './lanes';
-import { DELEGATE_TOOL_NAMES, DIRECT_DELEGATE_TOOLS, delegateAutoAllow, delegateLabels, delegateToolDefs, describeDelegateCall, runDelegateCall } from '../lib/bridge/delegate';
+import { DELEGATE_TOOL_NAMES, DIRECT_DELEGATE_TOOLS, isDirectCall, delegateAutoAllow, delegateLabels, delegateToolDefs, describeDelegateCall, runDelegateCall } from '../lib/bridge/delegate';
+import { followTabHealth } from './tab-slow-ask';
+import { goToTab } from './captcha-ask';
+import { listTabsOutput } from './bridge-list-tabs';
+import { maskContextOf } from '../lib/mask/context';
+import { tabHealth } from '../lib/browser/tab-health';
 import { createPanelDelegates, delegatePanelState, type PanelDelegates } from './bridge-delegate';
 import type { DelegateRecord } from '../lib/delegate';
 
@@ -158,6 +163,24 @@ export function useBridge(
   useEffect(() => () => {
     for (const id of runningIds.current) link.current?.cancelTerminal(id);
   }, []);
+  // Slow or stuck tabs (workspaces §5.2, §5.3): a card each, and a recheck when Chrome says a tab was discarded or frozen.
+  useEffect(() => {
+    const stopFollowing = followTabHealth({
+      cards: cardQueue,
+      stop: (lane) => {
+        for (const session of mcp.current?.sessionsOf(lane) ?? []) link.current?.cancelSession(session);
+      },
+      goTo: (tabId) => void goToTab(tabId),
+    });
+    const onUpdated = (tabId: number, info: { discarded?: boolean; frozen?: boolean }) => {
+      if (info.discarded !== undefined || info.frozen !== undefined) void tabHealth.onTabChanged(tabId);
+    };
+    chrome.tabs?.onUpdated?.addListener(onUpdated);
+    return () => {
+      stopFollowing();
+      chrome.tabs?.onUpdated?.removeListener(onUpdated);
+    };
+  }, [cardQueue]);
   useEffect(() => {
     const refresh = () => {
       // Offered while the vault is locked too: the call gets the user to open it in the panel.
@@ -399,10 +422,26 @@ export function useBridge(
       defaultWhenNoGrant: noGrantDefaultFor(verifiedSessionId, ownTerminalSessions(latest.current.terminal)),
     });
 
+  /**
+   * list_tabs: never behind the session's action queue or the workspace lock, so it answers while an action is
+   * stuck. The session's own assigned tabs only (none: an empty list, no lane is made for it); no page script.
+   */
+  const runListTabs = async (call: BridgeCall, signal: AbortSignal, settings: Settings): Promise<CallResult> => {
+    const lane = await mcp.current?.existingLane(call.session, signal, scopeOf(call));
+    if (signal.aborted) return { text: 'Cancelled.', error: true };
+    const store = latest.current.lanes.store;
+    const own = lane ? sessions.current.get(lane.id) : undefined;
+    const sessionId = call.provenSessionId ? claimSession(call, lane?.id).sessionId : undefined;
+    const ctx = { activeSecrets: own?.secrets, turnSecrets: new Set<string>(), rawRequestSites: rawRequestSites(settings) };
+    const owner = ownerOf(lane?.id, sessionId, ownTerminalSessions(latest.current.terminal));
+    return runRecorded(callRecords, clientLabel(call.client), call.name, describeCall(call.name, call.args), () => listTabsOutput({ ids: lane ? store.tabsOf(lane.id) : [], aliases: lane ? store.aliasNumbers(lane.id) : new Map(), current: own?.current ?? undefined, mask: maskContextOf(ctx) }), owner);
+  };
+
   const run = async (call: BridgeCall, signal: AbortSignal): Promise<CallResult> => {
     const { settings, folders, agentTabs: tabsCtrl } = latest.current;
     if (!settings) return { text: 'Palinurus is still starting.', error: true };
     if (DELEGATE_TOOL_NAMES.has(call.name)) return runDelegate(call, signal, settings);
+    if (call.name === 'list_tabs') return runListTabs(call, signal, settings);
     const sites = sitePolicy(settings);
     // The same reading as the offered list's: a locked vault is offered, and so it is run.
     const { vault, vaultLocked } = await bridgeVault();
@@ -560,6 +599,7 @@ export function useBridge(
       const ctx: ToolContext = {
         browser: scope.browser(),
         tabs: scope,
+        workspace: { lane: lane.id, name: lane.name },
         folderRights: rightsOf(lane.id, sessionId),
         vision: IMAGE_TOOLS.has(call.name),
         signal,
@@ -674,6 +714,7 @@ export function useBridge(
         endClient(readClient(lane));
         void endPersonalSessionMasks(lane);
         sessions.current.delete(lane);
+        tabHealth.clearLane(lane);
         endActivity(lane);
       },
       // Back on a proven new connection: the tabs stay, approvals and the last snapshot do not.
@@ -696,10 +737,10 @@ export function useBridge(
       onStatus: setStatus,
       run: (c, s) => runRef.current(c, s),
       // A delegated run's result and stop: never behind a browser action, never holding one up.
-      direct: (c) => DIRECT_DELEGATE_TOOLS.has(c.name),
+      direct: (c) => isDirectCall(c.name),
       // A session whose proof is under way waits here, outside the queue, so it holds up only itself.
       admit: async (c, s) => {
-        if (DIRECT_DELEGATE_TOOLS.has(c.name)) await lanes.existingLane(c.session, s, scopeOf(c));
+        if (isDirectCall(c.name)) await lanes.existingLane(c.session, s, scopeOf(c));
         else await lanes.laneFor(c.session, c.client, s, scopeOf(c));
       },
       onRegister: (session, key) => lanes.register(session, key),

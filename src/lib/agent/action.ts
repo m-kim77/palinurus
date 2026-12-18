@@ -21,6 +21,9 @@ import { defaultIdentityDeps, runIdentityFill } from '../identity/fill';
 import { isIdentitySubmit } from '../identity/hints';
 import { briefSection, type BriefRaw } from '../read/brief';
 import { sleep } from '../timers';
+import { t } from '../i18n';
+import { runTimed } from './timed-action';
+import { runLock } from './runlock';
 import { isAllowedSecretOrigin, sessionActiveSecrets, touchVaultActivity } from '../vault/store';
 import { contextVaultEntries, openVaultEntries, pickSavedEntry } from './saved-fill';
 import { originOfUrl } from './allow';
@@ -64,7 +67,8 @@ export interface ActionExtras {
 
 export type ActionResult =
   | { status: 'done'; msg: string; extras: ActionExtras; step?: Step; secretValue?: string; navigated?: boolean }
-  | { status: 'failed'; msg: string; fatal?: boolean; step?: Step }
+  /** `timedOut`: the tab did not answer in time (or is frozen or discarded); whether the action happened is unconfirmed. */
+  | { status: 'failed'; msg: string; fatal?: boolean; step?: Step; timedOut?: boolean }
   /** Refused before anything happened (site limit, look-only run, unattended vault use). */
   | { status: 'refused'; msg: string }
   | { status: 'declined'; msg: string; what: string }
@@ -88,8 +92,25 @@ interface Ran {
   secretValue?: string;
 }
 
-/** Runs one action through every check a single call has. Never throws: a failure is a result. */
+/** The words for what the panel shows while the action waits on its tab. */
+export const stepWord = (name: string): string => (name === 'navigate' || name === 'reload' || name === 'go_back' || name === 'go_forward' ? t('이동 중', 'navigating') : t('화면 읽는 중', 'reading the page'));
+
+/** Tools with a time limit of their own: the 30 s limit would cut them short. */
+export const OWN_LIMIT = new Set(['wait', 'load_all']);
+
+/**
+ * Runs one action under the 30 s limit (workspaces §5.3) through every check a single call has.
+ * Never throws: a failure, a timeout included, is a result.
+ */
 export async function performAction(name: string, args: Record<string, unknown>, ctx: ToolContext, opts: ActionOptions = {}): Promise<ActionResult> {
+  if (OWN_LIMIT.has(name)) return performUntimed(name, args, ctx, opts);
+  const r = await runTimed(ctx, stepWord(name), (run) => performUntimed(name, args, run, opts));
+  if ('value' in r) return r.value;
+  return { status: 'failed', msg: r.out.text, timedOut: true };
+}
+
+/** Runs one action through every check a single call has, without the time limit (the caller holds one). Never throws: a failure is a result. */
+export async function performUntimed(name: string, args: Record<string, unknown>, ctx: ToolContext, opts: ActionOptions = {}): Promise<ActionResult> {
   try {
     return stoppedIfAborted(await performChecked(name, args, ctx, opts), ctx);
   } catch (e) {
@@ -375,7 +396,8 @@ async function fillIdentity(ctx: ToolContext, args: Record<string, unknown>): Pr
   if (filled.declined) return { declined: filled.message };
   if (!filled.ok) throw new Error(filled.message);
   // The form often sits in a popup window behind the browser: the user has to see it now.
-  await bringTabToFront(b.tabId);
+  // Another workspace running now: its front tab must not be taken from the user; the notification points them here.
+  if (runLock.activeCount <= 1) await bringTabToFront(b.tabId);
   return { msg: filled.message, step: { action: 'identity', value: filled.profileLabel } };
 }
 

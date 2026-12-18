@@ -13,6 +13,7 @@ import { t } from '../i18n';
 import type { ActivityState, RunningSessionInfo, TaskStatus } from '../native/protocol';
 import type { TerminalViewMode } from '../settings-store';
 import { GROUP_TITLE } from './tabgroup';
+import { tabGuard } from './tab-guard';
 
 /** Maximum number of agent-opened (closable) tabs allowed concurrently (Design #27). */
 export const MAX_AGENT_TABS = 6;
@@ -127,6 +128,8 @@ export interface AgentTabTrackerOptions {
   onBeforeDiscard?: (tabId: number) => Promise<void>;
   onTabRemoved?: (tabId: number) => void;
   onTabReplaced?: (oldId: number, newId: number) => void;
+  /** A run needs the tab now (also while it waits for an approval or help): never discarded. Default: the tab is held by the tab guard. */
+  isInUse?: (tabId: number) => boolean;
   now?: () => number;
 }
 
@@ -276,6 +279,7 @@ export class AgentTabTracker {
       if (this.disposed || this.running) break;
       if (entry.discarded || entry.deferredBecauseActive) continue;
       if (currentNow - entry.lastUsedAt < this.idleDiscardMs) continue;
+      if (this.inUse(id)) continue;
 
       const tab = await chrome.tabs.get(id).catch(() => null);
       if (this.disposed || this.running) break;
@@ -300,8 +304,14 @@ export class AgentTabTracker {
       }
       if (this.disposed || this.running) break;
 
+      // A run may have taken the tab while the awaits above ran: checked again right before the discard.
+      if (this.inUse(id)) continue;
       await chrome.tabs.update(id, { autoDiscardable: true }).catch(() => {});
       if (this.disposed || this.running) break;
+      if (this.inUse(id)) {
+        await chrome.tabs.update(id, { autoDiscardable: false }).catch(() => {});
+        continue;
+      }
 
       const result = await chrome.tabs.discard?.(id).catch(() => undefined);
       if (!result) continue;
@@ -378,6 +388,10 @@ export class AgentTabTracker {
     this.disposed = true;
     this.clearTimer();
     this.listeners.clear();
+  }
+
+  private inUse(tabId: number): boolean {
+    return (this.opts.isInUse ?? ((id: number) => tabGuard.isGuarded(id)))(tabId);
   }
 
   private clearTimer(): void {

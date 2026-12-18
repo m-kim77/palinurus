@@ -65,7 +65,7 @@ export interface LinkOptions {
    */
   admit?: (call: BridgeCall, signal: AbortSignal) => Promise<void>;
   /**
-   * Calls that never act on a tab (a delegated run's result and stop): once admitted they run at
+   * Calls that never act on a tab or its page (a delegated run's result and stop, the tab list): once admitted they run at
    * once, beside their session's queue, so a long wait never holds up the browser actions and a stop never
    * waits behind one.
    */
