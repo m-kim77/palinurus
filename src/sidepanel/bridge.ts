@@ -24,7 +24,7 @@ import { endClient, forgetClient } from '../lib/read/store';
 import { MAX_AGENT_TABS } from '../lib/browser/agent-tabs';
 import { TabScope } from '../lib/browser/tabscope';
 import type { FolderSource } from '../lib/files/store';
-import { laneFolderRights, noGrantDefaultFor, offeredFolderRights, subscribeLaneGrants } from '../lib/files/rights';
+import { laneFolderRights, offeredFolderRights, subscribeLaneGrants } from '../lib/files/rights';
 import { grantProvenTerminalLane, setTerminalGrant } from '../lib/files/terminal-grants';
 import { t } from '../lib/i18n';
 import { rawRequestSites, readerChoice, sitePolicy, type Settings } from '../lib/settings';
@@ -423,8 +423,8 @@ export function useBridge(
     laneFolderRights(laneId, {
       enabled: () => !!latest.current.settings?.sessionScreen,
       connected: () => latest.current.folders,
-      // The verified id only: a refused or spoofed terminal claim has none, so the call counts as external.
-      defaultWhenNoGrant: noGrantDefaultFor(verifiedSessionId, ownTerminalSessions(latest.current.terminal)),
+      // Every start of the panel's own CLI sessions has an explicit grant (an empty one for no project), so a lane without one is external or not proven yet.
+      defaultWhenNoGrant: 'none',
     });
 
   /**

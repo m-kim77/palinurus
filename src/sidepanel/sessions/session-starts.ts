@@ -15,7 +15,7 @@ export interface StartedRights {
   /** The project's name; absent when the session started without a project. */
   projectName?: string;
   rights: SessionRights;
-  /** The panel's own file tools' grant for this session; absent without a project (the lane then keeps the default). */
+  /** The panel's own file tools' grant for this session: empty for a start without a project. */
   grant?: LaneGrant;
   /** The thinking depth the start asked for; absent: the CLI's own default. */
   effort?: string;

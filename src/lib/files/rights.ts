@@ -117,15 +117,6 @@ export function offeredFolderRights(connected: () => readonly FolderSource[], pr
 export type NoGrantDefault = 'all-ro' | 'none';
 
 /**
- * What a call with this verified terminal session id gets while its lane has no grant: the panel's
- * own CLI sessions keep every folder read-only, anything else (no id, a refused or spoofed claim,
- * an id the panel did not start) is an external MCP session and gets none.
- */
-export function noGrantDefaultFor(verifiedSessionId: string | undefined, ownTerminalSessions: readonly string[]): NoGrantDefault {
-  return verifiedSessionId && ownTerminalSessions.includes(verifiedSessionId) ? 'all-ro' : 'none';
-}
-
-/**
  * Ties the registry to a lane store: grants of an earlier store are cleared (lane ids restart with
  * each store), and a lane's grant is dropped when the lane ends, so the registry does not grow.
  */

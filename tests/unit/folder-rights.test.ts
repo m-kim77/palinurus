@@ -23,7 +23,6 @@ import {
   laneGrant,
   laneGrantOf,
   loadingGrant,
-  noGrantDefaultFor,
   releaseGrantsOnEnd,
   listFilesWithRights,
   readOnlyAll,
@@ -163,20 +162,18 @@ describe('file tools check the rights of their lane', () => {
 
 describe('a lane without a grant, with the session screen on', () => {
   const OWN = ['term-1'];
-  const list = async (verified: string | undefined, laneId = 'nogrant') =>
-    (await listFilesWithRights(laneFolderRights(laneId, { enabled: () => true, connected: () => ALL, defaultWhenNoGrant: noGrantDefaultFor(verified, OWN) }))).map((e) => e.path);
+  const list = async (_claim: string | undefined, laneId = 'nogrant') =>
+    (await listFilesWithRights(laneFolderRights(laneId, { enabled: () => true, connected: () => ALL, defaultWhenNoGrant: 'none' }))).map((e) => e.path);
 
   it('gives an external MCP session no folders', async () => {
     expect(await list(undefined)).toEqual([]);
     expect(await list('some-other-id')).toEqual([]);
   });
 
-  it("gives the panel's own CLI session every folder, read only", async () => {
+  it("gives the panel's own CLI session no folder until its start grant is set (never every folder)", async () => {
     const verified = verifyTerminalClaim('term-1', 'term-1', OWN);
     expect(verified.refused).toBeUndefined();
-    expect(await list(verified.sessionId, 'lane-own')).toContain('private/key.txt');
-    const rights = laneFolderRights('lane-own', { enabled: () => true, connected: () => ALL, defaultWhenNoGrant: noGrantDefaultFor(verified.sessionId, OWN) });
-    await expect(getFileWithRights(rights, 'docs/a.txt', 'rw')).rejects.toThrow(/read-only/);
+    expect(await list(verified.sessionId, 'lane-own')).toEqual([]);
   });
 
   it('counts a refused (spoofed) terminal claim as external', async () => {

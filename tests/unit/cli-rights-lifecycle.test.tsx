@@ -154,6 +154,12 @@ describe('rights of a CLI start', () => {
     await flush();
     expect(await storedCliStartIds()).toEqual([]);
     expect(latest.startedOf.get('s1')?.rights.folders).toEqual([]);
+    // "No project" is an explicit, empty grant: the session's lane sees no folder, not every connected one.
+    expect(terminalGrantOf('s1')).toMatchObject({ folders: [] });
+    grantProvenTerminalLane('lane-none', 's1');
+    expect(laneGrantOf('lane-none')).toMatchObject({ folders: [] });
+    expect(laneGrantOf('lane-none')?.loading).toBeUndefined();
+    setLaneGrant('lane-none', undefined);
 
     expect(parseCliStart({ version: 2, projectId: 'p', rights: {}, sessionVersion: 1, internet: true })).toBeNull();
     expect(parseCliStart({ version: 1, projectId: 'p', rights: { a: 'root' }, sessionVersion: 1, internet: true })).toBeNull();
