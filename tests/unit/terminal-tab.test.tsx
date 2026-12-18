@@ -166,6 +166,9 @@ describe('TerminalTab', () => {
   let root: Root;
 
   beforeEach(() => {
+    // happy-dom lays nothing out; the terminal only reports a size from a container that has one.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
     setLang('ko');
     host = document.createElement('div');
     document.body.append(host);
@@ -175,6 +178,7 @@ describe('TerminalTab', () => {
   afterEach(() => {
     act(() => root.unmount());
     host.remove();
+    vi.restoreAllMocks();
   });
 
   it('shows a coming-soon notice when not on macOS', () => {

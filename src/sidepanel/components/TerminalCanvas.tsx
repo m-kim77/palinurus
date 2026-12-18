@@ -83,6 +83,11 @@ export function createXtermAdapter(): TerminalAdapter {
   };
 }
 
+/** Below these a measurement was taken while the panel is opening or hidden; it is never sent to the PTY. */
+export const MIN_CONTAINER_PX = 100;
+export const MIN_TERMINAL_COLS = 30;
+export const MIN_TERMINAL_ROWS = 3;
+
 export interface TerminalCanvasProps {
   active: boolean;
   sessionId: string | null;
@@ -115,19 +120,30 @@ export function TerminalCanvas({
   const callbacksRef = useRef({ onInput, onResize, onSizeReady, active, sessionId });
   callbacksRef.current = { onInput, onResize, onSizeReady, active, sessionId };
 
-  const fitAndReport = (forceNotifyResize = true) => {
+  /** Fits and returns the size, or null while the container is hidden or too small to be a real measurement. */
+  const measure = (): { cols: number; rows: number } | null => {
     const adapter = adapterRef.current;
-    if (!adapter || !callbacksRef.current.active) return;
+    const container = containerRef.current;
+    if (!adapter || !container) return null;
+    if (container.clientWidth < MIN_CONTAINER_PX || container.clientHeight < MIN_CONTAINER_PX) return null;
     adapter.fit();
-    const cols = Math.max(1, Math.round(adapter.cols));
-    const rows = Math.max(1, Math.round(adapter.rows));
-    callbacksRef.current.onSizeReady?.({ cols, rows });
+    const cols = Math.round(adapter.cols);
+    const rows = Math.round(adapter.rows);
+    if (cols < MIN_TERMINAL_COLS || rows < MIN_TERMINAL_ROWS) return null;
+    return { cols, rows };
+  };
+
+  const fitAndReport = () => {
+    if (!callbacksRef.current.active) return;
+    const size = measure();
+    if (!size) return;
+    callbacksRef.current.onSizeReady?.(size);
     const sid = callbacksRef.current.sessionId;
-    if (!sid || !forceNotifyResize) return;
+    if (!sid) return;
     const prev = lastSentRef.current;
-    if (prev && prev.sessionId === sid && prev.cols === cols && prev.rows === rows) return;
-    lastSentRef.current = { sessionId: sid, cols, rows };
-    callbacksRef.current.onResize(cols, rows);
+    if (prev && prev.sessionId === sid && prev.cols === size.cols && prev.rows === size.rows) return;
+    lastSentRef.current = { sessionId: sid, ...size };
+    callbacksRef.current.onResize(size.cols, size.rows);
   };
 
   useEffect(() => {
@@ -136,14 +152,9 @@ export function TerminalCanvas({
     const adapter = (factoryRef.current ?? createXtermAdapter)();
     adapterRef.current = adapter;
     adapter.open(container);
-    // Initial measure: record size for `start` and seed baseline dimensions for active session.
-    adapter.fit();
-    const initCols = Math.max(1, Math.round(adapter.cols));
-    const initRows = Math.max(1, Math.round(adapter.rows));
-    callbacksRef.current.onSizeReady?.({ cols: initCols, rows: initRows });
-    if (callbacksRef.current.sessionId) {
-      lastSentRef.current = { sessionId: callbacksRef.current.sessionId, cols: initCols, rows: initRows };
-    }
+    // The PTY's size is unknown here (a reattached session keeps its old one), so nothing is
+    // recorded as sent: the first real measurement always goes out.
+    fitAndReport();
 
     const inputDisp = adapter.onData((data) => {
       callbacksRef.current.onInput(data);
@@ -156,13 +167,25 @@ export function TerminalCanvas({
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(() => {
-        fitAndReport(true);
+        fitAndReport();
       });
       observer.observe(container);
     }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') fitAndReport();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('resize', fitAndReport);
+    let disposed = false;
+    void document.fonts?.ready.then(() => {
+      if (!disposed) fitAndReport();
+    });
 
     return () => {
+      disposed = true;
       observer?.disconnect();
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('resize', fitAndReport);
       unsubOutput();
       inputDisp.dispose();
       adapter.dispose();
@@ -174,8 +197,8 @@ export function TerminalCanvas({
   // Re-fit when the top drawer opens/closes, when the tab becomes visible, or when a session attaches.
   useEffect(() => {
     if (!active) return;
-    fitAndReport(true);
-    const raf = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame(() => fitAndReport(true)) : 0;
+    fitAndReport();
+    const raf = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame(() => fitAndReport()) : 0;
     return () => {
       if (raf && typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(raf);
     };
