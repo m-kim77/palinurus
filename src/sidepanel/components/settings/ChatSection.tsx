@@ -17,6 +17,15 @@ interface SectionProps {
 export function ChatSection({ settings, save, terminal }: SectionProps) {
   return (
     <>
+      <section id="set-session-screen">
+        <Check
+          testId="session-screen"
+          checked={!!settings.sessionScreen}
+          onChange={(on) => save({ ...settings, sessionScreen: on })}
+          label={t('새 세션 화면 (미리보기)', 'New session screen (preview)')}
+          desc={t('채팅 보기 여러 개, 프로젝트와 폴더 권한, 터미널 세션 탭(최대 8개)을 씁니다.', 'Several chat views, projects and folder rights, and terminal session tabs (up to 8).')}
+        />
+      </section>
       {settings.sessionScreen && (
         <section id="set-start-with">
           <StartWithField settings={settings} save={save} terminal={terminal} />
