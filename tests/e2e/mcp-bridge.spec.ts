@@ -35,9 +35,11 @@ test('Claude Code and Codex share one bridge port and drive the panel under its 
     const snap = textOf(await claude.callTool({ name: 'get_page', arguments: {} }));
     const pay = Number(/\[(\d+)\] button "Pay now"/.exec(snap)?.[1]);
     expect(pay).toBeGreaterThan(0);
-    const first = textOf(await codex.callTool({ name: 'list_tabs', arguments: {} }));
-    expect(first).toContain('T1');
+    // list_tabs before any assignment is read-only: it lists nothing and takes no tab.
+    expect(textOf(await codex.callTool({ name: 'list_tabs', arguments: {} }))).toContain('아직 배정된 탭이 없습니다');
+    const first = textOf(await codex.callTool({ name: 'get_page', arguments: {} }));
     expect(first).toContain('No tab was picked or viewed, so this session started in a new tab');
+    expect(textOf(await codex.callTool({ name: 'list_tabs', arguments: {} }))).toContain('T1');
     await codex.callTool({ name: 'navigate', arguments: { url: site.url + '/' } });
     const shot = (await codex.callTool({ name: 'screenshot', arguments: {} })).content as Content;
     expect(shot[1]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
@@ -333,6 +335,7 @@ test('two MCP sessions keep to their own tabs, and only the process that proves 
   let paused = false;
   try {
     // Claude Code starts in the tab the user picked (the chat lets go of it); Codex, with nothing else picked or viewed, in a new tab.
+    await claude.callTool({ name: 'get_page', arguments: {} });
     const claudeTabs = textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }));
     expect(claudeTabs).toContain(`T1 "Test Shop Login"`);
     const codexFirst = textOf(await codex.callTool({ name: 'navigate', arguments: { url: `${site.url}/page2.html` } }));
@@ -358,10 +361,11 @@ test('two MCP sessions keep to their own tabs, and only the process that proves 
 
     // A new Codex process (same client name, its own key) gets a lane of its own, not the old tab.
     later = await mcpClient('codex-mcp-client', port, token);
-    const fresh = textOf(await later.callTool({ name: 'list_tabs', arguments: {} }));
+    const fresh = textOf(await later.callTool({ name: 'get_page', arguments: {} }));
     expect(fresh).toContain('started in a new tab');
     expect(fresh).not.toContain('page2');
     expect(fresh).not.toContain('Test Shop Login');
+    expect(textOf(await later.callTool({ name: 'list_tabs', arguments: {} }))).not.toContain('page2');
 
     // The old process wakes up, reconnects on a new session, proves its key and gets its tab back.
     process.kill(pidOf(codex), 'SIGCONT');

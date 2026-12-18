@@ -47,6 +47,7 @@ test('the only session follows the user’s new pick, and a tab it takes leaves 
     await other.goto(`${site.url}/page2.html`);
     const otherId = await tabIdOf(page, other.url());
     await page.getByTestId('target-select').selectOption(String(otherId));
+    await claude.callTool({ name: 'get_page', arguments: {} });
     const next = textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }));
     expect(next).toMatch(/T2 "Search" — \S*\/page2\.html \(current\)/);
     expect(next).toContain('T1 "Test Shop Login"');
@@ -64,6 +65,7 @@ test('a tab a session has is shown as that session’s in the chat’s picker an
     await other.goto(`${site.url}/page2.html`);
     const otherId = await tabIdOf(page, other.url());
     await page.getByTestId('target-select').selectOption(String(otherId));
+    await claude.callTool({ name: 'get_page', arguments: {} });
     expect(textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }))).toMatch(/T2 "Search" .*\(current\)/);
     // The session has T2 now: the chat's picker names it and does not offer it (no pick for the session to follow).
     const option = page.getByTestId('target-select').locator(`option[value="${otherId}"]`);
@@ -86,7 +88,7 @@ test('a tab the user ungrouped and then picks again goes back into the session�
     await other.goto(`${site.url}/page2.html`);
     const otherId = await tabIdOf(page, other.url());
     await page.getByTestId('target-select').selectOption(String(otherId));
-    await claude.callTool({ name: 'list_tabs', arguments: {} });
+    await claude.callTool({ name: 'get_page', arguments: {} });
     await expect.poll(() => groupOf(page, otherId)).toBe(laneGroup);
 
     // Ungrouped: the session lets go of it.
@@ -96,6 +98,7 @@ test('a tab the user ungrouped and then picks again goes back into the session�
 
     // Picked again: the session takes it again, and it is in the session's group, not loose.
     await page.getByTestId('target-select').selectOption(String(otherId));
+    await claude.callTool({ name: 'get_page', arguments: {} });
     expect(textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }))).toContain('page2.html');
     await expect.poll(() => groupOf(page, otherId)).toBe(laneGroup);
   } finally {
@@ -169,9 +172,12 @@ test('a second session starts in the tab the user views when the picked one is t
     await viewed.goto(`${site.url}/page2.html`);
     const viewedId = await tabIdOf(page, viewed.url());
     await page.evaluate((id) => chrome.tabs.update(id, { active: true }), viewedId);
+    // list_tabs is read-only: it assigns nothing, so no tab is taken before Codex's first browser call.
+    expect(textOf(await codex.callTool({ name: 'list_tabs', arguments: {} }))).toContain('아직 배정된 탭이 없습니다');
+    expect(await tabCount(page)).toBe(before + 1); // only the viewed tab the test opened
+    expect(textOf(await codex.callTool({ name: 'get_page', arguments: {} }))).not.toContain('new tab');
     const first = textOf(await codex.callTool({ name: 'list_tabs', arguments: {} }));
     expect(first).toMatch(/T1 "Search" — \S*\/page2\.html/);
-    expect(first).not.toContain('new tab');
     expect(await tabCount(page)).toBe(before + 1);
     expect(textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }))).not.toContain('page2');
   } finally {

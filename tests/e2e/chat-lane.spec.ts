@@ -51,7 +51,10 @@ test('an MCP session starts in a new tab while the chat runs, and the chat keeps
 
     // Another workspace runs at once (the lock is per workspace): not "busy", but it cannot have
     // the chat's tab, so it starts in a new one and says so.
-    const text = textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }));
+    // list_tabs is read-only: before the session's first browser action it lists nothing and takes no tab.
+    expect(textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }))).toContain('아직 배정된 탭이 없습니다');
+    await expect(page.getByTestId('scope-tab')).toHaveCount(1);
+    const text = textOf(await claude.callTool({ name: 'get_page', arguments: {} }));
     expect(text).not.toContain('busy');
     expect(text).toContain('started in a new tab');
     expect(text).not.toContain('Test Shop Login');
@@ -70,6 +73,7 @@ test('an MCP session takes the chat’s tab over once the chat is idle', async (
   await withChatAndSession(openPanel, async ({ page, tabId, chatGroup, claude }) => {
     // Idle: the first session takes the chat's tab over (§3.1). It moves from the chat's lane to
     // the session's, and from the chat's group to the session's.
+    expect(textOf(await claude.callTool({ name: 'get_page', arguments: {} }))).toContain('Test Shop Login');
     expect(textOf(await claude.callTool({ name: 'list_tabs', arguments: {} }))).toContain('Test Shop Login');
     await expect(page.getByTestId('scope-tab')).toHaveCount(0);
     await expect.poll(async () => {
