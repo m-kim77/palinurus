@@ -216,7 +216,6 @@ test('on a site the user opened up the canaries show', async ({ openPanel }) => 
 test('the HAR export holds no canary', async ({ openPanel }) => {
   const { page, target } = await openPanel(pageUrl(), { showDevtools: true });
   await page.getByTestId('tab-network').click();
-  await page.getByTestId('net-ai-only').click();
   await page.getByTestId('net-start').click();
   await target.reload();
   await target.locator('#run').click();
