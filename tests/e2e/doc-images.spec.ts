@@ -483,6 +483,8 @@ async function stage(openPanel: OpenPanel, targetUrl: string, extra: object = {}
     language: lang,
     stepLimit: 12,
     autoAttachPage: true,
+    // What a new install shows: the session screen (the e2e fixtures default to the classic one).
+    sessionScreen: true,
     // A new install hides the Developer tools tab; only its own picture shows it.
     showDevtools: false,
     translate: { target: lang, engine: 'llm' },
@@ -666,10 +668,11 @@ for (const language of LANGS) {
     await openSettings(panel, 'mcp');
     await panel.getByTestId('bridge-enabled').check();
     await expect(panel.getByTestId('bridge-status')).toBeVisible();
-    const fold = panel.getByTestId('settings-dev-fold').locator('> summary');
-    await fold.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    // The MCP block grew past one screen under the fold's summary: its heading leads the picture instead.
+    const heading = panel.getByTestId('bridge-settings').locator('> h3');
+    await heading.evaluate((el) => el.scrollIntoView({ block: 'start' }));
     await compose(helper, 'mcp-setup', target, panel, [
-      { on: 'panel', at: fold },
+      { on: 'panel', at: heading },
       { on: 'panel', at: panel.getByTestId('bridge-enabled').locator('xpath=..') },
       { on: 'panel', at: panel.getByTestId('bridge-claude-add') },
     ]);
