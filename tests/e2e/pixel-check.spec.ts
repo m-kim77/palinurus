@@ -15,10 +15,10 @@ test.afterAll(() => site.close());
 
 const REFUSED = /is not visible to people on this page \(hiding it does not change what the screen shows\)/;
 
-async function connect(openPanel: (url: string, settings?: object) => Promise<Panel>): Promise<{ panel: Panel; client: Client }> {
+async function connect(openPanel: (url: string, settings?: object) => Promise<Panel>, path = '/pixel-trap.html'): Promise<{ panel: Panel; client: Client }> {
   const port = await freePort();
   const token = randomBytes(32).toString('hex');
-  const panel = await openPanel(`${site.url}/pixel-trap.html`, { bridge: { enabled: true, port, token } });
+  const panel = await openPanel(`${site.url}${path}`, { bridge: { enabled: true, port, token } });
   const client = await mcpClient('claude-code', port, token);
   await expect(panel.page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 15_000 });
   return { panel, client };
@@ -117,6 +117,19 @@ test('normal fields still work: text, pale border, labels, drawn switches, an im
     // fill_form goes through the same check.
     const form = textOf(await call(client, 'fill_form', { fields: [{ ref: refOf(snap, 'Plain text'), value: 'again' }, { ref: refOf(snap, 'Pick one'), value: 'one' }] }));
     expect(form).not.toMatch(REFUSED);
+  } finally {
+    await client.close();
+  }
+});
+
+test('a centred search box is not refused when the first capture changes the viewport, and the text lands in it', async ({ openPanel }) => {
+  // The debugger's first capture can shrink the viewport (a bar appears): a box centred in it moves, and a region measured before is stale.
+  const { panel, client } = await connect(openPanel, '/pixel-centered.html');
+  try {
+    const snap = textOf(await call(client, 'get_page'));
+    const res = textOf(await call(client, 'type', { ref: refOf(snap, 'Centered search'), text: 'hello' }));
+    expect(res).not.toMatch(REFUSED);
+    expect(await panel.target.evaluate(() => (document.getElementById('q') as HTMLTextAreaElement).value)).toBe('hello');
   } finally {
     await client.close();
   }

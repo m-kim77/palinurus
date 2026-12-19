@@ -19,6 +19,8 @@ export interface PixelPrepared {
   drawn?: boolean;
   /** A password field: what a person sees of typing there is small round dots. */
   dots?: boolean;
+  /** Our marker, shown with every change: its size in CSS px, at the region's top left. Its pixels must show up in the picture of the changed state. */
+  canary?: number;
 }
 
 /**
@@ -161,6 +163,11 @@ export function preparePixelCheck(ref: number, onlyControls: boolean, scroll: bo
   // A frame drawn by an ancestor (antd's selector) can stand in for the probe: a white field in a white frame shows nothing either way.
   const useFrame = !!frameEl;
 
+  const CANARY_PX = 6;
+  const x0 = Math.max(0, Math.floor(left - PAD));
+  const y0 = Math.max(0, Math.floor(top - PAD));
+  const x1 = Math.min(window.innerWidth, Math.ceil(right + PAD));
+  const y1 = Math.min(window.innerHeight, Math.ceil(bottom + PAD));
   const shown: Saved[] = [];
   const marks: Saved[] = [];
   const state = {
@@ -182,6 +189,31 @@ export function preparePixelCheck(ref: number, onlyControls: boolean, scroll: bo
         );
       });
     },
+    /** Where the control and the viewport were when this was worked out: a layout that has moved since (a debugger bar, a resize) makes the region wrong. */
+    at: { rect: topRect(el), w: window.innerWidth, h: window.innerHeight },
+    moved(): boolean {
+      const now = topRect(el);
+      const was = this.at.rect;
+      if (window.innerWidth !== this.at.w || window.innerHeight !== this.at.h) return true;
+      if (!now || !was) return !!now !== !!was;
+      return [now.left - was.left, now.top - was.top, now.width - was.width, now.height - was.height].some((d) => Math.abs(d) > 1);
+    },
+    canary: null as null | Element,
+    canaryOn() {
+      if (this.canary) return;
+      const host = document.createElement('div');
+      host.setAttribute('data-palinurus', 'canary');
+      host.style.cssText = `all: initial; position: fixed; left: ${x0}px; top: ${y0}px; width: ${CANARY_PX}px; height: ${CANARY_PX}px; z-index: 2147483647; pointer-events: none;`;
+      const root = host.attachShadow({ mode: 'closed' });
+      const half = (side: string, color: string) => `<div style="position: absolute; top: 0; ${side}: 0; width: 50%; height: 100%; background: ${color}"></div>`;
+      root.innerHTML = half('left', '#000') + half('right', '#fff');
+      document.documentElement.appendChild(host);
+      this.canary = host;
+    },
+    canaryOff() {
+      this.canary?.remove();
+      this.canary = null;
+    },
     probe: null as null | { el: HTMLInputElement; value: string; start: number | null; end: number | null; dir: 'forward' | 'backward' | 'none' | null },
     drawn,
     textField,
@@ -192,9 +224,11 @@ export function preparePixelCheck(ref: number, onlyControls: boolean, scroll: bo
       if (scope === 'frame' && this.frame) hideInto(shown, this.frame);
     },
     restore() {
+      this.canaryOff();
       putBack(shown);
     },
     restoreAll() {
+      this.canaryOff();
       this.restore();
       putBack(marks);
       this.unprobe();
@@ -216,10 +250,6 @@ export function preparePixelCheck(ref: number, onlyControls: boolean, scroll: bo
   // Our own locate highlight is not the page: out of every picture.
   for (const m of Array.from(document.querySelectorAll('[data-palinurus="highlight"]'))) hideInto(marks, m);
   W.__bpPixel = state;
-  const x0 = Math.max(0, Math.floor(left - PAD));
-  const y0 = Math.max(0, Math.floor(top - PAD));
-  const x1 = Math.min(window.innerWidth, Math.ceil(right + PAD));
-  const y1 = Math.min(window.innerHeight, Math.ceil(bottom + PAD));
   if (!(x1 > x0 && y1 > y0) || !Number.isFinite(left)) {
     state.restoreAll();
     return { applies: true };
@@ -230,6 +260,7 @@ export function preparePixelCheck(ref: number, onlyControls: boolean, scroll: bo
     frame: useFrame,
     drawn: drawn.length > 0,
     dots: textField && el.tagName === 'INPUT' && input.type === 'password',
+    canary: CANARY_PX,
     region: { x: x0 + Math.round(window.top?.scrollX ?? window.scrollX), y: y0 + Math.round(window.top?.scrollY ?? window.scrollY), width: x1 - x0, height: y1 - y0 },
   };
 }
@@ -237,7 +268,8 @@ export function preparePixelCheck(ref: number, onlyControls: boolean, scroll: bo
 /**
  * Hides the set kept by preparePixelCheck (true; scope 'drawn': only what is drawn for the control,
  * 'frame': the control, what is drawn for it and its field frame) or puts every
- * element's own `style` attribute back (false). Resolves after the page has painted.
+ * element's own `style` attribute back (false). Shows our marker with the change. Resolves after the
+ * page has painted, to true when it was applied, false when it was not (the layout moved, nothing to hide).
  */
 export function hidePixelSet(hide: boolean, scope: PixelScope = 'set'): Promise<boolean> | boolean {
   const state = (window as any).__bpPixel;
@@ -246,7 +278,9 @@ export function hidePixelSet(hide: boolean, scope: PixelScope = 'set'): Promise<
     state.restore();
     return true;
   }
+  if (state.moved()) return false;
   state.hide(scope);
+  state.canaryOn();
   return state.paint();
 }
 
@@ -260,10 +294,11 @@ export function probePixelValue(on: boolean): Promise<boolean> | boolean {
   if (!state) return false;
   if (!on) {
     state.unprobe();
+    state.canaryOff();
     return true;
   }
   const el = state.set[0] as HTMLInputElement | HTMLTextAreaElement;
-  if (state.probe || !el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return false;
+  if (state.probe || !el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') || state.moved()) return false;
   let start: number | null = null;
   let end: number | null = null;
   let dir: 'forward' | 'backward' | 'none' | null = null;
@@ -279,6 +314,12 @@ export function probePixelValue(on: boolean): Promise<boolean> | boolean {
   const text = numeric ? '8888888888' : 'WWWW8888 '.repeat(8);
   const proto = (el.ownerDocument.defaultView as any)?.[el.tagName === 'TEXTAREA' ? 'HTMLTextAreaElement' : 'HTMLInputElement']?.prototype;
   Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(el, text);
+  // Not applied (the page took the value property over): nothing was probed.
+  if (el.value !== text) {
+    state.unprobe();
+    return false;
+  }
+  state.canaryOn();
   return state.paint();
 }
 

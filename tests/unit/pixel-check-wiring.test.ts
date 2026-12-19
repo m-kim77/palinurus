@@ -74,7 +74,14 @@ describe('the pixel check before acting', () => {
   it('lets a click on a visible control through', async () => {
     await new BrowserController(1).click(1);
     expect(pressed()).toBe(true);
-    expect(cdp.filter((m) => m === 'Page.captureScreenshot')).toHaveLength(3);
+    // The settling capture first, then the two untouched ones and the changed one.
+    expect(cdp.filter((m) => m === 'Page.captureScreenshot')).toHaveLength(4);
+  });
+
+  it('finds the point to press again after the check, since its first capture can move the page', async () => {
+    await new BrowserController(1).click(1);
+    expect(scripts.filter((f) => f === 'locateRef')).toHaveLength(2);
+    expect(scripts.lastIndexOf('locateRef')).toBeGreaterThan(scripts.lastIndexOf('endPixelCheck') - 1);
   });
 
   it('refuses a click on a control that hiding does not change, and presses nothing', async () => {

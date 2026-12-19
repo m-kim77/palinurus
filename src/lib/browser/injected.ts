@@ -1021,7 +1021,7 @@ export function waitForDomQuiet(quietMs: number, maxMs: number, minMs = 0): Prom
     const delay = () => Math.max(quietMs, start + minMs - Date.now());
     let timer = setTimeout(done, delay());
     // Our own highlight box (added before a click, removed ~1s later) and activity indicators are not page activity.
-    const ours = (n: Node) => n instanceof Element && /^(highlight|activity)$/.test(n.getAttribute('data-palinurus') ?? '');
+    const ours = (n: Node) => n instanceof Element && /^(highlight|activity|canary)$/.test(n.getAttribute('data-palinurus') ?? '');
     const obs = new MutationObserver((records) => {
       if (records.every((rec) => rec.type === 'childList' && [...rec.addedNodes, ...rec.removedNodes].every(ours))) return;
       clearTimeout(timer);

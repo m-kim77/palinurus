@@ -30,6 +30,14 @@ export interface PixelComparison {
   noise: number;
 }
 
+/** A rectangle of captured pixels. */
+export interface PixelBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface RawPixels {
   data: Uint8ClampedArray | Uint8Array;
   width: number;
@@ -44,11 +52,12 @@ function maxDiff(a: RawPixels['data'], b: RawPixels['data'], i: number): number 
  * Compares the untouched captures a1 and a2 with b (the same region, with the control hidden).
  * `scale` is captured pixels per CSS px (the screen's device pixel ratio).
  */
-export function comparePixels(a1: RawPixels, a2: RawPixels, b: RawPixels, scale = 1, opts: { dots?: boolean } = {}): PixelComparison {
+export function comparePixels(a1: RawPixels, a2: RawPixels, b: RawPixels, scale = 1, opts: { dots?: boolean; ignore?: PixelBox } = {}): PixelComparison {
   const { width, height } = a1;
   const none = (verdict: PixelVerdict, noise = 0): PixelComparison => ({ verdict, changed: 0, box: { width: 0, height: 0 }, noise });
   const sameSize = [a2, b].every((p) => p.width === width && p.height === height);
   if (!sameSize || width * height === 0 || a1.data.length < width * height * 4) return none('unknown');
+  const ig = opts.ignore;
   let noise = 0;
   let changed = 0;
   let minX = width;
@@ -58,6 +67,8 @@ export function comparePixels(a1: RawPixels, a2: RawPixels, b: RawPixels, scale 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4;
+      // Our own marker is not the page's: it counts neither as noise nor as a change.
+      if (ig && x >= ig.x && x < ig.x + ig.width && y >= ig.y && y < ig.y + ig.height) continue;
       if (maxDiff(a1.data, a2.data, i) >= NOISE_THRESHOLD) {
         noise++;
         continue;
@@ -78,4 +89,24 @@ export function comparePixels(a1: RawPixels, a2: RawPixels, b: RawPixels, scale 
   const dots = !!opts.dots && box.height >= MIN_DOT_HEIGHT_PX * s && box.width >= MIN_BOX_PX * s;
   const readable = changed >= MIN_CHANGED_PIXELS * s * s && (square || tallNarrow || dots);
   return { verdict: readable ? 'visible' : 'hidden', changed, box, noise };
+}
+
+/** The marker is shown in the changed picture when at least this share of its pixels differ from the untouched picture. */
+export const CANARY_MIN_SHARE = 0.25;
+
+/**
+ * Whether our marker (a black and white square, `box` in captured pixels) can be seen in `after` but
+ * not in `before`: the proof that a change made in the page reached the picture.
+ */
+export function canarySeen(before: RawPixels, after: RawPixels, box: PixelBox): boolean {
+  if (before.width !== after.width || before.height !== after.height) return false;
+  let seen = 0;
+  let total = 0;
+  for (let y = Math.max(0, box.y); y < Math.min(before.height, box.y + box.height); y++) {
+    for (let x = Math.max(0, box.x); x < Math.min(before.width, box.x + box.width); x++) {
+      total++;
+      if (maxDiff(before.data, after.data, (y * before.width + x) * 4) >= CHANGE_THRESHOLD) seen++;
+    }
+  }
+  return total > 0 && seen / total >= CANARY_MIN_SHARE;
 }

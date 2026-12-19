@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { comparePixels, type RawPixels } from '../../src/lib/browser/visible-pixels';
+import { canarySeen, comparePixels, type RawPixels } from '../../src/lib/browser/visible-pixels';
 
 function canvas(w: number, h: number, bg = 255): RawPixels {
   const data = new Uint8ClampedArray(w * h * 4);
@@ -107,5 +107,30 @@ describe('comparePixels', () => {
     expect(comparePixels(row, row, white, 1, { dots: true }).verdict).toBe('visible');
     const flat = paint(white, 5, 10, 60, 2, 0x20);
     expect(comparePixels(flat, flat, white, 1, { dots: true }).verdict).toBe('hidden');
+  });
+
+  it('leaves the ignored box (our marker) out of the changed count', () => {
+    const marked = paint(white, 0, 0, 7, 7, 0);
+    expect(comparePixels(white, white, marked).verdict).toBe('visible');
+    expect(comparePixels(white, white, marked, 1, { ignore: { x: 0, y: 0, width: 7, height: 7 } }).verdict).toBe('hidden');
+  });
+
+  describe('canarySeen', () => {
+    const box = { x: 0, y: 0, width: 7, height: 7 };
+    it('sees a marker that is in the later picture only', () => {
+      let marked = paint(white, 0, 0, 4, 7, 0);
+      marked = paint(marked, 4, 0, 3, 7, 255);
+      expect(canarySeen(white, marked, box)).toBe(true);
+    });
+    it('does not when the pictures are the same, or of different sizes', () => {
+      expect(canarySeen(white, white, box)).toBe(false);
+      expect(canarySeen(white, canvas(10, 10), box)).toBe(false);
+    });
+    it('sees it on a dark background too (the white half shows)', () => {
+      const dark = canvas(80, 40, 0);
+      let marked = paint(dark, 0, 0, 4, 7, 0);
+      marked = paint(marked, 4, 0, 3, 7, 255);
+      expect(canarySeen(dark, marked, box)).toBe(true);
+    });
   });
 });

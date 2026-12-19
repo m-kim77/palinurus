@@ -1,5 +1,5 @@
 import type { PixelScope } from './injected-pixels';
-import { comparePixels, type PixelVerdict, type RawPixels } from './visible-pixels';
+import { canarySeen, comparePixels, type PixelVerdict, type RawPixels } from './visible-pixels';
 
 /** A part of the screen, in CSS px of the page: the clip of a capture. */
 export interface PixelRegion {
@@ -20,15 +20,17 @@ export interface PixelPlan {
   drawn?: boolean;
   /** A password field: what a person sees of typing there is small round dots. */
   dots?: boolean;
+  /** Size in CSS px of our marker, shown at the region's top left with every change. */
+  canary?: number;
 }
 
 export interface PixelPorts {
   /** Works out what to hide and where it is (hiding the locate highlight too); null: nothing to look at (leave the decision to the DOM rule). */
   prepare(): Promise<PixelPlan | null>;
   /** Hides (true) the control, its labels and what is drawn for it (and its frame), or shows them again. */
-  setHidden(hidden: boolean, scope?: PixelScope): Promise<void>;
+  setHidden(hidden: boolean, scope?: PixelScope): Promise<boolean>;
   /** Puts a probe text in the text field without any event (true), or the exact value back (false). */
-  setProbe(on: boolean): Promise<void>;
+  setProbe(on: boolean): Promise<boolean>;
   /** Puts back everything prepare and setHidden changed in the page. Always called. */
   finish(): Promise<void>;
   /** A capture of the region as raw RGBA. */
@@ -46,13 +48,27 @@ export async function pixelVisibility(ports: PixelPorts): Promise<PixelVerdict> 
     const { region } = plan;
     const a1 = await ports.capture(region);
     const a2 = await ports.capture(region);
-    const changedBy = async (change: (on: boolean) => Promise<void>): Promise<PixelVerdict> => {
-      await change(true);
+    // How long a change gets to reach the picture again, once, before the answer is 'unknown'.
+    const RETRY_MS = 150;
+    const changedBy = async (change: (on: boolean) => Promise<boolean>): Promise<PixelVerdict> => {
+      let applied = false;
       try {
-        const b = await ports.capture(region);
-        return comparePixels(a1, a2, b, a1.scale, { dots: plan.dots }).verdict;
+        applied = await change(true);
+        // Not applied (the layout moved, the value was refused): no picture says anything.
+        if (!applied) return 'unknown';
+        const scale = a1.scale;
+        const size = plan.canary ? Math.ceil(plan.canary * scale) + 1 : 0;
+        const marker = { x: 0, y: 0, width: size, height: size };
+        let b = await ports.capture(region);
+        // Our marker comes with the change: if its pixels are not in the picture, the picture is stale or is not of this page's surface.
+        if (size && !canarySeen(a1, b, marker)) {
+          await new Promise((r) => setTimeout(r, RETRY_MS));
+          b = await ports.capture(region);
+          if (!canarySeen(a1, b, marker)) return 'unknown';
+        }
+        return comparePixels(a1, a2, b, scale, { dots: plan.dots, ignore: size ? marker : undefined }).verdict;
       } finally {
-        await change(false);
+        if (applied) await change(false);
       }
     };
     let verdict = await changedBy((on) => (plan.mode === 'probe' ? ports.setProbe(on) : ports.setHidden(on, 'set')));

@@ -522,24 +522,43 @@ export class BrowserController {
    * label): checks with real screen pixels that a person can see it (see visible-pixels.ts). Throws
    * when hiding it changes nothing on the screen; when nothing can be compared, the DOM rule stands.
    */
-  private async assertVisibleToPeople(ref: number, opts: { onlyControls?: boolean; scroll?: boolean; documentId?: string; personal?: boolean } = {}): Promise<void> {
+  private async assertVisibleToPeople(ref: number, opts: { onlyControls?: boolean; scroll?: boolean; documentId?: string; personal?: boolean } = {}): Promise<boolean> {
+    let ran = false;
     const run = <A extends unknown[], R>(func: (...args: A) => R, args: A): Promise<R | undefined> => (opts.personal ? this.inDocument(opts.documentId, func, args) : exec(this.tabId, func, args));
+    // The first capture can change the page's layout (the debugger's bar shrinks the viewport, and a centred page moves): take one
+    // first and measure afterwards, or the region would be where the control was before it.
+    const settle = async () => {
+      await debuggerManager.send(this.tabId, 'Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 }, captureBeyondViewport: false }).catch(() => {});
+      await sleep(100, this.signal);
+    };
     const ports: PixelPorts = {
       prepare: async () => {
         const p = await run(preparePixelCheck, [ref, !!opts.onlyControls, !!opts.scroll]);
-        return p?.applies && p.region ? { region: p.region, mode: p.mode ?? 'hide', frame: !!p.frame, drawn: !!p.drawn, dots: !!p.dots } : null;
+        ran = !!p?.applies;
+        return p?.applies && p.region ? { region: p.region, mode: p.mode ?? 'hide', frame: !!p.frame, drawn: !!p.drawn, dots: !!p.dots, canary: p.canary } : null;
       },
-      setHidden: async (hidden, scope = 'set') => void (await run(hidePixelSet, [hidden, scope])),
-      setProbe: async (on) => void (await run(probePixelValue, [on])),
+      setHidden: async (hidden, scope = 'set') => (await run(hidePixelSet, [hidden, scope])) === true,
+      setProbe: async (on) => (await run(probePixelValue, [on])) === true,
       finish: async () => void (await run(endPixelCheck, [])),
       capture: async (region) => {
         const shot = await debuggerManager.send<{ data: string }>(this.tabId, 'Page.captureScreenshot', { format: 'png', clip: { ...region, scale: 1 }, captureBeyondViewport: false });
         return decodePixels(shot.data, region.width);
       },
     };
-    const verdict = await withIndicatorsHidden(this.tabId, () => pixelVisibility(ports));
+    // Buttons and links are not looked at, and pay for no picture.
+    const first = await run(preparePixelCheck, [ref, !!opts.onlyControls, !!opts.scroll]);
+    if (!first?.applies) {
+      await run(endPixelCheck, []);
+      return false;
+    }
+    const verdict = await withIndicatorsHidden(this.tabId, async () => {
+      await settle();
+      return pixelVisibility(ports);
+    });
     this.signal?.throwIfAborted();
     if (verdict === 'hidden') throw new Error(HIDDEN_ON_SCREEN(ref));
+    // True when the page was looked at: the first capture may have moved it, and the point to press must be found again.
+    return ran;
   }
 
   private async locate(ref: number, opts: { highlight?: boolean; scroll?: boolean } = {}, signal = this.signal): Promise<Required<Pick<ElementPoint, 'x' | 'y'>> & ElementPoint> {
@@ -660,9 +679,9 @@ export class BrowserController {
 
   async click(ref: number, double = false, signal = this.signal): Promise<string> {
     signal?.throwIfAborted();
-    const p = await this.locateWithGlide(ref, true, signal);
+    let p = await this.locateWithGlide(ref, true, signal);
     signal?.throwIfAborted();
-    await this.assertVisibleToPeople(ref, { onlyControls: true });
+    if (await this.assertVisibleToPeople(ref, { onlyControls: true })) p = await this.locate(ref, { highlight: false }, signal);
     if (this.keepNewTabs) {
       await exec(this.tabId, keepInTab, [ref]);
       signal?.throwIfAborted();
@@ -674,11 +693,11 @@ export class BrowserController {
 
   async type(ref: number, text: string, opts: { clear?: boolean; submit?: boolean } = {}): Promise<string> {
     this.signal?.throwIfAborted();
-    const p = await this.locateWithGlide(ref, true, this.signal);
+    let p = await this.locateWithGlide(ref, true, this.signal);
     this.signal?.throwIfAborted();
     // Typing starts with a click on the element: on a button or link that click would press it.
     if (p.kind === 'control') throw new Error(`[${ref}] is not a text field (it is <${p.tag}>): nothing was typed or clicked. Pick an input/textbox ref, or use click to press it.`);
-    await this.assertVisibleToPeople(ref);
+    if (await this.assertVisibleToPeople(ref)) p = await this.locate(ref, { highlight: false }, this.signal);
     await this.mouseClick(p.x, p.y, 1, this.signal);
     await sleep(50, this.signal);
     this.signal?.throwIfAborted();

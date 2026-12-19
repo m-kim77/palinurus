@@ -12,6 +12,7 @@ function register(...els: Element[]): void {
 }
 
 beforeEach(() => {
+  document.querySelectorAll('[data-palinurus]').forEach((e) => e.remove());
   document.body.innerHTML = '';
   delete (window as any).__bp;
   delete (window as any).__bpPixel;
@@ -270,5 +271,67 @@ describe('probePixelValue', () => {
     box(k, 10, 10, 14, 14);
     register(k);
     expect(preparePixelCheck(1, false, false).mode).toBe('hide');
+  });
+});
+
+describe('applied or not, and the marker', () => {
+  const host = () => document.querySelector('[data-palinurus="canary"]');
+
+  it('shows a marker with every change (in a closed shadow root) and takes it away with the change', async () => {
+    document.body.innerHTML = '<input id="c" type="checkbox">';
+    const c = document.getElementById('c')!;
+    box(c, 20, 30, 14, 14);
+    register(c);
+    const p = preparePixelCheck(1, false, false);
+    expect(p.canary).toBe(6);
+    expect(host()).toBeNull();
+    expect(await hidePixelSet(true)).toBe(true);
+    const h = host() as HTMLElement;
+    expect(h.style.left).toBe('16px');
+    expect(h.style.top).toBe('26px');
+    expect(h.shadowRoot).toBeNull();
+    hidePixelSet(false);
+    expect(host()).toBeNull();
+    await hidePixelSet(true);
+    endPixelCheck();
+    expect(host()).toBeNull();
+  });
+
+  it('does not apply, and shows no marker, when the control has moved since the region was worked out', () => {
+    document.body.innerHTML = '<input id="c" type="checkbox">';
+    const c = document.getElementById('c')!;
+    box(c, 20, 30, 14, 14);
+    register(c);
+    preparePixelCheck(1, false, false);
+    box(c, 20, 173, 14, 14);
+    expect(hidePixelSet(true)).toBe(false);
+    expect(c.getAttribute('style')).toBeNull();
+    expect(host()).toBeNull();
+  });
+
+  it('does not apply when the viewport changed size', () => {
+    document.body.innerHTML = '<input id="c" type="checkbox">';
+    const c = document.getElementById('c')!;
+    box(c, 20, 30, 14, 14);
+    register(c);
+    preparePixelCheck(1, false, false);
+    Object.defineProperty(window, 'innerHeight', { value: 157, configurable: true });
+    expect(hidePixelSet(true)).toBe(false);
+  });
+
+  it('a probe that moved, or that the page refused (value property taken over), is not applied', () => {
+    document.body.innerHTML = '<input id="c" type="text" value="keep">';
+    const c = document.getElementById('c') as HTMLInputElement;
+    box(c, 20, 30, 100, 20);
+    register(c);
+    preparePixelCheck(1, false, false);
+    box(c, 20, 80, 100, 20);
+    expect(probePixelValue(true)).toBe(false);
+    expect(c.value).toBe('keep');
+    box(c, 20, 30, 100, 20);
+    // The page took the property over on the element: the native setter cannot be seen to work.
+    Object.defineProperty(c, 'value', { get: () => 'keep', set: () => {}, configurable: true });
+    expect(probePixelValue(true)).toBe(false);
+    expect(host()).toBeNull();
   });
 });
