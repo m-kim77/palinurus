@@ -93,6 +93,8 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
       log.recording = true;
       setRecording(true);
       await debuggerManager.attach(target.id);
+      // The user started recording this tab: it stays attached until they remove the bar themselves.
+      debuggerManager.keep(target.id, 'network-view', true);
     } catch (e) {
       setErr((e as Error).message);
     }

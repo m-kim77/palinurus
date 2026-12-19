@@ -146,6 +146,8 @@ export class Interceptor {
       throw e;
     }
     this.clearTimers();
+    // Held requests live in this debugger session: it must not leave the tab for being idle.
+    debuggerManager.keep(tabId, 'intercept', true);
     this.set({ on: true, tabId, config: { ...config, kinds: [...config.kinds] }, queue: [], autoPassed: 0 });
     this.probeTimer = setInterval(() => void this.probe(tabId), PROBE_EVERY_MS);
   }
@@ -159,6 +161,7 @@ export class Interceptor {
   }
 
   private async disengage(tabId: number): Promise<void> {
+    debuggerManager.keep(tabId, 'intercept', false);
     await this.quietly(tabId, 'Fetch.disable');
     if (this.engaged === tabId) this.engaged = undefined;
   }

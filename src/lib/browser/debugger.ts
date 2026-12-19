@@ -1,4 +1,5 @@
 import { t } from '../i18n';
+import { tabGuard } from './tab-guard';
 /**
  * Thin wrapper over chrome.debugger (Chrome DevTools Protocol) for one tab at a
  * time. Used for trusted mouse/keyboard input and for the network log.
@@ -7,6 +8,8 @@ type EventListener = (tabId: number, method: string, params: any) => void;
 type DetachListener = (tabId: number, reason: string) => void;
 
 const PROTOCOL = '1.3';
+/** A tab no run holds and nobody sent a command to for this long loses the debugger (and its bar). */
+export const IDLE_DETACH_MS = 5 * 60_000;
 
 /** A command got no answer in time. Only the wait stopped: the browser may still be carrying it out. */
 export class CommandTimeoutError extends Error {}
@@ -20,6 +23,30 @@ class DebuggerManager {
   private detachListeners = new Set<DetachListener>();
   private changeListeners = new Set<(tabs: number[]) => void>();
   private initialized = false;
+  /** Per tab, the timer that detaches it once idle. */
+  private idleTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  /** Per tab, why the user keeps it attached whatever the idle time (network view, held requests). */
+  private keeps = new Map<number, Set<string>>();
+
+  /** The tab was just used: its idle time starts again. */
+  private touch(tabId: number) {
+    clearTimeout(this.idleTimers.get(tabId));
+    this.idleTimers.set(tabId, setTimeout(() => void this.idleCheck(tabId), IDLE_DETACH_MS));
+  }
+
+  private forget(tabId: number) {
+    clearTimeout(this.idleTimers.get(tabId));
+    this.idleTimers.delete(tabId);
+    this.keeps.delete(tabId);
+  }
+
+  private async idleCheck(tabId: number) {
+    this.idleTimers.delete(tabId);
+    if (!this.attached.has(tabId)) return;
+    // A run holding the tab may be waiting on the user or the model: it stays, and is looked at again later.
+    if (tabGuard.isGuarded(tabId) || (this.keeps.get(tabId)?.size ?? 0) > 0) return this.touch(tabId);
+    await this.detach(tabId);
+  }
 
   private changed() {
     const tabs = this.attachedTabs();
@@ -36,6 +63,7 @@ class DebuggerManager {
     chrome.debugger.onDetach.addListener((source, reason) => {
       if (source.tabId == null) return;
       this.attached.delete(source.tabId);
+      this.forget(source.tabId);
       this.changed();
       for (const l of this.detachListeners) l(source.tabId, reason);
     });
@@ -96,15 +124,17 @@ class DebuggerManager {
       }
       this.attached.add(tabId);
       this.sessions.set(tabId, (this.sessions.get(tabId) ?? 0) + 1);
+      this.touch(tabId);
       this.changed();
       await chrome.debugger.sendCommand({ tabId }, 'Network.enable', { maxPostDataSize: 65536 }).catch(() => {});
       await chrome.debugger.sendCommand({ tabId }, 'Page.enable').catch(() => {});
       // Page errors (uncaught exceptions, console.error) for the console log.
       await chrome.debugger.sendCommand({ tabId }, 'Runtime.enable').catch(() => {});
       await chrome.debugger.sendCommand({ tabId }, 'Log.enable').catch(() => {});
-      // Behave as if focused even while the user works in another tab or app,
-      // so focus-dependent widgets (autocomplete, menus) still react to input.
-      await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+      // Only while a run holds the tab: behave as if focused even while the user works in another
+      // tab or app, so focus-dependent widgets (autocomplete, menus) still react to input. The run's
+      // scope turns it off when it lets go; a tab attached outside a run never gets it.
+      if (tabGuard.isGuarded(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
     })();
     this.pending.set(tabId, p);
     try {
@@ -137,9 +167,18 @@ class DebuggerManager {
     return alive;
   }
 
+  /** Keeps the tab attached whatever the idle time while `on`, for `reason`. A detach ends every keep. */
+  keep(tabId: number, reason: string, on: boolean) {
+    const reasons = this.keeps.get(tabId) ?? new Set<string>();
+    if (on) this.keeps.set(tabId, new Set([...reasons, reason]));
+    else this.keeps.set(tabId, new Set([...reasons].filter((r) => r !== reason)));
+    if (!on && this.attached.has(tabId)) this.touch(tabId);
+  }
+
   async detach(tabId: number) {
     if (!this.attached.has(tabId)) return;
     this.attached.delete(tabId);
+    this.forget(tabId);
     this.changed();
     await chrome.debugger.detach({ tabId }).catch(() => {});
   }
@@ -155,6 +194,7 @@ class DebuggerManager {
   }
 
   private async command<T>(tabId: number, method: string, params?: object, timeoutMs?: number): Promise<T> {
+    this.touch(tabId);
     const cmd = chrome.debugger.sendCommand({ tabId }, method, params) as Promise<T>;
     if (!timeoutMs || timeoutMs <= 0) return cmd;
     let timer: ReturnType<typeof setTimeout> | undefined;

@@ -207,7 +207,7 @@ Settings → Model connections → **Aptitude test** runs the model on nine prac
 - **Your keys stay in the extension.** API keys and the MCP token are stored in the extension's own storage, which web pages and the scripts running in them cannot read, and are sent only to their own API server.
 - **Web text is data.** Text from pages and search results is passed to the model as untrusted content, and web search refuses local and private addresses.
 
-While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar. Extensions cannot hide it; it goes away when you close the side panel or press ⋯ → **Detach** on the Developer tools tab.
+While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar. Extensions cannot hide it; it goes away when you close the side panel or press ⋯ → **Detach** on the Developer tools tab, and by itself 5 minutes after the AI last used the tab.
 
 The exact rules of each item are in [Features · Staying in control](docs/features.md#safety), and what goes where is spelled out in [PRIVACY.md](PRIVACY.md).
 

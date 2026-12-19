@@ -27,7 +27,7 @@ Each feature is described in the same order: **when to use it → how to ask →
 4. **First request**: open any page and send `Summarize this page in 3 lines` in the chat.
 5. **Have it operate the page**: write what should be done, e.g. `Type "macbook" into the search box and search`. Each action the AI takes is shown as a line.
 
-While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar. Extensions can't hide it; it goes away when you close the side panel.
+While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar. Extensions can't hide it; it goes away when you close the side panel, or 5 minutes after the AI last used the tab.
 
 <a id="chat"></a>
 
@@ -494,7 +494,7 @@ Off by default: Settings → Developer features → **Recon tools**. They send r
 
 </details>
 
-While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar; it goes away when you close the side panel or press ⋯ → **Detach**.
+While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar; it goes away when you close the side panel or press ⋯ → **Detach**. It also goes away by itself once the AI has not used the tab for 5 minutes, unless a run still holds the tab, you are recording it in the network view, or requests are held on it; the next action attaches again. While a run holds a tab, the page acts as if it had focus even when you are in another tab, so menus and autocomplete still react; that ends with the run.
 
 <a id="files"></a>
 
