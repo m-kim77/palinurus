@@ -73,6 +73,7 @@ export function buildChatToolContext(input: ChatToolContextInput): ToolContext {
     pageDetail: settings.pageDetail,
     reader: readerChoice(settings, provider),
     confirmEval: (expression) => ask(expression, 'eval').then((c) => c !== 'deny'),
+    evalAlwaysAllowed: settings.alwaysAllowEval === true,
     confirm: settings.confirmRisky === false && !forced(forceConfirm) ? undefined : allowingConfirm(ask, allowance, undefined, hook()),
     // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
     confirmResend: allowingConfirm(ask, allowance, undefined, hook()),

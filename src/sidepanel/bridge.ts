@@ -695,6 +695,7 @@ export function useBridge(
         activeSecrets: own.secrets,
         turnSecrets,
         confirmEval: expression => askInScope(expression, 'eval').then(c => c !== 'deny'),
+        evalAlwaysAllowed: settings.alwaysAllowEval === true,
         confirm: !confirmRiskyInForce(settings.confirmRisky, latest.current.terminal, confirmSessionId) ? undefined : allowingConfirm(askInScope, own.allowance, undefined, autoHook),
         // A resend that can change data is always asked about (or auto-allowed), even with risky-click questions off.
         confirmResend: allowingConfirm(askInScope, own.allowance, undefined, autoHook),

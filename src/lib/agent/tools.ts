@@ -110,6 +110,8 @@ export interface ToolContext {
   finishItem?: { columns: readonly ResultColumn[]; submit: (finish: FinishCall) => void };
   /** Always asks before evaluate_js runs, showing the expression (even when confirmRisky is off). */
   confirmEval?: (expression: string) => Promise<boolean>;
+  /** The user chose to always allow evaluate_js (Settings → Safety and control): it runs without the question, where one could be asked. */
+  evalAlwaysAllowed?: boolean;
   /**
    * Always asks before upload_file sends a local file to a page (even when confirmRisky is off);
    * wins over `confirm` for uploads. Absent with `confirm` in unattended runs, which upload unasked.
@@ -247,6 +249,9 @@ export interface ToolOutput {
   /** A batch: every value typed into a password-like field. */
   secretValues?: string[];
 }
+
+/** How an evaluate_js result says the user's setting let it run unasked. */
+const EVAL_AUTO_ALLOWED = "Auto-allowed without asking the user (the user's setting: always allow running JavaScript).";
 
 /** The most characters of an evaluate_js result shown. */
 const EVAL_RESULT_CHARS = 4000;
@@ -569,7 +574,8 @@ async function evaluateJs(args: Record<string, unknown>, ctx: ToolContext): Prom
   }
   const ask = ctx.confirmEval ?? (ctx.confirm ? async (expr: string) => answerOf(await ctx.confirm!(expr, 'eval')).ok : undefined);
   if (!ask) return { text: 'evaluate_js requires interactive user confirmation and cannot run unattended.', error: true };
-  if (!(await ask(expression))) {
+  const allowed = !!ctx.evalAlwaysAllowed;
+  if (!allowed && !(await ask(expression))) {
     // An approval card answers Stop with no: that is the user's stop, not a decline.
     if (ctx.signal?.aborted) return { text: stoppedWhileAsking('running this JavaScript expression'), error: true, aborted: true };
     return { text: 'The user declined running this JavaScript expression. The run was stopped; nothing was run.', error: true, declined: true };
@@ -579,7 +585,15 @@ async function evaluateJs(args: Record<string, unknown>, ctx: ToolContext): Prom
     await debuggerManager.attach(b.tabId);
     // What the script gives back is the page's text: masked under the policy of the page it ran in, before it is cut.
     const policy = policyFor((await b.tab().catch(() => undefined))?.url, maskContextOf(ctx));
-    out = { text: `Result:\n${await b.evaluateJs(expression, EVAL_RESULT_CHARS, (s) => shown('text', s, policy))}` };
+    const finish = consoleLog.startScript(b.tabId, 'AI', shown('text', expression, policy));
+    try {
+      const result = await b.evaluateJs(expression, EVAL_RESULT_CHARS, (s) => shown('text', s, policy));
+      finish(result);
+      out = { text: allowed ? `${EVAL_AUTO_ALLOWED}\nResult:\n${result}` : `Result:\n${result}` };
+    } catch (error) {
+      finish(shown('text', error instanceof Error ? error.message : String(error), policy), true);
+      throw error;
+    }
   } catch (e) {
     out = { text: `Error: ${(e as Error).message}`, error: true, fatal: e instanceof FatalPageError };
   }

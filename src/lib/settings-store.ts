@@ -70,6 +70,7 @@ export interface TerminalSettings {
   /** How agent tabs are displayed: 'background' (collapsed tab group, default) or 'view'. */
   viewMode?: TerminalViewMode;
   /** Last selected workspace id in the Terminal tab. */
+  allowInternet?: boolean;
   lastWorkspaceId?: string;
   /** What to do with agent-opened tabs when stopping a terminal session (default 'ask'). */
   closeTabsOnStop?: TerminalCloseTabsPolicy;
@@ -145,6 +146,8 @@ export interface Settings {
   confirmRisky?: boolean;
   /** A pay or buy button is asked about every time, also after "allow this session" (default on). */
   alwaysAskPay?: boolean;
+  /** evaluate_js runs without asking in Chat and MCP (default off: every expression is shown and asked about). Unattended runs still never run it. */
+  alwaysAllowEval?: boolean;
   /** Chat: plan long requests and do them step by step, each step in a fresh conversation (default on). */
   splitTasks?: boolean;
   /** Chat: show the AI's tabs as a "🤖 Pilot" tab group; dragging a tab in or out adds or removes it (default on). */
@@ -387,6 +390,7 @@ function normalizeTerminal(v: unknown): TerminalSettings | undefined {
     personalWorkspaces: Array.isArray(v.personalWorkspaces) ? v.personalWorkspaces.filter((id): id is string => typeof id === 'string') : undefined,
     defaultAgent: defaultAgent || undefined,
     viewMode: oneOf(v.viewMode, ['background', 'view'] as const),
+    allowInternet: bool(v.allowInternet),
     lastWorkspaceId: lastWorkspaceId || undefined,
     closeTabsOnStop: oneOf(v.closeTabsOnStop, ['ask', 'cleanup', 'keep'] as const),
   });
@@ -444,6 +448,7 @@ export function validSettingsFields(raw: unknown): Partial<Settings> & { provide
     language: oneOf(v.language, ['auto', 'ko', 'en'] as const),
     confirmRisky: bool(v.confirmRisky),
     alwaysAskPay: bool(v.alwaysAskPay),
+    alwaysAllowEval: bool(v.alwaysAllowEval),
     splitTasks: bool(v.splitTasks),
     groupTabs: bool(v.groupTabs),
     activityBorder: bool(v.activityBorder),

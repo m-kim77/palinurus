@@ -20,7 +20,7 @@ function normalizeProviderTargetUrl(raw: string): string {
 }
 
 export interface BackupSecurityChange {
-  kind: 'autonomy' | 'allowRules' | 'confirmRisky' | 'alwaysAskPay' | 'siteLimit' | 'devTools' | 'reconTools' | 'bridge' | 'provider' | 'activeProviderId' | 'readerModel' | 'delegateModels' | 'rawRequestSites' | 'resendLimits';
+  kind: 'autonomy' | 'allowRules' | 'confirmRisky' | 'alwaysAskPay' | 'alwaysAllowEval' | 'siteLimit' | 'devTools' | 'reconTools' | 'bridge' | 'provider' | 'activeProviderId' | 'readerModel' | 'delegateModels' | 'rawRequestSites' | 'resendLimits';
   summary: string;
 }
 
@@ -78,7 +78,10 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
   // Accounts and the start choice are never imported: the current ones stay.
   const { accounts: _accounts, startWith: _startWith, ...incoming } = validSettingsFields(rawIncoming);
   // Personal access belongs to the local workspaces. An imported backup cannot grant it.
-  if (incoming.terminal) incoming.terminal.personalWorkspaces = current.terminal?.personalWorkspaces;
+  if (incoming.terminal) {
+    incoming.terminal.personalWorkspaces = current.terminal?.personalWorkspaces;
+    incoming.terminal.allowInternet = current.terminal?.allowInternet;
+  }
   const providers = [...current.providers];
   const safeProviders = [...current.providers];
   const securityChanges: BackupSecurityChange[] = [];
@@ -170,6 +173,18 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
       summary: t(
         `위험한 동작 확인: ${curConfirmRisky ? '켜짐' : '꺼짐'} → ${nextConfirmRisky ? '켜짐' : '꺼짐'}`,
         `Confirm risky actions: ${curConfirmRisky ? 'on' : 'off'} → ${nextConfirmRisky ? 'on' : 'off'}`,
+      ),
+    });
+  }
+
+  const curEval = current.alwaysAllowEval === true;
+  const nextEval = merged.alwaysAllowEval === true;
+  if (curEval !== nextEval) {
+    securityChanges.push({
+      kind: 'alwaysAllowEval',
+      summary: t(
+        `JavaScript 실행 항상 허용: ${curEval ? '켜짐' : '꺼짐'} → ${nextEval ? '켜짐' : '꺼짐'}`,
+        `Always allow running JavaScript: ${curEval ? 'on' : 'off'} → ${nextEval ? 'on' : 'off'}`,
       ),
     });
   }
@@ -293,6 +308,7 @@ export function mergeImportedSettingsWithReview(current: Settings, rawIncoming: 
     delegateModels: current.delegateModels,
     confirmRisky: current.confirmRisky,
     alwaysAskPay: current.alwaysAskPay,
+    alwaysAllowEval: current.alwaysAllowEval,
     siteLimit: current.siteLimit,
     bridge: current.bridge,
     rawRequestSites: current.rawRequestSites,

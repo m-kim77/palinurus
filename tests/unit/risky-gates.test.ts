@@ -211,6 +211,30 @@ describe('evaluate_js stays inside the site limit (S5a)', () => {
   });
 });
 
+describe('evaluate_js with "always allow running JavaScript" on', () => {
+  it('runs without asking and says the user\'s setting allowed it', async () => {
+    const { b } = fakeBrowser();
+    const confirmEval = vi.fn(async () => false);
+    const r = await executeTool('evaluate_js', { expression: '1' }, ctxFor(b, { toolGroups: { dev: true }, confirmEval, evalAlwaysAllowed: true }));
+    expect(confirmEval).not.toHaveBeenCalled();
+    expect(r.text).toBe("Auto-allowed without asking the user (the user's setting: always allow running JavaScript).\nResult:\n1");
+  });
+
+  it('still refuses an unattended run that has no one to ask', async () => {
+    const { b, calls } = fakeBrowser();
+    const r = await executeTool('evaluate_js', { expression: '1' }, ctxFor(b, { toolGroups: { dev: true }, evalAlwaysAllowed: true }));
+    expect(r.error).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('asks as before when the setting is off', async () => {
+    const { b } = fakeBrowser();
+    const confirmEval = vi.fn(async () => true);
+    await executeTool('evaluate_js', { expression: '1' }, ctxFor(b, { toolGroups: { dev: true }, confirmEval }));
+    expect(confirmEval).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('open_tab stays inside the site limit after redirects (T1)', () => {
   it('closes a new tab that redirected off the allowed sites and returns to the previous tab', async () => {
     const first = fakeBrowser();
