@@ -111,9 +111,15 @@ func TestClaudeSettingsMapEveryPlanGroup(t *testing.T) {
 	if !sb.Network.StrictAllowlist || len(sb.Network.AllowedDomains) != 0 || sb.Network.AllowLocalBinding || sb.Network.AllowAllUnixSockets {
 		t.Errorf("internet off network = %+v", sb.Network)
 	}
+	// The grants go on --add-dir, where Claude Code asks to trust each one;
+	// the session temp folder the helper made goes in the settings, which
+	// Claude Code takes without asking (tested on 2.1.353).
 	if got := claudeAddDirs(claudeSamplePlan(false)); !slices.Equal(got,
-		[]string{"/Users/me/storefront", "/Users/me/상품 사진", "/var/T/pal-s-1-abcdef/t"}) {
+		[]string{"/Users/me/storefront", "/Users/me/상품 사진"}) {
 		t.Errorf("add dirs = %q", got)
+	}
+	if got := settings.Permissions.AdditionalDirectories; !slices.Equal(got, []string{"/var/T/pal-s-1-abcdef/t"}) {
+		t.Errorf("additional directories = %q", got)
 	}
 }
 
@@ -148,7 +154,7 @@ func TestClaudeSettingsJSONKeys(t *testing.T) {
 		}
 	}
 	for _, key := range []string{"sandbox.filesystem.denyRead", "sandbox.filesystem.allowRead", "sandbox.filesystem.allowWrite",
-		"sandbox.filesystem.denyWrite", "sandbox.network.allowedDomains", "permissions.deny"} {
+		"sandbox.filesystem.denyWrite", "sandbox.network.allowedDomains", "permissions.deny", "permissions.additionalDirectories"} {
 		if _, ok := claudeLookup(raw, key).([]any); !ok {
 			t.Errorf("%s is not a list", key)
 		}
@@ -365,8 +371,8 @@ func TestClaudeProtectedLaunchArguments(t *testing.T) {
 		if got := argValues(spec.Args, "--setting-sources"); tc.sources != slices.Equal(got, []string{"user"}) || !tc.sources && len(got) > 0 {
 			t.Errorf("%s: --setting-sources %q", tc.name, got)
 		}
-		if got := argValues(spec.Args, "--add-dir"); !slices.Equal(got, []string{rw, ro, temp}) {
-			t.Errorf("%s: --add-dir %q", tc.name, got)
+		if got := argValues(spec.Args, "--add-dir"); !slices.Equal(got, []string{rw, ro}) || slices.Contains(spec.Args, temp) {
+			t.Errorf("%s: --add-dir %q (the session temp folder %s goes in the settings)", tc.name, got, temp)
 		}
 		if got := argValues(spec.Args, "--session-id"); !slices.Equal(got, []string{claudeTestID}) {
 			t.Errorf("%s: --session-id %q", tc.name, got)

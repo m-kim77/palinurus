@@ -455,6 +455,23 @@ esac`)
 			t.Fatal("the session does not have the copied login")
 		}
 	}
+	{
+		// An assistant start reads every agent under the same profile, the
+		// project's own agent file included, and settles a config whose
+		// every agent asks before a shell command.
+		base, file, err := g.openCodeAssistantBase(plan.MCPDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		env, err := settleOpenCodeAssistantEnv(base, file, sessionEnv, sandboxExecPath, []string{"-f", runProfile, cliPath}, project)
+		if err != nil {
+			t.Fatalf("assistant agents under the profile: %v", err)
+		}
+		config := envValue(env, "OPENCODE_CONFIG_CONTENT")
+		if !strings.Contains(config, file) || !strings.Contains(config, `"a":`) {
+			t.Fatalf("assistant config misses the instructions or the project's agent: %s", config)
+		}
+	}
 	defer func() {
 		if after := treeOf(t, data, stateDir, cache); !slices.Equal(after, realBefore) {
 			t.Errorf("the user's OpenCode folders changed:\nbefore %q\nafter  %q", realBefore, after)

@@ -102,7 +102,7 @@ func TestSandboxMatrixClaudeSettings(t *testing.T) {
 		if !settings.Permissions.BlockReads || !settings.Permissions.BlockWrites {
 			t.Fatal("the file tools are not blocked outside the working folders")
 		}
-		workDirs := slices.Concat([]string{w.project}, claudeAddDirs(plan))
+		workDirs := slices.Concat([]string{w.project}, claudeAddDirs(plan), settings.Permissions.AdditionalDirectories)
 		access := func(path string) (bool, bool) { return claudeToolAccess(settings, workDirs, path) }
 		checkMatrixRows(t, rows, access)
 		checkBypassRows(t, w, access)

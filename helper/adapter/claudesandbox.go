@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/m-kim77/palinurus/helper/sandbox"
+	"golang.org/x/sys/unix"
 )
 
 // claudeVerifiedVersions are the Claude Code versions whose session
@@ -51,7 +52,16 @@ const (
 	msgClaudeSharedTemp   = "Claude Code 임시 폴더(/tmp/claude-…) 맨 위의 임시 파일은 보호된 세션을 포함한 다른 Claude Code 세션의 셸 명령도 읽고 쓸 수 있고, 모든 Claude Code 세션의 시작 폴더 이름이 보입니다"
 	msgClaudeInClaudeTemp = "허용한 폴더나 시작 폴더가 Claude Code 임시 폴더 안에 있어 보호를 적용할 수 없습니다"
 	msgClaudeLinkedConfig = "설정 파일이 다른 폴더를 가리킵니다: "
+	// msgClaudeLinkToWorking names a write-denied link that leads to a
+	// folder holding a working folder and that the user could repoint.
+	msgClaudeLinkToWorking = "쓰기를 막아야 하는 링크가 허용한 폴더나 세션 임시 폴더를 가리키고 있어 Claude Code 폴더 보호를 적용할 수 없습니다: "
 )
+
+// claudeLinkFolderWritable reports whether the user may change entries in
+// dir, so could repoint a link there. A var so tests can stub it.
+var claudeLinkFolderWritable = func(dir string) bool {
+	return unix.Access(dir, unix.W_OK) == nil
+}
 
 // claudeUnsafeChars cannot appear in a settings path: the sandbox lists read
 // * ? [ ] as patterns on macOS, permission rules use gitignore patterns
@@ -171,9 +181,12 @@ type claudeSettings struct {
 }
 
 type claudePermissions struct {
-	Deny        []string `json:"deny"`
-	BlockReads  bool     `json:"blockReadsOutsideWorkingDirectories"`
-	BlockWrites bool     `json:"blockWritesOutsideWorkingDirectories"`
+	Deny []string `json:"deny"`
+	// AdditionalDirectories are working folders Claude Code takes from the
+	// settings without asking to trust them, unlike --add-dir.
+	AdditionalDirectories []string `json:"additionalDirectories"`
+	BlockReads            bool     `json:"blockReadsOutsideWorkingDirectories"`
+	BlockWrites           bool     `json:"blockWritesOutsideWorkingDirectories"`
 }
 
 type claudeSandbox struct {
@@ -230,18 +243,31 @@ type claudeSettingsEnv struct {
 	memoryDenies []string
 }
 
-// claudeAddDirs are the session's working folders next to the start folder,
-// passed with --add-dir: the grants and the session temp folder, so the file
-// tools can open attachments there. The sandbox also lets commands write
-// added folders, so every read-only one carries a write deny.
+// claudeAddDirs are the grants next to the start folder, passed with
+// --add-dir. The sandbox also lets commands write added folders, so every
+// read-only one carries a write deny. Claude Code asks to trust each added
+// folder at start (2.1.353), which is right for the user's own folders: their
+// skills, commands and agents load. The session temp folder the helper made
+// goes in the settings instead (claudeSessionDirs), so it is not asked about.
 func claudeAddDirs(plan *sandbox.Plan) []string {
 	var dirs []string
-	for _, dir := range slices.Concat(plan.ReadWrite(), plan.ReadOnly(), []string{plan.TempDir()}) {
+	for _, dir := range slices.Concat(plan.ReadWrite(), plan.ReadOnly()) {
 		if dir != "" && !slices.Contains(dirs, dir) {
 			dirs = append(dirs, dir)
 		}
 	}
 	return dirs
+}
+
+// claudeSessionDirs are the working folders the settings name with
+// permissions.additionalDirectories: the session temp folder, so the file
+// tools can open attachments there. The helper made it empty and private
+// for this session; the sandbox already lets commands write it.
+func claudeSessionDirs(plan *sandbox.Plan) []string {
+	if plan.TempDir() == "" {
+		return []string{}
+	}
+	return []string{plan.TempDir()}
 }
 
 // buildClaudeSettings maps the plan to Claude Code's session settings
@@ -390,8 +416,15 @@ func buildClaudeSettings(plan *sandbox.Plan, env claudeSettingsEnv) (claudeSetti
 			denyTools(pattern, "Edit")
 		}
 	}
+	skipLinks, err := claudeLinksHoldingWritable(plan.WriteDenyEntries(), allowWrite)
+	if err != nil {
+		return claudeSettings{}, err
+	}
 	writeDenies := slices.Concat(plan.WriteDenies(), env.extraWriteDenies)
 	for _, path := range writeDenies {
+		if slices.Contains(skipLinks, path) {
+			continue
+		}
 		add(&denyWrite, path)
 		for _, dir := range working {
 			if dir != "" && (path == dir || claudeWithin(path, dir) || claudeWithin(dir, path)) {
@@ -409,7 +442,7 @@ func buildClaudeSettings(plan *sandbox.Plan, env claudeSettingsEnv) (claudeSetti
 		add(&deny, "WebFetch", "WebSearch")
 	}
 	return claudeSettings{
-		Permissions: claudePermissions{Deny: deny, BlockReads: true, BlockWrites: true},
+		Permissions: claudePermissions{Deny: deny, AdditionalDirectories: claudeSessionDirs(plan), BlockReads: true, BlockWrites: true},
 		Sandbox: claudeSandbox{
 			Enabled:                  true,
 			FailIfUnavailable:        true,
@@ -421,6 +454,32 @@ func buildClaudeSettings(plan *sandbox.Plan, env claudeSettingsEnv) (claudeSetti
 			Network: network,
 		},
 	}, nil
+}
+
+// claudeLinksHoldingWritable picks the symlink write denies that settings
+// cannot carry. Claude Code resolves a denyWrite path through its links, so
+// a link entry denies its whole target: one whose target holds a folder the
+// session must write (a grant, the session temp folder) would close that
+// folder too. On macOS the helper's temp folder is under /private/var, so a
+// PATH entry under /var/run brings the link /var and closes it.
+//
+// Such a link is left out when the user cannot change entries in its folder
+// (/var sits in /, which is root's): the session cannot repoint it either,
+// so the deny added nothing. Otherwise it is refused, naming the link.
+func claudeLinksHoldingWritable(entries []sandbox.OwnedPath, writable []string) ([]string, error) {
+	var skip []string
+	for _, entry := range entries {
+		if entry.LinkTarget == "" || !slices.ContainsFunc(writable, func(dir string) bool {
+			return dir == entry.LinkTarget || claudeWithin(dir, entry.LinkTarget)
+		}) {
+			continue
+		}
+		if claudeLinkFolderWritable(filepath.Dir(entry.Path)) {
+			return nil, &claudeSettingsError{msgClaudeLinkToWorking + codexFolderName(entry.Path)}
+		}
+		skip = append(skip, entry.Path)
+	}
+	return skip, nil
 }
 
 // within reports whether child is strictly inside parent.

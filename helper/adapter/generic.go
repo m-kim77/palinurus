@@ -113,9 +113,21 @@ func (g GenericCLI) Capabilities() session.Capabilities {
 	}
 	return session.Capabilities{
 		Tier:     "experimental",
-		Modes:    []string{"developer"},
+		Modes:    g.modes(),
 		Features: features,
 	}
+}
+
+// modes lists the workspace modes this CLI may start in. Assistant mode is
+// on only where decision 2-1's conditions were verified with the real CLI:
+// OpenCode (session instructions and approvals, every agent asking before a
+// shell command, checked again at each start). agy's instructions cannot be
+// verified without a model call, so agy stays developer-only, as does omp.
+func (g GenericCLI) modes() []string {
+	if g.Profile.ID == OpenCodeProfile.ID {
+		return []string{"developer", "assistant"}
+	}
+	return []string{"developer"}
 }
 
 func (g GenericCLI) Detect() (session.Detection, error) {
@@ -254,11 +266,11 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 		}, nil
 	}
 	assistantOpenCode := g.Profile.ID == OpenCodeProfile.ID && params.Mode == "assistant"
-	assistantConfig := ""
+	assistantBase, instructionsFile := "", ""
 	if assistantOpenCode {
 		// Top-level instructions and approvals go through the session's own
 		// config, never the workspace.
-		assistantConfig, err = g.openCodeAssistantConfig(envDir)
+		assistantBase, instructionsFile, err = g.openCodeAssistantBase(envDir)
 		if err != nil {
 			_ = os.Remove(sessionEnvPath)
 			return session.LaunchSpec{}, err
@@ -268,18 +280,27 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 		// OpenCode has no sandbox of its own: the whole process runs under
 		// the session's Seatbelt profile (§5.4).
 		config, _ := openCodeSessionConfig(envValue(g.openCodeEnv(), "OPENCODE_CONFIG_CONTENT"))
-		if assistantOpenCode {
-			config = assistantConfig
-		}
 		wrapped, profile, err := g.openCodeLaunch(params.Plan, cliPath, args, env, params.WorkDir)
 		if err != nil {
 			_ = os.Remove(sessionEnvPath)
 			return session.LaunchSpec{}, err
 		}
+		launchEnv := append(cliEnv, openCodeSessionEnv(params.Plan, config)...)
+		if assistantOpenCode {
+			// The agents are read under the same profile and settings
+			// the session gets.
+			launchEnv, err = settleOpenCodeAssistantEnv(assistantBase, instructionsFile, launchEnv,
+				sandboxExecPath, []string{"-f", profile, cliPath}, openCodeStartDir(params.Plan, params.WorkDir))
+			if err != nil {
+				_ = os.Remove(sessionEnvPath)
+				_ = os.Remove(profile)
+				return session.LaunchSpec{}, err
+			}
+		}
 		return session.LaunchSpec{
 			Path:      sandboxExecPath,
 			Args:      wrapped,
-			Env:       append(cliEnv, openCodeSessionEnv(params.Plan, config)...),
+			Env:       launchEnv,
 			TempFiles: []string{sessionEnvPath, profile},
 		}, nil
 	}
@@ -292,8 +313,15 @@ func (g GenericCLI) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, er
 	}
 	launchEnv, tempFiles := cliEnv, []string{sessionEnvPath}
 	if assistantOpenCode {
-		launchEnv = append(slices.Clone(cliEnv), "OPENCODE_CONFIG_CONTENT="+assistantConfig)
-		tempFiles = append(tempFiles, filepath.Join(envDir, openCodeInstructionsName))
+		tempFiles = append(tempFiles, instructionsFile)
+		launchEnv, err = settleOpenCodeAssistantEnv(assistantBase, instructionsFile, cliEnv,
+			cliPath, nil, params.WorkDir)
+		if err != nil {
+			for _, file := range tempFiles {
+				_ = os.Remove(file)
+			}
+			return session.LaunchSpec{}, err
+		}
 	}
 	return session.LaunchSpec{
 		Path:      cliPath,

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 const (
@@ -35,9 +36,11 @@ func writeOpenCodeInstructions(dir string) (string, error) {
 // OPENCODE_CONFIG_CONTENT object: `instructions` gets the instructions file
 // (the user's own entries stay) and `permission` asks before a shell command
 // while every Palinurus tool runs without OpenCode's own question (risky
-// ones are stopped by Palinurus's confirmation card). A user's own bash
-// rule is replaced; a permission value that is not an object is dropped.
-func withOpenCodeAssistant(config, instructionsFile string) (string, error) {
+// ones are stopped by Palinurus's confirmation card). The same rules go on
+// each of agents, since an agent's own permission wins over the top level.
+// A user's own shell rule is replaced; a permission value that is not an
+// object is dropped.
+func withOpenCodeAssistant(config, instructionsFile string, agents []string) (string, error) {
 	decoder := json.NewDecoder(bytes.NewReader([]byte(config)))
 	decoder.UseNumber()
 	var object map[string]any
@@ -48,35 +51,54 @@ func withOpenCodeAssistant(config, instructionsFile string) (string, error) {
 	if existing, ok := object["instructions"].([]any); ok {
 		instructions = existing
 	}
-	have := false
-	for _, entry := range instructions {
-		if entry == instructionsFile {
-			have = true
-		}
-	}
-	if !have {
+	if !slices.Contains(instructions, any(instructionsFile)) {
 		instructions = append(instructions, instructionsFile)
 	}
 	object["instructions"] = instructions
-	permission, _ := object["permission"].(map[string]any)
-	next := make(map[string]any, len(permission)+2)
-	for key, value := range permission {
-		next[key] = value
+	object["permission"] = withAssistantPermission(object["permission"])
+	userAgents, _ := object["agent"].(map[string]any)
+	nextAgents := make(map[string]any, len(userAgents)+len(agents))
+	for name, value := range userAgents {
+		nextAgents[name] = value
 	}
-	next["bash"] = "ask"
-	next[openCodeMCPToolPattern] = "allow"
-	object["permission"] = next
+	for _, name := range agents {
+		agent, _ := nextAgents[name].(map[string]any)
+		nextAgent := make(map[string]any, len(agent)+1)
+		for key, value := range agent {
+			nextAgent[key] = value
+		}
+		nextAgent["permission"] = withAssistantPermission(agent["permission"])
+		nextAgents[name] = nextAgent
+	}
+	if len(nextAgents) > 0 {
+		object["agent"] = nextAgents
+	}
 	raw, err := json.Marshal(object)
 	return string(raw), err
 }
 
-// openCodeAssistantEnv is the OPENCODE_CONFIG_CONTENT value of an assistant
-// session: the user's own (with snapshots off) plus the assistant settings.
-func (g GenericCLI) openCodeAssistantConfig(instructionsDir string) (string, error) {
-	file, err := writeOpenCodeInstructions(instructionsDir)
-	if err != nil {
-		return "", err
+// withAssistantPermission returns a copy of a permission object with the
+// shell asking (under both of its keys) and every Palinurus tool allowed.
+func withAssistantPermission(value any) map[string]any {
+	permission, _ := value.(map[string]any)
+	next := make(map[string]any, len(permission)+3)
+	for key, rule := range permission {
+		next[key] = rule
 	}
-	base, _ := openCodeSessionConfig(envValue(g.openCodeEnv(), "OPENCODE_CONFIG_CONTENT"))
-	return withOpenCodeAssistant(base, file)
+	next["bash"] = "ask"
+	next[openCodeShellAction] = "ask"
+	next[openCodeMCPToolPattern] = "allow"
+	return next
+}
+
+// openCodeAssistantBase writes the instructions file into instructionsDir
+// and returns the user's own OPENCODE_CONFIG_CONTENT (with snapshots off) and
+// the file's path, for settleOpenCodeAssistant.
+func (g GenericCLI) openCodeAssistantBase(instructionsDir string) (base, file string, err error) {
+	file, err = writeOpenCodeInstructions(instructionsDir)
+	if err != nil {
+		return "", "", err
+	}
+	base, _ = openCodeSessionConfig(envValue(g.openCodeEnv(), "OPENCODE_CONFIG_CONTENT"))
+	return base, file, nil
 }

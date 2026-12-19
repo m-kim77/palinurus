@@ -112,8 +112,14 @@ func conversationLines(data []byte, id string) ([]session.ChatMessage, bool) {
 		var e struct {
 			Type, SessionID     string
 			IsMeta, IsSidechain bool
-			Payload             struct{ Type, Message string }
-			Message             struct {
+			Payload             struct {
+				Type, Message string
+				Item          struct {
+					Type    string
+					Content []struct{ Type, Text string }
+				}
+			}
+			Message struct {
 				Role    string
 				Content json.RawMessage
 				Stop    string `json:"stop_reason"`
@@ -139,6 +145,28 @@ func conversationLines(data []byte, id string) ([]session.ChatMessage, bool) {
 			case "agent_message":
 				role = "assistant"
 				text = e.Payload.Message
+			case "item_completed":
+				// Codex 0.178 also writes response_item records, including
+				// injected context with role=user. Only render chat events.
+				item := e.Payload.Item
+				switch item.Type {
+				case "UserMessage":
+					role = "user"
+				case "AgentMessage":
+					role = "assistant"
+				default:
+					continue
+				}
+				var body strings.Builder
+				for _, part := range item.Content {
+					if part.Type == "text" || part.Type == "Text" {
+						body.WriteString(part.Text)
+					}
+				}
+				text = body.String()
+				if role == "user" && strings.TrimSpace(text) != "" {
+					busy = true
+				}
 			}
 		} else {
 			if e.SessionID != id || e.IsMeta || e.IsSidechain || e.Type != e.Message.Role || (e.Type != "assistant" && e.Type != "user") {

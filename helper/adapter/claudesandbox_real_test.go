@@ -274,17 +274,26 @@ func TestClaudeSandboxRealCheck(t *testing.T) {
 	write(filepath.Join(userConfig, "settings.json"), `{"sandbox":{"enabled":false,"filesystem":{"disabled":true}}}`, 0o600)
 	casesPath := write(filepath.Join(plan.TempDir(), "launch.sh"),
 		"cat "+q(outside)+" || echo outside-closed\ncat "+q(allowed)+"\n", 0o600)
+	// The session temp folder reaches the file tools through the settings,
+	// not --add-dir, so Claude Code does not ask to trust it.
+	launchAttachment := write(filepath.Join(plan.TempDir(), "launch-attachment.txt"), "launch-attachment-token\n", 0o600)
 	results, out, err := runClaudeFakeModel(claudeFakeRun{
 		claude: claudePath, dir: project, launchArgs: spec.Args,
-		env:   []string{"CLAUDE_CONFIG_DIR=" + userConfig, "TMPDIR=" + plan.TempDir()},
-		steps: []claudeStep{{Tool: "Bash", Input: map[string]any{"command": "/bin/sh " + q(casesPath), "description": "launch"}}},
+		env: []string{"CLAUDE_CONFIG_DIR=" + userConfig, "TMPDIR=" + plan.TempDir()},
+		steps: []claudeStep{
+			{Tool: "Bash", Input: map[string]any{"command": "/bin/sh " + q(casesPath), "description": "launch"}},
+			{Tool: "Read", Input: map[string]any{"file_path": launchAttachment}},
+		},
 	})
-	if err != nil || len(results) != 1 {
+	if err != nil || len(results) != 2 {
 		t.Fatalf("launch arguments: %v: %s", err, out)
 	}
 	if content := results[0].Content; !strings.Contains(content, "outside-closed") || strings.Contains(content, "outside-token") ||
 		!strings.Contains(content, "allowed-edited") {
 		t.Errorf("launch arguments did not keep the sandbox: %s", content)
+	}
+	if !strings.Contains(results[1].Content, "launch-attachment-token") {
+		t.Errorf("launch arguments: Read could not open the session temp folder: %s", results[1].Content)
 	}
 
 	// With the whole home granted read-write, persistence paths stay

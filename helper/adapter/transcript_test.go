@@ -39,6 +39,32 @@ func TestCodexTranscript(t *testing.T) {
 	}
 }
 
+func TestCodexTranscriptItemCompleted(t *testing.T) {
+	const request = `{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"context"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"ping"}]}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"pi"},{"type":"image","text":"ignore"},{"type":"text","text":"ng"}]}}}
+`
+	const reply = `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning","content":[{"type":"Text","text":"hidden"}]}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","phase":"final_answer","content":[{"type":"Text","text":"pong"}]}}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"pong"}]}}
+`
+	const done = `{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"pong"}}
+`
+	const aborted = `{"type":"event_msg","payload":{"type":"turn_aborted"}}
+`
+	got, busy := conversationLines([]byte(request), "")
+	if !busy || len(got) != 1 || got[0].Role != "user" || got[0].Text != "ping" {
+		t.Fatalf("request: messages %v, busy=%v", got, busy)
+	}
+	for _, end := range []string{"", done, aborted} {
+		got, busy := conversationLines([]byte(request+reply+end), "")
+		if busy != (end == "") || len(got) != 2 || got[1].Role != "assistant" || got[1].Text != "pong" {
+			t.Fatalf("end %q: messages %v, busy=%v", end, got, busy)
+		}
+	}
+}
+
 func TestClaudeTranscript(t *testing.T) {
 	const id = "b51960cf-2405-4697-b1a9-b96d8eaa4121"
 	data := `{"sessionId":"other","type":"user","message":{"role":"user","content":"other account"}}

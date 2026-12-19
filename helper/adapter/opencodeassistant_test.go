@@ -12,7 +12,7 @@ import (
 
 func TestWithOpenCodeAssistantSetsInstructionsAndPermission(t *testing.T) {
 	user := `{"snapshot":false,"instructions":["/u/mine.md"],"permission":{"bash":"allow","edit":"ask"}}`
-	got, err := withOpenCodeAssistant(user, "/s/assistant-instructions.md")
+	got, err := withOpenCodeAssistant(user, "/s/assistant-instructions.md", []string{"build"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,20 +27,31 @@ func TestWithOpenCodeAssistantSetsInstructionsAndPermission(t *testing.T) {
 	if !slices.Equal(object.Instructions, []string{"/u/mine.md", "/s/assistant-instructions.md"}) {
 		t.Fatalf("instructions = %v", object.Instructions)
 	}
-	if object.Permission["bash"] != "ask" || object.Permission["palinurus_*"] != "allow" || object.Permission["edit"] != "ask" {
+	if object.Permission["bash"] != "ask" || object.Permission["shell"] != "ask" || object.Permission["palinurus_*"] != "allow" || object.Permission["edit"] != "ask" {
 		t.Fatalf("permission = %v", object.Permission)
 	}
-	if again, _ := withOpenCodeAssistant(got, "/s/assistant-instructions.md"); strings.Count(again, "assistant-instructions.md") != 1 {
+	var agents struct {
+		Agent map[string]struct {
+			Permission map[string]string `json:"permission"`
+		} `json:"agent"`
+	}
+	if err := json.Unmarshal([]byte(got), &agents); err != nil {
+		t.Fatal(err)
+	}
+	if build := agents.Agent["build"].Permission; build["bash"] != "ask" || build["shell"] != "ask" || build["palinurus_*"] != "allow" {
+		t.Fatalf("the build agent's own permission = %v", build)
+	}
+	if again, _ := withOpenCodeAssistant(got, "/s/assistant-instructions.md", nil); strings.Count(again, "assistant-instructions.md") != 1 {
 		t.Fatalf("the file is listed twice: %s", again)
 	}
-	if _, err := withOpenCodeAssistant(`[1]`, "/x"); err == nil {
+	if _, err := withOpenCodeAssistant(`[1]`, "/x", nil); err == nil {
 		t.Fatal("a config that is not an object must be refused")
 	}
 }
 
 func TestOpenCodeAssistantLaunchPutsInstructionsInTheSessionNotTheWorkspace(t *testing.T) {
 	home, tempDir, workspace := t.TempDir(), t.TempDir(), t.TempDir()
-	bin := writeFakeGenericBinary(t, "opencode", "2.5.1")
+	bin, _ := writeFakeOpenCodeAgents(t, fakeAgentsAllAsk)
 	helper := writeFakeGenericBinary(t, "palinurus-helper", "0.1.3")
 	g := GenericCLI{Profile: OpenCodeProfile, BinaryPath: bin, HelperPath: helper, Home: home, TempDir: tempDir}
 	params := LaunchParams{Mode: "assistant", WorkDir: workspace,
@@ -93,7 +104,7 @@ func TestOpenCodeAssistantConfigRealDebugConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	user := `{"permission":{"bash":"allow"},"instructions":["` + filepath.Join(dir, "mine.md") + `"]}`
-	config, err := withOpenCodeAssistant(user, file)
+	config, err := withOpenCodeAssistant(user, file, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

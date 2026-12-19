@@ -85,6 +85,10 @@ func TestMain(m *testing.M) {
 	// Test the shell runner with explicit fixtures. Adapter tests must not run
 	// a developer's startup scripts or discover programs on their shell PATH.
 	shellEnvironment = func() map[string]string { return nil }
+	if log := os.Getenv(fakeMCPLogEnv); log != "" {
+		// The test binary doubles as a stdio MCP server for real CLI tests.
+		os.Exit(runFakeMCP(log))
+	}
 	os.Exit(m.Run())
 }
 
