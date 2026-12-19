@@ -21,14 +21,33 @@ export function captchaProbe(): CaptchaProbe {
     return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05;
   };
   const frames = [...document.querySelectorAll('iframe')].slice(0, MAX_FRAMES).map((f) => ({ src: f.src || f.getAttribute('src') || '', visible: visible(f) }));
-  const widgets = [...document.querySelectorAll('[data-sitekey], .g-recaptcha, .h-captcha, .cf-turnstile')].slice(0, MAX_WIDGETS).map((w) => ({
-    className: typeof w.className === 'string' ? w.className : '',
-    id: w.id,
-    hasSitekey: w.hasAttribute('data-sitekey'),
-    size: w.getAttribute('data-size') || '',
-    // A container is often empty until its frame loads: the frame inside it counts too.
-    visible: visible(w) || [...w.querySelectorAll('iframe')].some(visible),
-  }));
+  // A provider that finishes keeps its checkbox frame visible (the tick), so look at the widget's
+  // own hidden answer field: a non-empty token means this widget's challenge was solved. The field
+  // lives inside the widget for reCAPTCHA, hCaptcha and Turnstile. Only whether it is filled is
+  // reported below, never the token.
+  const ANSWER_FIELD = 'textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"], input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"]';
+  // A widget made without its provider's class is told apart by the answer field inside it.
+  // hCaptcha also adds a g-recaptcha-response field, so its own field wins.
+  const providerOf = (w: Element): 'recaptcha' | 'hcaptcha' | 'turnstile' | undefined => {
+    if (w.querySelector('[name="h-captcha-response"]')) return 'hcaptcha';
+    if (w.querySelector('[name="cf-turnstile-response"]')) return 'turnstile';
+    if (w.querySelector('[name="g-recaptcha-response"]')) return 'recaptcha';
+    return undefined;
+  };
+  const widgets = [...document.querySelectorAll('[data-sitekey], .g-recaptcha, .h-captcha, .cf-turnstile')].slice(0, MAX_WIDGETS).map((w) => {
+    const token = [...w.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(ANSWER_FIELD)].find((field) => field.value.trim().length > 0);
+    const provider = providerOf(w);
+    return {
+      className: typeof w.className === 'string' ? w.className : '',
+      id: w.id,
+      hasSitekey: w.hasAttribute('data-sitekey'),
+      size: w.getAttribute('data-size') || '',
+      // A container is often empty until its frame loads: the frame inside it counts too.
+      visible: visible(w) || [...w.querySelectorAll('iframe')].some(visible),
+      solved: !!token,
+      ...(provider ? { provider } : {}),
+    };
+  });
   const cfMarkers = ['challenge-form', 'cf-challenge-running', 'challenge-stage', 'challenge-running'].filter((id) => !!document.getElementById(id));
   // The interstitial sets _cf_chl_opt in an inline script; the page's own variables are out of this world's reach.
   if ([...document.scripts].slice(0, MAX_SCRIPTS).some((s) => !s.src && (s.textContent ?? '').includes('_cf_chl_opt'))) cfMarkers.push('_cf_chl_opt');
