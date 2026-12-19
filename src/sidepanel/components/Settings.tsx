@@ -25,6 +25,7 @@ import { SavedInfoLanes } from './settings/SavedInfoLanes';
 import type { PanelLanes } from '../lanes';
 import { WebSearchSection } from './settings/WebSearchSection';
 import { Info } from './settings/Info';
+import { SupportSection } from './settings/SupportSection';
 
 /** The five groups the settings are sorted into; 'home' lists them. */
 export type SettingsGroup = 'model' | 'safety' | 'chat' | 'tools' | 'data';
@@ -214,6 +215,7 @@ export function SettingsView({ onOpenAutomation, settings, save, bridge, termina
           <GroupRow group="data" title={groupTitle('data')} desc={[lang, t('사용량', 'usage'), t('백업', 'backup')].join(' · ')} onOpen={open} />
           <GroupRow group="auto" title={t('자동화', 'Automation')} desc={t('오토파일럿 · 사이트 테스트', 'Autopilot · Site tests')} onOpen={onOpenAutomation} />
         </div>
+        <SupportSection />
       </div>
     );
   }
