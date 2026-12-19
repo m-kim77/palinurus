@@ -23,13 +23,13 @@ A Chrome extension that puts **an AI model you choose** next to your current tab
 | Feature | In one line |
 |---|---|
 | 💬 [Chat](#chat) | "Fill in this form", "summarize this page": the AI operates the page for you. |
+| 🗂 [Several sessions at once](#several-sessions-at-once) | Several chats, MCP clients and AI CLIs work at the same time, each in its own tabs. |
 | 🛟 [It asks before a risky click](#it-asks-before-a-risky-click) | Pay, buy, delete and send buttons are pressed only after you allow it. |
 | 📊 [Tables](#tables) | Pulls products, prices or links out of a page as a table you can save as CSV. |
 | 🌐 [Web search](#web-search) | Looks up what is not on the page, without leaving your tab, and names the source. |
-| ✅ [Site tests](#site-tests) | Runs test cases written in plain language and judges PASS / FAIL. |
-| 🧭 [Autopilot](#autopilot) | One goal and a list: it works through every item and fills a table of results. |
 | 🌏 [Translation](#translation) | Puts the translation under each paragraph, and reads the text in comics and screenshots. |
 | 🔎 [Developer tools](#developer-tools) | Records every request an AI action caused, headers and bodies included. |
+| 🖥 [AI CLIs in the side panel](#ai-clis-in-the-side-panel) | Claude Code, Codex and OpenCode run as tabs in the panel, each limited to the folders you allow (macOS). |
 | 📁 [Files](#files-and-mcp) · 🔌 [MCP](#files-and-mcp) | Reads and uploads files from a folder you connect. Claude Code and Codex can use the same tools. |
 
 ## Start in three minutes
@@ -55,7 +55,7 @@ npm run build
 
 > 🔌 **To use it from Claude Code or Codex**, follow [How to connect over MCP](docs/mcp.md#connect) after installing. It goes step by step, with pictures.
 
-**Optional: the terminal (macOS).** To run an AI command-line tool you already use right in the side panel, install the small local helper, then turn on Settings → **Terminal (Beta)**:
+**Optional: the terminal (macOS).** To run an AI command-line tool you already use right in the side panel, install the small local helper, then turn on Settings → Features and integrations → **Terminal (Beta)**:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/m-kim77/palinurus/main/install.sh | sh
@@ -91,6 +91,10 @@ Check this page for broken links
 
 → More: [Features · Chat](docs/features.md#chat)
 
+### Several sessions at once
+
+The Chat tab opens on the session screen. Start several chats side by side, each with its own tab group, conversation and draft, and switch between them in the session row. Requests from MCP clients and the AI CLIs in the panel show up in the same row, each working in its own tabs, so they run at the same time without getting in each other's way. When one of them waits for you (a risky click, a CAPTCHA), the toolbar badge counts it, a notification names it and its tab group turns red.
+
 ### It asks before a risky click
 
 When the AI reaches for a **pay, buy, place order, delete or send** button, a **Deny / Allow once** bar appears above the chat box and the AI waits for your answer. Deny, and it gives that action up.
@@ -125,34 +129,6 @@ When the answer is not on the page (news, documentation, prices, fact checks), t
 
 → More: [Features · Web search](docs/features.md#web)
 
-### Site tests
-
-Paste test cases, separated by blank lines, into the **Automation** tab. Each one runs in a fresh conversation and is judged **PASS / FAIL**. A page can look fine and still fail: failed requests (4xx/5xx) and JavaScript errors are recorded too, and a case that did not pass keeps a screenshot.
-
-```text
-Sign in with a valid account
-Sign in as test@example.com with the password hunter2.
-Expected: the dashboard says "Welcome back".
-
-Empty email is rejected
-Leave the email empty, enter the password and press Sign in.
-Expected: "Email is required" is shown.
-```
-
-![Three test cases: two passed, one failed, with the reason and the failed request on the failed case](docs/images/features/en/qa.png)
-
-Export the results as a Markdown / HTML / JSON report, or as a **Playwright spec** that replays in CI without a model.
-
-→ More: [Features · Site tests](docs/features.md#site-tests)
-
-### Autopilot
-
-Give one goal and a list (links, or the rows of a CSV): each item is worked on in a fresh conversation and the table of results fills in. It pauses by itself after failures in a row, and goes on from "37 / 200" after you close the panel. It does not press pay, delete or send buttons: such an item is left as "Needs a look". Only for models that passed the [aptitude test](#connect-a-model).
-
-![Autopilot went through five product addresses and filled in price and stock](docs/images/features/en/autopilot.png)
-
-→ More: [Features · Autopilot](docs/features.md#autopilot)
-
 ### Translation
 
 Press the **A/文** button above the chat (or `Alt+Shift+T`) and every paragraph gets its translation underneath (24 languages). With a vision model connected, the text in **comics, webtoons and screenshots** is read and the translation is drawn on the speech bubble.
@@ -171,11 +147,17 @@ Every request an AI action triggered, with headers and bodies; copy them as a su
 
 → More: [Features · Developer tools](docs/features.md#devtools)
 
+### AI CLIs in the side panel
+
+On macOS, with the local helper installed and Settings → Features and integrations → **Terminal (Beta)** turned on, Claude Code, Codex, OpenCode and other AI command-line tools run as tabs in the side panel, up to 8 at once, with Palinurus already connected over MCP. Each session reaches only the folders you allow for it, enforced by a sandbox (macOS Seatbelt, Codex permission profiles or Claude Code's own sandbox), and its protection status (🟢 / 🟠 / 🔴) is shown before it starts. "Start without protection once" covers that one start and is never remembered. The extension sends the helper ids, never command strings.
+
+→ More: [Use right in the terminal](docs/mcp.md#use-right-in-the-terminal)
+
 ### Files and MCP
 
 - **Files**: connect a folder with the **Folders** button in the chat box, and the AI can read its files and upload one into a file input on the page.
 - **MCP**: Claude Code, Codex and other MCP clients can use the same browser tools in your own Chrome. See [docs/mcp.md](docs/mcp.md).
-- **Terminal (optional, off by default)**: run an AI command-line tool you already use right in the side panel, with Palinurus already connected, on a folder you choose. It needs the local helper above. See [docs/mcp.md](docs/mcp.md#use-right-in-the-terminal).
+- **Delegated tasks**: an MCP client can hand a whole browser task to the model in your panel (`delegate_task`) and pick up the result later, while it keeps working on something else.
 
 ## Connect a model
 
@@ -199,9 +181,11 @@ Settings → Model connections → **Aptitude test** runs the model on nine prac
 
 ## You stay in control
 
-- **A "yes" before risky clicks.** In the chat, pay, buy, delete and send buttons are pressed only after you **allow** it. Site-test runs are unattended and do not ask, so keep irreversible steps out of test cases on real data.
+- **A "yes" before risky clicks.** In the chat, pay, buy, delete and send buttons are pressed only after you **allow** it.
 - **Permission levels** (default: ask every time). One choice sets how much the AI does on its own: ask every time / ask only for what is hard to undo / ask only for payments and accounts. It applies on every site, and whatever is done unasked is recorded. Paying and buying are asked about at every level. Only a person can change it.
 - **The AI stays in its tabs.** It uses only the tabs you give it, shown as a tab group named after the model, with a glowing border on the tab it is working in. Other tabs are refused in code, not just in the prompt.
+- **Fields you cannot see are off limits.** Before filling, ticking or clicking a form field, Palinurus checks it against the screen and refuses fields a person cannot see. A card in the panel lists them and marks where they are on the page.
+- **Hide from the AI.** Values you list in Settings → Secret vault → *Hide from the AI* (a password, phone number, address…) are replaced by `[word]` or `***` in everything sent to the model. Logins saved in the vault are filled by the extension; the model sees only the entry's name.
 - **Site limit** (off by default). List the sites the AI may use and the ones it must never touch.
 - **Web pages only.** The AI can open `http` and `https` addresses, never local files or the browser's own pages.
 - **Your keys stay in the extension.** API keys and the MCP token are stored in the extension's own storage, which web pages and the scripts running in them cannot read, and are sent only to their own API server.
@@ -213,8 +197,7 @@ The exact rules of each item are in [Features · Staying in control](docs/featur
 
 ## What people use it for
 
-- **QA of your own web app**: write down flows like "sign up → sign in → post → delete" and run them before a release. A 500 response or a JavaScript error fails the case even when the screen looks fine.
-- **The AI explores, CI repeats**: once the AI has found the way, export a Playwright spec into your repository and record again only when the screen changes.
+- **Coding agents that can use the browser**: run Claude Code or Codex in the panel, or connect them over MCP, and let them check the page they just changed in your own Chrome.
 - **Repetitive form filling**: connect a folder and ask "fill in this order form from notes/order.txt".
 - **Collecting data**: "list the products, prices and links on this page as a table" → save as CSV. Pages that load more as you scroll are loaded to their end in one step (chat histories upward), and long pages are searched instead of read page by page; a vision model can see a whole long page as one overview image and then read the parts it needs.
 - **Site checks**: check every link without clicking around, and find accessibility problems (missing alt text, unlabeled fields, low contrast).
