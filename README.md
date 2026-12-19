@@ -235,12 +235,9 @@ The exact rules of each item are in [Features · Staying in control](docs/featur
 
 Palinurus is free and open source. If it saves you time, you can support its development:
 
+- [GitHub Sponsors](https://github.com/sponsors/m-kim77)
 - [Ko-fi](https://ko-fi.com/palinurusdev)
 - In Korea: [KakaoPay](https://qr.kakaopay.com/Ej7nODCVe) (mobile only)
-
-<!-- Not open yet. Add a line here once the account can receive money:
-- [GitHub Sponsors](https://github.com/sponsors/GITHUB_SPONSORS_USERNAME)
--->
 
 ## About the name
 
