@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"maps"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -39,7 +40,7 @@ func (b *Bridge) accept(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadDeadline(deadline)
 	ws.SetWriteDeadline(deadline)
 	nonce := randomHex(16)
-	if ws.WriteJSON(Message{"type": "hello", "v": 1, "nonce": nonce}) != nil {
+	if ws.WriteJSON(Message{"type": "hello", "v": 1, "nonce": nonce, "caps": hubCaps, "build": hubBuild, "pid": os.Getpid()}) != nil {
 		return
 	}
 	auth, err := read(ws)
@@ -63,9 +64,18 @@ func (b *Bridge) accept(w http.ResponseWriter, r *http.Request) {
 	}
 	p := newPeer(ws, true)
 	defer close(p.done)
-	p.send(Message{"type": "ready", "proof": proof(b.token, "hub", nonce, other)})
+	ready := Message{"type": "ready", "proof": proof(b.token, "hub", nonce, other)}
+	if role == "relay" {
+		// A relay is told its session now, so it can sign its calls for it from the first one.
+		ready["session"] = p.session
+	}
+	p.send(ready)
 	if role == "panel" {
 		b.upstream = p
+		b.panelProves = provesSessions(auth)
+		if b.panelProves {
+			b.registerAllLocked()
+		}
 	} else {
 		b.relays[p] = true
 		p.send(b.currentToolsLocked())
@@ -98,16 +108,31 @@ func (b *Bridge) accept(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		b.mu.Lock()
-		if role == "relay" {
+		switch {
+		case role == "relay":
 			b.fromRelayLocked(p, m)
-		} else if m["type"] == "result" {
+		case m["type"] == "result":
 			b.finishLocked(m)
+		case m["type"] == "challenge":
+			b.challengeLocked(m)
 		}
 		b.mu.Unlock()
 	}
 }
 
+// hubCaps and hubBuild are what this hub says about itself in hello, the
+// same fields as the Node bridge (mcp-bridge/src/protocol.ts): it forwards a
+// relay's call with its lane proof untouched, so it has "lane-proof". It does
+// not step down on request, so it does not offer "handover". hubBuild matches
+// the Node bridge's BRIDGE_BUILD for what a hub forwards and checks.
+var hubCaps = []string{"lane-proof"}
+
+const hubBuild = 1
+
 func (b *Bridge) fromRelayLocked(r *peer, m Message) {
+	if b.relaySessionLocked(r, m) {
+		return
+	}
 	id, ok := m["id"].(string)
 	if !ok {
 		return
@@ -162,7 +187,13 @@ func (b *Bridge) detach(p *peer) {
 		delete(b.pending, id)
 		b.upstream.send(Message{"type": "cancel", "id": id})
 	}
+	// A relay that said bye has ended; one that dropped may come back and prove
+	// its key (§3.4). A panel without the session-proof capability knows only session-end.
 	if b.upstream != nil {
-		b.upstream.send(Message{"type": "session-end", "session": p.session})
+		kind := "session-end"
+		if b.panelProves && !p.leaving {
+			kind = "session-drop"
+		}
+		b.upstream.send(Message{"type": kind, "session": p.session})
 	}
 }

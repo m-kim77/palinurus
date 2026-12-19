@@ -5,6 +5,7 @@
  * plain image-and-text kind the notice also shows the image and a field; that image and the user's
  * answer go only between the panel and the page: never to a model, the chat history, usage records or logs.
  */
+import type { ActionClock } from '../browser/action-deadline';
 import type { BrowserController } from '../browser/actions';
 import { sleep } from '../timers';
 import { captchaText, detectCaptcha, waitForCaptchaGone, type CaptchaFinding, type CaptchaProbe } from '../read/captcha';
@@ -91,18 +92,21 @@ async function noticeFor(b: BrowserController, { finding: f, probe }: Found, sec
  * '' when no challenge is shown. Otherwise the line for the tool result, after waiting for the user
  * when someone can be asked (ctx.captchaNotice): until it is gone, Skip, ctx.captchaWaitMs or Stop.
  */
-export async function checkCaptcha(ctx: ToolContext): Promise<string> {
+export async function checkCaptcha(ctx: ToolContext, clock?: ActionClock): Promise<string> {
   const b = ctx.browser;
   const found = await probeCaptcha(b).catch(() => null);
-  if (!found) return '';
+  if (!found || ctx.signal?.aborted) return '';
   if (!ctx.captchaNotice) return captchaText(found.finding, 'unattended');
-  const handle = ctx.captchaNotice(await noticeFor(b, found, ctx.turnSecrets));
+  const notice = await noticeFor(b, found, ctx.turnSecrets);
+  if (ctx.signal?.aborted) return '';
+  const handle = ctx.captchaNotice(notice);
   const started = Date.now();
   try {
-    const outcome = await waitForCaptchaGone(
+    const wait = () => waitForCaptchaGone(
       { probe: () => findCaptcha(b), sleep: (ms, signal) => sleep(ms, signal), now: () => Date.now() },
       { pollMs: ctx.captchaPollMs ?? CAPTCHA_POLL_MS, timeoutMs: ctx.captchaWaitMs, skipped: handle.skipped, signal: ctx.signal },
     );
+    const outcome = await (clock ? clock.whilePaused(wait) : wait());
     return captchaText(found.finding, outcome, Date.now() - started);
   } finally {
     handle.close();

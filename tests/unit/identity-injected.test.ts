@@ -59,6 +59,34 @@ describe('fields the user could not see', () => {
     expect((document.querySelector('#oacx_birth') as HTMLInputElement).value).toBe('');
   });
 
+  const squash = (sel: string, height: number) => {
+    const el = document.querySelector(sel) as HTMLElement;
+    el.getBoundingClientRect = () => ({ left: 10, top: 10, width: 100, height, right: 110, bottom: 10 + height, x: 10, y: 10, toJSON: () => ({}) }) as DOMRect;
+  };
+
+  it('refuses the whole fill when a required field is hidden from people, and writes nothing', async () => {
+    squash('#oacx_birth', 1.5);
+
+    const r = await identityFill(EASYSIGN_ADAPTER, plan());
+
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('hidden from people');
+    expect(value('#oacx_name')).toBe('');
+    expect(value('#oacx_phone2')).toBe('');
+  });
+
+  it('skips an optional hidden field, fills the visible ones and reports the skip', async () => {
+    squash('#oacx_birth', 1.5);
+    const adapter = { ...EASYSIGN_ADAPTER, fields: EASYSIGN_ADAPTER.fields.map((f) => (f.value === 'birth8' ? { ...f, optional: true } : f)) };
+
+    const r = await identityFill(adapter, plan());
+
+    expect(r).toMatchObject({ ok: true, skippedHidden: 1 });
+    expect(value('#oacx_name')).toBe('홍길동');
+    expect(value('#oacx_phone2')).not.toBe('');
+    expect(value('#oacx_birth')).toBe('');
+  });
+
   it('counts every checkbox as an unknown consent when the consent block is gone', () => {
     document.querySelector('dl.agree')!.outerHTML = '<div><input type="checkbox" id="brandnew"></div>';
 

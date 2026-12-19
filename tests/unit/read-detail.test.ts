@@ -160,16 +160,16 @@ describe('get_page detail and the changed-lines baseline', () => {
 
   it('lets one get_page call ask for another level than the setting', async () => {
     const { b, asked } = pageBrowser();
-    const out = await executeTool('get_page', { detail: 'full' }, { browser: b, folders: [], vision: false, pageDetail: 'compact' });
+    const out = await executeTool('get_page', { detail: 'full' }, { browser: b, vision: false, pageDetail: 'compact' });
     expect(asked[0]).toMatchObject({ maxElements: 400, extras: true });
     expect(out.text).toContain('Headings:\nh1 Cart');
-    await executeTool('get_page', {}, { browser: b, folders: [], vision: false, pageDetail: 'compact' });
+    await executeTool('get_page', {}, { browser: b, vision: false, pageDetail: 'compact' });
     expect(asked[1]).toMatchObject({ maxElements: 80, maxText: 1000 });
   });
 
   it('says which levels there are when get_page is given one it does not know', async () => {
     const { b, asked } = pageBrowser();
-    const out = await executeTool('get_page', { detail: 'high' }, { browser: b, folders: [], vision: false });
+    const out = await executeTool('get_page', { detail: 'high' }, { browser: b, vision: false });
     expect(asked[0]).toMatchObject({ maxElements: 150 });
     expect(out.text).toMatch(/detail must be compact, standard or full/);
   });
@@ -177,7 +177,7 @@ describe('get_page detail and the changed-lines baseline', () => {
   it('masks secrets before cutting values when the browser has only snapshotText', async () => {
     const seen: unknown[][] = [];
     const b = { tabId: 3, tab: async () => ({ id: 3, url: base.url }), snapshotText: async (...args: unknown[]) => (seen.push(args), 'URL: https://shop.test/') } as unknown as BrowserController;
-    await executeTool('get_page', {}, { browser: b, folders: [], vision: false, activeSecrets: new Set(['s3cret-value']) });
+    await executeTool('get_page', {}, { browser: b, vision: false, activeSecrets: new Set(['s3cret-value']) });
     expect(typeof seen[0][2]).toBe('function');
   });
 

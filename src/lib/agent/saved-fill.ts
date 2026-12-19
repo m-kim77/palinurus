@@ -8,6 +8,9 @@ export type UnlockReason = 'identity' | 'login' | 'personal' | 'setup';
 export type VaultUnlock = (why?: UnlockReason, site?: string) => Promise<boolean>;
 
 const LOCKED_OR_EMPTY = 'The vault is locked or empty. Ask the user to unlock it in Settings.';
+/** Thrown by the unlock of a saved login when a change of the task took the question back. */
+export class UnlockWithdrawn extends Error {}
+
 const STAYED_LOCKED = 'The vault is locked and the user did not open it. Do not retry; tell the user that the saved login could not be used.';
 
 export interface SavedTarget {
@@ -30,6 +33,15 @@ export async function openVaultEntries(unlock: VaultUnlock | undefined, target: 
   // Locked again right after it was opened: the user's doing, not something to try again.
   if (!opened) throw new Error(STAYED_LOCKED);
   return opened;
+}
+
+/**
+ * A delegated run's vault entries: only the ones its context was given. The global vault is never
+ * read for it and nobody is asked to open it: no entries means locked.
+ */
+export function contextVaultEntries(vault: readonly VaultEntry[] | undefined): VaultEntry[] {
+  if (!vault) throw new Error(LOCKED_OR_EMPTY);
+  return [...vault];
 }
 
 /** Fields a saved id may go into when no key says which value is meant; a search box or a number field is not one. */

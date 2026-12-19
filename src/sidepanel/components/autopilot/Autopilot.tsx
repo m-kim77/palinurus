@@ -14,7 +14,7 @@ import { DEFAULT_SAVE_REQUESTS } from '../../../lib/netruns/store';
 import { syncServedModel } from '../../../lib/providers/served';
 import { activeProvider, sitePolicy, type Settings } from '../../../lib/settings';
 import { downloadText } from '../chatItems';
-import type { TargetTab } from '../../hooks';
+import type { ViewTarget } from '../../hooks';
 import { AutopilotRunView, type PendingConfirm } from './AutopilotRunView';
 import { AutopilotSetup, type StartInput } from './AutopilotSetup';
 
@@ -22,7 +22,7 @@ interface AutopilotProps {
   /** Whether this mode of the automation tab is the one shown. */
   visible: boolean;
   settings: Settings;
-  target: TargetTab;
+  target: ViewTarget;
   onViewRequests: (id: string) => void;
   onOpenModels: () => void;
 }

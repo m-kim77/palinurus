@@ -164,6 +164,11 @@ function sanitizeItem(item: UIItem, secretList: string[]): UIItem {
     case 'error':
     case 'info':
       return { ...item, text: mask(item.text) };
+    case 'divider':
+      return item;
+    // A pending instruction belongs to a run that is over once the chat is stored.
+    case 'guidance':
+      return { ...item, text: mask(item.text), state: item.state === 'pending' ? 'discarded' : item.state };
     case 'plan':
       return {
         ...item,
@@ -318,7 +323,7 @@ export function prepareSessionForSave(input: SaveSessionInput, now = Date.now(),
   );
 }
 
-const VALID_ITEM_KINDS = new Set(['user', 'assistant', 'tool', 'error', 'info', 'plan', 'table']);
+const VALID_ITEM_KINDS = new Set(['user', 'assistant', 'tool', 'error', 'info', 'plan', 'table', 'divider', 'guidance']);
 const VALID_ROLES = new Set(['system', 'user', 'assistant', 'tool']);
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -338,6 +343,10 @@ export function isValidStoredItem(v: unknown): v is UIItem {
       return typeof v.label === 'string' && (v.status === 'running' || v.status === 'ok' || v.status === 'error');
     case 'plan':
       return Array.isArray(v.steps);
+    case 'divider':
+      return isRecord(v.model) && typeof v.model.name === 'string' && typeof v.model.model === 'string';
+    case 'guidance':
+      return typeof v.text === 'string' && (v.mode === 'add' || v.mode === 'change');
     case 'table':
       return Array.isArray(v.columns) && Array.isArray(v.rows);
     default:

@@ -30,7 +30,7 @@ export function DeveloperSection({ settings, save }: DeveloperSectionProps) {
         onChange={(on) => save({ ...settings, toolGroups: { ...settings.toolGroups, qa: on }, linkCheck: undefined })}
         label={t('QA 도구 (링크 점검 · 접근성 · 콘솔 · 요청 조회)', 'QA tools (link check, accessibility, console, requests)')}
         desc={t(
-          '채팅과 MCP에서 check_links, check_accessibility, get_console, list_requests, get_request 도구를 켭니다. 자동화 탭에서는 항상 켜져 있습니다.',
+          '채팅과 MCP에서 check_links, check_accessibility, get_console, list_requests, get_request 도구를 켭니다. 자동화 화면에서는 항상 켜져 있습니다.',
           'Enables check_links, check_accessibility, get_console, list_requests and get_request in Chat and MCP. Always on in Automation.',
         )}
       />
@@ -39,7 +39,7 @@ export function DeveloperSection({ settings, save }: DeveloperSectionProps) {
         checked={!!settings.toolGroups?.dev}
         onChange={(on) => save({ ...settings, toolGroups: { ...settings.toolGroups, dev: on } })}
         label={t('JavaScript 실행 도구 (evaluate_js)', 'JavaScript tool (evaluate_js)')}
-        desc={t('페이지에서 JavaScript 식을 실행합니다. 채팅과 MCP에서는 실행할 때마다 코드를 보여주고 확인을 받습니다.', 'Evaluates a JavaScript expression in the page. Always asks for confirmation showing the code in Chat and MCP.')}
+        desc={t('페이지에서 JavaScript 식을 실행합니다. 채팅과 MCP에서는 실행할 때마다 코드를 보여주고 확인을 받습니다(안전과 통제 → 권한에서 항상 허용으로 바꿀 수 있습니다).', 'Evaluates a JavaScript expression in the page. Asks for confirmation showing the code in Chat and MCP (Safety and control → Permissions can set it to always allowed).')}
       />
       <Check
         testId="tool-group-recon"

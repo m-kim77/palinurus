@@ -63,7 +63,7 @@ beforeEach(() => {
 
 describe('the recon group', () => {
   it('is off by default and adds the three tools when on', () => {
-    const names = (g: object) => tools.getToolDefs({ folders: [], vision: false, toolGroups: g }).map((d) => d.name);
+    const names = (g: object) => tools.getToolDefs({ vision: false, toolGroups: g }).map((d) => d.name);
     for (const n of ['resend_request', 'endpoint_map', 'check_security_headers']) {
       expect(names({})).not.toContain(n);
       expect(names({ qa: true, dev: true })).not.toContain(n);

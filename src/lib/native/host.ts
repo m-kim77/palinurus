@@ -28,6 +28,12 @@ import {
 import { chromeEndedSessionStore, type EndedSessionRecord } from './ended-session';
 import { clearSessionValues } from './session-values';
 
+interface SessionWaits {
+  browser: Set<string>;
+  /** task_id -> what the task waits for. */
+  tasks: Map<string, 'approval' | 'input'>;
+}
+
 const NOT_INSTALLED_RE = /not found|forbidden|not allowed|cannot find/i;
 
 export interface NativeHostManagerOptions {
@@ -42,7 +48,10 @@ export interface NativeHostStatus {
   state: NativeConnectionState;
   error?: string;
   hello?: HelperHelloMessage;
+  /** The helper's current session: the latest started, while it runs. */
   session: RunningSessionInfo | null;
+  /** Every running session, oldest first. */
+  sessions: RunningSessionInfo[];
 }
 
 export class NativeHostManager {
@@ -56,11 +65,30 @@ export class NativeHostManager {
   private readonly panelPorts = new Set<chrome.runtime.Port>();
   /** The panel that asked for each session's replay: its chunks go there and nowhere else. */
   private readonly replayRequesters = new Map<string, chrome.runtime.Port>();
+  /**
+   * The panel behind each pending pick_folder, by the request id the helper sees. The answer carries an
+   * absolute path, so it goes to that panel only. `anonymous` marks an id made here for a request that had
+   * none; it is removed again before the answer reaches the panel.
+   */
+  private readonly pickRequests = new Map<string, { port: chrome.runtime.Port; anonymous: boolean }>();
+  private pickSeq = 0;
+  /**
+   * The panel behind each pending attach_image, by request id. The answer carries the photo's temp path,
+   * so it goes to that panel only. Ids are shared with pickRequests: an error carries only the id, so one
+   * id may not be pending in both.
+   */
+  private readonly attachRequests = new Map<string, chrome.runtime.Port>();
+  /** The last `limits` of each running session, so a panel opened later still shows them. */
+  private readonly limitsBySession = new Map<string, Extract<HelperToExtMessage, { type: 'limits' }>>();
 
   private state: NativeConnectionState = 'disconnected';
   private lastErrorMessage: string | undefined;
   private hello: HelperHelloMessage | undefined;
   private session: RunningSessionInfo | null = null;
+  /** Every running session by id, in start order. `session` is one of them. */
+  private sessions = new Map<string, RunningSessionInfo>();
+  /** What each session waits on, so its exit clears only its own. Unattributed waits go under ''. */
+  private readonly waits = new Map<string, SessionWaits>();
 
   private intentionalDisconnect = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -83,6 +111,7 @@ export class NativeHostManager {
     const out: NativeHostStatus = {
       state: this.state,
       session: this.session ? { ...this.session } : null,
+      sessions: [...this.sessions.values()].map((s) => ({ ...s })),
     };
     if (this.lastErrorMessage) out.error = this.lastErrorMessage;
     if (this.hello) out.hello = this.hello;
@@ -157,7 +186,12 @@ export class NativeHostManager {
     this.nativePort = null;
     this.hello = undefined;
     this.session = null;
+    this.sessions.clear();
+    this.waits.clear();
     this.replayRequesters.clear();
+    this.pickRequests.clear();
+    this.attachRequests.clear();
+    this.limitsBySession.clear();
     this.state = 'disconnected';
     this.lastErrorMessage = undefined;
     this.reconnectAttempt = 0;
@@ -191,6 +225,7 @@ export class NativeHostManager {
     this.panelPorts.add(port);
     void this.notifications.clearAllWaiting();
     this.postToPanel(port, this.buildStatusMessage());
+    for (const limits of this.limitsBySession.values()) this.postToPanel(port, { kind: 'helper', message: limits });
 
     port.onMessage.addListener((raw) => {
       const msg = parsePanelMessage(raw);
@@ -208,7 +243,19 @@ export class NativeHostManager {
         case 'audit':
           void this.recordAudit(msg.event);
           break;
+        case 'session_account':
+          // Only a session this worker knows takes an account; the record of its end then carries it.
+          this.updateSession(msg.session_id, { account_id: msg.account_id });
+          break;
         case 'helper': {
+          if (msg.message.type === 'pick_folder' || msg.message.type === 'check_folders' || msg.message.type === 'read_conversation') {
+            this.sendPick(port, msg.message);
+            break;
+          }
+          if (msg.message.type === 'attach_image' || msg.message.type === 'remove_image') {
+            this.sendAttach(port, msg.message);
+            break;
+          }
           if (msg.message.type === 'replay') this.replayRequesters.set(msg.message.session_id, port);
           const sent = this.sendToHelper(msg.message);
           if (!sent) {
@@ -230,7 +277,80 @@ export class NativeHostManager {
       // Closing the panel keeps the native helper, CLI session, and session values alive.
       this.panelPorts.delete(port);
       this.dropReplayRequests(port);
+      this.dropPickRequests(port);
+      this.dropAttachRequests(port);
     });
+  }
+
+  private dropAttachRequests(port: chrome.runtime.Port): void {
+    for (const [id, requester] of this.attachRequests) {
+      if (requester === port) this.attachRequests.delete(id);
+    }
+  }
+
+  /** Remembers which panel asked, then sends. A request id already pending (for a photo or a folder), from any panel, is refused. */
+  private sendAttach(port: chrome.runtime.Port, message: Extract<ExtToHelperMessage, { type: 'attach_image' | 'remove_image' }>): void {
+    const id = message.request_id;
+    const fail = (code: string, text: string): void => {
+      this.postToPanel(port, { kind: 'helper', message: { type: 'error', code, message: text, request_id: id } });
+    };
+    if (this.attachRequests.has(id) || this.pickRequests.has(id)) {
+      fail('attach_request_pending', 'A request with this id is already waiting.');
+      return;
+    }
+    this.attachRequests.set(id, port);
+    if (!this.sendToHelper(message)) {
+      this.attachRequests.delete(id);
+      fail('NOT_CONNECTED', 'Native helper is not connected.');
+    }
+  }
+
+  /** An answer to attach_image or remove_image goes to the panel that asked and is never broadcast; an unknown id is dropped. */
+  private relayAttachAnswer(msg: Extract<HelperToExtMessage, { type: 'image_attached' | 'image_removed' | 'error' }>): void {
+    const id = msg.request_id;
+    const requester = id === undefined ? undefined : this.attachRequests.get(id);
+    if (id === undefined || !requester) return;
+    this.attachRequests.delete(id);
+    if (this.panelPorts.has(requester)) this.postToPanel(requester, { kind: 'helper', message: msg });
+  }
+
+  private dropPickRequests(port: chrome.runtime.Port): void {
+    for (const [id, pending] of this.pickRequests) {
+      if (pending.port === port) this.pickRequests.delete(id);
+    }
+  }
+
+  /** Remembers which panel asked (a folder path answer goes to it only), then sends. A request id that is already pending, from any panel, is refused. */
+  private sendPick(port: chrome.runtime.Port, message: Extract<ExtToHelperMessage, { type: 'pick_folder' | 'check_folders' | 'read_conversation' }>): void {
+    const asked = message.request_id;
+    const fail = (code: string, text: string): void => {
+      this.postToPanel(port, {
+        kind: 'helper',
+        message: { type: 'error', code, message: text, ...(asked !== undefined ? { request_id: asked } : {}) },
+      });
+    };
+    if (asked !== undefined && (this.pickRequests.has(asked) || this.attachRequests.has(asked))) {
+      fail('pick_request_pending', 'A folder request with this id is already waiting.');
+      return;
+    }
+    let id = asked;
+    while (id === undefined || (asked === undefined && (this.pickRequests.has(id) || this.attachRequests.has(id)))) id = `sw-${++this.pickSeq}`;
+    this.pickRequests.set(id, { port, anonymous: asked === undefined });
+    if (!this.sendToHelper({ ...message, request_id: id })) {
+      this.pickRequests.delete(id);
+      fail('NOT_CONNECTED', 'Native helper is not connected.');
+    }
+  }
+
+  /** An answer containing private paths or session text goes to the panel that asked and is never broadcast; an unknown id is dropped. */
+  private relayPickAnswer(msg: Extract<HelperToExtMessage, { type: 'folder_picked' | 'folder_pick_cancelled' | 'folders_checked' | 'conversation' | 'error' }>): void {
+    const id = msg.request_id;
+    const pending = id === undefined ? undefined : this.pickRequests.get(id);
+    if (id === undefined || !pending) return;
+    this.pickRequests.delete(id);
+    const answer = { ...msg };
+    if (pending.anonymous) delete answer.request_id;
+    if (this.panelPorts.has(pending.port)) this.postToPanel(pending.port, { kind: 'helper', message: answer });
   }
 
   private dropReplayRequests(port: chrome.runtime.Port): void {
@@ -253,6 +373,7 @@ export class NativeHostManager {
       workspace_id: session.workspace_id, agent: session.agent, ended_at: new Date().toISOString(),
       ...(reason ? { reason } : {}),
       ...(session.task_id ? { task_id: session.task_id } : {}),
+      ...(session.account_id ? { account_id: session.account_id } : {}),
     };
     void chromeEndedSessionStore.save(record).catch(() => {});
     return record;
@@ -283,11 +404,26 @@ export class NativeHostManager {
 
   private handleHelperMessage(msg: HelperToExtMessage): void {
     switch (msg.type) {
-      case 'hello':
+      case 'hello': {
+        const before = [...this.sessions.keys()];
+        // The helper does not know accounts: the ones the panel reported stay with their sessions.
+        const accounts = new Map([...this.sessions.values()].flatMap((s) => (s.account_id ? [[s.session_id, s.account_id] as const] : [])));
+        const withAccount = (s: RunningSessionInfo): RunningSessionInfo => {
+          const account_id = accounts.get(s.session_id);
+          return account_id ? { ...s, account_id } : { ...s };
+        };
         this.hello = msg;
-        this.session = msg.session ? { ...msg.session } : null;
-        if (this.session) {
-          this.badge.setTerminalActivity(this.session.activity ?? 'busy');
+        this.session = msg.session ? withAccount(msg.session) : null;
+        // A helper that runs one session at a time sends no list; its one session is the list.
+        this.sessions = new Map((msg.sessions ?? (msg.session ? [msg.session] : [])).map((s) => [s.session_id, withAccount(s)]));
+        if (this.session) this.sessions.set(this.session.session_id, this.session);
+        for (const id of [...this.waits.keys()]) if (id && !this.sessions.has(id)) this.endWaits(id);
+        for (const id of [...this.limitsBySession.keys()]) if (!this.sessions.has(id)) this.limitsBySession.delete(id);
+        if (this.sessions.size === 0) this.waits.clear();
+        if (this.sessions.size > 0) {
+          // A session that is gone loses its own values; the ones still running keep theirs.
+          for (const id of before) if (!this.sessions.has(id)) void clearSessionValues(id).catch(() => {});
+          this.badge.setTerminalActivity(this.combinedActivity());
         } else {
           void clearSessionValues().catch(() => {});
           this.badge.clearTerminalState();
@@ -295,67 +431,94 @@ export class NativeHostManager {
         this.broadcastStatus();
         this.broadcastHelper(msg);
         return;
+      }
 
       case 'started':
-        if (this.session?.session_id !== msg.session_id) void clearSessionValues().catch(() => {});
+        // A panel that opens later learns this session's proof secret from the cached hello (memory only).
+        if (msg.session_secret && this.hello) this.hello = { ...this.hello, session_secrets: { ...this.hello.session_secrets, [msg.session_id]: msg.session_secret } };
+        // With sessions running, only anything left under this id goes; the others keep their values.
+        // With none known (the worker restarted), whatever is stored is an orphan.
+        void clearSessionValues(this.sessions.size > 0 ? msg.session_id : undefined).catch(() => {});
         this.session = {
           session_id: msg.session_id,
           workspace_id: msg.workspace_id,
           agent: msg.agent,
           activity: 'busy',
+          ...(msg.protection ? { protection: msg.protection } : {}),
         };
+        this.sessions.set(msg.session_id, this.session);
         this.badge.setTerminalActivity('busy');
         this.broadcastHelper(msg);
         return;
 
       case 'activity':
-        if (this.session && this.session.session_id === msg.session_id) {
-          this.session = { ...this.session, activity: msg.state };
-        }
-        this.badge.setTerminalActivity(msg.state);
+        this.updateSession(msg.session_id, { activity: msg.state });
+        this.badge.setTerminalActivity(this.sessions.has(msg.session_id) ? this.combinedActivity() : msg.state);
         this.broadcastHelper(msg);
         return;
 
       case 'browser_waiting':
+        this.waitsOf(msg.session_id).browser.add(msg.request_id);
         this.badge.setBrowserWaiting(msg.request_id, true);
         void this.notifications.notifyWaiting('browser', msg.request_id, { tool: msg.tool });
         this.broadcastHelper(msg);
         return;
 
       case 'browser_resumed':
+        for (const waits of this.waits.values()) waits.browser.delete(msg.request_id);
         this.badge.setBrowserWaiting(msg.request_id, false);
         void this.notifications.clearWaiting('browser', msg.request_id);
         this.broadcastHelper(msg);
         return;
 
-      case 'task_changed':
-        if (this.session && (!msg.session_id || msg.session_id === this.session.session_id)) {
-          this.session = { ...this.session, task_id: msg.task_id, task_title: msg.title, task_status: msg.status };
-        }
+      case 'task_changed': {
+        const id = msg.session_id ?? this.session?.session_id;
+        if (id) this.updateSession(id, { task_id: msg.task_id, task_title: msg.title, task_status: msg.status });
+        const tasks = this.waitsOf(msg.session_id).tasks;
         if (msg.status === 'waiting_approval') {
-          this.badge.setTaskWaiting(true);
+          tasks.set(msg.task_id, 'approval');
           void this.notifications.notifyWaiting('approval', msg.task_id);
         } else if (msg.status === 'waiting_user_input') {
-          this.badge.setTaskWaiting(true);
+          tasks.set(msg.task_id, 'input');
           void this.notifications.notifyWaiting('input', msg.task_id);
         } else {
-          this.badge.setTaskWaiting(false);
+          tasks.delete(msg.task_id);
           void this.notifications.clearWaiting('approval', msg.task_id);
           void this.notifications.clearWaiting('input', msg.task_id);
         }
+        this.badge.setTaskWaiting(this.anyTaskWaiting());
         this.broadcastHelper(msg);
         return;
+      }
 
-      case 'exit':
-        if (this.session?.session_id !== msg.session_id) return;
-        this.rememberEnded(this.session, msg.user_stopped ? 'user_stopped' : undefined);
+      case 'exit': {
+        if (this.hello?.session_secrets?.[msg.session_id]) {
+          const { [msg.session_id]: _ended, ...rest } = this.hello.session_secrets;
+          this.hello = { ...this.hello, session_secrets: rest };
+        }
+        const known = this.sessions.delete(msg.session_id);
+        const current = this.session?.session_id === msg.session_id;
+        if (!known && !current) return;
         this.replayRequesters.delete(msg.session_id);
-        this.session = null;
-        this.badge.clearTerminalState();
-        void this.notifications.clearAllWaiting();
-        void clearSessionValues().catch(() => {});
+        this.limitsBySession.delete(msg.session_id);
+        if (current) {
+          this.rememberEnded(this.session, msg.user_stopped ? 'user_stopped' : undefined);
+          this.session = null;
+        }
+        // Whichever session it was, only its own values go; the last one out takes the unowned ones too.
+        void clearSessionValues(this.sessions.size > 0 ? msg.session_id : undefined).catch(() => {});
+        // Only this session's waits end; the others keep theirs.
+        this.endWaits(msg.session_id);
+        if (this.sessions.size > 0) {
+          this.badge.setTerminalActivity(this.combinedActivity());
+        } else {
+          this.waits.clear();
+          this.badge.clearTerminalState();
+          void this.notifications.clearAllWaiting();
+        }
         this.broadcastHelper(msg);
         return;
+      }
 
       case 'event':
         // While the panel is closed, drop pty_output. The panel requests `replay` on reopen.
@@ -367,12 +530,79 @@ export class NativeHostManager {
         this.relayReplay(msg);
         return;
 
+      case 'folder_picked':
+      case 'folder_pick_cancelled':
+      case 'conversation':
+      case 'folders_checked':
+        this.relayPickAnswer(msg);
+        return;
+
+      case 'image_attached':
+      case 'image_removed':
+        this.relayAttachAnswer(msg);
+        return;
+
+      case 'limits':
+        // Only a session that is running keeps its limits.
+        if (this.sessions.has(msg.session_id) || this.session?.session_id === msg.session_id) this.limitsBySession.set(msg.session_id, msg);
+        this.broadcastHelper(msg);
+        return;
+
+      case 'error':
+        if (msg.request_id === undefined) this.broadcastHelper(msg);
+        else if (this.attachRequests.has(msg.request_id)) this.relayAttachAnswer(msg);
+        else this.relayPickAnswer(msg);
+        return;
+
       case 'workspaces':
       case 'workspace_add_cancelled':
-      case 'error':
         this.broadcastHelper(msg);
         return;
     }
+  }
+
+  /** Updates a known session's entry, and the current session when it is that one. */
+  private updateSession(sessionId: string, patch: Partial<RunningSessionInfo>): void {
+    const known = this.sessions.get(sessionId);
+    if (!known) return;
+    const next = { ...known, ...patch };
+    this.sessions.set(sessionId, next);
+    if (this.session?.session_id === sessionId) this.session = next;
+  }
+
+  /** A message without a session id belongs to the current session. */
+  private waitsOf(sessionId: string | undefined): SessionWaits {
+    const key = sessionId ?? this.session?.session_id ?? '';
+    let waits = this.waits.get(key);
+    if (!waits) {
+      waits = { browser: new Set(), tasks: new Map() };
+      this.waits.set(key, waits);
+    }
+    return waits;
+  }
+
+  private anyTaskWaiting(): boolean {
+    for (const waits of this.waits.values()) if (waits.tasks.size > 0) return true;
+    return false;
+  }
+
+  /** Clears one session's waits from the badge and notifications. */
+  private endWaits(sessionId: string): void {
+    const waits = this.waits.get(sessionId);
+    if (!waits) return;
+    this.waits.delete(sessionId);
+    for (const requestId of waits.browser) {
+      this.badge.setBrowserWaiting(requestId, false);
+      void this.notifications.clearWaiting('browser', requestId);
+    }
+    for (const [taskId, kind] of waits.tasks) void this.notifications.clearWaiting(kind, taskId);
+    this.badge.setTaskWaiting(this.anyTaskWaiting());
+  }
+
+  /** Busy while any session is busy. */
+  private combinedActivity(): 'busy' | 'idle' {
+    for (const s of this.sessions.values()) if ((s.activity ?? 'busy') === 'busy') return 'busy';
+    return 'idle';
   }
 
   private handleNativeDisconnect(port: chrome.runtime.Port): void {
@@ -385,7 +615,12 @@ export class NativeHostManager {
     const ended = this.rememberEnded(this.session, 'helper_disconnected');
     void clearSessionValues().catch(() => {});
     this.session = null;
+    this.sessions.clear();
+    this.waits.clear();
     this.replayRequesters.clear();
+    this.pickRequests.clear();
+    this.attachRequests.clear();
+    this.limitsBySession.clear();
     this.badge.clearTerminalState();
     void this.notifications.clearAllWaiting();
 
@@ -426,6 +661,7 @@ export class NativeHostManager {
       kind: 'status',
       state: status.state,
       session: status.session,
+      sessions: status.sessions,
     };
     if (status.error !== undefined) out.error = status.error;
     if (status.hello !== undefined) out.hello = status.hello;

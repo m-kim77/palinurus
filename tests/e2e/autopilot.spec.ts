@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
-import { expect, mockSettings, seedAptitude, test } from './fixtures';
+import { openAutomation, expect, mockSettings, seedAptitude, test } from './fixtures';
 import { startMockLLM, startSite } from './servers';
 
 let site: Awaited<ReturnType<typeof startSite>>;
@@ -18,7 +18,7 @@ test.afterAll(() => {
 const item = (n: number, query = '') => `${site.url}/ap/item/${n}${query}`;
 
 async function openAutopilot(panel: Page) {
-  await panel.getByTestId('tab-auto').click();
+  await openAutomation(panel);
   await panel.getByTestId('auto-mode-autopilot').click();
 }
 
@@ -136,7 +136,7 @@ test('a stopped run comes back after the panel is reopened and goes on from wher
 
   // Reopened: the autopilot mode is up by itself, with the same offer.
   await panel.reload();
-  await panel.getByTestId('tab-auto').click();
+  await openAutomation(panel);
   await expect(panel.getByTestId('ap-resume')).toHaveText('1 / 3 에서 이어서');
   await panel.getByTestId('ap-resume').click();
   await expect(panel.getByTestId('ap-state')).toHaveAttribute('data-state', 'finished', { timeout: 60_000 });

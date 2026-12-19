@@ -1,3 +1,4 @@
+import { Check } from '../settings/fields';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { NAMED_LEVELS, levelText, type AllowKind, type Autonomy, type NamedLevel } from '../../../lib/autoallow/rules';
 import { autoAllow, loadRules, onRulesChange, removeRule, saveRule, type AutoAllowState } from '../../../lib/autoallow/store';
@@ -141,7 +142,7 @@ export function AutonomySection({ settings, save }: AutonomySectionProps) {
         {t('권한', 'Permissions')}
         <Info>
           {t(
-            '같은 버튼이 1분 안에 10번 넘게(통틀어 30번 넘게) 묻지 않고 눌리면 "매번 묻기"로 돌아갑니다. 단계와 규칙은 사람만 이 화면에서 바꿀 수 있고, 자동화 탭의 실행은 단계와 상관없이 묻지 않습니다.',
+            '같은 버튼이 1분 안에 10번 넘게(통틀어 30번 넘게) 묻지 않고 눌리면 "매번 묻기"로 돌아갑니다. 단계와 규칙은 사람만 이 화면에서 바꿀 수 있고, 자동화 화면의 실행은 단계와 상관없이 묻지 않습니다.',
             'If the same button is pressed unasked more than 10 times within a minute (30 presses in all), the level goes back to "Ask every time". Only a person can change the level and the rules, here; Automation runs do not ask, whatever the level.',
           )}
         </Info>
@@ -173,8 +174,25 @@ export function AutonomySection({ settings, save }: AutonomySectionProps) {
         </p>
       )}
       <p className="hint small" data-testid="autonomy-always-asked">
-        {t(`${alwaysAsked().join(', ')}은 어느 단계에서도 묻습니다.`, `${alwaysAsked().join(', ')} are asked about at every level.`)}
+        {t(`${alwaysAsked(settings.alwaysAllowEval === true).join(', ')}은 어느 단계에서도 묻습니다.`, `${alwaysAsked(settings.alwaysAllowEval === true).join(', ')} are asked about at every level.`)}
       </p>
+      <Check
+        testId="always-allow-eval"
+        label={t('AI의 JavaScript 실행 항상 허용', 'Always allow the AI to run JavaScript')}
+        checked={settings.alwaysAllowEval === true}
+        onChange={(on) => save({ ...settings, alwaysAllowEval: on || undefined })}
+        desc={t(
+          '켜면 채팅과 MCP에서 evaluate_js를 실행할 때 코드를 보여주고 묻지 않습니다. 실행한 코드는 콘솔 탭에 남습니다. 페이지의 로그인 정보로 무엇이든 할 수 있으니 믿는 작업에서만 켜세요. 도구 자체는 기능과 연동 → 개발자에서 켭니다.',
+          'When on, evaluate_js runs in Chat and MCP without showing the code and asking. What ran stays in the Console tab. A script can do anything with your login on the page: turn this on only for work you trust. The tool itself is turned on under Features and integrations → Developers.',
+        )}
+      />
+      <Check
+        testId="terminal-allow-internet"
+        label={t('터미널 도구의 인터넷 접속 허용', 'Allow terminal tools to access the internet')}
+        checked={settings.terminal?.allowInternet !== false}
+        onChange={(allowInternet) => save({ ...settings, terminal: { ...settings.terminal, allowInternet } })}
+        desc={t('새 채팅 세션에서 명령어와 도구가 외부 서버로 데이터를 보낼 수 있습니다. 꺼도 크롬 조작은 가능합니다. 일부 도구는 차단을 지원하지 않습니다.', 'Commands and tools in new chat sessions can send data to external servers. Turning this off leaves Chrome controls available. Some tools cannot block access.')}
+      />
       <UserRulesList rules={rules} onSave={saveRule} onRemove={removeRule} currentSite={activeTabSite} />
       <details className="lvl-more" data-testid="auto-allow-log-fold">
         <summary>{t('묻지 않고 한 동작 기록', 'What was done without asking')}</summary>

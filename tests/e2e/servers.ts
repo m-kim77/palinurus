@@ -329,8 +329,10 @@ export async function startMockLLM() {
     const lastUserIdx = userTurns.includes(true) ? userTurns.lastIndexOf(true) : messages.map((m) => m.role).lastIndexOf('user');
     const step = messages.slice(lastUserIdx).filter((m) => m.role === 'assistant').length;
     const snap = latestSnapshot(messages);
+    // scenario:usage: the server reports its token counts, as a hosted API does.
+    const usage = firstUser.includes('scenario:usage') ? { usage: { prompt_tokens: 1000, completion_tokens: 234 } } : {};
     const reply = (content: string, tool_calls?: any[]) =>
-      json(200, { choices: [{ message: { role: 'assistant', content, ...(tool_calls ? { tool_calls } : {}) } }] });
+      json(200, { choices: [{ message: { role: 'assistant', content, ...(tool_calls ? { tool_calls } : {}) } }], ...usage });
 
     // Translation prompts: "[KO] " in front of every string (tags kept), and one text box per image piece.
     const system = textOf(messages.find((m) => m.role === 'system') ?? { role: 'system', content: '' });
@@ -423,6 +425,10 @@ export async function startMockLLM() {
         if (step === 2) return reply('', [call('click', { ref: refFor(snap, 'button', 'Log in') })]);
         return reply(`저장된 로그인: ${snap.includes('Welcome saved@example.com') ? '성공' : '실패'}`);
       }
+      if (firstUser.includes('scenario:console-eval')) {
+        if (step === 0) return reply('', [call('evaluate_js', { expression: '6 * 7' })]);
+        return reply('evaluated');
+      }
       if (firstUser.includes('scenario:login')) {
         if (step === 0) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Email'), text: 'test@example.com' })]);
         if (step === 1) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Password'), text: 'hunter2' })]);
@@ -487,6 +493,16 @@ export async function startMockLLM() {
         if (step === 0) return reply('', [call('navigate', { url: url.searchParams.get('site') ?? firstUser.match(/site=(\S+)/)![1] + '/page2.html' })]);
         if (step === 1) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Search products'), text: 'macbook', submit: true })]);
         return reply(snap.includes('macbook A') ? 'search ok' : 'search fail');
+      }
+      if (firstUser.includes('scenario:project-write')) {
+        const path = 'docs/a.txt';
+        if (step === 0) return reply('', [call('write_file', { path, text: 'second' })]);
+        if (step === 1) return reply('', [call('read_file', { path })]);
+        if (step === 2) {
+          const revision = /revision ([\da-f-]+)/.exec(textOf(messages[messages.length - 1]))?.[1];
+          return reply('', [call('write_file', { path, text: 'edited', revision })]);
+        }
+        return reply('project-done');
       }
       if (firstUser.includes('scenario:file')) {
         if (step === 0) return reply('', [call('list_files', {})]);
@@ -642,6 +658,15 @@ export async function startMockLLM() {
         // Allowed at first, then the server sends the page to the other site: the run must stop here.
         if (step === 2) return reply('', [call('navigate', { url: `${allowed}/redirect?to=${encodeURIComponent(`${blocked}/page2.html`)}` })]);
         return reply('sitelimit fail: the run went on after leaving the sites');
+      }
+      if (firstUser.includes('scenario:guide')) {
+        // A slow run of scrolls that gives the test time to send an instruction; the reply shows which kind the model was given.
+        const last = textOf(messages[messages.length - 1]);
+        if (last.includes('The user CHANGED the task')) return reply(`changed: ${last.split('\n').slice(1).join(' ')}`);
+        if (last.includes('The user sent an instruction')) return reply(`added: ${last.split('\n').slice(1).join(' ')}`);
+        if (step >= 3) return reply('no instruction came');
+        await new Promise((r) => setTimeout(r, 1200));
+        return reply('', [call('scroll', { direction: 'down' })]);
       }
       if (firstUser.includes('scenario:interrupt')) {
         // Slow enough that a test can close the panel mid-request; picks up again on "계속".

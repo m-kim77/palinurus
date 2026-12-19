@@ -14,6 +14,7 @@ import (
 
 	"github.com/m-kim77/palinurus/helper/adapter"
 	"github.com/m-kim77/palinurus/helper/audit"
+	"github.com/m-kim77/palinurus/helper/sandbox"
 	"github.com/m-kim77/palinurus/helper/session"
 	"github.com/m-kim77/palinurus/helper/transport"
 	"github.com/m-kim77/palinurus/helper/workspace"
@@ -35,6 +36,22 @@ type hostConfig struct {
 	audit      *audit.Log
 	// home locates Palinurus's application-support folder for workspace records.
 	home string
+	// tempRoot is the helper's private temp folder (MCP tokens).
+	tempRoot string
+	// tempParent holds tempRoot and the session folders of protected sessions.
+	tempParent string
+	// prepare and prepareTimeout default to sandbox.Prepare and
+	// prepareTimeout; tests replace them.
+	prepare        prepareFunc
+	prepareTimeout time.Duration
+	// support reports how a CLI applies a plan; nil means not applied yet.
+	support supportFunc
+	// helperExe is the running helper binary; empty means os.Executable().
+	helperExe string
+	// dialogTimeout bounds one folder dialog; zero means defaultDialogTimeout.
+	dialogTimeout time.Duration
+	// limitsCfg sets the limits timings; the zero value is the defaults.
+	limitsCfg limitsConfig
 }
 
 type host struct {
@@ -45,13 +62,35 @@ type host struct {
 
 	// folderDialogOpen allows one native folder dialog at a time.
 	folderDialogOpen atomic.Bool
-	workspaceListMu  sync.Mutex
+	// dialogs counts pick_folder dialogs still open, so exit can wait for
+	// the osascript process to be killed.
+	dialogs         sync.WaitGroup
+	workspaceListMu sync.Mutex
 	// startInFlight allows one start to be prepared at a time.
 	startInFlight atomic.Bool
-	// sessionMu is held from before sessions.Start until `started` is queued,
-	// and while hello snapshots the session and queues its reply, so hello
-	// and started/exit are ordered consistently.
+	// startingWorkspace is the workspace of the start in flight, and
+	// sharedEnvHolder the session writing the helper root's one
+	// session-env.json. Both are guarded by sessionMu.
+	startingWorkspace string
+	sharedEnvHolder   string
+	// preparing stays set while a folder check runs, even past its timeout.
+	preparing atomic.Bool
+	// sessionMu is the sessions' StartedGuard: held while a new session
+	// enters the manager and its `started` is queued, and while hello
+	// snapshots the sessions and queues its reply, so hello and started are
+	// ordered consistently. A start's slow work runs outside it.
 	sessionMu sync.Mutex
+	// photos holds the photos attached to sessions; limits follows their CLI limits.
+	photos *photoBook
+	limits *limitsMonitor
+	// accountPaths are the account folders (a moved CLAUDE_CONFIG_DIR, an
+	// account's CODEX_HOME or agy .gemini) every start has named so far; each
+	// later protected plan write-denies them. Guarded by accountMu.
+	accountMu    sync.Mutex
+	accountPaths []sandbox.OwnedPath
+	// planDenies is the write denies of every protected plan built so far
+	// (guarded by accountMu), kept after the session ends.
+	planDenies []*[]string
 }
 
 // inlineWait is how long the message loop waits for slow work before moving
@@ -82,9 +121,14 @@ func serve(parent context.Context, input io.ReadCloser, output io.WriteCloser, c
 	defer input.Close()
 	defer output.Close()
 
-	h := host{hostConfig: config, ctx: ctx, out: make(chan transport.Outbound, 64)}
+	h := host{hostConfig: config, ctx: ctx, out: make(chan transport.Outbound, 64), photos: newPhotoBook()}
+	h.limits = newLimitsMonitor(&h)
+	h.sessions.StartedGuard = &h.sessionMu
 	unsubscribe := h.sessions.Subscribe(h.onEvent)
 	defer unsubscribe()
+	// Runs after sessions.Close, so every photo is gone when the helper exits.
+	defer func() { _ = h.photos.store.CleanupAll() }()
+	defer h.limits.close()
 	defer h.sessions.Close()
 
 	in := make(chan json.RawMessage, 16)
@@ -101,6 +145,7 @@ func serve(parent context.Context, input io.ReadCloser, output io.WriteCloser, c
 		}
 	}
 	err := context.Cause(ctx)
+	h.closeDialogs()
 	if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 		return nil
 	}
@@ -117,16 +162,42 @@ type request struct {
 	Mode        string              `json:"mode"`
 	Name        string              `json:"name"`
 	TaskID      string              `json:"task_id"`
-	Resume      bool                `json:"resume"`
-	DeleteData  bool                `json:"delete_data"`
-	Cols        uint16              `json:"cols"`
-	Rows        uint16              `json:"rows"`
-	Data        string              `json:"data"`
-	Action      string              `json:"action"`
-	At          string              `json:"at"`
-	Details     map[string]any      `json:"details"`
+	RequestID   string              `json:"request_id"`
+	Kind        string              `json:"kind"`
+	// Paths belongs to check_folders.
+	Paths      []string       `json:"paths"`
+	Resume     bool           `json:"resume"`
+	DeleteData bool           `json:"delete_data"`
+	Cols       uint16         `json:"cols"`
+	Rows       uint16         `json:"rows"`
+	Data       string         `json:"data"`
+	Action     string         `json:"action"`
+	At         string         `json:"at"`
+	Details    map[string]any `json:"details"`
+	// Mime, DataBase64 and Path belong to attach_image and remove_image.
+	Mime       string `json:"mime"`
+	DataBase64 string `json:"data_base64"`
+	Path       string `json:"path"`
 
 	Tools []template.ToolSpec `json:"tools"`
+
+	// Rights is absent from older panels: no folder protection is requested.
+	Rights *sandbox.Rights `json:"rights"`
+	// ConfirmUnprotected is the user's "보호 없이 이번만 시작" for this start
+	// only. It answers a red status and nothing else.
+	ConfirmUnprotected bool `json:"confirm_unprotected"`
+	// ConfirmPartial is the user's "일부 보호로 시작" for this start only. It
+	// answers an orange status that asks first and never starts a red one.
+	ConfirmPartial bool `json:"confirm_partial"`
+	// ProfileEnv is the account's environment: only the variables the panel's
+	// accounts allow, checked again by the helper (validateProfileEnv). Values
+	// are untyped here so a wrong type is a refusal, not an unreadable message.
+	ProfileEnv map[string]any `json:"profile_env"`
+	// Effort is the thinking depth, checked per CLI (adapter.ValidateEffort).
+	Effort string `json:"effort"`
+	// AccountFolders are the folders of all the panel's saved accounts, sent
+	// on every start; each valid one is write-denied to this session's plan.
+	AccountFolders []string `json:"account_folders"`
 }
 
 type detectedAgent struct {
@@ -138,19 +209,36 @@ type detectedAgent struct {
 }
 
 type runningSession struct {
-	SessionID   string `json:"session_id"`
-	WorkspaceID string `json:"workspace_id"`
-	Agent       string `json:"agent"`
-	Activity    string `json:"activity"`
-	TaskID      string `json:"task_id,omitempty"`
+	SessionID   string          `json:"session_id"`
+	WorkspaceID string          `json:"workspace_id"`
+	Agent       string          `json:"agent"`
+	Activity    string          `json:"activity"`
+	TaskID      string          `json:"task_id,omitempty"`
+	Protection  *sandbox.Status `json:"protection,omitempty"`
+	// SessionSecret is the MCP proof secret, for a panel that opens after the session started
+	// (the extension keeps it in memory only, like the one in `started`).
+	SessionSecret string `json:"session_secret,omitempty"`
+}
+
+func describeSession(s *session.Session) *runningSession {
+	protection := s.Protection.Wire()
+	return &runningSession{
+		SessionID: s.ID, WorkspaceID: s.WorkspaceID, Agent: s.Agent,
+		TaskID: s.TaskID, Activity: activityState(s.Status()), Protection: &protection,
+		SessionSecret: s.ProofSecret(),
+	}
 }
 
 type helloMessage struct {
-	Type    string          `json:"type"`
-	Version string          `json:"version"`
-	OS      string          `json:"os"`
-	Agents  []detectedAgent `json:"agents"`
-	Session *runningSession `json:"session"`
+	Conversation bool            `json:"conversation,omitempty"`
+	Type         string          `json:"type"`
+	Version      string          `json:"version"`
+	OS           string          `json:"os"`
+	Agents       []detectedAgent `json:"agents"`
+	// Session is the current session (the latest started), kept for older
+	// extensions; Sessions lists every running session, oldest first.
+	Session  *runningSession  `json:"session"`
+	Sessions []runningSession `json:"sessions"`
 }
 
 type errorMessage struct {
@@ -159,6 +247,28 @@ type errorMessage struct {
 	Message    string `json:"message"`
 	SessionID  string `json:"session_id,omitempty"`
 	SettingKey string `json:"setting_key,omitempty"`
+	// RequestID and Reason answer pick_folder: the id the panel sent and the
+	// Korean reason a folder was refused.
+	RequestID string `json:"request_id,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	// ReasonCode and Folders say why a start was refused in words the panel
+	// can act on, not read: "folders_stale" with the stored paths (as the
+	// panel sent them) of the folders that are gone or no longer folders.
+	ReasonCode string   `json:"reason_code,omitempty"`
+	Folders    []string `json:"folders,omitempty"`
+
+	Protection *sandbox.Status `json:"protection,omitempty"`
+}
+
+type startedMessage struct {
+	Type        string         `json:"type"`
+	SessionID   string         `json:"session_id"`
+	WorkspaceID string         `json:"workspace_id"`
+	Agent       string         `json:"agent"`
+	Protection  sandbox.Status `json:"protection"`
+	// SessionSecret is the session's MCP proof secret, for the panel to hold in memory.
+	// Sent here and written to the session's private folder; nowhere else.
+	SessionSecret string `json:"session_secret,omitempty"`
 }
 
 func (h *host) send(message any) { h.enqueue(transport.Outbound{Message: message}) }
@@ -207,8 +317,33 @@ func (h *host) handle(frame json.RawMessage) {
 		}
 	case "init_workspace":
 		h.initWorkspace(req)
+	case "pick_folder":
+		h.pickFolder(req)
+	case "check_folders":
+		h.checkFolders(req)
 	case "start":
 		h.offLoop(func() { h.start(req) })
+	case "read_conversation":
+		if !validRequestID(req.RequestID) || req.RequestID == "" {
+			return
+		}
+		h.offLoop(func() {
+			messages, busy, ok := []session.ChatMessage{}, false, false
+			if s := h.sessions.Find(req.SessionID); s != nil && s.Transcript != nil {
+				messages, busy, ok = s.Transcript()
+				if h.sessions.Find(req.SessionID) != s {
+					ok = false
+				}
+			}
+			if !ok || messages == nil {
+				messages = []session.ChatMessage{}
+			}
+			h.send(map[string]any{"type": "conversation", "request_id": req.RequestID, "session_id": req.SessionID, "messages": messages, "busy": busy, "available": ok})
+		})
+	case "attach_image":
+		h.offLoop(func() { h.attachImage(req) })
+	case "remove_image":
+		h.removeImage(req)
 	case "input", "resize", "replay", "stop":
 		h.control(req)
 	case "audit":
@@ -219,7 +354,7 @@ func (h *host) handle(frame json.RawMessage) {
 }
 
 func (h *host) hello(extensionVersion string) {
-	hello := helloMessage{Type: "hello", Version: version, OS: runtime.GOOS, Agents: []detectedAgent{}}
+	hello := helloMessage{Type: "hello", Conversation: true, Version: version, OS: runtime.GOOS, Agents: []detectedAgent{}}
 	for _, agent := range h.presets {
 		if detection, _ := agent.adapter.Detect(); detection.Installed {
 			caps := agent.adapter.Capabilities()
@@ -229,14 +364,17 @@ func (h *host) hello(extensionVersion string) {
 		}
 	}
 	h.sessionMu.Lock()
-	if active := h.sessions.Current(); active != nil {
-		hello.Session = &runningSession{
-			SessionID: active.ID, WorkspaceID: active.WorkspaceID, Agent: active.Agent,
-			TaskID: active.TaskID, Activity: activityState(active.Status()),
-		}
+	list, current := h.sessions.Snapshot()
+	if current != nil {
+		hello.Session = describeSession(current)
+	}
+	hello.Sessions = []runningSession{}
+	for _, running := range list {
+		hello.Sessions = append(hello.Sessions, *describeSession(running))
 	}
 	h.send(hello)
 	h.sessionMu.Unlock()
+	h.limits.resend()
 	if extensionVersion != "" && extensionVersion != version {
 		h.protocolError("version_mismatch", "Update the Palinurus extension and helper to matching versions.", "")
 	}
@@ -257,11 +395,17 @@ func (h *host) start(req request) {
 		return
 	}
 	defer h.startInFlight.Store(false)
-	record, err := h.workspaces.Lookup(req.WorkspaceID)
-	if err != nil {
-		h.workspaceError(err)
+	// Checked again by sessions.Start; asking here first spares the user a
+	// protection prompt for a start that cannot happen.
+	if h.sessions.Full() {
+		h.startFailed(session.ErrSessionLimit)
 		return
 	}
+	record, ok := h.lookupStartingWorkspace(req.WorkspaceID)
+	if !ok {
+		return
+	}
+	defer h.endStartingWorkspace()
 	agent, ok := h.preset(req.Agent)
 	if !ok {
 		h.protocolError("unknown_agent", "Unknown agent preset.", "")
@@ -271,11 +415,24 @@ func (h *host) start(req request) {
 		h.protocolError("unsupported_workspace_mode", agentName(agent)+" cannot run in a "+record.Mode+" workspace. Choose another agent or workspace.", "")
 		return
 	}
-	if record.Mode == "assistant" {
-		if err := template.Verify(record.Path, ""); err != nil {
-			h.workspaceProtectionError(err)
-			return
-		}
+	profileEnv, err := h.validateProfileEnv(req.Agent, req.ProfileEnv)
+	if err == nil {
+		err = adapter.ValidateEffort(req.Agent, req.Effort)
+	}
+	if err != nil {
+		h.startFailed(err)
+		return
+	}
+	cliAdapter, accountPaths, err := h.withProfileEnv(agent, profileEnv, req.Rights != nil)
+	if err != nil {
+		h.startFailed(err)
+		return
+	}
+	accountFolders := h.validAccountFolders(req.AccountFolders)
+	cliAdapter, accountPaths = h.withAccountFolders(cliAdapter, accountPaths, accountFolders)
+	otherAccounts := foldersWithout(accountFolders, ownAccountFolders(req.Agent, profileEnv))
+	if record.Mode == "assistant" && !h.verifyAssistantFolder(req, record.Path) {
+		return
 	}
 	detection, err := agent.adapter.Detect()
 	if _, ok := session.AsUserError(err); ok {
@@ -287,16 +444,39 @@ func (h *host) start(req request) {
 		return
 	}
 
-	h.sessionMu.Lock()
-	active, err := h.sessions.Start(session.StartRequest{
-		MCP: req.MCP, WorkspaceID: record.ID, Mode: record.Mode, Dir: record.Path, Agent: req.Agent,
-		TaskID: req.TaskID, Resume: req.Resume, Cols: req.Cols, Rows: req.Rows,
-	}, agent.adapter)
-	h.sessionMu.Unlock()
+	// An assistant folder's instructions, memory and settings stay read-only
+	// for every CLI's session; this list is for this start only.
+	protectedPaths := accountPaths
+	if record.Mode == "assistant" {
+		protectedPaths = slices.Concat(accountPaths, sandbox.AssistantProtectedPaths(record.Path))
+	}
+	plan, protection, ok := h.protection(req, cliAdapter, record.Path, protectedPaths, otherAccounts)
+	if !ok {
+		return
+	}
+
+	forgetPlan := h.recordPlan(plan)
+	cli, envRoot, sharedEnv, err := h.sessionEnvFolder(cliAdapter, plan)
 	if err != nil {
+		forgetPlan()
 		h.startFailed(err)
 		return
 	}
+	active, err := h.sessions.Start(session.StartRequest{
+		MCP: req.MCP, WorkspaceID: record.ID, Mode: record.Mode, Dir: record.Path, Agent: req.Agent,
+		TaskID: req.TaskID, Resume: req.Resume, Cols: req.Cols, Rows: req.Rows,
+		Plan: plan, Protection: protection, EnvRoot: envRoot,
+		ProfileEnv: profileEnv, Effort: req.Effort,
+	}, cli)
+	if err != nil {
+		forgetPlan()
+		h.startFailed(err)
+		return
+	}
+	if sharedEnv {
+		h.holdSharedEnv(active.ID)
+	}
+	h.rememberAccountPaths(accountPaths)
 	if err := h.workspaces.MarkUsed(record.ID); err != nil {
 		h.protocolError("workspace_save_failed", "Could not update the workspace registry.", active.ID)
 	}
@@ -305,6 +485,28 @@ func (h *host) start(req request) {
 // msgWorkspaceNotProtected names files relative to the workspace only.
 const msgWorkspaceNotProtected = "This folder's Claude settings were not created by Palinurus or are missing its protection " +
 	"(.claude/settings.json, .claude/hooks/guard). Choose an empty folder for assistant mode."
+
+// verifyAssistantFolder checks what the chosen CLI reads from an assistant
+// folder. A refusal (Claude's missing protection, or settings that make the
+// CLI run the folder's code) is reported and false is returned. Project
+// settings that only change behaviour ask first (orange), once per start.
+func (h *host) verifyAssistantFolder(req request, dir string) bool {
+	warnings, err := template.VerifyCLI(dir, "", req.Agent)
+	var runsHooks *template.RunsHooksError
+	switch {
+	case errors.As(err, &runsHooks):
+		h.protocolError("workspace_runs_code", runsHooks.Error()+". Remove it or choose an empty folder for assistant mode.", "")
+		return false
+	case err != nil:
+		h.workspaceProtectionError(err)
+		return false
+	case len(warnings) > 0 && !req.ConfirmPartial:
+		h.refuseStart("protection_needs_confirm", msgProtectionConfirm,
+			sandbox.Status{Level: sandbox.LevelOrange, Reasons: warnings, NeedsConfirm: true}, nil)
+		return false
+	}
+	return true
+}
 
 func (h *host) workspaceProtectionError(err error) {
 	var local *template.LocalSettingsError
@@ -388,10 +590,13 @@ func (h *host) onEvent(event session.Event) {
 			h.recordAudit(audit.SourceMCP, e.Action, event.SessionID, event.WorkspaceID, "", details)
 		}
 	case session.Started:
-		h.recordAudit(audit.SourceHost, "session_started", event.SessionID, event.WorkspaceID, "", map[string]any{"agent": event.Agent})
-		h.send(map[string]string{
-			"type": "started", "session_id": event.SessionID, "workspace_id": event.WorkspaceID, "agent": event.Agent,
+		h.recordAudit(audit.SourceHost, "session_started", event.SessionID, event.WorkspaceID, "",
+			map[string]any{"agent": event.Agent, "protection": string(event.Protection.Level)})
+		h.send(startedMessage{
+			Type: "started", SessionID: event.SessionID, WorkspaceID: event.WorkspaceID, Agent: event.Agent,
+			Protection: event.Protection.Wire(), SessionSecret: event.ProofSecret,
 		})
+		h.sessionStarted(event.SessionID)
 	case session.PTYOutput:
 		h.enqueue(transport.Outbound{SessionID: event.SessionID, Output: event.Data})
 	case session.Activity:
@@ -399,6 +604,8 @@ func (h *host) onEvent(event session.Event) {
 			"type": "activity", "session_id": event.SessionID, "state": activityState(event.Status),
 		})
 	case session.Exited:
+		// Before the exit message, so no limits message follows it.
+		h.sessionEnded(event.SessionID)
 		h.recordAudit(audit.SourceHost, "session_exited", event.SessionID, event.WorkspaceID, "", map[string]any{"agent": event.Agent, "exit_code": event.Code})
 		h.send(struct {
 			Type        string `json:"type"`
@@ -428,7 +635,7 @@ func (h *host) initWorkspace(req request) {
 		h.workspaceError(err)
 		return
 	}
-	err = template.Init(template.Options{Dir: record.Path, Mode: record.Mode, Tools: req.Tools})
+	err = template.Init(template.Options{Dir: record.Path, Mode: record.Mode, Tools: req.Tools, CLI: req.Agent})
 	switch {
 	case err == nil:
 	case errors.Is(err, template.ErrNotProtected):

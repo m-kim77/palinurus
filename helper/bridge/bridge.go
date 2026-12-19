@@ -40,8 +40,17 @@ type Bridge struct {
 	upstream *peer
 	relays   map[*peer]bool
 	session  string
-	seq      uint64
-	pending  map[string]pending
+	// On a relay: the session the hub gave this connection when it became ready. Its calls are signed for it.
+	relaySession string
+	seq          uint64
+	pending      map[string]pending
+	// This process's session key (nil if it could not be made: then it never registers).
+	key *sessionKey
+	// The connected panel announced the session-proof capability.
+	panelProves bool
+	// The terminal session this process belongs to, if the helper started it: its id and
+	// the secret only the helper and this process know (see terminal.go). Nil otherwise.
+	terminal *terminalProof
 }
 
 type pending struct {
@@ -59,13 +68,34 @@ func (p pending) deliver(m Message) {
 	}
 }
 
-func Start(port int, token string, log func(string)) *Bridge {
+// Option tunes Start.
+type Option func(*Bridge)
+
+// WithTerminalSession makes the bridge prove that it belongs to the helper-started terminal
+// session `id`, whose secret the helper wrote to its private folder. Empty values change nothing.
+func WithTerminalSession(id, secret string) Option {
+	return func(b *Bridge) {
+		if validTerminalID(id) && validTerminalSecret(secret) {
+			b.terminal = &terminalProof{id: id, secret: secret}
+		}
+	}
+}
+
+func Start(port int, token string, log func(string), opts ...Option) *Bridge {
 	ctx, cancel := context.WithCancel(context.Background())
 	if log == nil {
 		log = func(string) {}
 	}
 	b := &Bridge{addr: "127.0.0.1:" + strconv.Itoa(port), token: token, log: log, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		changed: make(chan struct{}), relays: make(map[*peer]bool), pending: make(map[string]pending), session: randomHex(6)}
+	for _, opt := range opts {
+		opt(b)
+	}
+	if key, err := newSessionKey(); err == nil {
+		b.key = key
+	} else {
+		log("no session key (" + err.Error() + "); this client's tabs will not survive a bridge change")
+	}
 	if len(utf16.Encode([]rune(token))) < 32 {
 		b.problem = NoToken
 		log(NoToken)
@@ -76,7 +106,8 @@ func Start(port int, token string, log func(string)) *Bridge {
 	return b
 }
 
-func (b *Bridge) Close() { b.cancel(); <-b.done }
+// Close ends this client's session cleanly (the panel cleans up at once, §3.4) and stops.
+func (b *Bridge) Close() { b.farewell(); b.cancel(); <-b.done }
 
 func (b *Bridge) State() State {
 	b.mu.Lock()
@@ -115,10 +146,10 @@ func (b *Bridge) establish(port int) {
 				return
 			}
 		case errors.Is(err, syscall.EADDRINUSE):
-			ws, joinErr := b.join(port)
+			ws, session, joinErr := b.join(port)
 			if joinErr == nil {
 				b.log(fmt.Sprintf("joined the bridge on port %d (relay)", port))
-				b.runRelay(ws)
+				b.runRelay(ws, session)
 				b.log("the hub went away; taking over")
 				delay = jitter(150)
 			} else {
@@ -173,9 +204,13 @@ func (b *Bridge) Call(ctx context.Context, call Message) Message {
 	m := maps.Clone(call)
 	m["type"], m["id"] = "call", id
 	delete(m, "session")
+	session := b.relaySession
 	if b.role == "hub" {
-		m["session"] = b.session
+		session = b.session
+		m["session"] = session
 	}
+	// The proof is made for this call's own session, name and arguments, whatever route it takes.
+	b.proveCall(m, session, time.Now())
 	b.upstream.send(m)
 	b.mu.Unlock()
 	select {
@@ -207,6 +242,7 @@ func (b *Bridge) finishLocked(m Message) {
 
 func (b *Bridge) disconnectLocked(reason string) {
 	b.upstream = nil
+	b.panelProves = false
 	for id, p := range b.pending {
 		delete(b.pending, id)
 		if p.relay == nil || b.ctx.Err() == nil {

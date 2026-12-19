@@ -14,8 +14,22 @@ export interface CaptchaProbe {
   title: string;
   /** Iframes of the page with their address. */
   frames: { src: string; visible: boolean }[];
-  /** Elements with data-sitekey, and the usual widget containers (.g-recaptcha, .h-captcha, .cf-turnstile). */
-  widgets: { className: string; id: string; hasSitekey: boolean; size: string; visible: boolean }[];
+  /**
+   * Elements with data-sitekey, and the usual widget containers (.g-recaptcha, .h-captcha, .cf-turnstile).
+   * `solved`: the widget holds a non-empty answer token (g-recaptcha-response, h-captcha-response or
+   * cf-turnstile-response). A solved reCAPTCHA, hCaptcha or Turnstile often keeps its checkbox frame
+   * on screen (with a check mark), so the frame alone does not mean the challenge is still open.
+   * `provider`: told from the answer field inside the widget, for a widget made without its provider's class.
+   */
+  widgets: {
+    className: string;
+    id: string;
+    hasSitekey: boolean;
+    size: string;
+    visible: boolean;
+    solved?: boolean;
+    provider?: 'recaptcha' | 'hcaptcha' | 'turnstile';
+  }[];
   /** Cloudflare interstitial marks found: element ids (challenge-form, cf-challenge-running, challenge-stage) and the _cf_chl_opt script variable. */
   cfMarkers: string[];
   /**
@@ -78,19 +92,34 @@ function looksSecret(p: CaptchaProbe['plain'][number]): boolean {
 /** Invisible reCAPTCHA (v3, or v2 on a button) shows nothing until it decides to challenge. */
 const isInvisible = (src: string): boolean => /[?&]size=invisible(?:&|$)/i.test(src);
 
-function fromFrames(frames: CaptchaProbe['frames']): CaptchaFinding | null {
+function widgetKind(w: CaptchaProbe['widgets'][number]): CaptchaKind {
+  return CONTAINER_CLASSES.find((c) => c.re.test(w.className))?.kind ?? w.provider ?? 'sitekey';
+}
+
+/**
+ * Whether every visible widget of this kind already carries an answer token. A provider's
+ * challenge frame can outlive its success (the tick stays visible), so frames of that kind are done
+ * when all their widgets are. With one widget solved and another still open this is false: the open
+ * one still needs to be reported.
+ */
+function kindSolved(kind: CaptchaKind, widgets: CaptchaProbe['widgets']): boolean {
+  const sameKind = widgets.filter((w) => w.visible && widgetKind(w) === kind);
+  return sameKind.length > 0 && sameKind.every((w) => w.solved === true);
+}
+
+function fromFrames(frames: CaptchaProbe['frames'], widgets: CaptchaProbe['widgets']): CaptchaFinding | null {
   for (const f of frames) {
     if (!f.visible || isInvisible(f.src)) continue;
     const hit = FRAME_HOSTS.find((h) => h.re.test(f.src));
-    if (hit) return finding(hit.kind);
+    if (hit && !kindSolved(hit.kind, widgets)) return finding(hit.kind);
   }
   return null;
 }
 
 function fromWidgets(widgets: CaptchaProbe['widgets']): CaptchaFinding | null {
   for (const w of widgets) {
-    if (!w.visible || !w.hasSitekey || w.size.toLowerCase() === 'invisible') continue;
-    return finding(CONTAINER_CLASSES.find((c) => c.re.test(w.className))?.kind ?? 'sitekey');
+    if (!w.visible || !w.hasSitekey || w.size.toLowerCase() === 'invisible' || w.solved) continue;
+    return finding(widgetKind(w));
   }
   return null;
 }
@@ -103,7 +132,7 @@ function fromPlain(plain: CaptchaProbe['plain']): CaptchaFinding | null {
 /** The challenge shown on the page, or null. A page that only mentions the word is not one. */
 export function detectCaptcha(p: CaptchaProbe): CaptchaFinding | null {
   if (p.cfMarkers.length) return finding('cloudflare');
-  return fromFrames(p.frames) ?? fromWidgets(p.widgets) ?? fromPlain(p.plain);
+  return fromFrames(p.frames, p.widgets) ?? fromWidgets(p.widgets) ?? fromPlain(p.plain);
 }
 
 /**

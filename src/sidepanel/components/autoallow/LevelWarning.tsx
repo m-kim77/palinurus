@@ -4,9 +4,10 @@ import { t } from '../../../lib/i18n';
 
 type LooseLevel = Extract<NamedLevel, 'high' | 'full'>;
 
-/** What is asked whatever the level or the rules say. */
-export function alwaysAsked(): string[] {
-  return [t('비밀번호·카드 입력 양식', 'password and card forms'), t('JavaScript 실행', 'running JavaScript'), t('데이터를 바꾸는 Recon 재전송', 'recon resends that change data')];
+/** What is asked whatever the level or the rules say; running JavaScript only while it is not set to always allowed. */
+export function alwaysAsked(evalAllowed = false): string[] {
+  const js = evalAllowed ? [] : [t('JavaScript 실행', 'running JavaScript')];
+  return [t('비밀번호·카드 입력 양식', 'password and card forms'), ...js, t('데이터를 바꾸는 Recon 재전송', 'recon resends that change data')];
 }
 
 /** Everything a loose level still asks about, in the user's language. */

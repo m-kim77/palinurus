@@ -72,6 +72,7 @@ const VERBS: Record<string, [ko: string, en: string]> = {
   switch_tab: ['탭 옮기는 중', 'switching tabs'],
   screenshot: ['화면 보는 중', 'looking'],
   view_images: ['이미지 보는 중', 'looking at images'],
+  view_hidden: ['숨은 항목 보는 중', 'looking at hidden fields'],
   upload_file: ['파일 올리는 중', 'uploading'],
   wait: ['기다리는 중', 'waiting'],
 };

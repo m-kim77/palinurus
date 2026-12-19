@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/m-kim77/palinurus/helper/sandbox"
 )
 
 func TestOpenTempRootRemovesOnlyFoldersOfDeadHelpers(t *testing.T) {
@@ -55,5 +57,28 @@ func TestProcessAlive(t *testing.T) {
 	}
 	if !processAlive(1) {
 		t.Fatal("pid 1 (another user's process) is reported as gone")
+	}
+}
+
+func TestOpenTempRootSweepsSessionFoldersOfDeadHelpers(t *testing.T) {
+	parent := t.TempDir()
+	dead := filepath.Join(parent, sandbox.SessionDirPrefix+"111-abcdef")
+	live := filepath.Join(parent, sandbox.SessionDirPrefix+"222-abcdef")
+	odd := filepath.Join(parent, sandbox.SessionDirPrefix+"111-notours")
+	for _, dir := range []string{filepath.Join(dead, "t"), live, odd} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := openTempRoot(parent, 333, func(pid int) bool { return pid == 222 }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dead); !os.IsNotExist(err) {
+		t.Fatalf("dead session folder kept: %v", err)
+	}
+	for _, kept := range []string{live, odd} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("%s was removed: %v", filepath.Base(kept), err)
+		}
 	}
 }

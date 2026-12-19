@@ -3,7 +3,7 @@
 import { clearOverlay } from './lib/activity/overlay-page';
 import { BadgeController } from './lib/badge';
 import { applyFixedHeaders, loadFixedHeaders } from './lib/browser/fixed-headers';
-import { chatKey } from './lib/chat-session';
+import { dropSurfaceChats } from './lib/chat-session';
 import { setLang, t, type LangSetting } from './lib/i18n';
 import { NativeHostManager } from './lib/native/host';
 import { NotificationController, terminalNotificationKey } from './lib/native/notifications';
@@ -197,14 +197,14 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
-// A panel keeps its chat in session storage (chatStore.ts); it goes with the panel's window, or with
+// A panel keeps its chats (one per conversation tab) in session storage (chatStore.ts); they go with the panel's window, or with
 // the tab of sidepanel.html opened as a page. What a closing panel writes after this, the next panel sweeps up.
 chrome.windows.onRemoved.addListener((id) => {
-  chrome.storage.session.remove(chatKey({ kind: 'window', id })).catch(() => {});
+  dropSurfaceChats({ kind: 'window', id }).catch(() => {});
 });
 chrome.tabs.onRemoved.addListener((id) => {
   chrome.storage.session.remove(PERSONAL_MASK_TAB + id).catch(() => {});
-  chrome.storage.session.remove(chatKey({ kind: 'tab', id })).catch(() => {});
+  dropSurfaceChats({ kind: 'tab', id }).catch(() => {});
 });
 
 // ---------- translation: shortcuts, and staying on across page loads ----------

@@ -4,7 +4,7 @@ import { listRuns } from '../../lib/autopilot/store';
 import type { FolderSource } from '../../lib/files/store';
 import { t } from '../../lib/i18n';
 import type { Settings } from '../../lib/settings';
-import type { TargetTab } from '../hooks';
+import type { ViewTarget } from '../hooks';
 import { Automation } from './Automation';
 import { Autopilot } from './autopilot/Autopilot';
 
@@ -12,7 +12,7 @@ interface AutomationTabProps {
   /** Whether the automation tab is the one shown. */
   tabVisible: boolean;
   settings: Settings;
-  target: TargetTab;
+  target: ViewTarget;
   folders: FolderSource[];
   onViewRequests: (id: string) => void;
   onOpenModels: () => void;

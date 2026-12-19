@@ -4,6 +4,7 @@
  * into chunks the reader can take, and sent in calls apart from the chat with no tools. The reply is
  * checked: a wrong shape is an error, and every quote must be in the text.
  */
+import { runTimed } from './timed-action';
 import type { BrowserController } from '../browser/actions';
 import { createClient } from '../providers';
 import type { LLMClient, ProviderConfig } from '../providers/types';
@@ -15,7 +16,7 @@ import { readerErrorText } from '../reader/errors';
 import { formatAskResult } from '../reader/format';
 import { probeReader, type ReaderProbe } from '../reader/probe';
 import { readChunks, type ReaderUsage } from '../reader/run';
-import { appendUsageRecord } from '../usage/store';
+import { appendUsageRecord, type RunSource } from '../usage/store';
 import { getHtmlTool } from './html-tool';
 import { readableText } from './read-tools';
 import { sliceChars } from '../read/text-range';
@@ -66,22 +67,26 @@ async function sourceText(b: BrowserController, scope: AskScope, ctx: ToolContex
   return { text: part.text, base: part.start };
 }
 
-function defaultRecord(u: ReaderUsageRecord): Promise<void> {
-  return appendUsageRecord({
-    id: `reader-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-    at: Date.now(),
-    source: 'chat',
-    providerKind: u.providerKind,
-    model: u.model,
-    thinking: u.thinking ?? 'default',
-    llmCalls: u.calls,
-    toolCalls: 0,
-    promptTokens: u.promptTokens,
-    outputTokens: u.outputTokens,
-    totalMs: u.ms,
-    reason: 'reader',
-  });
+/** The usage writer for a reader call: the run that made it is `source` (a delegated run's reads are `delegate`, not chat). */
+export function readerUsageRecorder(source: RunSource): (u: ReaderUsageRecord) => Promise<void> {
+  return (u) =>
+    appendUsageRecord({
+      id: `reader-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      at: Date.now(),
+      source,
+      providerKind: u.providerKind,
+      model: u.model,
+      thinking: u.thinking ?? 'default',
+      llmCalls: u.calls,
+      toolCalls: 0,
+      promptTokens: u.promptTokens,
+      outputTokens: u.outputTokens,
+      totalMs: u.ms,
+      reason: 'reader',
+    });
 }
+
+const defaultRecord = readerUsageRecorder('chat');
 
 async function record(reader: ReaderSetup, cfg: ProviderConfig, usage: ReaderUsage, started: number): Promise<void> {
   if (!usage.calls) return;
@@ -104,7 +109,10 @@ export async function askPageTool(args: Record<string, unknown>, ctx: ToolContex
   const a = askArgs(args);
   if (!a.ok) return { text: a.error, error: true };
   if (ctx.signal?.aborted) return { text: 'Stopped: the run was stopped before the reader model started.', error: true };
-  const src = await sourceText(ctx.browser, a.scope, ctx);
+  // The page can hang. The reader model has its own budget.
+  const source = await runTimed(ctx, 'ask_page', (run) => sourceText(run.browser, a.scope, run));
+  if ('out' in source) return source.out;
+  const src = source.value;
   if ('error' in src) return { text: src.error, error: true };
   if (!src.text.trim()) return { text: 'ask_page: there is no text to read in that scope.', error: true };
   const { cfg, tokens } = await readerConnection({ ...reader, provider: reader.provider });

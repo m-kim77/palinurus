@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto';
-import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { test, expect, openSettings, type Panel } from './fixtures';
-import { freePort, textOf } from './mcp-client';
+import { freePort, helperMcpClient, textOf } from './mcp-client';
 import { startSite } from './servers';
+
+// A terminal session proves itself to the panel with the secret its `started` message carries; the
+// MCP server (as the helper starts it) holds the same secret in its private session folder.
+const SESSION_SECRET = 'a'.repeat(64);
 
 type OpenPanel = (targetUrl: string, settings?: object) => Promise<Panel>;
 
@@ -12,20 +14,21 @@ async function withTerminal(openPanel: OpenPanel, run: (panel: Panel, client: Cl
   const site = await startSite();
   const port = await freePort();
   const token = randomBytes(32).toString('hex');
-  const client = new Client({ name: 'personal-e2e', version: '1' });
+  let client: Client | undefined;
   try {
     const panel = await openPanel(site.url + '/', { terminal: { enabled: true }, bridge: { enabled: true, port, token } });
     const { page } = panel;
     // Only the native terminal port is simulated. MCP stdio, WebSocket, panel, vault and page are real.
-    await page.addInitScript(() => {
+    await page.addInitScript((secret) => {
       const connect = chrome.runtime.connect.bind(chrome.runtime);
       chrome.runtime.connect = ((info?: chrome.runtime.ConnectInfo) => {
         if (info?.name !== 'terminal') return connect(info!);
         return {
           onMessage: { addListener(fn: (m: unknown) => void) {
             queueMicrotask(() => {
-              fn({ kind: 'helper', message: { type: 'hello', version: '0.1.3', os: 'darwin', agents: [], session: { session_id: 'test', workspace_id: 'w', agent: 'claude' } } });
+              fn({ kind: 'helper', message: { type: 'hello', version: '0.1.3', os: 'darwin', agents: [] } });
               fn({ kind: 'helper', message: { type: 'workspaces', workspaces: [{ workspace_id: 'w', mode: 'assistant', name: 'Test', last_used: '' }] } });
+              fn({ kind: 'helper', message: { type: 'started', session_id: 'test', workspace_id: 'w', agent: 'claude', session_secret: secret } });
             });
           }, removeListener() {} },
           onDisconnect: { addListener() {}, removeListener() {} },
@@ -35,18 +38,15 @@ async function withTerminal(openPanel: OpenPanel, run: (panel: Panel, client: Cl
           }, disconnect() {},
         } as unknown as chrome.runtime.Port;
       }) as typeof chrome.runtime.connect;
-    });
+    }, SESSION_SECRET);
     await page.reload();
     await page.getByTestId('tab-terminal').click();
-    await client.connect(new StdioClientTransport({
-      command: 'go', args: ['run', '.', 'mcp'], cwd: join(import.meta.dirname, '../../helper'),
-      env: { ...getDefaultEnvironment(), PALINURUS_TOKEN: token, PALINURUS_PORT: String(port), PALINURUS_SESSION_ID: 'test' },
-    }));
+    client = await helperMcpClient('personal-e2e', port, token, 'test', SESSION_SECRET);
     await expect(page.getByTestId('bridge-dot')).toHaveClass(/on/, { timeout: 30_000 });
-    await expect.poll(async () => (await client.listTools()).tools.map(t => t.name)).toContain('ask_user_info');
+    await expect.poll(async () => (await client!.listTools()).tools.map(t => t.name)).toContain('ask_user_info');
     await run(panel, client, site.url);
   } finally {
-    await client.close();
+    await client?.close();
     await site.close();
   }
 }

@@ -115,10 +115,14 @@ export interface IdentityFillOptions {
    * once it is open. The password goes from the user to the vault only, never to the model.
    */
   unlock?: () => Promise<boolean>;
+  /** Read again right before the page is written: a lock the user set while the cards were open stops the fill. */
+  isLocked?: () => boolean;
 }
 
 /** One message for "no such profile here", so a model cannot probe which sites or labels are stored. */
 const NO_PROFILE = 'No identity profile is available for this form. The user can add one in Settings → Vault.';
+
+const LOCKED_NOW = 'The user locked saved info for this workspace while the question was open. Nothing was filled.';
 
 const LOCKED = 'The vault is locked. Ask the user to unlock it in Settings → Vault.';
 
@@ -161,6 +165,7 @@ function approvalRequest(adapter: IdentityAdapter, probe: IdentityProbe, candida
 function successMessage(profile: IdentityProfile, r: IdentityFillResult, extra: string[]): string {
   const parts = [`Filled identity profile "${profile.label}" on ${r.origin} (${r.filled} fields, values hidden).`];
   if (r.provider) parts.push(`Certificate: ${r.provider}.`);
+  if (r.skippedHidden) parts.push(`Skipped ${r.skippedHidden} optional field${r.skippedHidden === 1 ? '' : 's'} hidden from people on the page; tell the user.`);
   if (r.consented?.length) parts.push(`Ticked required consents: ${r.consented.join(', ')}.`);
   if (r.submitted) parts.push('Pressed the request button: the user now has to approve on their phone. Do not press it again; wait for the user.');
   else if (r.notSubmitted) parts.push(`The request was not sent: ${r.notSubmitted}`);
@@ -219,6 +224,7 @@ export async function runIdentityFill(opts: IdentityFillOptions, deps: IdentityD
     }
   }
 
+  if (opts.isLocked?.()) return { ok: false, declined: true, message: LOCKED_NOW };
   const now = deps.now();
   const notes: string[] = [];
   let submit = full && probe.hasSubmit && probe.blockers.length === 0;

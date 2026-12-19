@@ -241,6 +241,58 @@ describe('BadgeController (Service Worker single updater)', () => {
   });
 });
 
+describe('counted waits (session screen)', () => {
+  it('shows how many wait instead of "!" while counted waits are held, and goes back when they clear', async () => {
+    const controller = new BadgeController();
+    controller.setAttention('wait:a', true, true);
+    controller.setAttention('wait:b', true, true);
+    controller.setAttention('wait:c', true, true);
+    await controller.flush();
+    expect(currentText).toBe('3');
+    expect(currentColor).toBe(BADGE_COLORS.waiting);
+
+    controller.setAttention('wait:b', false, true);
+    await controller.flush();
+    expect(currentText).toBe('2');
+
+    controller.setAttention('wait:a', false, true);
+    controller.setAttention('wait:c', false, true);
+    await controller.flush();
+    expect(currentText).toBe('');
+  });
+
+  it('counts browser waits and plain attention with them, and stops at 9+', async () => {
+    const controller = new BadgeController();
+    controller.setAttention('wait:a', true, true);
+    controller.setAttention('plain', true);
+    controller.setBrowserWaiting('r1', true);
+    expect(controller.getDisplay().text).toBe('3');
+    for (let n = 0; n < 9; n++) controller.setAttention(`wait:x${n}`, true, true);
+    expect(controller.getDisplay().text).toBe('9+');
+  });
+
+  it('keeps "!" when nothing is counted', () => {
+    const controller = new BadgeController();
+    controller.setAttention('plain', true);
+    expect(controller.getDisplay().text).toBe('!');
+  });
+
+  it('forgets the counted waits when the panel closes', () => {
+    const controller = new BadgeController();
+    controller.setAttention('wait:a', true, true);
+    controller.clearPanelAttention();
+    controller.setAttention('plain', true);
+    expect(controller.getDisplay().text).toBe('!');
+  });
+
+  it('reports a counted wait from the panel and accepts the message', () => {
+    sendMessage.mockClear();
+    reportAttention('wait:a', true, true);
+    expect(sendMessage).toHaveBeenCalledWith({ type: BADGE_MSG, kind: 'attention', id: 'wait:a', active: true, counted: true });
+    expect(isBadgeMessage({ type: BADGE_MSG, kind: 'attention', id: 'x', active: true, counted: 'yes' })).toBe(false);
+  });
+});
+
 describe('sidepanel code never mutates chrome.action badge directly', () => {
   it('has zero chrome.action.setBadge* calls under src/sidepanel/', () => {
     const sidepanelDir = resolve(import.meta.dirname, '../../src/sidepanel');

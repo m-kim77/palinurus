@@ -107,6 +107,16 @@ async function transcodeIfNeeded(bytes: Uint8Array, fromMime: string, wantMime: 
   }
 }
 
+function refusalFor(bucket: Map<string, File> | undefined, nk: string, name: string): { ok: false; error: string } | undefined {
+  if (bucket?.has(nk)) {
+    return { ok: false, error: `A capture named "${CAPTURES_DIR}/${name}" already exists in this session. Choose a different save_as filename (existing captures are not overwritten).` };
+  }
+  if (bucket && bucket.size >= MAX_CAPTURES_PER_CLIENT) {
+    return { ok: false, error: `Session capture limit reached (${MAX_CAPTURES_PER_CLIENT} captures). Start a new session to clear captures.` };
+  }
+  return undefined;
+}
+
 export async function saveCapture(
   client: string | undefined,
   rawName: unknown,
@@ -117,14 +127,9 @@ export async function saveCapture(
   const { name, mime: wantMime } = checked.value;
 
   const key = clientKeyOf(client);
-  let bucket = store.get(key);
   const nk = normKey(name);
-  if (bucket?.has(nk)) {
-    return { ok: false, error: `A capture named "${CAPTURES_DIR}/${name}" already exists in this session. Choose a different save_as filename (existing captures are not overwritten).` };
-  }
-  if (bucket && bucket.size >= MAX_CAPTURES_PER_CLIENT) {
-    return { ok: false, error: `Session capture limit reached (${MAX_CAPTURES_PER_CLIENT} captures). Start a new session to clear captures.` };
-  }
+  const early = refusalFor(store.get(key), nk, name);
+  if (early) return early;
 
   let decoded: { mime: string; bytes: Uint8Array };
   try {
@@ -145,6 +150,11 @@ export async function saveCapture(
     };
   }
 
+  // The conversion above awaits, so another save for this session may have stored the same name or
+  // filled the last slot meanwhile: check again right before storing (existing captures are never overwritten).
+  const late = refusalFor(store.get(key), nk, name);
+  if (late) return late;
+  let bucket = store.get(key);
   if (!bucket) {
     bucket = new Map();
     store.set(key, bucket);
@@ -183,6 +193,51 @@ export function getCaptureFile(client: string | undefined, path: string): File {
   const file = bucketFor(client)?.get(normKey(segs[1]));
   if (!file) throw new Error(`File not found: ${path}`);
   return file;
+}
+
+export interface CopiedCapture {
+  /** The path in the source client's captures. */
+  from: string;
+  /** The path it has in the target's captures (renamed when the name was taken). */
+  path: string;
+}
+
+/** `name.png` taken: `name-2.png`, `name-3.png`… (never an overwrite). */
+function freeName(name: string, taken: Map<string, File>): string {
+  if (!taken.has(normKey(name))) return name;
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '';
+  for (let n = 2; ; n++) {
+    const candidate = `${stem}-${n}${ext}`;
+    if (!taken.has(normKey(candidate))) return candidate;
+  }
+}
+
+/**
+ * Copies every capture of `from` into `to`'s captures under a name no capture of `to` has (a file of
+ * `to` is never overwritten). Stops at the per-client limit; `skipped` counts what did not fit.
+ */
+export function copyCaptures(from: string, to: string): { copied: CopiedCapture[]; skipped: number } {
+  const source = bucketFor(from);
+  const copied: CopiedCapture[] = [];
+  if (!source || source.size === 0 || from === to) return { copied, skipped: 0 };
+  let target = store.get(clientKeyOf(to));
+  let skipped = 0;
+  for (const file of [...source.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+    if ((target?.size ?? 0) >= MAX_CAPTURES_PER_CLIENT) {
+      skipped += 1;
+      continue;
+    }
+    if (!target) {
+      target = new Map();
+      store.set(clientKeyOf(to), target);
+    }
+    const name = freeName(file.name, target);
+    target.set(normKey(name), new File([file], name, { type: file.type, lastModified: file.lastModified }));
+    copied.push({ from: `${CAPTURES_DIR}/${file.name}`, path: `${CAPTURES_DIR}/${name}` });
+  }
+  return { copied, skipped };
 }
 
 export function forgetCaptures(client?: string): void {

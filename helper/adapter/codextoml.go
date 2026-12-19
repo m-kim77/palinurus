@@ -318,3 +318,34 @@ func lineEndBefore(src string, i int) int {
 	}
 	return len(src)
 }
+
+// codexInstructionsKey is the root key that adds a developer message to
+// every turn of the session; unlike model_instructions_file it keeps Codex's
+// own base instructions.
+const codexInstructionsKey = "developer_instructions"
+
+// withDeveloperInstructions puts the Palinurus instructions at the top of a
+// session config.toml as a root key, and drops a root key of the same name
+// the user's config already has (a second one makes the file invalid). The
+// result is only for the session's CODEX_HOME; nothing is written into the
+// workspace.
+func withDeveloperInstructions(config, instructions string) (string, error) {
+	statements, err := parseTOMLStatements(config)
+	if err != nil {
+		return "", errCodexConfigConflict
+	}
+	var kept strings.Builder
+	inTable := false
+	for _, st := range statements {
+		switch st.kind {
+		case tomlHeader, tomlArrayHeader:
+			inTable = true
+		case tomlKeyValue:
+			if !inTable && len(st.path) > 0 && st.path[0] == codexInstructionsKey {
+				continue
+			}
+		}
+		kept.WriteString(st.text)
+	}
+	return codexInstructionsKey + " = " + tomlString(instructions) + "\n" + kept.String(), nil
+}

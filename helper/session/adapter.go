@@ -23,7 +23,14 @@ type Capabilities struct {
 	Features []string
 }
 
+type ChatMessage struct {
+	Role string `json:"role"`
+	Text string `json:"text"`
+}
+type Transcript func() ([]ChatMessage, bool, bool)
+
 type LaunchSpec struct {
+	Transcript  Transcript
 	MCPEnv      map[string]string // For the MCP configuration file only. Never appended to Env.
 	Path        string
 	Args        []string

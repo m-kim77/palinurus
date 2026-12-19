@@ -53,6 +53,8 @@ function describeAction(name: string, args: Record<string, unknown>, mask: (s: s
       return t('이미지 목록', 'List images');
     case 'view_images':
       return `${t('이미지 보기', 'View images')} ${(Array.isArray(args.ids) ? args.ids : [args.ids ?? '']).slice(0, 6).join(', ')}`.trim();
+    case 'view_hidden':
+      return t('숨은 입력 항목 모아 보기', 'View hidden fields');
     case 'get_console':
       return t('콘솔 조회', 'Read console');
     case 'resend_request':
@@ -100,6 +102,9 @@ function describeAction(name: string, args: Record<string, unknown>, mask: (s: s
         : t(`대기 ${args.seconds ?? 2}초`, `Wait ${args.seconds ?? 2}s`);
     case 'list_files':
       return `${t('파일 목록', 'List files')} ${args.path ?? ''}`;
+    case 'download_file':
+    case 'write_file':
+      return t('프로젝트 파일 저장', 'Save project file');
     case 'read_file':
       return `${t('파일 읽기', 'Read file')} ${args.path}`;
     case 'upload_file':

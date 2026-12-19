@@ -40,6 +40,9 @@ function makeFakeAdapter(initialCols = 80, initialRows = 24): FakeTerminalAdapte
     write: vi.fn((data: string | Uint8Array) => {
       written.push(typeof data === 'string' ? data : decoder.decode(data));
     }),
+    reset: vi.fn(() => {
+      written.length = 0;
+    }),
     fit: vi.fn(() => {
       adapter.fitCalls += 1;
     }),
@@ -65,13 +68,11 @@ function makeBridgeMock(overrides: Partial<BridgeState> = {}): BridgeState {
     enabled: false,
     status: { state: 'off' },
     records: [],
-    pending: null,
-    identityPending: null,
-    unlockPending: null,
-    personalPending: null,
-    captchaPending: null,
+    recordsFor: () => [],
+    cards: [],
     port: 18741,
     clear: vi.fn(),
+    delegates: { runs: [], diagnosisOf: () => undefined, isDiagnosing: () => false, stop: vi.fn() },
     ...overrides,
   };
 }
@@ -90,6 +91,7 @@ function makeAgentTabsMock(overrides: Partial<AgentTabsController> = {}): AgentT
     onRemoved: vi.fn(() => () => {}),
     onReplaced: vi.fn(() => () => {}),
     cleanup: vi.fn(async () => ({ closed: [], ungrouped: [] })),
+    current: () => ({ ids: [], count: 0, max: MAX_AGENT_TABS, discardedCount: 0 }),
     ...overrides,
   };
 }
@@ -112,10 +114,19 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}) {
       { workspace_id: 'w-dev', mode: 'developer', name: 'palinurus', last_used: '2026-12-14T01:00:00Z' },
     ],
     workspacesLoaded: true,
-    session: null,
+    session: overrides.session ?? null,
+    sessions: overrides.session ? [overrides.session] : [],
+    endedSessions: [],
+    selectedSessionId: overrides.session?.session_id ?? null,
+    waitingSessionIds: [],
+    limits: {},
     activity: null,
     task: null,
     exited: null,
+    selectSession: vi.fn(),
+    dismissEnded: vi.fn(),
+    attachImage: vi.fn(async () => '/tmp/photo.png'),
+    removeImage: vi.fn(async () => {}),
     connect: vi.fn(),
     disconnect: vi.fn(),
     listWorkspaces: vi.fn(),
@@ -135,10 +146,10 @@ function makeTerminalMock(overrides: Partial<TerminalController> = {}) {
       outputListeners.add(fn);
       return () => outputListeners.delete(fn);
     }),
-    clearError: vi.fn(),
+    clearError: vi.fn(), pickFolder: vi.fn(async () => null), confirmProtection: vi.fn(), dismissProtection: vi.fn(), reportAccount: vi.fn(),
     ...overrides,
   };
-  const emitOutput = (text: string, source: 'event' | 'replay' = 'event') => {
+  const emitOutput = (text: string, source: 'event' | 'replay' | 'reset' = 'event') => {
     const bytes = new TextEncoder().encode(text);
     for (const fn of outputListeners) fn(bytes, source);
   };
@@ -155,6 +166,9 @@ describe('TerminalTab', () => {
   let root: Root;
 
   beforeEach(() => {
+    // happy-dom lays nothing out; the terminal only reports a size from a container that has one.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
     setLang('ko');
     host = document.createElement('div');
     document.body.append(host);
@@ -164,6 +178,7 @@ describe('TerminalTab', () => {
   afterEach(() => {
     act(() => root.unmount());
     host.remove();
+    vi.restoreAllMocks();
   });
 
   it('shows a coming-soon notice when not on macOS', () => {
@@ -172,7 +187,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -187,14 +202,14 @@ describe('TerminalTab', () => {
     expect(host.querySelector('[data-testid="terminal-canvas"]')).toBeNull();
   });
 
-  it('filters experimental agents out in assistant workspaces and allows them in developer workspaces', () => {
+  it('offers experimental agents in assistant workspaces too, since the mode follows the adapter', () => {
     const { ctrl } = makeTerminalMock();
     const adapter = makeFakeAdapter(90, 28);
     act(() =>
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -208,11 +223,11 @@ describe('TerminalTab', () => {
     const agentSelect = () => host.querySelector<HTMLSelectElement>('[data-testid="terminal-agent-select"]')!;
     const wsSelect = host.querySelector<HTMLSelectElement>('[data-testid="terminal-workspace-select"]')!;
 
-    // Assistant workspace selected first -> only Claude Code (full), Codex (experimental) excluded
+    // Assistant workspace selected first -> Claude Code and Codex (experimental) both offered
     expect(wsSelect.value).toBe('w-assist');
-    expect([...agentSelect().options].map((o) => o.value)).toEqual(['claude']);
+    expect([...agentSelect().options].map((o) => o.value)).toEqual(['claude', 'codex']);
 
-    // Switch to developer workspace -> both Claude Code and Codex (experimental) available
+    // The developer workspace offers both as well
     act(() => {
       setSelectValue(wsSelect, 'w-dev');
     });
@@ -224,7 +239,7 @@ describe('TerminalTab', () => {
     const { ctrl } = makeTerminalMock({ exited: { session_id: 'ended', workspace_id: 'w-assist', agent: 'claude', code: 0 } });
     const adapter = makeFakeAdapter(96, 30);
     const saveSettings = vi.fn(async () => {});
-    const settings: Settings = { ...DEFAULT_SETTINGS, confirmRisky: false, terminal: { enabled: true } };
+    const settings: Settings = { ...DEFAULT_SETTINGS, sessionScreen: false, confirmRisky: false, terminal: { enabled: true } };
     act(() => root.render(<TerminalTab active settings={settings} saveSettings={saveSettings} terminal={ctrl}
       bridge={makeBridgeMock()} openSettings={vi.fn()} isMac terminalFactory={() => adapter} />));
     const start = host.querySelector<HTMLButtonElement>('[data-testid="terminal-start"]')!;
@@ -242,7 +257,7 @@ describe('TerminalTab', () => {
   it('offers Resume for a session that ended before the panel opened, without an exit code', async () => {
     const { ctrl } = makeTerminalMock({ exited: { session_id: '', workspace_id: 'w-assist', agent: 'claude' } });
     const adapter = makeFakeAdapter(96, 30);
-    act(() => root.render(<TerminalTab active settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+    act(() => root.render(<TerminalTab active settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
       saveSettings={vi.fn(async () => {})} terminal={ctrl} bridge={makeBridgeMock()} openSettings={vi.fn()} isMac
       terminalFactory={() => adapter} />));
     const bar = host.querySelector('[data-testid="terminal-exited"]')!;
@@ -252,10 +267,22 @@ describe('TerminalTab', () => {
     expect(ctrl.startSession).toHaveBeenCalledWith(expect.objectContaining({ workspace_id: 'w-assist', agent: 'claude', resume: true }));
   });
 
+  it('in tabs mode an ended session shows its bar without the start form until the user asks for other settings', () => {
+    const { ctrl } = makeTerminalMock({ exited: { session_id: 'ended', workspace_id: 'w-assist', agent: 'claude', code: 0 } });
+    const adapter = makeFakeAdapter(96, 30);
+    act(() => root.render(<TerminalTab active settings={{ ...DEFAULT_SETTINGS, sessionScreen: true, terminal: { enabled: true } }}
+      saveSettings={vi.fn(async () => {})} terminal={ctrl} bridge={makeBridgeMock()} openSettings={vi.fn()} isMac
+      terminalFactory={() => adapter} />));
+    expect(host.querySelector('[data-testid="terminal-exited"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="terminal-start"]')).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="terminal-start-other"]')!.click());
+    expect(host.querySelector('[data-testid="terminal-start"]')).not.toBeNull();
+  });
+
   it('shows the helper error message as plain text', () => {
     const { ctrl } = makeTerminalMock({ lastError: 'claude is not installed <img src=x onerror=alert(1)>' });
     const adapter = makeFakeAdapter(96, 30);
-    act(() => root.render(<TerminalTab active settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+    act(() => root.render(<TerminalTab active settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
       saveSettings={vi.fn(async () => {})} terminal={ctrl} bridge={makeBridgeMock()} openSettings={vi.fn()} isMac
       terminalFactory={() => adapter} />));
     const bar = host.querySelector('[data-testid="terminal-error"]')!;
@@ -267,7 +294,7 @@ describe('TerminalTab', () => {
     const { ctrl } = makeTerminalMock();
     const adapter = makeFakeAdapter(96, 30);
     const saveSettings = vi.fn<(s: Settings) => Promise<void>>(async () => {});
-    const settings: Settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
+    const settings: Settings = { ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } };
 
     act(() =>
       root.render(
@@ -298,6 +325,7 @@ describe('TerminalTab', () => {
     expect(savedBridge.token!.length).toBeGreaterThanOrEqual(32);
 
     expect(ctrl.startSession).toHaveBeenCalledWith({
+      account_folders: [],
       workspace_id: 'w-assist',
       agent: 'claude',
       cols: 96,
@@ -315,7 +343,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -342,7 +370,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -365,7 +393,7 @@ describe('TerminalTab', () => {
     act(() => {
       adapter.triggerInput('hello\r');
     });
-    expect(ctrl.sendInput).toHaveBeenCalledWith('hello\r');
+    expect(ctrl.sendInput).toHaveBeenCalledWith('hello\r', 's1');
 
     // Output arrives -> written to xterm
     act(() => {
@@ -393,7 +421,7 @@ describe('TerminalTab', () => {
       activity: 'busy',
     });
     const adapter = makeFakeAdapter(80, 24);
-    const settings: Settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true } };
+    const settings: Settings = { ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } };
 
     // Initially no waiting card -> no drawer
     act(() =>
@@ -426,12 +454,7 @@ describe('TerminalTab', () => {
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock({
-            pending: {
-              what: 'Pay now',
-              kind: 'pay',
-              client: 'Claude Code',
-              answer: vi.fn(),
-            },
+            cards: [{ id: 'c1', kind: 'confirm', owner: { label: 'Claude Code ①' }, card: { what: 'Pay now', kind: 'pay', client: 'Claude Code', answer: vi.fn() } }],
           })}
           openSettings={vi.fn()}
           isMac={true}
@@ -483,7 +506,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -519,7 +542,7 @@ describe('TerminalTab', () => {
         activity: 'busy',
       });
       const adapter = makeFakeAdapter(80, 24);
-      const settings: Settings = { ...DEFAULT_SETTINGS, terminal: { enabled: true }, bridge: { enabled: true, port: 18741, token: 'a'.repeat(64) } };
+      const settings: Settings = { ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true }, bridge: { enabled: true, port: 18741, token: 'a'.repeat(64) } };
 
       act(() =>
         root.render(
@@ -594,7 +617,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, viewMode: 'background' } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true, viewMode: 'background' } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -624,7 +647,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, viewMode: 'view' } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true, viewMode: 'view' } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl}
           bridge={makeBridgeMock()}
@@ -653,7 +676,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, closeTabsOnStop: 'ask' } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true, closeTabsOnStop: 'ask' } }}
           saveSettings={saveSettings1}
           terminal={ctrl1}
           bridge={makeBridgeMock()}
@@ -693,7 +716,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true } }}
           saveSettings={saveSettings2}
           terminal={ctrl2}
           bridge={makeBridgeMock()}
@@ -726,7 +749,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, closeTabsOnStop: 'cleanup' } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true, closeTabsOnStop: 'cleanup' } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl3}
           bridge={makeBridgeMock()}
@@ -753,7 +776,7 @@ describe('TerminalTab', () => {
       root.render(
         <TerminalTab
           active={true}
-          settings={{ ...DEFAULT_SETTINGS, terminal: { enabled: true, closeTabsOnStop: 'keep' } }}
+          settings={{ ...DEFAULT_SETTINGS, sessionScreen: false, terminal: { enabled: true, closeTabsOnStop: 'keep' } }}
           saveSettings={vi.fn(async () => {})}
           terminal={ctrl4}
           bridge={makeBridgeMock()}

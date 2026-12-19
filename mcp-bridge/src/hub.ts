@@ -1,6 +1,26 @@
 import { createServer, type Server as HttpServer } from 'node:http';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
-import { CLOSE, makeProof, PROTOCOL_VERSION, randomHex, sameProof, validNonce, type CallResult, type HubMessage, type PeerMessage, type PeerRole, type WireTool } from './protocol.ts';
+import {
+  BRIDGE_BUILD,
+  CLOSE,
+  HUB_CAPS,
+  makeProof,
+  PROTOCOL_VERSION,
+  proveLaneCall,
+  randomHex,
+  sameProof,
+  SESSION_PROOF_CAP,
+  validNonce,
+  validSessionId,
+  validSessionKey,
+  validSignature,
+  type CallResult,
+  type HubMessage,
+  type PeerMessage,
+  type PeerRole,
+  type SessionKey,
+  type WireTool,
+} from './protocol.ts';
 
 /** Where a bridge sends its client's calls: straight to the panel (hub) or through the hub (relay). */
 export interface Route {
@@ -9,8 +29,12 @@ export interface Route {
   call(name: string, args: Record<string, unknown>, client: string | undefined, signal?: AbortSignal): Promise<CallResult>;
   /** Called when `tools` changes (a panel came or went, or its list changed). */
   onTools(listener: () => void): () => void;
-  close(): void;
+  /** Ends this client's session cleanly (the panel cleans up at once) and closes. Resolves once flushed. */
+  close(): Promise<void>;
 }
+
+/** How long a clean close waits for its last message to leave before it gives up. */
+export const FLUSH_MS = 300;
 
 export const MAX_PAYLOAD = 64 * 1024 * 1024;
 const HANDSHAKE_MS = 5000;
@@ -47,10 +71,41 @@ export function validTools(v: unknown): WireTool[] | null {
 /** Fields the hub sets itself; a peer's own values for them are never passed on. */
 const HUB_OWNED = new Set(['type', 'id', 'session']);
 
+/** The panel said it understands session proofs (`register`, `challenge`, `answer`, `session-drop`). */
+function provesSessions(auth: Record<string, unknown>): boolean {
+  return Array.isArray(auth.caps) && auth.caps.includes(SESSION_PROOF_CAP);
+}
+
+/** Resolves when the socket has closed, or after `ms`. */
+export function closed(ws: WebSocket, ms = FLUSH_MS): Promise<void> {
+  if (ws.readyState === WebSocket.CLOSED) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    ws.once('close', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
 /** The fields of `msg` the hub does not know or own, to pass on as they are. */
 function extras(msg: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(msg).filter(([k]) => !HUB_OWNED.has(k)));
 }
+
+export interface HubOptions {
+  port: number;
+  token: string;
+  log?: (msg: string) => void;
+  /** This process's session key; without one its own session is never registered (a new lane each time). */
+  key?: SessionKey | null;
+  /** This hub's build (default BRIDGE_BUILD); only a test sets it. */
+  build?: number;
+  /** Called when a relay of a strictly newer build asked this hub to step down. The owner must then stepDown() and rejoin. */
+  onHandover?: (build: number) => void;
+}
+
+const STEPPED_DOWN = 'The bridge this client was the hub of handed over to a newer one; the action did not happen. Call the tool again in a moment.';
 
 interface Pending {
   /** `raw` is the panel's whole result message, so a relay's copy can keep its unknown fields. */
@@ -77,10 +132,18 @@ export class Hub implements Route {
   /** The session of this process's own client, and of each relay's. */
   private session = randomHex(6);
   private sessions = new WeakMap<WebSocket, string>();
+  /** Each relay's registered public key (one per connection). */
+  private keys = new WeakMap<WebSocket, string>();
+  /** Relays that said `bye`: their close ends the session instead of dropping it. */
+  private leaving = new WeakSet<WebSocket>();
+  /** The connected panel understands session proofs. */
+  private panelProves = false;
+  /** A handover was asked for and is under way; further requests are ignored (a hub steps down once). */
+  private handingOver = false;
   private pinger?: ReturnType<typeof setInterval>;
-  private opts: { port: number; token: string; log?: (msg: string) => void };
+  private opts: HubOptions;
 
-  constructor(opts: { port: number; token: string; log?: (msg: string) => void }) {
+  constructor(opts: HubOptions) {
     this.opts = opts;
     this.http = createServer((_req, res) => {
       res.writeHead(426, { 'Content-Type': 'text/plain' }).end('Palinurus MCP bridge (WebSocket only)\n');
@@ -116,6 +179,10 @@ export class Hub implements Route {
     });
   }
 
+  get build(): number {
+    return this.opts.build ?? BRIDGE_BUILD;
+  }
+
   get port() {
     const a = this.http.address();
     return a && typeof a === 'object' ? a.port : this.opts.port;
@@ -128,7 +195,9 @@ export class Hub implements Route {
     };
   }
 
-  call(name: string, args: Record<string, unknown>, client: string | undefined, signal?: AbortSignal): Promise<CallResult> {
+  async call(name: string, args: Record<string, unknown>, client: string | undefined, signal?: AbortSignal): Promise<CallResult> {
+    // This process's own call is signed for its own session like a relay's, so the panel can tell it from a hub's invention.
+    const proof = this.panel ? await proveLaneCall(this.opts.key, this.session, name, args) : null;
     return new Promise((resolve) => {
       const panel = this.panel;
       if (!panel) return resolve({ text: NOT_CONNECTED, error: true });
@@ -146,15 +215,35 @@ export class Hub implements Route {
           resolve(r);
         },
       });
-      send(panel, { type: 'call', id, name, args, client, session: this.session });
+      send(panel, { type: 'call', id, name, args, client, session: this.session, ...proof });
     });
   }
 
-  close() {
+  /** This process's client ends: the panel hears `session-end` for it before its socket closes. */
+  async close(): Promise<void> {
     clearInterval(this.pinger);
-    for (const ws of this.wss.clients) ws.terminate();
+    const panel = this.panel;
+    for (const ws of this.wss.clients) if (ws !== panel) ws.terminate();
     this.wss.close();
     this.http.close();
+    if (!panel) return;
+    send(panel, { type: 'session-end', session: this.session });
+    panel.close(1001, 'bridge exiting');
+    await closed(panel);
+    panel.terminate();
+  }
+
+  /**
+   * Steps down for a newer bridge: the calls of this process's own client that wait for the panel
+   * end with an error (the client calls again), then it closes like a clean exit, so the port is free at once.
+   */
+  async stepDown(): Promise<void> {
+    for (const [id, p] of this.pending) {
+      if (p.relay) continue;
+      this.pending.delete(id);
+      p.deliver({ text: STEPPED_DOWN, error: true });
+    }
+    await this.close();
   }
 
   private accept(ws: WebSocket) {
@@ -166,7 +255,7 @@ export class Hub implements Route {
     ws.on('error', () => {});
     const timer = setTimeout(() => ws.close(CLOSE.protocol, 'handshake timeout'), HANDSHAKE_MS);
     ws.on('close', () => clearTimeout(timer));
-    send(ws, { type: 'hello', v: PROTOCOL_VERSION, nonce });
+    send(ws, { type: 'hello', v: PROTOCOL_VERSION, nonce, caps: [...HUB_CAPS], build: this.build, pid: process.pid });
     ws.on('message', async (data) => {
       const msg = parse(data);
       if (!msg) return ws.close(CLOSE.protocol, 'not JSON');
@@ -186,15 +275,21 @@ export class Hub implements Route {
       if (who === 'panel' && this.panel) return ws.close(CLOSE.busy, 'another side panel is connected');
       clearTimeout(timer);
       role = who;
-      send(ws, { type: 'ready', proof });
-      if (who === 'panel') this.attachPanel(ws);
-      else this.attachRelay(ws);
+      // A relay is told its session now, so it can sign its calls for it from the first one.
+      const session = who === 'relay' ? randomHex(6) : undefined;
+      send(ws, { type: 'ready', proof, session });
+      if (who === 'panel') this.attachPanel(ws, provesSessions(msg));
+      else this.attachRelay(ws, session!);
     });
   }
 
-  private attachPanel(ws: WebSocket) {
+  private attachPanel(ws: WebSocket, proves: boolean) {
     this.panel = ws;
+    this.panelProves = proves;
     this.opts.log?.('side panel connected');
+    // Every session the panel may hear from, with the key its process registered.
+    if (proves && this.opts.key) send(ws, { type: 'register', session: this.session, key: this.opts.key.publicKey });
+    if (proves) for (const r of this.relays) this.announce(r);
     ws.on('close', () => {
       if (this.panel !== ws) return;
       this.panel = null;
@@ -206,9 +301,9 @@ export class Hub implements Route {
     });
   }
 
-  private attachRelay(ws: WebSocket) {
+  private attachRelay(ws: WebSocket, session: string) {
     this.relays.add(ws);
-    this.sessions.set(ws, randomHex(6));
+    this.sessions.set(ws, session);
     send(ws, { type: 'tools', tools: this.tools });
     ws.on('close', () => {
       this.relays.delete(ws);
@@ -218,14 +313,24 @@ export class Hub implements Route {
         this.pending.delete(id);
         if (this.panel) send(this.panel, { type: 'cancel', id });
       }
-      // And let the panel drop what it kept for that client (collected text, image ids, its tab).
+      // And tell the panel: a relay that said bye has ended; one that dropped may come back (§3.4).
+      // An older panel only knows session-end.
       const session = this.sessions.get(ws);
-      if (session && this.panel) send(this.panel, { type: 'session-end', session });
+      const ended = this.leaving.has(ws) || !this.panelProves;
+      if (session && this.panel) send(this.panel, { type: ended ? 'session-end' : 'session-drop', session });
     });
   }
 
+  /** Tells a panel that proves sessions which key a relay's session registered. */
+  private announce(relay: WebSocket) {
+    const key = this.keys.get(relay);
+    const session = this.sessions.get(relay);
+    if (key && session && this.panel && this.panelProves) send(this.panel, { type: 'register', session, key });
+  }
+
   private fromPanel(ws: WebSocket, msg: Record<string, unknown>) {
-    if (msg.type === 'tools') {
+    if (msg.type === 'challenge') void this.challenge(msg);
+    else if (msg.type === 'tools') {
       const tools = validTools(msg.tools);
       if (!tools) return ws.close(CLOSE.protocol, 'bad tool list');
       this.setTools(tools);
@@ -237,7 +342,55 @@ export class Hub implements Route {
     }
   }
 
+  /** Routes the panel's challenge to the session's process: this one, or the relay that registered it. */
+  private async challenge(msg: Record<string, unknown>) {
+    const { session, nonce } = msg;
+    if (!validSessionId(session) || !validNonce(nonce)) return;
+    const key = this.opts.key;
+    if (session === this.session && key) {
+      const panel = this.panel;
+      const signature = await key.sign(nonce, session);
+      if (panel && panel === this.panel) send(panel, { type: 'answer', session, nonce, signature });
+      return;
+    }
+    for (const r of this.relays) {
+      if (this.sessions.get(r) === session && this.keys.has(r)) send(r, { type: 'challenge', session, nonce });
+    }
+  }
+
+  /** `register`, `answer` and `bye` from a relay. Returns whether the message was one of them. */
+  private fromRelaySession(ws: WebSocket, msg: Record<string, unknown>): boolean {
+    if (msg.type === 'register') {
+      // One key per connection: a second register cannot swap it.
+      if (!this.keys.has(ws) && validSessionKey(msg.key)) {
+        this.keys.set(ws, msg.key);
+        this.announce(ws);
+      }
+    } else if (msg.type === 'answer') {
+      const session = this.sessions.get(ws);
+      if (this.keys.has(ws) && session && validNonce(msg.nonce) && validSignature(msg.signature) && this.panel && this.panelProves) {
+        send(this.panel, { type: 'answer', session, nonce: msg.nonce, signature: msg.signature });
+      }
+    } else if (msg.type === 'bye') {
+      this.leaving.add(ws);
+      ws.close(1000, 'bye');
+    } else if (msg.type === 'handover') {
+      this.handover(msg);
+    } else return false;
+    return true;
+  }
+
+  /** Only a strictly newer build gets the hub, and only once: a second request while stepping down is ignored. */
+  private handover(msg: Record<string, unknown>) {
+    const build = msg.build;
+    if (this.handingOver || typeof build !== 'number' || !(build > this.build)) return;
+    this.handingOver = true;
+    this.opts.log?.(`a bridge of build ${build} (this one is ${this.build}) asked to take over; stepping down`);
+    this.opts.onHandover?.(build);
+  }
+
   private fromRelay(ws: WebSocket, msg: Record<string, unknown>) {
+    if (this.fromRelaySession(ws, msg)) return;
     if (typeof msg.id !== 'string') return;
     const relayId = msg.id;
     if (msg.type === 'call' && typeof msg.name === 'string') {

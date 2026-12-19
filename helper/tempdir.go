@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/m-kim77/palinurus/helper/sandbox"
 )
 
 const tempRootPrefix = "palinurus-helper-"
@@ -29,7 +31,8 @@ func openTempRoot(parent string, pid int, alive func(pid int) bool) (string, err
 	return dir, nil
 }
 
-// sweepTempRoots removes this user's folders whose helper is gone. It is best
+// sweepTempRoots removes this user's folders whose helper is gone, including
+// the session folders a crashed helper left beside its root. It is best
 // effort: a folder it cannot judge or remove is left alone.
 func sweepTempRoots(parent string, alive func(pid int) bool) {
 	entries, err := os.ReadDir(parent)
@@ -37,7 +40,7 @@ func sweepTempRoots(parent string, alive func(pid int) bool) {
 		return
 	}
 	for _, entry := range entries {
-		pid, ok := tempRootPID(entry.Name())
+		pid, ok := leftoverPID(entry.Name())
 		if !ok || !entry.IsDir() || alive(pid) {
 			continue
 		}
@@ -47,6 +50,15 @@ func sweepTempRoots(parent string, alive func(pid int) bool) {
 		}
 		_ = os.RemoveAll(path)
 	}
+}
+
+// leftoverPID reads the helper pid from a helper temp root or a protected
+// session's folder.
+func leftoverPID(name string) (int, bool) {
+	if pid, ok := sandbox.SessionDirPID(name); ok {
+		return pid, true
+	}
+	return tempRootPID(name)
 }
 
 func tempRootPID(name string) (int, bool) {

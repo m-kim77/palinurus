@@ -84,7 +84,15 @@ if (process.argv.includes('--version')) {
 }
 else if (!process.argv.includes('--help')) {
   const nodeFromPath = process.env.PATH.split(':').some((dir) => dir === ${JSON.stringify(tools)});
-  if (nodeFromPath) console.log('NPM-CODEX-READY');
+  if (process.argv.includes('--session-id')) {
+    const id = process.argv[process.argv.indexOf('--session-id') + 1];
+    const folder = require('node:path').join(process.env.HOME, '.claude', 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'));
+    const fs = require('node:fs');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(folder + '/' + id + '.jsonl', JSON.stringify({sessionId:id, type:'assistant', message:{role:'assistant', content:'Bound Claude reply'}}) + '\\n');
+    console.log('CLAUDE-READY');
+    process.stdin.on('data', () => console.log('INPUT-OK'));
+  } else if (nodeFromPath) console.log('NPM-CODEX-READY');
   setInterval(() => {}, 1000);
 }
 `, { mode: 0o755 });
@@ -125,7 +133,7 @@ exec /bin/sh -c "$2"
   const probe = await context.newPage();
   await probe.goto(`chrome-extension://${extensionId}/sidepanel.html`);
   const tabId: number = await probe.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)!.id!, target.url());
-  await probe.evaluate((s) => chrome.storage.local.set({ settings: s }), { language: 'ko', terminal: { enabled: true }, bridge: { enabled: true, port, token } });
+  await probe.evaluate((s) => chrome.storage.local.set({ settings: s }), { language: 'ko', sessionScreen: false, terminal: { enabled: true }, bridge: { enabled: true, port, token } });
   await probe.close();
 
   const openPanel = async () => {
@@ -165,7 +173,7 @@ async function type(panel: Page, text: string) {
 /** The e2e helper answers the folder dialog. */
 async function addWorkspace(panel: Page, mode: 'assistant' | 'developer') {
   await expect(panel.getByTestId('terminal-setup')).toBeVisible({ timeout: 30_000 });
-  await panel.getByTestId('terminal-add-ws-toggle').click();
+  await panel.getByTestId('terminal-workspace-select').selectOption('__add_workspace__');
   await panel.getByTestId('terminal-tab-ws-name').fill('e2e project');
   await panel.getByTestId('terminal-tab-ws-mode').selectOption(mode);
   await panel.getByTestId('terminal-tab-ws-submit').click();
@@ -201,7 +209,7 @@ test('adds a workspace with its folder name and rescans a changed shell PATH', a
   try {
     const panel = await rig.openPanel();
     await expect(panel.getByTestId('terminal-onboarding')).toBeVisible();
-    await panel.getByTestId('terminal-add-ws-toggle').click();
+    await panel.getByTestId('terminal-workspace-select').selectOption('__add_workspace__');
     const name = panel.getByTestId('terminal-tab-ws-name');
     await expect(name).toHaveValue('');
     const fillsRow = await name.evaluate(input => input.getBoundingClientRect().width >= input.parentElement!.clientWidth - 1);
@@ -503,6 +511,30 @@ test('reopening while the CLI prints: nothing is shown twice and nothing is lost
         if (i > 0) expect(n, `round ${round}: SEQ:${seen[i - 1]} is followed by SEQ:${n}`).toBe(seen[i - 1] + 1);
       });
     }
+  } finally {
+    await rig.dispose();
+  }
+});
+
+test('classic Claude reads only its bound chat and can restart after Ctrl+C', async () => {
+  const rig = await startRig('classic-claude', true);
+  try {
+    const panel = await rig.openPanel();
+    await addWorkspace(panel, 'developer');
+    await panel.getByTestId('terminal-agent-select').selectOption('claude');
+    await panel.getByTestId('terminal-start').click();
+    await expect.poll(() => termText(panel)).toContain('CLAUDE-READY');
+    await panel.getByTestId('cli-chat').click();
+    await expect(panel.getByTestId('cli-conversation')).toContainText('Bound Claude reply');
+    await panel.getByTestId('cli-raw').click();
+    await panel.keyboard.press('Control+c');
+    await expect(panel.getByTestId('terminal-exited')).toContainText('읽기 전용');
+    await panel.getByTestId('terminal-restart').click();
+    await expect(panel.getByTestId('cli-raw')).toBeVisible();
+    await expect.poll(() => termText(panel)).toContain('CLAUDE-READY');
+    await panel.keyboard.type('hello');
+    await panel.keyboard.press('Enter');
+    await expect.poll(() => termText(panel)).toContain('INPUT-OK');
   } finally {
     await rig.dispose();
   }

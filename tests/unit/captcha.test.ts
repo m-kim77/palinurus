@@ -77,6 +77,50 @@ describe('detectCaptcha: negative cases', () => {
   });
 });
 
+describe('detectCaptcha: a widget is done once it carries an answer token', () => {
+  const widget = (className: string, solved?: boolean) => ({ className, id: '', hasSitekey: true, size: '', visible: true, ...(solved === undefined ? {} : { solved }) });
+  const anchor = { src: 'https://www.google.com/recaptcha/api2/anchor?k=abc&size=normal', visible: true };
+  const hcaptchaFrame = { src: 'https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=checkbox', visible: true };
+  const turnstileFrame = { src: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2/av0/rcv0/0/abc/light/normal', visible: true };
+
+  it('a solved reCAPTCHA no longer counts, though its checkbox frame stays on screen', () => {
+    // Real reCAPTCHA v2: after success the anchor frame remains visible with a tick; g-recaptcha-response is filled.
+    expect(detectCaptcha(probe({ frames: [anchor], widgets: [widget('g-recaptcha', true)] }))).toBeNull();
+  });
+
+  it('hCaptcha and Turnstile likewise, frames and all', () => {
+    expect(detectCaptcha(probe({ frames: [hcaptchaFrame], widgets: [widget('h-captcha', true)] }))).toBeNull();
+    expect(detectCaptcha(probe({ frames: [turnstileFrame], widgets: [widget('cf-turnstile', true)] }))).toBeNull();
+  });
+
+  it('an open widget still counts: an empty or missing token, or a frame without a widget', () => {
+    expect(detectCaptcha(probe({ frames: [anchor], widgets: [widget('g-recaptcha', false)] }))?.kind).toBe('recaptcha');
+    expect(detectCaptcha(probe({ frames: [anchor], widgets: [widget('g-recaptcha')] }))?.kind).toBe('recaptcha');
+    expect(detectCaptcha(probe({ frames: [hcaptchaFrame], widgets: [widget('h-captcha', false)] }))?.kind).toBe('hcaptcha');
+    expect(detectCaptcha(probe({ frames: [turnstileFrame] }))?.kind).toBe('turnstile');
+  });
+
+  it('with two widgets, one solved and one open, the page is still challenged; both solved clears it', () => {
+    const one = widget('g-recaptcha', true);
+    const two = widget('g-recaptcha', false);
+    expect(detectCaptcha(probe({ frames: [anchor], widgets: [one, two] }))?.kind).toBe('recaptcha');
+    expect(detectCaptcha(probe({ frames: [anchor], widgets: [one, { ...two, solved: true }] }))).toBeNull();
+  });
+
+  it('a widget without the provider class is matched to its frame by its answer field', () => {
+    // <div data-sitekey> rendered explicitly: no g-recaptcha class, but the probe saw g-recaptcha-response inside it.
+    const bare = (provider: 'recaptcha' | 'hcaptcha' | 'turnstile', solved: boolean) => ({ ...widget('', solved), provider });
+    expect(detectCaptcha(probe({ frames: [anchor], widgets: [bare('recaptcha', true)] }))).toBeNull();
+    expect(detectCaptcha(probe({ frames: [hcaptchaFrame], widgets: [bare('hcaptcha', true)] }))).toBeNull();
+    expect(detectCaptcha(probe({ frames: [turnstileFrame], widgets: [bare('turnstile', true)] }))).toBeNull();
+    expect(detectCaptcha(probe({ frames: [anchor], widgets: [bare('recaptcha', false)] }))?.kind).toBe('recaptcha');
+    // An open bare widget is named after its provider, not just "sitekey".
+    expect(detectCaptcha(probe({ widgets: [bare('hcaptcha', false)] }))?.kind).toBe('hcaptcha');
+    // A solved widget of another provider does not clear this frame.
+    expect(detectCaptcha(probe({ frames: [anchor], widgets: [bare('hcaptcha', true)] }))?.kind).toBe('recaptcha');
+  });
+});
+
 describe('waitForCaptchaGone', () => {
   const finding = { kind: 'recaptcha' as const, label: 'reCAPTCHA' };
   const deps = (results: (typeof finding | null)[]) => {

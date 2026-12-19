@@ -1,7 +1,6 @@
 package template
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,7 +14,17 @@ type Options struct {
 	Mode       string
 	Tools      []ToolSpec
 	HelperPath string
+	// CLI is the agent the folder is made for. Empty or "claude" adds the
+	// Claude Code files (.claude/, CLAUDE.md) to the CLI-common ones. Any
+	// other CLI gets the common files only: its own settings are never
+	// written into the workspace, they live in the session's own folder.
+	CLI string
 }
+
+// CLIClaude names Claude Code, the only CLI whose files the template writes.
+const CLIClaude = "claude"
+
+func (o Options) claude() bool { return o.CLI == "" || o.CLI == CLIClaude }
 
 // Init initializes an assistant workspace with starter instructions, least-privilege
 // permissions, and the PreToolUse guard hook without overwriting existing files.
@@ -49,35 +58,13 @@ func Init(opts Options) error {
 		return errors.New("invalid helper executable path")
 	}
 
-	settings, err := BuildSettings(opts.Tools)
-	if err != nil {
-		return err
-	}
-	settingsJSON, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return err
-	}
-	settingsJSON = append(settingsJSON, '\n')
-
-	dirs := []string{
-		"memory",
-		"tasks",
-		".claude",
-		filepath.Join(".claude", "hooks"),
-		filepath.Join(".claude", "skills", "palinurus-assistant"),
-	}
-
-	files := []struct {
-		relPath string
-		content []byte
-		perm    os.FileMode
-	}{
-		{relPath: "AGENTS.md", content: []byte(agentsMarkdown), perm: 0600},
-		{relPath: "CLAUDE.md", content: []byte("@AGENTS.md\n"), perm: 0600},
-		{relPath: filepath.Join("memory", "preferences.md"), content: []byte(preferencesMarkdown), perm: 0600},
-		{relPath: filepath.Join(".claude", "settings.json"), content: settingsJSON, perm: 0600},
-		{relPath: filepath.Join(".claude", "hooks", "guard"), content: []byte(guardScript(helperPath)), perm: 0755},
-		{relPath: filepath.Join(".claude", "skills", "palinurus-assistant", "SKILL.md"), content: []byte(assistantSkillMarkdown), perm: 0600},
+	dirs, files := commonDirs(), commonFiles()
+	if opts.claude() {
+		claudeDirList, claudeFileList, err := claudeTemplate(opts.Tools, helperPath)
+		if err != nil {
+			return err
+		}
+		dirs, files = append(dirs, claudeDirList...), append(files, claudeFileList...)
 	}
 
 	// Validate the existing folder before creating any part of the template.
@@ -86,8 +73,10 @@ func Init(opts Options) error {
 			return err
 		}
 	}
-	if err := verifyExistingProtection(opts.Dir); err != nil {
-		return err
+	if opts.claude() {
+		if err := verifyExistingProtection(opts.Dir); err != nil {
+			return err
+		}
 	}
 	for _, f := range files {
 		info, err := os.Lstat(filepath.Join(opts.Dir, f.relPath))
@@ -108,6 +97,9 @@ func Init(opts Options) error {
 		if err := writeFileIfMissing(opts.Dir, f.relPath, f.content, f.perm); err != nil {
 			return err
 		}
+	}
+	if !opts.claude() {
+		return nil
 	}
 	if err := refreshGeneratedGuard(opts.Dir, helperPath); err != nil {
 		return err

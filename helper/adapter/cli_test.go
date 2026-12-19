@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/m-kim77/palinurus/helper/sandbox"
 	"github.com/m-kim77/palinurus/helper/session"
 )
 
@@ -84,6 +85,10 @@ func TestMain(m *testing.M) {
 	// Test the shell runner with explicit fixtures. Adapter tests must not run
 	// a developer's startup scripts or discover programs on their shell PATH.
 	shellEnvironment = func() map[string]string { return nil }
+	if log := os.Getenv(fakeMCPLogEnv); log != "" {
+		// The test binary doubles as a stdio MCP server for real CLI tests.
+		os.Exit(runFakeMCP(log))
+	}
 	os.Exit(m.Run())
 }
 
@@ -217,5 +222,48 @@ func TestRealCodexHomeUsesShellFallback(t *testing.T) {
 	t.Setenv("CODEX_HOME", inheritedHome)
 	if got, err := c.realCodexHome(); err != nil || got != inheritedHome {
 		t.Fatalf("inherited home = %q, %v; want %q", got, err, inheritedHome)
+	}
+}
+
+func TestClaudeProtectedPathsIncludeAMovedConfigFolder(t *testing.T) {
+	// Arrange
+	saved := shellEnvironment
+	t.Cleanup(func() { shellEnvironment = saved })
+	home := t.TempDir()
+	fromShell := filepath.Join(t.TempDir(), "claude-shell")
+	fromEnv := filepath.Join(t.TempDir(), "claude-env")
+	shellEnvironment = func() map[string]string { return map[string]string{"CLAUDE_CONFIG_DIR": fromShell} }
+	t.Setenv("CLAUDE_CONFIG_DIR", fromEnv)
+	claude := Claude{Home: home, SearchDirs: []string{filepath.Join(home, "bin")}}
+
+	// Act
+	paths := claude.ProtectedPaths()
+
+	// Assert
+	for _, want := range []string{fromShell, fromEnv} {
+		at := slices.IndexFunc(paths, func(p sandbox.OwnedPath) bool { return p.Path == want })
+		if at < 0 || paths[at].Owner != sandbox.OwnerClaude {
+			t.Errorf("%s is not a Claude-owned protected path: %+v", want, paths)
+		}
+	}
+}
+
+func TestClaudeProtectedPathsLeaveTheDefaultConfigFolderToThePlan(t *testing.T) {
+	// Arrange
+	saved := shellEnvironment
+	t.Cleanup(func() { shellEnvironment = saved })
+	home := t.TempDir()
+	shellEnvironment = func() map[string]string {
+		return map[string]string{"CLAUDE_CONFIG_DIR": filepath.Join(home, ".claude")}
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "relative/dir")
+	claude := Claude{Home: home, SearchDirs: []string{filepath.Join(home, "bin")}}
+
+	// Act
+	paths := claude.ProtectedPaths()
+
+	// Assert
+	if slices.ContainsFunc(paths, func(p sandbox.OwnedPath) bool { return p.Owner == sandbox.OwnerClaude }) {
+		t.Fatalf("a default or relative folder was added: %+v", paths)
 	}
 }

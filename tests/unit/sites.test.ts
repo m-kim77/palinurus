@@ -138,13 +138,13 @@ describe('tools under a site limit', () => {
 
   it('leaves web_search and (when switched off) check_links out, and tells the model the sites', () => {
     const web = { engine: 'auto', region: 'auto', results: 5, useTabs: true, blocked: [], allowHosts: [] } as never;
-    const names = (x: object) => getToolDefs({ folders: [], vision: false, ...x }).map((d) => d.name);
+    const names = (x: object) => getToolDefs({ vision: false, ...x }).map((d) => d.name);
     expect(names({ web })).toContain('web_search');
     expect(names({ web, sites: POLICY })).not.toContain('web_search');
     expect(names({})).not.toContain('check_links');
     expect(names({ toolGroups: { qa: true } })).toContain('check_links');
     expect(names({ linkCheck: false })).not.toContain('check_links');
-    const prompt = buildSystemPrompt({ folders: [], vision: false, web, sites: POLICY });
+    const prompt = buildSystemPrompt({ vision: false, web, sites: POLICY });
     expect(prompt).toContain('allowed: example.com, *.example.com, example.org; excluded: admin-*.example.com, partner.example.com');
     expect(prompt).not.toContain('web_search looks things up');
   });
@@ -155,7 +155,7 @@ describe('tools under a site limit', () => {
     expect(r.error).toBe(true);
     expect(r.text).toMatch(/^Not opened: api\.example\.com:9443 is not one of the allowed sites/);
     expect(calls).toEqual([]);
-    const tabs = { list: async () => [], open: vi.fn() };
+    const tabs = { list: async () => [], open: vi.fn(), all: () => [] };
     const o = await executeTool('open_tab', { url: 'https://admin-panel.example.com/' }, ctxFor(b, { tabs }));
     expect(o.text).toMatch(/^Not opened: admin-panel\.example\.com is excluded/);
     expect(tabs.open).not.toHaveBeenCalled();

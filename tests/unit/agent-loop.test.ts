@@ -54,7 +54,7 @@ function fakeBrowser(opts: { fatal?: boolean } = {}) {
 async function run(client: LLMClient, browser: unknown) {
   const history: ChatMessage[] = [{ role: 'user', content: 'go' }];
   const events: any[] = [];
-  await runAgent({ client, ctx: { browser: browser as never, folders: [], vision: false }, history, stream: false, signal: new AbortController().signal, onEvent: (e) => events.push(e) });
+  await runAgent({ client, ctx: { browser: browser as never, vision: false }, history, stream: false, signal: new AbortController().signal, onEvent: (e) => events.push(e) });
   return { history, events, done: events.at(-1) };
 }
 

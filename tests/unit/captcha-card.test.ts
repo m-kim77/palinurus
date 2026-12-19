@@ -77,6 +77,43 @@ describe('which fields a CAPTCHA notice may ask the user to fill', () => {
     expect(captchaProbe().plain.map((f) => f.token)).toEqual(p.plain.map((f) => f.token));
     expect(new Set(p.plain.map((f) => f.token)).size).toBe(3);
   });
+
+  it('the page probe marks each widget solved only when its own answer field holds a token, and never reports the token', () => {
+    // The shape the providers build: answer fields live inside their widget (verified against real reCAPTCHA, hCaptcha and Turnstile DOM).
+    document.body.innerHTML = `
+      <div class="g-recaptcha" data-sitekey="k1" id="r-open"><textarea name="g-recaptcha-response"></textarea></div>
+      <div class="g-recaptcha" data-sitekey="k2" id="r-done"><textarea name="g-recaptcha-response">RECAPTCHA-SECRET-TOKEN</textarea></div>
+      <div class="h-captcha" data-sitekey="k3" id="h-done"><textarea name="g-recaptcha-response">OTHER</textarea><textarea name="h-captcha-response">HCAPTCHA-SECRET-TOKEN</textarea></div>
+      <div class="cf-turnstile" data-sitekey="k4" id="t-open"><input type="hidden" name="cf-turnstile-response" value="   "></div>
+      <div class="cf-turnstile" data-sitekey="k5" id="t-done"><div><input type="hidden" name="cf-turnstile-response" value="TURNSTILE-SECRET-TOKEN"></div></div>
+      <div id="outside"><textarea name="g-recaptcha-response">TOKEN-ELSEWHERE</textarea></div>`;
+    const p = captchaProbe();
+    expect(p.widgets.map((w) => [w.id, w.solved])).toEqual([
+      ['r-open', false],
+      ['r-done', true],
+      ['h-done', true],
+      ['t-open', false],
+      ['t-done', true],
+    ]);
+    expect(p.widgets.map((w) => w.provider)).toEqual(['recaptcha', 'recaptcha', 'hcaptcha', 'turnstile', 'turnstile']);
+    const serialized = JSON.stringify(p);
+    expect(serialized).not.toContain('SECRET-TOKEN');
+    expect(serialized).not.toContain('OTHER');
+    expect(serialized).not.toContain('TOKEN-ELSEWHERE');
+  });
+
+  it('the page probe names the provider of a widget without its class from the answer field inside it', () => {
+    document.body.innerHTML = `
+      <div data-sitekey="k1" id="bare-r"><textarea name="g-recaptcha-response">T</textarea></div>
+      <div data-sitekey="k2" id="bare-h"><textarea name="g-recaptcha-response"></textarea><textarea name="h-captcha-response"></textarea></div>
+      <div data-sitekey="k3" id="bare-none"></div>`;
+    const p = captchaProbe();
+    expect(p.widgets.map((w) => [w.id, w.provider, w.solved])).toEqual([
+      ['bare-r', 'recaptcha', true],
+      ['bare-h', 'hcaptcha', false],
+      ['bare-none', undefined, false],
+    ]);
+  });
 });
 
 describe('the answer goes only into the element it was found on', () => {
@@ -147,7 +184,7 @@ describe('the notice', () => {
       secretFieldNear: async () => false,
       submitLabel: async () => '',
     } as never;
-    const pending = executeTool('click', { ref: 1 }, { browser: fake, folders: [], vision: false, captchaPollMs: 5, captchaNotice, turnSecrets: new Set<string>() });
+    const pending = executeTool('click', { ref: 1 }, { browser: fake, vision: false, captchaPollMs: 5, captchaNotice, turnSecrets: new Set<string>() });
     await vi.waitFor(() => expect(captchaNotice).toHaveBeenCalled());
     expect(notice.origin).toBe('https://shop.example.com');
     calls.length = 0;

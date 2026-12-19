@@ -27,7 +27,7 @@ Each feature is described in the same order: **when to use it → how to ask →
 4. **First request**: open any page and send `Summarize this page in 3 lines` in the chat.
 5. **Have it operate the page**: write what should be done, e.g. `Type "macbook" into the search box and search`. Each action the AI takes is shown as a line.
 
-While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar. Extensions can't hide it; it goes away when you close the side panel.
+While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar. Extensions can't hide it; it goes away when you close the side panel, or 5 minutes after the AI last used the tab.
 
 <a id="chat"></a>
 
@@ -154,7 +154,7 @@ In the chat, a click on a control whose name or test id says pay, buy, place ord
 
 ### CAPTCHAs and bot checks
 
-After an action or a page load, Palinurus looks for reCAPTCHA, hCaptcha and Turnstile (their frames, or a container with `data-sitekey`), a Cloudflare "checking your browser" page, and a plain image with a captcha-named text field. The AI is told that only you can solve it and that it must not try. The side panel shows a notice with the tab's name and a **Go to tab** button (the tab is not brought forward by itself) and waits: in the chat until it is gone or you press **Skip**, for MCP clients as long as an approval waits (90 s). Then the AI gets the fresh page, or is told the check is still there and that it must tell you. For the plain kind only, the notice shows the clipped image and a field; what you type goes into the page's field. The image and your answer never reach the model, the chat history, usage or logs. Unattended runs (automation) do not wait; the item reports the check.
+After an action or a page load, Palinurus looks for reCAPTCHA, hCaptcha and Turnstile (their frames, or a container with `data-sitekey`), a Cloudflare "checking your browser" page, and a plain image with a captcha-named text field. The AI is told that only you can solve it and that it must not try. The side panel shows a notice with the tab's name and a **Go to tab** button (the tab is not brought forward by itself) and waits: in the chat until it is gone or you press **Skip**, for MCP clients as long as an approval waits (10 minutes). Then the AI gets the fresh page, or is told the check is still there and that it must tell you. For the plain kind only, the notice shows the clipped image and a field; what you type goes into the page's field. The image and your answer never reach the model, the chat history, usage or logs. A widget challenge counts as solved when that widget's own hidden response field (`g-recaptcha-response`, `h-captcha-response` or `cf-turnstile-response`) holds a non-empty token; the checkbox frame often stays visible with a tick after success and is not mistaken for an open challenge. Palinurus never solves a CAPTCHA itself and never reads or sends the token; it only checks that the token is there, and then the notice closes and the work continues. Unattended runs (automation) do not wait; the item reports the check.
 
 ### Permission levels (how much the AI does on its own)
 
@@ -178,6 +178,7 @@ After an action or a page load, Palinurus looks for reCAPTCHA, hCaptcha and Turn
 - **What the agent is told**: the tool result says "Auto-allowed without asking the user (rule: …)", or that the action waited for the user's confirmation and why the level did not cover it.
 - Only the person at the panel can change the level; no model or MCP tool does. Autopilot and site tests do not use it.
 - **Logging in with a saved login**: a login saved in Settings → Secret vault (name, id, password, site) is what the AI logs in with when asked to; it fills the id and the password fields with `fill_saved` and presses the button. The model sees entry names only, the password goes from the vault into a password field of the saved site (https, or localhost) and nowhere else, and `key` may be left out, in which case what is saved for that site is used. If the vault is locked, a vault-password box appears above the chat (in the side panel for an MCP client too) and the login goes on once it is open; closing it fills nothing. Runs nobody watches (site tests, autopilot) are not asked and need the vault open beforehand. With nothing saved for the site, or at an SMS code or CAPTCHA, the AI hands over to you.
+- **Hide from the AI**: Settings → Secret vault → *Hide from the AI* lists values you never want a model to see: a password, phone number, email, address or any text, each with an optional replacement word. Before any text goes to the model (page snapshots, page text, request bodies, tool results, your own chat message, reader and translation calls) every occurrence is replaced by `[word]`, or by `***` when you gave no word. Phone numbers match their usual formats (`010-1234-5678`, `01012345678`, `+82 10…`). It works whether or not the value was ever filled and with the vault locked. Screenshots hide the value where the page text can be found. If the list cannot be read, nothing is sent to the model. The AI cannot type a `[word]` placeholder into a page (it is told to ask you or use a saved login). The list is stored only on this device and is not in settings backups.
 
 </details>
 
@@ -494,7 +495,7 @@ Off by default: Settings → Developer features → **Recon tools**. They send r
 
 </details>
 
-While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar; it goes away when you close the side panel or press ⋯ → **Detach**.
+While the AI controls a tab, Chrome shows a "Palinurus started debugging this browser" bar; it goes away when you close the side panel or press ⋯ → **Detach**. It also goes away by itself once the AI has not used the tab for 5 minutes, unless a run still holds the tab, you are recording it in the network view, or requests are held on it; the next action attaches again. While a run holds a tab, the page acts as if it had focus even when you are in another tab, so menus and autocomplete still react; that ends with the run.
 
 <a id="files"></a>
 

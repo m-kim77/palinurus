@@ -24,7 +24,7 @@ const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 type PermHandle = FileSystemDirectoryHandle & {
   queryPermission?(d: { mode: 'read' }): Promise<PermissionState>;
-  requestPermission?(d: { mode: 'read' }): Promise<PermissionState>;
+  requestPermission?(d: { mode: 'read' | 'readwrite' }): Promise<PermissionState>;
   values(): AsyncIterable<FileSystemHandle>;
 };
 
@@ -60,21 +60,24 @@ export function supportsDirectoryPicker() {
 }
 
 export async function loadFolders(): Promise<FolderSource[]> {
-  let stored: { id: string; name: string; handle: PermHandle; addedAt: number }[] = [];
+  let stored: { id: string; name: string; handle: PermHandle; addedAt: number; projectOnly?: boolean }[] = [];
   try {
     stored = await idb('readonly', (s) => s.getAll());
   } catch {
     stored = [];
   }
+  // A folder registered only in a project is not "connected": it stays out of this list until a session allows it.
   const handles = await Promise.all(
-    stored.map(async (f) => ({
-      id: f.id,
-      name: f.name,
-      kind: 'handle' as const,
-      handle: f.handle,
-      addedAt: f.addedAt,
-      permission: ((await f.handle.queryPermission?.({ mode: 'read' })) ?? 'granted') as FolderSource['permission'],
-    })),
+    stored
+      .filter((f) => !f.projectOnly)
+      .map(async (f) => ({
+        id: f.id,
+        name: f.name,
+        kind: 'handle' as const,
+        handle: f.handle,
+        addedAt: f.addedAt,
+        permission: ((await f.handle.queryPermission?.({ mode: 'read' })) ?? 'granted') as FolderSource['permission'],
+      })),
   );
   return uniqueNames([...handles, ...memoryFolders].sort((a, b) => a.addedAt - b.addedAt));
 }
@@ -96,6 +99,68 @@ export function uniqueNames(folders: FolderSource[]): FolderSource[] {
 export async function addFolderViaPicker(): Promise<void> {
   const handle: PermHandle = await (window as any).showDirectoryPicker({ mode: 'read', id: 'browser-pilot' });
   await idb('readwrite', (s) => s.put({ id: crypto.randomUUID(), name: handle.name, handle, addedAt: Date.now() }));
+}
+
+/** A handle a project registered. Kept apart from the connected-folders list: registering is not allowing. Returns the key for `ProjectFolder.handleId`. */
+export async function saveProjectHandle(handle: FileSystemDirectoryHandle): Promise<string> {
+  const id = crypto.randomUUID();
+  await idb('readwrite', (s) => s.put({ id, name: handle.name, handle, addedAt: Date.now(), projectOnly: true }));
+  return id;
+}
+
+export interface StoredHandle {
+  handle: FileSystemDirectoryHandle;
+  permission: FolderSource['permission'];
+  /** True when only a project refers to it (see saveProjectHandle). */
+  projectOnly: boolean;
+}
+
+/** The stored handle for a project folder, or undefined when it is gone (the folder was disconnected). */
+export async function loadStoredHandle(id: string): Promise<StoredHandle | undefined> {
+  let rec: { handle: PermHandle; projectOnly?: boolean } | undefined;
+  try {
+    rec = await idb('readonly', (s) => s.get(id));
+  } catch {
+    return undefined;
+  }
+  if (!rec) return undefined;
+  const permission = ((await rec.handle.queryPermission?.({ mode: 'read' })) ?? 'granted') as FolderSource['permission'];
+  return { handle: rec.handle, permission, projectOnly: rec.projectOnly === true };
+}
+
+export async function requestHandlePermission(handle: FileSystemDirectoryHandle, mode: 'read' | 'readwrite' = 'read'): Promise<boolean> {
+  return ((await (handle as PermHandle).requestPermission?.({ mode })) ?? (mode === 'read' ? 'granted' : 'denied')) === 'granted';
+}
+
+// ---------- project-only handles, resolved for the file tools ----------
+// A file tool asks for its folders synchronously, but a handle is read from IndexedDB. So the panel
+// resolves a lane's project handles when rights are applied (and when the window is looked at
+// again) and keeps them here, by stored id; laneFolderRights falls back to this list for a folder
+// that is not among the connected ones.
+let projectFolders: ReadonlyMap<string, FolderSource> = new Map();
+
+/** Reads the stored handles with their permission now. A handle that is gone is dropped from the list. */
+export async function refreshProjectFolders(handleIds: readonly string[]): Promise<void> {
+  const found = await Promise.all(
+    handleIds.map(async (id): Promise<[string, FolderSource] | undefined> => {
+      const stored = await loadStoredHandle(id);
+      if (!stored) return undefined;
+      return [id, { id, name: stored.handle.name, kind: 'handle', handle: stored.handle, permission: stored.permission, addedAt: 0 }];
+    }),
+  );
+  const next = new Map(projectFolders);
+  handleIds.forEach((id) => next.delete(id));
+  found.forEach((entry) => entry && next.set(entry[0], entry[1]));
+  projectFolders = next;
+}
+
+/** A project folder's handle as last resolved by refreshProjectFolders. */
+export const projectFolderOf = (id: string): FolderSource | undefined => projectFolders.get(id);
+
+/** Deletes a handle only a project referred to. A connected folder stays connected. */
+export async function dropProjectHandle(id: string): Promise<void> {
+  const rec = await loadStoredHandle(id).catch(() => undefined);
+  if (rec?.projectOnly) await idb('readwrite', (s) => s.delete(id));
 }
 
 export function addFolderFromFileList(list: FileList | File[]) {
@@ -162,11 +227,17 @@ function sameName(a: string, b: string) {
   return a.normalize('NFC') === b.normalize('NFC');
 }
 
-function findFolder(folders: FolderSource[], name: string) {
-  const f =
+/** The folder a path's first segment names: exact, then Unicode-normalized, then case-insensitive. */
+export function matchFolder(folders: readonly FolderSource[], name: string): FolderSource | undefined {
+  return (
     folders.find((x) => x.name === name) ??
     folders.find((x) => sameName(x.name, name)) ??
-    folders.find((x) => x.name.normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase());
+    folders.find((x) => x.name.normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase())
+  );
+}
+
+function findFolder(folders: FolderSource[], name: string) {
+  const f = matchFolder(folders, name);
   if (!f) throw new Error(`Folder "${name}" is not connected. Connected folders: ${folders.map((x) => x.name).join(', ') || '(none)'}`);
   if (f.permission !== 'granted') throw new Error(folderPermissionText(f.name));
   return f;

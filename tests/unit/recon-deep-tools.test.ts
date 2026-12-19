@@ -83,7 +83,7 @@ beforeEach(async () => {
 describe('the new recon tools', () => {
   it('are offered only with the recon group, and the ones that send nothing are read-only', async () => {
     const { READ_ONLY } = await import('../../src/lib/agent/tool-defs');
-    const names = (g: object) => tools.getToolDefs({ folders: [], vision: false, toolGroups: g }).map((d) => d.name);
+    const names = (g: object) => tools.getToolDefs({ vision: false, toolGroups: g }).map((d) => d.name);
     const reading = ['get_storage', 'search_sources', 'get_source', 'list_sockets', 'get_frames'];
     for (const n of [...reading, 'compare_access']) {
       expect(names({})).not.toContain(n);

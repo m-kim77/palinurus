@@ -4,6 +4,7 @@
  * on each page with the same agent loop, confirm gate and site limit as everywhere else.
  */
 import { runAgent } from '../agent/agent';
+import { forgetCaptures } from '../files/captures';
 import { buildUserTurn } from '../agent/prompt';
 import { makeSitePolicy } from '../agent/sites';
 import { BrowserController } from '../browser/actions';
@@ -87,6 +88,8 @@ export async function openPracticeSession(provider: ProviderConfig): Promise<Pra
   });
 
   const close = async () => {
+    // The session's captures (the shared no-caller bucket) end with it.
+    forgetCaptures(undefined);
     off();
     await debuggerManager.detach(tabId);
     await chrome.tabs.remove(tabId).catch(() => {
@@ -124,7 +127,6 @@ export async function openPracticeSession(provider: ProviderConfig): Promise<Pra
       contextLimit: provider.numCtx || (provider.kind === 'ollama' ? OLLAMA_DEFAULT_CTX : undefined),
       ctx: {
         browser,
-        folders: [],
         vision,
         signal,
         memo,

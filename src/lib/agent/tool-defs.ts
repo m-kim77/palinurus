@@ -2,6 +2,10 @@ import { RECON_TOOLS, RECON_READ_ONLY } from './recon-defs';
 import type { ToolDef } from '../providers/types';
 import { WEB_TOOL } from '../web/tool';
 import type { ToolContext } from './tools';
+import { writable } from '../files/write';
+import { hasFolders } from '../files/rights';
+import { DELEGATE_TOOL_NAMES } from './delegated';
+import { savedInfoLocked } from './saved-info-lock';
 
 export interface ToolGroupFlags {
   /** QA tools: check_links, check_accessibility, get_console. Default off in chat, on in automation. */
@@ -371,6 +375,18 @@ const VIEW_IMAGES_TOOL: ToolDef = {
   },
 };
 
+const VIEW_HIDDEN_TOOL: ToolDef = {
+  name: 'view_hidden',
+  description:
+    'Get one picture of every form field on this page that a person cannot see: where each sits and what it says. Use it when a snapshot marks elements (hidden from people).',
+  parameters: {
+    type: 'object',
+    properties: {
+      save_as: { type: 'string', description: 'Optional filename (.jpg, .jpeg, or .png, no "/" or "..") to keep this picture in session memory as "@captures/<name>" for upload_file. Existing names are not overwritten (max 20 captures per session).' },
+    },
+  },
+};
+
 const FILE_TOOLS: ToolDef[] = [
   {
     name: 'list_files',
@@ -390,6 +406,31 @@ const FILE_TOOLS: ToolDef[] = [
     },
   },
 ];
+
+const DOWNLOAD_FILE_TOOL: ToolDef = {
+  name: 'download_file',
+  description: 'With user confirmation, save a direct public HTTPS link from this site (max 10 MiB) to a writable project folder. No redirects or login cookies.',
+  parameters: {
+    type: 'object',
+    properties: { ref: REF, path: { type: 'string', description: 'FolderName/file.pdf. Supports PDF, TXT, CSV, JSON, PNG, JPEG and WebP.' } },
+    required: ['ref', 'path'],
+  },
+};
+
+const WRITE_FILE_TOOL: ToolDef = {
+  name: 'write_file',
+  description: 'Save UTF-8 text or a session screenshot inside a writable project folder. Use a direct child such as Docs/report.md. A new file is numbered on collision. To edit, first read_file then supply its revision and the complete new text. Never retry a conflict without reading again.',
+  parameters: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'FolderName/file.txt, or a new filename to use the only writable folder.' },
+      text: { type: 'string', description: 'Complete file contents, at most 1 MiB.' },
+      revision: { type: 'string', description: 'Only for replacing the exact text file read previously.' },
+      capture: { type: 'string', description: 'Instead of text, a screenshot saved as @captures/example.jpg.' },
+    },
+    required: ['path'],
+  },
+};
 
 const UPLOAD_TOOL: ToolDef = {
   name: 'upload_file',
@@ -503,6 +544,7 @@ export const READ_ONLY = new Set([
   'reload',
   'wait',
   'screenshot',
+  'view_hidden',
   'check_accessibility',
   'get_console',
   'inspect_request',
@@ -550,9 +592,35 @@ export function finishItemTool(columns: readonly { name: string; required: boole
   };
 }
 
-export function getToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'finishItem' | 'reader'>): ToolDef[] {
-  const all = ctx.finishItem ? [...allToolDefs(ctx), finishItemTool(ctx.finishItem.columns)] : allToolDefs(ctx);
-  return ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
+export function getToolDefs(ctx: Pick<ToolContext, 'savedInfoLocked' | 'folderRights' | 'vision' | 'web' | 'tabs' | 'readOnly' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'finishItem' | 'reader' | 'delegated'>): ToolDef[] {
+  // A workspace locked for saved info is offered no vault, identity or personal tool, and fill_form does not mention `saved`
+  // (workspaces §3.3). The call-time refusal stays as the backstop.
+  const base = savedInfoLocked(ctx) ? { ...ctx, vault: undefined, hasVault: false, vaultLocked: false, identity: undefined } : ctx;
+  const all = ctx.finishItem ? [...allToolDefs(base), finishItemTool(ctx.finishItem.columns)] : allToolDefs(base);
+  const offered = ctx.readOnly ? all.filter((d) => READ_ONLY.has(d.name)) : all;
+  // A delegated run is never offered the delegation tools, whatever else adds them to the list.
+  return ctx.delegated ? offered.filter((d) => !DELEGATE_TOOL_NAMES.has(d.name)) : offered;
+}
+
+type OfferContext = Parameters<typeof getToolDefs>[0];
+
+const NO_GROUPS: ToolGroupFlags = { qa: false, dev: false, recon: false };
+const ALL_GROUPS: ToolGroupFlags = { qa: true, dev: true, recon: true };
+
+function offers(ctx: OfferContext, name: string, toolGroups: ToolGroupFlags | undefined): boolean {
+  return getToolDefs({ ...ctx, toolGroups }).some((d) => d.name === name);
+}
+
+/** Whether the tool belongs to a tool group: offered with every group on, and not with none. */
+export function inToolGroup(ctx: OfferContext, name: string): boolean {
+  return offers(ctx, name, ALL_GROUPS) && !offers(ctx, name, NO_GROUPS);
+}
+
+/** The refusal of a group tool the run's own groups offer and `toolGroups` (the user's now) no longer do; undefined otherwise. */
+export function toolGroupRefusal(ctx: OfferContext, name: string, toolGroups: ToolGroupFlags | undefined): string | undefined {
+  if (!inToolGroup(ctx, name)) return undefined;
+  if (!offers(ctx, name, ctx.toolGroups) || offers(ctx, name, toolGroups)) return undefined;
+  return `${name} was turned off in Settings (Tool groups) while this run was going on. It was not run.`;
 }
 
 /** fill_form with `saved` documented: offered with the vault, as fill_saved is. */
@@ -575,7 +643,7 @@ function fillFormWithSaved(d: ToolDef): ToolDef {
   };
 }
 
-function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'>): ToolDef[] {
+function allToolDefs(ctx: Pick<ToolContext, 'folderRights' | 'vision' | 'web' | 'tabs' | 'sites' | 'linkCheck' | 'toolGroups' | 'requestUserAction' | 'vault' | 'hasVault' | 'vaultLocked' | 'identity' | 'reader'>): ToolDef[] {
   const qa = qaToolsEnabled(ctx);
   const dev = devToolsEnabled(ctx);
   const recon = reconToolsEnabled(ctx);
@@ -589,8 +657,9 @@ function allToolDefs(ctx: Pick<ToolContext, 'folders' | 'vision' | 'web' | 'tabs
     ...(recon ? RECON_TOOLS : []),
     ...(ctx.tabs ? TAB_TOOLS : []),
     ...(ctx.web && !ctx.sites ? [WEB_TOOL] : []),
-    ...(ctx.vision ? [SCREENSHOT_TOOL, VIEW_IMAGES_TOOL] : []),
-    ...(ctx.folders.length || ctx.vision ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
+    ...(ctx.vision ? [SCREENSHOT_TOOL, VIEW_IMAGES_TOOL, VIEW_HIDDEN_TOOL] : []),
+    ...(writable(ctx.folderRights).length ? [WRITE_FILE_TOOL, ...(ctx.requestUserAction ? [DOWNLOAD_FILE_TOOL] : [])] : []),
+    ...(hasFolders(ctx.folderRights) || ctx.vision ? [...FILE_TOOLS, UPLOAD_TOOL] : []),
     ...(hasVault ? [FILL_SAVED_TOOL] : []),
     ...(ctx.identity?.length ? [FILL_IDENTITY_TOOL] : []),
     ...(ctx.requestUserAction ? [USER_ACTION_TOOL] : []),

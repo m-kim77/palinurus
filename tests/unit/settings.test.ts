@@ -41,6 +41,9 @@ describe('normalizeSettings', () => {
     expect(normalizeSettings({ providers: [], alwaysAskPay: false }).alwaysAskPay).toBe(false);
     expect(normalizeSettings({ providers: [], alwaysAskPay: 'no' }).alwaysAskPay).toBeUndefined();
     expect(DEFAULT_SETTINGS.alwaysAskPay).toBeUndefined();
+    expect(normalizeSettings({ providers: [], alwaysAllowEval: true }).alwaysAllowEval).toBe(true);
+    expect(normalizeSettings({ providers: [], alwaysAllowEval: 'yes' }).alwaysAllowEval).toBeUndefined();
+    expect(DEFAULT_SETTINGS.alwaysAllowEval).toBeUndefined();
   });
 
   it('reports only the fields a backup gave, so the others keep their current value', () => {

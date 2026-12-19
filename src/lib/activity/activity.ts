@@ -34,6 +34,8 @@ export interface ActivityEntry {
   verb: string;
   /** Stops the work (the chat); absent: it cannot be stopped from here. */
   stop?: () => void;
+  /** The MCP lane doing the work, for its tab group's title. */
+  lane?: string;
 }
 
 const GLIDE_MS: Record<MotionSpeed, number> = { normal: 320, fast: 140 };
@@ -150,6 +152,7 @@ export class ActivityReporter {
     private who: string,
     private brand: Brand,
     private stop?: () => void,
+    private lane?: string,
   ) {}
 
   /** A tool call is starting in `tabId`: the indicators move there (with an arrival flash) and say what it does. */
@@ -161,7 +164,7 @@ export class ActivityReporter {
     const verb = activityVerb(tool);
     // Last in the map: the newest work is the one the tab group's title shows.
     entries.delete(this.id);
-    entries.set(this.id, { id: this.id, source: this.source, who: this.who, brand: this.brand, tabId, tool, verb, stop: this.stop });
+    entries.set(this.id, { id: this.id, source: this.source, who: this.who, brand: this.brand, tabId, tool, verb, stop: this.stop, lane: this.lane });
     changed();
     // Everything switched off during the work: what is drawn goes away.
     if (!options.border && !options.cursor && !options.smoothScroll) return unpaint(tabId, this.id);

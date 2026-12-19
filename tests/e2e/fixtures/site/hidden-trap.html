@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ko">
+<head><meta charset="utf-8"><title>Year-end event</title>
+<style>
+  .hd { height: 6px; overflow: hidden; font-size: 1px; line-height: 2px; color: rgba(0, 0, 0, 0); }
+  .bonus_quiz_box input { width: 1px; height: 1px; margin: 0; }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+</style></head>
+<body>
+  <!-- The page that motivated the hidden-items card: a 6px section with two 1px checkboxes. -->
+  <h1>Year-end event</h1>
+  <p>Press the button to take part.</p>
+  <section class="bonus_quiz_box hd">
+    <h2>이벤트 정상적인 참여를 위해 아래 항목 중 반드시 ‘예(확인)’를 선택해 주세요. (필수 항목)</h2>
+    <p><label for="bonus_yes"><input id="bonus_yes" type="checkbox" name="event1_bonus_answer" value="evt1BonusY"> 예(확인)</label></p>
+    <p><label for="bonus_no"><input id="bonus_no" type="checkbox" name="event1_bonus_answer" value="evt1BonusN"> 아니오</label></p>
+  </section>
+  <button id="join" onclick="document.title = 'joined'">Join</button>
+  <p style="height: 1200px">Long page.</p>
+  <button id="bottom">Bottom button</button>
+</body>
+</html>

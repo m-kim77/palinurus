@@ -1,6 +1,6 @@
 import { waitForCard } from './bridge-ask';
 import type { IdentityApprovalRequest, IdentityConfirm, IdentityDecision } from '../lib/identity/fill';
-import type { UnlockReason, VaultUnlock } from '../lib/agent/saved-fill';
+import { UnlockWithdrawn, type UnlockReason, type VaultUnlock } from '../lib/agent/saved-fill';
 import { getVaultStatus } from '../lib/vault/store';
 
 /** An identity approval waiting for the user's answer. */
@@ -32,22 +32,28 @@ export interface UnlockPending {
   site?: string;
   /** MCP: the client that asked. */
   client?: string;
-  /** true: the vault is open now. false: the user closed the card. */
-  answer: (unlocked: boolean) => void;
+  /** true: the vault is open now. false: the user closed the card. 'withdrawn': a change of the task took the question back. */
+  answer: (unlocked: boolean | 'withdrawn') => void;
 }
 
 /**
  * fill_identity or fill_saved found the vault locked: shows the password card and waits. A vault that was never
- * set up has nothing to open, so nothing is shown. Stopping the run closes the card.
+ * set up has nothing to open, so nothing is shown. Stopping the run closes the card. A saved login's unlock that a
+ * change of the task withdrew throws UnlockWithdrawn: that is not the user leaving the vault locked.
  */
 export function vaultUnlocker(signal: AbortSignal, setPending: (p: UnlockPending | null) => void, client?: string, onShown?: () => () => void, isLocked: () => Promise<boolean> = vaultIsLocked): VaultUnlock {
   return async (why = 'identity', site) => {
     if (signal.aborted || (why !== 'setup' && !(await isLocked()))) return false;
-    return waitForCard<boolean>(signal, false, answer => {
+    const unlocked = await waitForCard<boolean | 'withdrawn'>(signal, false, answer => {
       setPending({ why, site, client, answer });
       const hide = onShown?.();
       return () => { setPending(null); hide?.(); };
     });
+    if (unlocked === 'withdrawn') {
+      if (why === 'login') throw new UnlockWithdrawn();
+      return false;
+    }
+    return unlocked;
   };
 }
 

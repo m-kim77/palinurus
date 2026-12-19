@@ -1,0 +1,21 @@
+.cli-switch { display:flex; align-items:center; gap:3px; padding:5px 10px; background:var(--bg); font-size:11px; color:var(--muted); }
+.cli-switch button { background:transparent; color:var(--muted); font-size:12px; padding:4px 10px; border:none; border-radius:7px; }
+.cli-switch button[aria-pressed=true] { background:var(--user); color:var(--accent-text); font-weight:650; }
+.cli-switch span { margin-left:auto; }
+.cli-chat { display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; padding:0 10px 10px; gap:8px; background:var(--bg); }
+.cli-messages { overflow:auto; flex:1; padding:10px 5px; font-size:14px; line-height:1.6; overflow-wrap:anywhere; }
+.cli-messages > p, .cli-messages small { color:var(--muted); font-size:12px; }
+.cli-messages article { margin:0 0 18px; }
+.cli-messages article > strong { font-size:12px; color:var(--accent-text); }
+.cli-messages pre { overflow:auto; }
+.cli-user { background:var(--user); width:fit-content; max-width:85%; margin:0 0 16px auto; padding:8px 13px; border-radius:15px 15px 4px 15px; white-space:pre-wrap; }
+.cli-compose { display:flex; align-items:flex-end; padding:9px; border:1px solid var(--border-control); border-radius:15px; gap:5px; }
+.cli-compose:focus-within { border-color:var(--accent); }
+.cli-compose textarea { flex:1; min-width:0; color:inherit; background:transparent; border:none; box-shadow:none; outline:none; resize:none; font:inherit; line-height:1.5; padding:3px; }
+.cli-compose button { border-radius:50%; background:var(--accent); color:var(--accent-fg); width:32px; height:32px; padding:0; font-size:17px; }
+.cli-recover { display:flex; align-items:center; flex-wrap:wrap; gap:5px; margin-top:8px; }
+.cli-recover small { width:100%; }
+.cli-recover button { font-size:12px; padding:5px 8px; }
+.cli-compose button.cli-add { background:var(--bg2); color:var(--fg); border:1px solid var(--border); }
+.cli-user .ss-photo-open { display:inline-block; vertical-align:middle; margin-right:6px; }
+.cli-chat.cli-compose-only { flex:0 0 auto; padding-top:6px; }

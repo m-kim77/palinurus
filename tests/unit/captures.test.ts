@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readOnlyAll } from '../../src/lib/files/rights';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
@@ -17,7 +18,8 @@ vi.hoisted(() => {
 
 import { executeTool, type ToolContext } from '../../src/lib/agent/tools';
 import { getToolDefs } from '../../src/lib/agent/tool-defs';
-import { clearAllCaptures, MAX_CAPTURES_PER_CLIENT, MAX_CAPTURE_BYTES, saveCapture, validateCaptureName } from '../../src/lib/files/captures';
+import { chatClientId } from '../../src/lib/chat-session';
+import { clearAllCaptures, forgetCaptures, hasCaptures, MAX_CAPTURES_PER_CLIENT, MAX_CAPTURE_BYTES, saveCapture, validateCaptureName } from '../../src/lib/files/captures';
 import type { FolderSource } from '../../src/lib/files/store';
 import { forgetClient } from '../../src/lib/read/store';
 import type { BrowserController } from '../../src/lib/browser/actions';
@@ -49,7 +51,7 @@ function fakeBrowser(shotDataUrl = SAMPLE_JPEG, pageShots: string[] = [shotDataU
 function makeCtx(browser: BrowserController, overrides: Partial<ToolContext> = {}): ToolContext {
   return {
     browser,
-    folders: [],
+    
     vision: true,
     ...overrides,
   };
@@ -114,7 +116,7 @@ describe('session screenshot captures (@captures/)', () => {
       files: new Map([['note.txt', localFile]]),
     };
     const b = fakeBrowser(SAMPLE_JPEG);
-    const ctx = makeCtx(b, { folders: [localCapturesFolder], confirmUpload: async () => true });
+    const ctx = makeCtx(b, { folderRights: readOnlyAll(() => [localCapturesFolder]), confirmUpload: async () => true });
 
     await executeTool('screenshot', { save_as: 'session.jpg' }, ctx);
 
@@ -162,6 +164,26 @@ describe('session screenshot captures (@captures/)', () => {
     expect(kr2.error).toBe(true);
   });
 
+  it('two saves of the same name at once keep the first capture and refuse the second', async () => {
+    const [a, b] = await Promise.all([
+      saveCapture('mcp:race', 'same.jpg', SAMPLE_JPEG),
+      saveCapture('mcp:race', 'same.jpg', SAMPLE_JPEG),
+    ]);
+    expect([a.ok, b.ok]).toEqual([true, false]);
+    if (!b.ok) expect(b.error).toContain('already exists');
+  });
+
+  it('concurrent saves cannot go past the capture limit', async () => {
+    for (let i = 1; i < MAX_CAPTURES_PER_CLIENT; i++) {
+      expect((await saveCapture('mcp:race-limit', `shot-${i}.jpg`, SAMPLE_JPEG)).ok).toBe(true);
+    }
+    const results = await Promise.all([
+      saveCapture('mcp:race-limit', 'last-a.jpg', SAMPLE_JPEG),
+      saveCapture('mcp:race-limit', 'last-b.jpg', SAMPLE_JPEG),
+    ]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+  });
+
   it('enforces max capture count without evicting older captures and enforces per-file size limit', async () => {
     for (let i = 1; i <= MAX_CAPTURES_PER_CLIENT; i++) {
       const r = await saveCapture('mcp:s1', `shot-${i}.jpg`, SAMPLE_JPEG);
@@ -198,14 +220,41 @@ describe('session screenshot captures (@captures/)', () => {
     expect(listAAfter.text).toBe('No files.');
   });
 
+  it('keeps each chat view’s captures to that view and forgets only its own', async () => {
+    const b = fakeBrowser(SAMPLE_PNG);
+    const viewA = makeCtx(b, { clientId: chatClientId('v1') });
+    const viewB = makeCtx(b, { clientId: chatClientId('v2'), confirmUpload: vi.fn(async () => true) });
+
+    await executeTool('screenshot', { save_as: 'a.png' }, viewA);
+    await executeTool('screenshot', { save_as: 'b.png' }, viewB);
+
+    // Neither view lists, reads or uploads the other's capture.
+    expect((await executeTool('list_files', { path: '@captures' }, viewB)).text).toContain('b.png');
+    expect((await executeTool('list_files', { path: '@captures' }, viewB)).text).not.toContain('a.png');
+    expect((await executeTool('read_file', { path: '@captures/a.png' }, viewB)).error).toBe(true);
+    expect((await executeTool('upload_file', { ref: 1, path: '@captures/a.png' }, viewB)).error).toBe(true);
+
+    // New chat in view B forgets B's captures only.
+    forgetCaptures(chatClientId('v2'));
+    expect(hasCaptures(chatClientId('v2'))).toBe(false);
+    expect((await executeTool('list_files', { path: '@captures' }, viewA)).text).toContain('a.png');
+    // The same name can be saved again in each view.
+    expect((await executeTool('screenshot', { save_as: 'a.png' }, viewB)).error).toBeFalsy();
+
+    // Closing a view (forgetClient) takes its captures too, and nobody else's.
+    forgetClient(chatClientId('v2'));
+    expect(hasCaptures(chatClientId('v2'))).toBe(false);
+    expect(hasCaptures(chatClientId('v1'))).toBe(true);
+  });
+
   it('exposes screenshot.save_as and file/upload tools when vision is enabled even with no local folders', () => {
-    const defs = getToolDefs({ folders: [], vision: true });
+    const defs = getToolDefs({ vision: true });
     const names = defs.map((d) => d.name);
     expect(names).toEqual(expect.arrayContaining(['screenshot', 'list_files', 'read_file', 'upload_file']));
     const shot = defs.find((d) => d.name === 'screenshot');
     expect(shot?.parameters.properties).toHaveProperty('save_as');
 
-    const noVisionNoFolders = getToolDefs({ folders: [], vision: false }).map((d) => d.name);
+    const noVisionNoFolders = getToolDefs({ vision: false }).map((d) => d.name);
     expect(noVisionNoFolders).not.toContain('list_files');
     expect(noVisionNoFolders).not.toContain('upload_file');
   });

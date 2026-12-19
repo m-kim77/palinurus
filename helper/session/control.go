@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/m-kim77/palinurus/helper/control"
+	"github.com/m-kim77/palinurus/helper/sandbox"
 )
 
 type MCPEndpoint struct {
@@ -36,6 +37,10 @@ func (s *Session) PrepareMCP(spec *LaunchSpec) {
 	}
 	if s.TaskID != "" {
 		env["PALINURUS_TASK"] = s.TaskID
+	}
+	// A folder name, not a secret: where the MCP server finds this session's proof secret.
+	if dir := s.proofRoot(); dir != "" {
+		env[sandbox.SessionDirEnv] = dir
 	}
 	spec.MCPEnv = env
 }

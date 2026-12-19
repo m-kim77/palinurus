@@ -25,10 +25,11 @@ export interface ConsoleEntry {
 }
 
 const MAX_ENTRIES = 1000;
+const MAX_SCRIPT_RUNS = 300;
 const MAX_TEXT = 400;
 type Listener = () => void;
 
-function describeRemote(o: any): string {
+export function describeRemote(o: any): string {
   if (!o) return '';
   if (o.type === 'string') return String(o.value);
   if (o.value !== undefined) return typeof o.value === 'object' ? JSON.stringify(o.value) : String(o.value);
@@ -63,11 +64,37 @@ export function shownConsoleLine(e: ConsoleEntry, ctx: MaskContext, pageUrl?: st
   return { text: (e.truncated ? `${text}…` : text) as Masked, place };
 }
 
+export interface ScriptRun {
+  id: number;
+  tabId: number;
+  source: 'AI' | 'manual';
+  code: string;
+  output?: string;
+  failed?: boolean;
+}
+
 export class ConsoleLog {
+  // Panel memory only. Never part of page logs, AI queries, exports or saved automation cases.
+  scripts: ScriptRun[] = [];
+  private scriptId = 0;
+
+  startScript(tabId: number, source: ScriptRun['source'], expression: string) {
+    const code = expression.length > 64000 ? expression.slice(0, 64000) + '…' : expression;
+    const run: ScriptRun = { id: ++this.scriptId, tabId, source, code };
+    this.scripts = [...this.scripts.slice(1 - MAX_SCRIPT_RUNS), run];
+    this.notify();
+    return (output: string, failed = false) => {
+      if (!this.scripts.includes(run)) return;
+      this.scripts = this.scripts.map(r => r === run ? { ...run, output, failed } : r);
+      this.notify();
+    };
+  }
+
   entries: ConsoleEntry[] = [];
   private listeners = new Set<Listener>();
   private nextId = 1;
-  private currentAction: string | undefined;
+  /** The label of the action each tab runs now: calls in different workspaces overlap, so one slot would label one call's entries with another's action. */
+  private actionByTab = new Map<number, string>();
 
   constructor() {
     debuggerManager.onEvent((tabId, method, params) => this.handle(tabId, method, params));
@@ -80,12 +107,14 @@ export class ConsoleLog {
     };
   }
 
-  /** Label of the agent action currently running (attributed to new entries). */
-  setAction(label: string | undefined) {
-    this.currentAction = label;
+  /** Label of the agent action running in `tabId` (attributed to the entries of that tab); undefined when it ended. */
+  setAction(tabId: number, label: string | undefined) {
+    if (label === undefined) this.actionByTab.delete(tabId);
+    else this.actionByTab.set(tabId, label);
   }
 
   clear() {
+    this.scripts = [];
     this.entries = [];
     this.notify();
   }
@@ -152,7 +181,7 @@ export class ConsoleLog {
     const text = e.text.replace(/\s+/g, ' ').trim();
     if (!text) return;
     const cutAtCapture = text.length > MAX_TEXT;
-    this.entries.push({ ...e, text: cutAtCapture ? text.slice(0, MAX_TEXT - 1) : text, ...(cutAtCapture ? { truncated: true } : {}), id: this.nextId++, at: Date.now(), actionLabel: this.currentAction });
+    this.entries.push({ ...e, text: cutAtCapture ? text.slice(0, MAX_TEXT - 1) : text, ...(cutAtCapture ? { truncated: true } : {}), id: this.nextId++, at: Date.now(), actionLabel: this.actionByTab.get(e.tabId) });
     if (this.entries.length > MAX_ENTRIES) this.entries.splice(0, this.entries.length - MAX_ENTRIES);
     this.notify();
   }

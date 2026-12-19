@@ -159,6 +159,7 @@ describe('settings backup sanitization and import merge', () => {
       quickPrompts: ['Safe change'],
       confirmRisky: false,
       alwaysAskPay: false,
+      alwaysAllowEval: true,
       siteLimit: { enabled: false, allow: '', block: '' },
       toolGroups: { qa: true, dev: true, recon: true },
       bridge: { enabled: true, port: 19999, token: 'c'.repeat(64) },
@@ -173,6 +174,7 @@ describe('settings backup sanitization and import merge', () => {
     const kinds = new Set(review.securityChanges.map((c) => c.kind));
     expect(kinds.has('confirmRisky')).toBe(true);
     expect(kinds.has('alwaysAskPay')).toBe(true);
+    expect(kinds.has('alwaysAllowEval')).toBe(true);
     expect(kinds.has('siteLimit')).toBe(true);
     expect(kinds.has('devTools')).toBe(true);
     expect(kinds.has('reconTools')).toBe(true);
@@ -189,6 +191,7 @@ describe('settings backup sanitization and import merge', () => {
     expect(safe.toolGroups?.recon).toBe(false);
     expect(safe.confirmRisky).toBe(true);
     expect(safe.alwaysAskPay).toBeUndefined();
+    expect(safe.alwaysAllowEval).toBeUndefined();
     expect(safe.siteLimit).toEqual(current.siteLimit);
     expect(safe.bridge).toEqual(current.bridge);
     expect(safe.activeProviderId).toBe('p1');
@@ -204,6 +207,21 @@ describe('settings backup sanitization and import merge', () => {
     expect(review.securityChanges.map((c) => c.kind)).toEqual(['alwaysAskPay']);
     expect(review.merged.alwaysAskPay).toBe(true);
     expect(review.safeMerged.alwaysAskPay).toBe(false);
+  });
+
+  it('lists a backup that widens which models an MCP client may delegate to, and keeps the current list when declined', () => {
+    const current: Settings = { ...sampleSettings(), delegateModels: ['p1'] };
+    const review = mergeImportedSettingsWithReview(current, { ...prepareBackupSettings(current, false), delegateModels: ['p1', 'p2'] });
+    expect(review.securityChanges.map((c) => c.kind)).toEqual(['delegateModels']);
+    expect(review.securityChanges[0].summary).toContain('Ollama');
+    expect(review.merged.delegateModels).toEqual(['p1', 'p2']);
+    expect(review.safeMerged.delegateModels).toEqual(['p1']);
+  });
+
+  it('lists nothing when the delegate models are unchanged', () => {
+    const current: Settings = { ...sampleSettings(), delegateModels: ['p1'] };
+    const review = mergeImportedSettingsWithReview(current, prepareBackupSettings(current, false));
+    expect(review.securityChanges).toEqual([]);
   });
 
   it('lists a backup that changes the unmasked sites, and keeps the current list when that is declined', () => {

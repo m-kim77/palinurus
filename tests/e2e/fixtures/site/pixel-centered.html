@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Centered search</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; font: 16px sans-serif; }
+  /* Like a search home page: the box sits in the middle of the viewport, so it moves whenever the viewport's height changes. */
+  main { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .frame { border: 1px solid #999; border-radius: 24px; padding: 4px 16px; width: 500px; }
+  .frame textarea { border: 0; outline: 0; width: 100%; height: 40px; resize: none; font: inherit; background: transparent; }
+  footer { position: absolute; bottom: 0; padding: 12px; }
+</style></head>
+<body>
+  <main><div class="frame"><textarea id="q" aria-label="Centered search"></textarea></div></main>
+  <footer>footer text</footer>
+</body>
+</html>

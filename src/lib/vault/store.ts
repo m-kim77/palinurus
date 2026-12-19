@@ -7,6 +7,7 @@
  *   so closing the browser or pressing Lock forgets it immediately.
  */
 
+import { userMaskKeys } from '../mask/user-registry';
 import { PERSONAL_META_KEY, personalTextSecrets, personalMeta, type PersonalField, type PersonalMeta } from './personal';
 
 export const VAULT_STORAGE_KEY = 'vault';
@@ -105,14 +106,19 @@ export function expandSecretVariants(secrets: Iterable<string>): string[] {
   return [...out].sort((a, b) => b.length - a.length);
 }
 
-/** Collects all active secret values (session-wide, per-run, this turn's, and unlocked vault secrets) expanded into masking variants. */
-export function collectMaskSecrets(ctx: { activeSecrets?: Iterable<string>; turnSecrets?: Iterable<string>; vault?: readonly VaultEntry[] }, output: 'text' | 'screenshot' = 'text'): string[] {
+/** Collects all active secret values (session-wide, per-run, this turn's, and unlocked vault secrets, and the user's "hide from the AI" list) expanded into masking variants. */
+export function collectMaskSecrets(ctx: { activeSecrets?: Iterable<string>; turnSecrets?: Iterable<string>; seenSecrets?: Iterable<string>; vault?: readonly VaultEntry[] }, output: 'text' | 'screenshot' = 'text'): string[] {
   const all = new Set<string>(sessionActiveSecrets);
   if (output === 'text') for (const s of personalTextSecrets) all.add(s);
   if (ctx.activeSecrets) for (const s of ctx.activeSecrets) all.add(s);
   if (ctx.turnSecrets) for (const s of ctx.turnSecrets) all.add(s);
+  if (ctx.seenSecrets) for (const s of ctx.seenSecrets) all.add(s);
   if (ctx.vault) for (const e of ctx.vault) if (e.kind === 'secret' && e.value) all.add(e.value);
-  return expandSecretVariants(all);
+  // The user's own list of values to hide is already expanded, and applies to pictures too.
+  const own = userMaskKeys();
+  const expanded = expandSecretVariants(all);
+  if (!own.length) return expanded;
+  return [...new Set([...expanded, ...own])].sort((a, b) => b.length - a.length);
 }
 
 /** Normalizes a URL or origin string into canonical scheme://host[:port], or empty string if invalid. */

@@ -8,6 +8,8 @@ export interface ModelThinkingRow {
   runs: number;
   chatRuns: number;
   autoRuns: number;
+  /** Runs another program delegated (delegate_task). */
+  delegateRuns: number;
   completedRuns: number;
   /** Runs eligible for completionRate (excludes user-aborted / declined runs). */
   eligibleRuns: number;
@@ -39,8 +41,16 @@ export interface ModelThinkingRow {
   avgTtftMs: number | null;
 }
 
+export interface SourceTotals {
+  runs: number;
+  promptTokens: number;
+  outputTokens: number;
+}
+
 export interface UsageSummary {
   totalRuns: number;
+  /** Every source, also with no records, so delegated usage reads apart from chat usage. */
+  bySource: Record<RunSource, SourceTotals>;
   totalPromptTokens: number;
   totalOutputTokens: number;
   totalTokens: number;
@@ -55,8 +65,16 @@ export function isUserStopped(r: RunRecord): boolean {
   return r.reason === 'aborted' || r.reason === 'declined';
 }
 
+/**
+ * Ended by a person and not by the model: a delegated run that needed the user's help (needs-user) is
+ * not a failure of the model. (A timeout may be a wait too, but the record does not say which: it counts as not finished.)
+ */
+export function endedByPerson(r: RunRecord): boolean {
+  return isUserStopped(r) || (r.source === 'delegate' && (r.reason === 'needs-user' || (r.reason === 'timeout' && r.waitTimeout === true)));
+}
+
 export function isCompletedRun(r: RunRecord): boolean {
-  if (isUserStopped(r)) return false;
+  if (endedByPerson(r)) return false;
   return r.source === 'automation' ? r.passed === true : r.reason === 'answer';
 }
 
@@ -75,6 +93,7 @@ export function aggregateUsage(
     eligibleRuns: number;
     chatRuns: number;
     autoRuns: number;
+    delegateRuns: number;
     autoEligible: number;
     autoPassed: number;
     completedRuns: number;
@@ -101,6 +120,7 @@ export function aggregateUsage(
   const map = new Map<string, Acc>();
   let totalPromptTokens = 0;
   let totalOutputTokens = 0;
+  const bySource: Record<RunSource, SourceTotals> = { chat: { runs: 0, promptTokens: 0, outputTokens: 0 }, automation: { runs: 0, promptTokens: 0, outputTokens: 0 }, delegate: { runs: 0, promptTokens: 0, outputTokens: 0 } };
   let totalCompleted = 0;
   let totalEligible = 0;
   let totalSuccess = 0;
@@ -118,6 +138,7 @@ export function aggregateUsage(
         eligibleRuns: 0,
         chatRuns: 0,
         autoRuns: 0,
+        delegateRuns: 0,
         autoEligible: 0,
         autoPassed: 0,
         completedRuns: 0,
@@ -143,7 +164,7 @@ export function aggregateUsage(
       map.set(key, acc);
     }
     // A reader call (ask_page) is not a run that finishes or not: its tokens count, its outcome does not.
-    const stopped = isUserStopped(r) || r.reason === 'reader';
+    const stopped = endedByPerson(r) || r.reason === 'reader';
     acc.runs++;
     if (!stopped) {
       acc.eligibleRuns++;
@@ -159,6 +180,8 @@ export function aggregateUsage(
           totalSuccess++;
         }
       }
+    } else if (r.source === 'delegate') {
+      acc.delegateRuns++;
     } else {
       acc.autoRuns++;
       if (!stopped) {
@@ -187,6 +210,10 @@ export function aggregateUsage(
     acc.sumTools += r.toolCalls;
     totalPromptTokens += r.promptTokens;
     totalOutputTokens += r.outputTokens;
+    const totals = bySource[r.source];
+    totals.runs++;
+    totals.promptTokens += r.promptTokens;
+    totals.outputTokens += r.outputTokens;
 
     if (r.estimatedOutput) {
       acc.estimatedRuns++;
@@ -221,6 +248,7 @@ export function aggregateUsage(
         eligibleRuns: a.eligibleRuns,
         chatRuns: a.chatRuns,
         autoRuns: a.autoRuns,
+        delegateRuns: a.delegateRuns,
         completedRuns: a.completedRuns,
         completionRate: a.eligibleRuns ? Math.round((a.completedRuns / a.eligibleRuns) * 100) : null,
         autoPassRate: a.autoEligible ? Math.round((a.autoPassed / a.autoEligible) * 100) : null,
@@ -246,6 +274,7 @@ export function aggregateUsage(
 
   return {
     totalRuns: list.length,
+    bySource,
     totalPromptTokens,
     totalOutputTokens,
     totalTokens: totalPromptTokens + totalOutputTokens,

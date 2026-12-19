@@ -78,7 +78,7 @@ describe('tool groups and linkCheck migration', () => {
     expect(normalizeSettings({ linkCheck: true }).toolGroups).toEqual({ qa: true });
     expect(normalizeSettings({ toolGroups: { qa: false, dev: true }, linkCheck: true }).toolGroups).toEqual({ qa: false, dev: true });
 
-    const defaultChat = getToolDefs({ folders: [], vision: false }).map((d) => d.name);
+    const defaultChat = getToolDefs({ vision: false }).map((d) => d.name);
     expect(defaultChat).not.toContain('check_links');
     expect(defaultChat).not.toContain('check_accessibility');
     expect(defaultChat).not.toContain('get_console');
@@ -92,7 +92,7 @@ describe('tool groups and linkCheck migration', () => {
     expect(READ_ONLY.has('run_steps')).toBe(false);
     expect(READ_ONLY.has('fill_form')).toBe(false);
 
-    const withQa = getToolDefs({ folders: [], vision: false, toolGroups: { qa: true } }).map((d) => d.name);
+    const withQa = getToolDefs({ vision: false, toolGroups: { qa: true } }).map((d) => d.name);
     expect(withQa).toEqual(expect.arrayContaining(['check_links', 'check_accessibility', 'get_console']));
     expect(withQa).not.toContain('evaluate_js');
 
@@ -102,14 +102,14 @@ describe('tool groups and linkCheck migration', () => {
     const recon = ['resend_request', 'endpoint_map', 'check_security_headers', 'get_storage', 'search_sources', 'get_source', 'list_sockets', 'get_frames', 'compare_access'];
     const requests = ['list_requests', 'get_request'];
     for (const n of [...recon, ...requests]) expect(defaultChat).not.toContain(n);
-    const withRecon = getToolDefs({ folders: [], vision: false, toolGroups: { recon: true } }).map((d) => d.name);
+    const withRecon = getToolDefs({ vision: false, toolGroups: { recon: true } }).map((d) => d.name);
     expect(withRecon.length - defaultChat.length).toBe(recon.length + requests.length);
     expect(withRecon).toEqual(expect.arrayContaining([...recon, ...requests]));
     for (const n of ['endpoint_map', 'check_security_headers', 'get_storage', 'search_sources', 'get_source', 'list_sockets', 'get_frames']) expect(READ_ONLY.has(n)).toBe(true);
     expect(READ_ONLY.has('resend_request')).toBe(false);
     expect(READ_ONLY.has('compare_access')).toBe(false);
 
-    const withDev = getToolDefs({ folders: [], vision: false, toolGroups: { dev: true } }).map((d) => d.name);
+    const withDev = getToolDefs({ vision: false, toolGroups: { dev: true } }).map((d) => d.name);
     expect(withDev).toContain('evaluate_js');
 
     // READ_ONLY includes the new read-only tools and excludes mutating tools
@@ -123,7 +123,7 @@ describe('tool groups and linkCheck migration', () => {
     expect(READ_ONLY.has('close_tab')).toBe(false);
     // view_images sends requests for images the tab has not loaded: a look-only run does not get it.
     expect(READ_ONLY.has('view_images')).toBe(false);
-    expect(getToolDefs({ folders: [], vision: true, readOnly: true }).map((d) => d.name)).not.toContain('view_images');
+    expect(getToolDefs({ vision: true, readOnly: true }).map((d) => d.name)).not.toContain('view_images');
   });
 });
 
@@ -146,7 +146,7 @@ describe('close_tab safety rules', () => {
     vi.mocked(chrome.scripting.executeScript).mockResolvedValueOnce([
       { result: { url: 'https://example.com/1', title: 'One', scrollY: 0, scrollHeight: 600, viewportHeight: 600, viewportWidth: 800, elements: [], omitted: 0, text: 'One', textTruncated: false } },
     ] as any);
-    const closed = await executeTool('close_tab', { tab: scope2.alias(openedId) }, { browser: scope2.browser(), tabs: scope2, folders: [], vision: false });
+    const closed = await executeTool('close_tab', { tab: scope2.alias(openedId) }, { browser: scope2.browser(), tabs: scope2, vision: false });
     expect(closed.error).toBeFalsy();
     expect(removedTabs).toEqual([openedId]);
     expect(scope2.all()).not.toContain(openedId);
@@ -166,22 +166,32 @@ describe('get_console, find, evaluate_js, go_forward, reload, drag', () => {
       { id: 3, tabId: 2, at: 3, level: 'error', source: 'console', text: 'other tab error' },
     );
     const b = { tabId: 1 } as any;
-    const off = await executeTool('get_console', {}, { browser: b, folders: [], vision: false });
+    const off = await executeTool('get_console', {}, { browser: b, vision: false });
     expect(off.error).toBe(true);
 
-    const errs = await executeTool('get_console', { level: 'error' }, { browser: b, folders: [], vision: false, toolGroups: { qa: true } });
+    const errs = await executeTool('get_console', { level: 'error' }, { browser: b, vision: false, toolGroups: { qa: true } });
     expect(errs.text).toContain('TypeError');
     expect(errs.text).not.toContain('deprecated');
     expect(errs.text).not.toContain('other tab');
   });
 
+  it('keeps the last 300 script runs and does not restore cleared pending entries', () => {
+    for (let i = 0; i <= 300; i++) consoleLog.startScript(1, 'manual', String(i))('ok');
+    expect(consoleLog.scripts).toHaveLength(300);
+    expect(consoleLog.scripts[0]?.code).toBe('1');
+    const finish = consoleLog.startScript(1, 'AI', '1+1');
+    consoleLog.clear();
+    finish('2');
+    expect(consoleLog.scripts).toHaveLength(0);
+  });
+
   it('evaluate_js requires dev group and always confirms with the user showing code', async () => {
     const b = new BrowserController(1);
-    const disabled = await executeTool('evaluate_js', { expression: '1+1' }, { browser: b, folders: [], vision: false });
+    const disabled = await executeTool('evaluate_js', { expression: '1+1' }, { browser: b, vision: false });
     expect(disabled.error).toBe(true);
 
     // Fails closed if dev group is on without interactive confirmation
-    const unattended = await executeTool('evaluate_js', { expression: '1+1' }, { browser: b, folders: [], vision: false, toolGroups: { dev: true } });
+    const unattended = await executeTool('evaluate_js', { expression: '1+1' }, { browser: b, vision: false, toolGroups: { dev: true } });
     expect(unattended.error).toBe(true);
 
     const seen: string[] = [];
@@ -190,7 +200,7 @@ describe('get_console, find, evaluate_js, go_forward, reload, drag', () => {
       { expression: 'document.title' },
       {
         browser: b,
-        folders: [],
+        
         vision: false,
         toolGroups: { dev: true },
         confirmEval: async (expr) => {
@@ -201,13 +211,14 @@ describe('get_console, find, evaluate_js, go_forward, reload, drag', () => {
     );
     expect(seen).toEqual(['document.title']);
     expect(declined.declined).toBe(true);
+    expect(consoleLog.scripts).toHaveLength(0);
 
     const ok = await executeTool(
       'evaluate_js',
       { expression: 'long_str' },
       {
         browser: b,
-        folders: [],
+        
         vision: false,
         toolGroups: { dev: true },
         confirmEval: async () => true,
@@ -215,6 +226,7 @@ describe('get_console, find, evaluate_js, go_forward, reload, drag', () => {
     );
     expect(ok.error).toBeFalsy();
     expect(ok.text).toContain('truncated');
+    expect(consoleLog.scripts).toMatchObject([{ source: 'AI', code: 'long_str', failed: false }]);
   });
 
   it('drag uses CDP mouse steps for regular elements and dispatchDragEvent for draggable=true', async () => {
@@ -277,7 +289,7 @@ describe('get_console, find, evaluate_js, go_forward, reload, drag', () => {
       { from_ref: 1, to_ref: 2 },
       {
         browser: b,
-        folders: [],
+        
         vision: false,
         confirm: async (what, kind) => {
           asked.push({ what, kind });

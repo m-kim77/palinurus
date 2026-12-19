@@ -10,7 +10,7 @@ import { CaptchaWithheld } from '../read/captcha';
 import type { ToolOutput } from './tools';
 
 /** A picture of the page that is not given: why, in words for the model (see pageShot). */
-const isWithheld = (e: unknown): e is Error => e instanceof ShotRefused || e instanceof CaptchaWithheld;
+export const isWithheld = (e: unknown): e is Error => e instanceof ShotRefused || e instanceof CaptchaWithheld;
 
 /**
  * The picture that goes with a page read or an action, or the reason none is given (a CAPTCHA is
@@ -29,6 +29,7 @@ export async function screenshotTool(
   args: Record<string, unknown>,
   secrets?: Iterable<string>,
   clientId?: string,
+  signal?: AbortSignal,
 ): Promise<ToolOutput> {
   const req = screenshotRequest(args);
   if (req.kind === 'error') return { text: req.message, error: true };
@@ -48,6 +49,7 @@ export async function screenshotTool(
       const shots = await b.pageScreenshots(req, secrets);
       out = { text: shots.text, images: shots.images.length ? shots.images : undefined, error: shots.error };
     }
+    if (signal?.aborted) return { text: 'Screenshot cancelled.', aborted: true };
     if (hasSaveAs && !out.error) {
       if (out.images?.length !== 1) {
         return {

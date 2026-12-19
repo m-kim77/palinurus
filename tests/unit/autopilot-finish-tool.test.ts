@@ -72,7 +72,7 @@ describe('finish_item', () => {
   });
 
   it('tells the model the rules of an unattended item in the system prompt', () => {
-    expect(agent.buildSystemPrompt({ folders: [], vision: false, finishItem: { columns, submit: () => {} } })).toContain('finish_item exactly once');
-    expect(agent.buildSystemPrompt({ folders: [], vision: false })).not.toContain('finish_item');
+    expect(agent.buildSystemPrompt({ vision: false, finishItem: { columns, submit: () => {} } })).toContain('finish_item exactly once');
+    expect(agent.buildSystemPrompt({ vision: false })).not.toContain('finish_item');
   });
 });

@@ -61,7 +61,8 @@ func run(args []string) error {
 	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	tempRoot, err := openTempRoot(os.TempDir(), os.Getpid(), processAlive)
+	tempParent := os.TempDir()
+	tempRoot, err := openTempRoot(tempParent, os.Getpid(), processAlive)
 	if err != nil {
 		return err
 	}
@@ -71,6 +72,8 @@ func run(args []string) error {
 		folders:    e2eFolders(workspace.Finder{Home: home}),
 		audit:      audit.New(audit.DefaultPath(home)),
 		home:       home,
+		tempRoot:   tempRoot,
+		tempParent: tempParent,
 		presets:    defaultPresets(tempRoot),
 	})
 }

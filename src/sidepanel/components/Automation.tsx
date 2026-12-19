@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { runAgent } from '../../lib/agent/agent';
+import { forgetCaptures } from '../../lib/files/captures';
 import { parseCases, runBatch, shownText, statusLabel, substituteVars, summarize, toHTML, toJSON, toMarkdown, type CaseResult } from '../../lib/agent/batch';
 import { findSavedScripts } from '../../lib/agent/replay';
 import { toPlaywright } from '../../lib/agent/steps';
@@ -36,7 +37,7 @@ import { syncServedModel } from '../../lib/providers/served';
 import { loadVaultEntries } from '../../lib/vault/store';
 import { identityHints } from '../../lib/identity/profile';
 import { loadIdentityProfiles } from '../../lib/identity/store';
-import type { TargetTab } from '../hooks';
+import type { ViewTarget } from '../hooks';
 import { onRunEdit } from '../../lib/agent/run-edits';
 import { DEFAULT_SAVE_REQUESTS } from '../../lib/netruns/store';
 import { AutoResults } from './AutoResults';
@@ -80,7 +81,7 @@ interface AutomationProps {
   /** Whether the automation tab is the one shown. */
   tabVisible: boolean;
   settings: Settings;
-  target: TargetTab;
+  target: ViewTarget;
   folders: FolderSource[];
   /** Opens the saved requests of a case in the developer tools view. */
   onViewRequests: (id: string) => void;
@@ -100,6 +101,8 @@ export function Automation({ tabVisible, settings, target, folders, onViewReques
   const [caseMode, setCaseMode] = useState<'text' | 'list'>('text');
   const [loaded, setLoaded] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
+  const foldersNow = useRef(folders);
+  foldersNow.current = folders;
   const runningRef = useRef(false);
   const abort = useRef<AbortController | null>(null);
   const caseFileRef = useRef<HTMLInputElement>(null);
@@ -287,7 +290,7 @@ export function Automation({ tabVisible, settings, target, folders, onViewReques
         cases: toRun,
         provider: model,
         tabId: tab.id,
-        folders,
+        folders: () => foldersNow.current,
         maxSteps: settings.stepLimit,
         attachPage: settings.autoAttachPage,
         startUrl: url || undefined,
@@ -355,7 +358,7 @@ export function Automation({ tabVisible, settings, target, folders, onViewReques
       await runAgent({
         client: createClient(model),
         // Suggesting cases only looks at the site: nothing is clicked, typed or submitted on the real page.
-        ctx: { browser, folders: [], vision: !!model.vision, signal: ctrl.signal, memo, readOnly: true, sites: sitePolicy(settings), toolGroups: { qa: true, dev: false } },
+        ctx: { browser, vision: !!model.vision, signal: ctrl.signal, memo, readOnly: true, sites: sitePolicy(settings), toolGroups: { qa: true, dev: false } },
         history: hist,
         maxSteps: 10,
         signal: ctrl.signal,
@@ -376,6 +379,7 @@ export function Automation({ tabVisible, settings, target, folders, onViewReques
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      forgetCaptures(undefined);
       runLock.set(false);
       setSuggesting(false);
       abort.current = null;

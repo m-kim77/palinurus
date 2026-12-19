@@ -158,3 +158,11 @@ describe('savedRunsText', () => {
     expect(m.savedRunsText([])).toMatch(/^No saved runs/);
   });
 });
+
+it('summarizes the origin and shows remaining locations only in detail', () => {
+  const e = entry({ initiator: ['app.js:1', 'main.js:8'] });
+  const list = m.listRequestsText([e], {}, ctx());
+  expect(list).toContain('app.js:1');
+  expect(list).not.toContain('main.js:8');
+  expect(m.requestDetailText(e, { ctx: ctx() })).toContain('main.js:8');
+});

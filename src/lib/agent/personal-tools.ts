@@ -3,6 +3,7 @@ import type { ToolCategory } from '../native/protocol';
 import type { ToolDef } from '../providers/types';
 import { globallyMasked, newPersonalField, PERSONAL_TYPES, personalMeta, type PersonalField } from '../vault/personal';
 import { getVaultStatus, isAllowedSecretOrigin, listPersonalMetadata, loadPersonalFields, normalizeOrigin, touchVaultActivity, updatePersonalFields, type VaultStatus } from '../vault/store';
+import { SAVED_INFO_LOCKED_TEXT, savedInfoLocked } from './saved-info-lock';
 import { rememberPersonalMask } from './personal-masks';
 import { siteRefusal } from './sites';
 import type { ToolContext, ToolOutput } from './tools';
@@ -94,10 +95,12 @@ async function currentSite(ctx: ToolContext): Promise<string | undefined> {
 }
 
 export async function runPersonal(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput> {
+  if (savedInfoLocked(ctx)) return { text: SAVED_INFO_LOCKED_TEXT, error: true };
   const access = ctx.personal;
   if (!access || ctx.unattended || ctx.readOnly) throw new Error('Personal information is unavailable in this run.');
   const check = () => {
     ctx.signal?.throwIfAborted();
+    if (savedInfoLocked(ctx)) throw new Error(SAVED_INFO_LOCKED_TEXT);
     if (!access.current()) throw new Error('Personal information access ended.');
   };
   check();

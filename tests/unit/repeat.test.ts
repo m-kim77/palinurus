@@ -67,7 +67,7 @@ function looping(next: (n: number) => string): LLMClient & { calls: number } {
 async function run(client: LLMClient, maxSteps?: number) {
   const history: ChatMessage[] = [{ role: 'user', content: 'User request: do it' }];
   const events: AgentEvent[] = [];
-  await runAgent({ client, ctx: { browser: {} as never, folders: [], vision: false }, history, maxSteps, signal: new AbortController().signal, onEvent: (e) => events.push(e) });
+  await runAgent({ client, ctx: { browser: {} as never, vision: false }, history, maxSteps, signal: new AbortController().signal, onEvent: (e) => events.push(e) });
   return { history, done: events.findLast((e) => e.type === 'done') };
 }
 

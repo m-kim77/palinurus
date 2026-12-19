@@ -24,6 +24,8 @@ export interface ElementMeta {
   hintNth?: number;
   /** The same-origin iframes the element is inside, outermost first, as selectors in their parent document. */
   frames?: string[];
+  /** A person looking at the page cannot see it: actions that write or click refuse it. */
+  concealed?: true;
 }
 
 export { domSnapshot, type PageSnapshot, type SnapshotElement } from './injected-snapshot';
@@ -77,12 +79,14 @@ export function navTargetOf(ref: number): string {
   return '';
 }
 
-export function locateRef(ref: number, highlight: boolean, scroll = true): ElementPoint {
+/** refuseHidden: the caller will act on the element (click, type), so one a person cannot see is refused. */
+export function locateRef(ref: number, highlight: boolean, scroll = true, refuseHidden = false): ElementPoint {
   const W = window as any;
   const original: Element | undefined = W.__bp?.refs?.[ref - 1]?.deref();
   if (!original || !original.isConnected) {
     return { ok: false, error: `ref ${ref} not found on the current page. Call get_page to get fresh refs.` };
   }
+  if (refuseHidden && W.__bp?.meta?.[ref - 1]?.concealed) return { ok: false, error: `Element [${ref}] is hidden from people on this page (tiny, transparent or clipped). Palinurus does not fill, check or click hidden elements; tell the user about it instead.` };
   let el: Element = original;
   if (scroll) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
   // Custom-styled checkboxes/radios (Naver Forms, many UI kits) hide the real <input> (zero size or
@@ -215,7 +219,7 @@ export function locateRef(ref: number, highlight: boolean, scroll = true): Eleme
  * placeholder, test id, id or href — even beyond the 150-element snapshot cap — and registers
  * them in window.__bp so the returned [ref] numbers can be used immediately by click/type/drag.
  */
-export function findElements(query: string, max = 20): { ref: number; role: string; name: string; tag: string; hint?: string; inView: boolean }[] {
+export function findElements(query: string, max = 20): { ref: number; role: string; name: string; tag: string; hint?: string; inView: boolean; concealed?: true }[] {
   const W = window as any;
   const wasPassword: WeakSet<Element> = W.__bpWasPassword ?? (W.__bpWasPassword = new WeakSet<Element>());
   // PASSWORD_NAME: the same in every injected copy (tests/unit/password-name.test.ts compares them).
@@ -224,6 +228,98 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
   // Split at separators and camelCase humps: userPwd, user_pw, loginPw1; not passport or bypass.
   const passwordName = (name = '') => PASSWORD_WORD.test(name) || name.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z\d]+/).some((t) => PASSWORD_TOKEN.test(t));
   // PASSWORD_NAME end
+  // CONCEALED: the same in every injected copy (tests/unit/concealed-copies.test.ts compares them).
+  // What a person looking at the page cannot see: tiny, transparent, clipped or parked off the document.
+  const CONCEAL_MIN_BOX = 3;
+  const CONCEAL_MIN_OPACITY = 0.05;
+  const CONCEAL_MIN_FONT = 4;
+  const CONCEAL_CONTROL = 'input:not([type=hidden]),select,textarea,[contenteditable=""],[contenteditable=true],[role=checkbox],[role=radio],[role=switch],[role=textbox],[role=searchbox],[role=combobox],[role=slider]';
+  const concealWin = (el: Element) => el.ownerDocument.defaultView ?? window;
+  const tinyBox = (r: DOMRect) => r.width < CONCEAL_MIN_BOX || r.height < CONCEAL_MIN_BOX;
+  const clippedAway = (st: CSSStyleDeclaration): boolean => {
+    const rect = /^rect\(\s*(-?[\d.]+)(?:px)?[\s,]+(-?[\d.]+)(?:px)?[\s,]+(-?[\d.]+)(?:px)?[\s,]+(-?[\d.]+)(?:px)?\s*\)$/.exec(st.clip ?? '');
+    if (rect && (Number(rect[2]) - Number(rect[4]) < CONCEAL_MIN_BOX || Number(rect[3]) - Number(rect[1]) < CONCEAL_MIN_BOX)) return true;
+    return /^inset\(\s*(?:50|100)%/.test(st.clipPath ?? '');
+  };
+  const boxHidden = (el: Element, ownOpacity = true): boolean => {
+    const win = concealWin(el);
+    if (tinyBox(el.getBoundingClientRect())) return true;
+    for (let n: Element | null = el; n; n = n.parentElement) {
+      const st = win.getComputedStyle(n);
+      // Only its own opacity: a faded ancestor is usually a scroll-reveal animation, shown once the page reaches it.
+      if (ownOpacity && n === el && st.opacity !== '' && Number(st.opacity) < CONCEAL_MIN_OPACITY) return true;
+      if (clippedAway(st)) return true;
+    }
+    return false;
+  };
+  // Inside a box folded to nothing. Counted for form controls only: closed tab panels and accordions fold their links away too.
+  const collapsedAway = (el: Element): boolean => {
+    const win = concealWin(el);
+    for (let n = el.parentElement; n; n = n.parentElement) {
+      const st = win.getComputedStyle(n);
+      const clips = [st.overflow, st.overflowX, st.overflowY].some((v) => !!v && v !== 'visible');
+      if (clips && tinyBox(n.getBoundingClientRect())) return true;
+    }
+    return false;
+  };
+  // Parked where no scrolling reaches (left:-9999px). Counted for form controls only: a carousel keeps its other slides there.
+  const offDocument = (el: Element): boolean => {
+    const win = concealWin(el);
+    const r = el.getBoundingClientRect();
+    // Measured inside the nearest box that scrolls: a sidebar scrolled past its search field still reaches it.
+    for (let n = el.parentElement; n; n = n.parentElement) {
+      const st = win.getComputedStyle(n);
+      if (![st.overflowX, st.overflowY].some((v) => v === 'auto' || v === 'scroll' || v === 'hidden')) continue;
+      if (n.scrollHeight <= n.clientHeight + 1 && n.scrollWidth <= n.clientWidth + 1) continue;
+      const q = n.getBoundingClientRect();
+      return r.right - q.left + n.scrollLeft <= 0 || r.bottom - q.top + n.scrollTop <= 0;
+    }
+    return r.right + win.scrollX <= 0 || r.bottom + win.scrollY <= 0;
+  };
+  const textHidden = (el: Element): boolean => {
+    const st = concealWin(el).getComputedStyle(el);
+    const color = (st.color ?? '').trim().toLowerCase();
+    if (color === 'transparent') return true;
+    const parts = /^rgba?\(([^)]*)\)$/.exec(color)?.[1].split(/[\s,/]+/).filter(Boolean) ?? [];
+    if (parts.length === 4) {
+      const alpha = parts[3].endsWith('%') ? parseFloat(parts[3]) / 100 : parseFloat(parts[3]);
+      if (alpha < CONCEAL_MIN_OPACITY) return true;
+    }
+    const size = parseFloat(st.fontSize);
+    return !Number.isNaN(size) && size < CONCEAL_MIN_FONT;
+  };
+  // A label without text still shows when it has a box: a photo to pick, a drawn switch.
+  const labelShown = (label: Element | null): boolean => !!label && !boxHidden(label) && !offDocument(label) && !collapsedAway(label) && (!(label.textContent ?? '').trim() || !textHidden(label));
+  const hasShownLabel = (el: Element): boolean => {
+    const labels = Array.from((el as HTMLInputElement).labels ?? []);
+    const wrapping = el.closest('label');
+    if (wrapping) labels.push(wrapping);
+    for (const id of (el.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)) {
+      const target = el.ownerDocument.getElementById(id);
+      if (target) labels.push(target as HTMLLabelElement);
+    }
+    return labels.some(labelShown);
+  };
+  // A transparent control laid over what the person does see (a drawn switch, an upload button) is that thing's click target.
+  const coversVisual = (el: Element): boolean => {
+    const p = el.parentElement;
+    if (!p) return false;
+    if (Array.from(p.childNodes).some((n) => n.nodeType === 3 && !!(n.nodeValue ?? '').trim()) && !boxHidden(p) && !textHidden(p)) return true;
+    const r = el.getBoundingClientRect();
+    const over = (o: Element): boolean => {
+      const q = o.getBoundingClientRect();
+      return q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top;
+    };
+    return Array.from(p.children).some((c) => c !== el && !c.matches(CONCEAL_CONTROL) && over(c) && !boxHidden(c));
+  };
+  const concealed = (el: Element): boolean => {
+    if (el.tagName === 'LABEL') return boxHidden(el) || textHidden(el);
+    if (!el.matches(CONCEAL_CONTROL)) return boxHidden(el);
+    if (hasShownLabel(el)) return false;
+    if (boxHidden(el, false) || offDocument(el) || collapsedAway(el)) return true;
+    return boxHidden(el) && !coversVisual(el);
+  };
+  // CONCEALED end
   const CREDENTIAL_PARAM = /([?&#;][^=&#]*(?:token|secret|pass|key|auth|session|sid|sig|code|csrf|xsrf|jwt|nonce|ticket)[^=&#]*=)[^&#]*/gi;
   const isPasswordLike = (el: Element): boolean => {
     if (el.tagName !== 'INPUT') return false;
@@ -319,7 +415,7 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
 
   const SELECTOR =
     'a[href],button,input:not([type=hidden]),select,textarea,summary,label,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=slider],[contenteditable=""],[contenteditable=true],[onclick],[draggable=true],[data-testid],[data-test],[data-cy],[data-qa],img,h1,h2,h3,h4,li,td,th';
-  const results: { ref: number; role: string; name: string; tag: string; hint?: string; inView: boolean }[] = [];
+  const results: { ref: number; role: string; name: string; tag: string; hint?: string; inView: boolean; concealed?: true }[] = [];
   const seen = new Set<Element>();
   const vh = window.innerHeight;
   const vw = window.innerWidth;
@@ -347,6 +443,7 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
       const role = roleOf(el);
       const tag = el.tagName.toLowerCase();
       let ref = existingRef(el);
+      const hiddenFromPeople = concealed(el);
       if (!ref) {
         const frames = framePath(el);
         refs.push(new WeakRef(el));
@@ -354,6 +451,7 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
           role,
           name,
           tag,
+          ...(hiddenFromPeople ? { concealed: true as const } : {}),
           ...(el.tagName === 'INPUT' ? { inputType: (el as HTMLInputElement).type } : {}),
           ...(hint ? { hint, hintAttr } : {}),
           ...(frames.length ? { frames } : {}),
@@ -361,7 +459,7 @@ export function findElements(query: string, max = 20): { ref: number; role: stri
         ref = refs.length;
       }
       const inView = rect.bottom > 0 && rect.top < vh && rect.right > 0 && rect.left < vw;
-      results.push({ ref, role, name, tag, ...(hint ? { hint } : {}), inView });
+      results.push({ ref, role, name, tag, ...(hint ? { hint } : {}), inView, ...(hiddenFromPeople ? { concealed: true as const } : {}) });
     }
     if (results.length >= max) break;
   }
@@ -385,6 +483,7 @@ export function fillSavedDirect(
   if (!el || !el.isConnected) {
     return { ok: false, error: `ref ${ref} not found on the current page. Call get_page to get fresh refs.` };
   }
+  if (W.__bp?.meta?.[ref - 1]?.concealed) return { ok: false, error: `Element [${ref}] is hidden from people on this page (tiny, transparent or clipped). Palinurus does not fill, check or click hidden elements; tell the user about it instead.` };
   let origin = '';
   try {
     const raw = el.ownerDocument.location?.origin;
@@ -790,6 +889,7 @@ export function selectOption(ref: number, option: string): { ok: boolean; error?
   const W = window as any;
   const el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLSelectElement | undefined;
   if (!el || el.tagName !== 'SELECT') return { ok: false, error: `ref ${ref} is not a <select>. Click it instead.` };
+  if (W.__bp?.meta?.[ref - 1]?.concealed) return { ok: false, error: `Element [${ref}] is hidden from people on this page (tiny, transparent or clipped). Palinurus does not fill, check or click hidden elements; tell the user about it instead.` };
   const wanted = option.trim().toLowerCase();
   const opt =
     Array.from(el.options).find((o) => o.value.toLowerCase() === wanted || o.text.trim().toLowerCase() === wanted) ||
@@ -921,7 +1021,7 @@ export function waitForDomQuiet(quietMs: number, maxMs: number, minMs = 0): Prom
     const delay = () => Math.max(quietMs, start + minMs - Date.now());
     let timer = setTimeout(done, delay());
     // Our own highlight box (added before a click, removed ~1s later) and activity indicators are not page activity.
-    const ours = (n: Node) => n instanceof Element && /^(highlight|activity)$/.test(n.getAttribute('data-palinurus') ?? '');
+    const ours = (n: Node) => n instanceof Element && /^(highlight|activity|canary)$/.test(n.getAttribute('data-palinurus') ?? '');
     const obs = new MutationObserver((records) => {
       if (records.every((rec) => rec.type === 'childList' && [...rec.addedNodes, ...rec.removedNodes].every(ours))) return;
       clearTimeout(timer);
@@ -972,7 +1072,7 @@ export function readValue(ref: number): { value: string; type: string; editable:
 export function setInputValue(ref: number, value: string): string {
   const W = window as any;
   const el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLInputElement | undefined;
-  if (!el || el.tagName !== 'INPUT') return '';
+  if (!el || el.tagName !== 'INPUT' || W.__bp?.meta?.[ref - 1]?.concealed) return '';
   // The native setter of the element's own realm, so frameworks' value trackers (React) see the change.
   const proto = (el.ownerDocument.defaultView as any)?.HTMLInputElement?.prototype ?? HTMLInputElement.prototype;
   const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
@@ -1024,6 +1124,7 @@ export function setFileInput(ref: number, name: string, type: string, base64: st
   const W = window as any;
   const el = W.__bp?.refs?.[ref - 1]?.deref() as HTMLElement | undefined;
   if (!el || !el.isConnected) return { ok: false, error: `ref ${ref} not found on the current page. Call get_page to get fresh refs.` };
+  if (W.__bp?.meta?.[ref - 1]?.concealed) return { ok: false, error: `Element [${ref}] is hidden from people on this page (tiny, transparent or clipped). Palinurus does not fill, check or click hidden elements; tell the user about it instead.` };
   const isFile = (n: Element | null): n is HTMLInputElement => !!n && n.tagName === 'INPUT' && (n as HTMLInputElement).type === 'file';
   let input: HTMLInputElement | null = isFile(el) ? el : (el.querySelector('input[type=file]') as HTMLInputElement | null);
   if (!input && el.tagName === 'LABEL') {

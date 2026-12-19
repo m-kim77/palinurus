@@ -119,7 +119,7 @@ async function startRig(name: string): Promise<Rig> {
   const probe = await context.newPage();
   await probe.goto(`chrome-extension://${extensionId}/sidepanel.html`);
   const tabId: number = await probe.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)!.id!, target.url());
-  await probe.evaluate((s) => chrome.storage.local.set({ settings: s }), { language: 'en', terminal: { enabled: true }, bridge: { enabled: true, port, token } });
+  await probe.evaluate((s) => chrome.storage.local.set({ settings: s }), { language: 'en', sessionScreen: false, terminal: { enabled: true }, bridge: { enabled: true, port, token } });
   await probe.close();
 
   return {
@@ -215,7 +215,7 @@ async function until(panel: Page, step: string, done: (text: string) => boolean 
 
 async function startSession(panel: Page, mode: 'assistant' | 'developer', agent: string) {
   await expect(panel.getByTestId('terminal-setup')).toBeVisible({ timeout: 30_000 });
-  await panel.getByTestId('terminal-add-ws-toggle').click();
+  await panel.getByTestId('terminal-workspace-select').selectOption('__add_workspace__');
   await panel.getByTestId('terminal-tab-ws-name').fill(`real ${mode}`);
   await panel.getByTestId('terminal-tab-ws-mode').selectOption(mode);
   await panel.getByTestId('terminal-tab-ws-submit').click();

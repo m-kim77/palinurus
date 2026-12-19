@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/google/uuid"
+	"github.com/m-kim77/palinurus/helper/sandbox"
 	"github.com/m-kim77/palinurus/helper/session"
 )
 
@@ -34,6 +36,17 @@ type LaunchParams struct {
 	MCPEnv          map[string]string
 	Continue        bool
 	ResumeSessionID string
+	// SessionEnvDir is a protected session's own MCP folder. When set,
+	// session-env.json goes there instead of the helper temp root.
+	SessionEnvDir string
+	// Plan is the session's folder protection; nil keeps today's launch.
+	// Files the CLI itself reads at launch, before any sandbox applies, go
+	// to its ConfigDir, which the CLI's sandbox never opens.
+	Plan *sandbox.Plan
+	// WorkDir is the folder the CLI starts in.
+	WorkDir string
+	// Effort is the thinking depth (--effort); empty keeps the CLI's own.
+	Effort string
 }
 
 // Claude implements session.Adapter for Claude Code.
@@ -46,6 +59,15 @@ type Claude struct {
 	Home       string
 	SearchDirs []string
 	TempDir    string
+	// ConfigDir is an account's CLAUDE_CONFIG_DIR; empty means the helper's
+	// own environment or ~/.claude.
+	ConfigDir string
+}
+
+// configDirOrDefault is the Claude folder this adapter reads: the account's
+// when set.
+func (c Claude) configDirOrDefault() string {
+	return c.claudeConfigDir()
 }
 
 func (Claude) Capabilities() session.Capabilities {
@@ -91,6 +113,7 @@ func (c Claude) paramsFromSession(s *session.Session) LaunchParams {
 			mode = s.Mode
 		}
 		s.PrepareMCP(&spec)
+		return LaunchParams{Mode: mode, HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv, Plan: s.Plan, WorkDir: s.Dir, Effort: s.Effort}
 	}
 	return LaunchParams{Mode: mode, HelperPath: c.HelperPath, MCPEnv: spec.MCPEnv}
 }
@@ -118,7 +141,7 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
-	cliEnv, _, err := cliEnvironment(claudePath, c.knownDirs(), ClaudeName, shellEnvironment())
+	cliEnv, searchPath, err := cliEnvironment(claudePath, c.knownDirs(), ClaudeName, shellEnvironment())
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
@@ -126,6 +149,37 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 	helperPath, err := c.resolveHelperPath(params.HelperPath)
 	if err != nil {
 		return session.LaunchSpec{}, err
+	}
+	var transcript session.Transcript
+	var protectedArgs []string
+	if params.Plan != nil {
+		// The settings Protect checked; the settings folder is never opened
+		// to the CLI, so it cannot change its own rules.
+		resume := params.ResumeSessionID
+		if resume == "" && params.Continue {
+			// The newest conversation started in this very folder, or a
+			// new one: --continue could pick another folder's (shared slug).
+			if cwd, err := claudeStartDir(params.Plan, params.WorkDir); err == nil {
+				resume = claudeLatestConversation(c.configDirOrDefault(), cwd)
+			}
+		}
+		launch, err := claudeProtectedLaunch(params.Plan, params.Mode, resume)
+		if err != nil {
+			return session.LaunchSpec{}, err
+		}
+		if cwd, err := claudeStartDir(params.Plan, params.WorkDir); err == nil {
+			transcript = claudeTranscript(c.configDirOrDefault(), cwd, launch.args[len(launch.args)-1])
+		}
+		protectedArgs = append([]string{"--settings", launch.settings, "--strict-mcp-config"}, launch.args...)
+		if params.Mode != "assistant" && helpOffers(claudePath, "--setting-sources", cliEnv, searchPath) {
+			// Project and local settings in a granted folder could add
+			// hooks or folders; an assistant folder's are the guard the
+			// workspace template checked before start.
+			protectedArgs = append(protectedArgs, "--setting-sources", "user")
+		}
+		for _, dir := range claudeAddDirs(params.Plan) {
+			protectedArgs = append(protectedArgs, "--add-dir", dir)
+		}
 	}
 
 	serverEnv, err := cleanMCPEnv(params.MCPEnv)
@@ -149,11 +203,17 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 	}
 	mcpJSON = append(mcpJSON, '\n')
 
-	mcpPath, err := writePrivateTempFile(c.TempDir, "palinurus-claude-mcp-*.json", mcpJSON)
+	// Claude Code reads both files as launch arguments, before its sandbox
+	// applies, so a protected session keeps them in its settings folder.
+	fileDir := c.TempDir
+	if dir := params.Plan.ConfigDir(); dir != "" {
+		fileDir = dir
+	}
+	mcpPath, err := writePrivateTempFile(fileDir, "palinurus-claude-mcp-*.json", mcpJSON)
 	if err != nil {
 		return session.LaunchSpec{}, err
 	}
-	promptPath, err := writePrivateTempFile(c.TempDir, "palinurus-claude-prompt-*.md", []byte(SystemPrompt(params.Mode)))
+	promptPath, err := writePrivateTempFile(fileDir, "palinurus-claude-prompt-*.md", []byte(SystemPrompt(params.Mode)))
 	if err != nil {
 		_ = os.Remove(mcpPath)
 		return session.LaunchSpec{}, err
@@ -163,15 +223,30 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 		"--mcp-config", mcpPath,
 		"--append-system-prompt-file", promptPath,
 	}
+	args = append(args, protectedArgs...)
+	args = append(args, effortFlagArgs(ClaudeID, params.Effort)...)
 	// Claude Code 2.1 can start in auto mode, where a classifier approves tools
 	// that no rule names. The assistant start check requires the default mode.
 	if params.Mode == "assistant" {
 		args = append(args, "--permission-mode", "default")
 	}
-	if params.ResumeSessionID != "" {
+	switch {
+	case params.Plan != nil:
+		// claudeProtectedLaunch already chose the session arguments.
+	case params.ResumeSessionID != "":
 		args = append(args, "--resume", params.ResumeSessionID)
-	} else if params.Continue {
+	case params.Continue:
 		args = append(args, "--continue")
+	case filepath.IsAbs(params.WorkDir):
+		// Bind a fresh interactive launch to one transcript even in the classic UI.
+		// Never infer an existing --continue thread from other projects or accounts.
+		id := uuid.NewString()
+		args = append(args, "--session-id", id)
+		cwd := params.WorkDir
+		if real, err := filepath.EvalSymlinks(cwd); err == nil {
+			cwd = real
+		}
+		transcript = claudeTranscript(c.configDirOrDefault(), cwd, id)
 	}
 
 	if _, userSet := os.LookupEnv(mcpAutoBackgroundEnv); !userSet {
@@ -179,10 +254,11 @@ func (c Claude) BuildLaunchSpec(params LaunchParams) (session.LaunchSpec, error)
 	}
 
 	return session.LaunchSpec{
-		Path:      claudePath,
-		Args:      args,
-		Env:       cliEnv,
-		TempFiles: []string{mcpPath, promptPath},
+		Transcript: transcript,
+		Path:       claudePath,
+		Args:       args,
+		Env:        cliEnv,
+		TempFiles:  []string{mcpPath, promptPath},
 	}, nil
 }
 

@@ -66,7 +66,7 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
   const log = networkLog;
   const attached = useDebuggerAttached(target?.id);
   const [filter, setFilter] = useState('');
-  const [type, setType] = useState<TypeFilter>(saved ? 'all' : 'api');
+  const [type, setType] = useState<TypeFilter>('all');
   const [onlyAgent, setOnlyAgent] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<'req' | 'res' | 'frames'>('req');
@@ -93,6 +93,8 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
       log.recording = true;
       setRecording(true);
       await debuggerManager.attach(target.id);
+      // The user started recording this tab: it stays attached until they remove the bar themselves.
+      debuggerManager.keep(target.id, 'network-view', true);
     } catch (e) {
       setErr((e as Error).message);
     }
@@ -124,6 +126,7 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
           {host && <span className="host">{host}</span>}
           {path}
         </span>
+        <span className="ell muted" data-testid="net-kind" title={e.resourceType}>{e.resourceType}</span>
         <span className="r num muted">{formatBytes(e.encodedSize)}</span>
         <span className="r num muted">{formatDuration(e)}</span>
       </button>
@@ -144,8 +147,8 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
             {recording ? '●' : '❚❚'}
           </button>
         ) : (
-          <button className="rec start" data-testid="net-start" onClick={start} disabled={!isControllableUrl(target?.url)} title={t('이 탭 기록 시작 (크롬 상단에 "디버깅 중" 표시줄이 나타납니다)', 'Start recording this tab (Chrome shows a "debugging" bar at the top)')}>
-            ● {t('기록', 'Record')}
+          <button className="rec start" data-testid="net-start" aria-label={t('기록 시작', 'Start recording')} onClick={start} disabled={!isControllableUrl(target?.url)} title={t('이 탭 기록 시작 (크롬 상단에 "디버깅 중" 표시줄이 나타납니다)', 'Start recording this tab (Chrome shows a "debugging" bar at the top)')}>
+            ●
           </button>
         )}
         <input className="grow mono" placeholder={t('주소·메서드·상태 필터', 'Filter: URL, method, status')} aria-label={t('필터', 'Filter')} value={filter} onChange={(e) => setFilter(e.target.value)} data-testid="net-filter" />
@@ -164,8 +167,8 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
           <option value="fail">{t('실패', 'Failed')}</option>
           <option value="all">{t('전체', 'All')}</option>
         </select>
-        <button className={`ghost${onlyAgent ? ' active-btn' : ''}`} aria-pressed={onlyAgent} onClick={() => setOnlyAgent(!onlyAgent)} title={t('AI 동작이 일으킨 요청만', 'Only requests caused by AI actions')} data-testid="net-ai-only">
-          {t('AI만', 'AI only')}
+        <button className={`ghost${onlyAgent ? ' active-btn' : ''}`} aria-pressed={onlyAgent} onClick={() => setOnlyAgent(!onlyAgent)} title={t('AI 동작이 일으킨 요청만', 'Only requests caused by AI actions')} aria-label={t('AI 동작이 일으킨 요청만', 'Only requests caused by AI actions')} data-testid="net-ai-only">
+          AI
         </button>
         <button className={`ghost${panel === 'copy' ? ' active-btn' : ''}`} aria-expanded={panel === 'copy'} onClick={() => setPanel(panel === 'copy' ? null : 'copy')} data-testid="net-copy">
           {t('복사', 'Copy')}
@@ -256,6 +259,7 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
             {t('경로', 'Path')}
             {pageHost ? ` · ${pageHost}` : ''}
           </span>
+          <span>{t('유형', 'Type')}</span>
           <span className="r">{t('크기', 'Size')}</span>
           <span className="r">{t('시간', 'Time')}</span>
         </div>
@@ -270,15 +274,8 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
               </div>
             ))
           : rows.map(row)}
-        {!rows.length && (
-          <p className="g-empty">
-            {all.length || saved
-              ? t('필터에 맞는 요청이 없습니다.', 'No requests match the filter.')
-              : t(
-                  'AI가 탭을 조작하면 자동으로 기록됩니다. 직접 기록하려면 왼쪽 위 "기록"을 누르세요. 기록 중에는 크롬 상단에 "디버깅 중" 표시줄이 나타납니다.',
-                  'Recording starts by itself when the AI operates the tab. To record on your own, press "Record" at the top left. While recording, Chrome shows a "debugging" bar at the top.',
-                )}
-          </p>
+        {!rows.length && (!!all.length || !!saved) && (
+          <p className="g-empty">{t('필터에 맞는 요청이 없습니다.', 'No requests match the filter.')}</p>
         )}
       </div>
 
@@ -305,6 +302,12 @@ export function NetworkView({ target, saved, grouped, onGroupedChange, mask, onM
               ✕
             </button>
           </div>
+          {sel.initiator?.length ? (
+            <details className="net-origin" key={sel.key} data-testid="net-origin">
+              <summary>{t('출처', 'Initiator')} · {sel.initiator[0]}</summary>
+              <ol>{sel.initiator.map((label, i) => <li className="mono" key={i}>{label}</li>)}</ol>
+            </details>
+          ) : null}
           {detailTab === 'frames' && socket ? (
             <pre className="raw mono" data-testid="net-frames">
               {framesText(socket, readFrameArgs({ limit: 200, max_chars: 4000, offset: Math.max(0, socket.frames.length - 200) }), { rawSites: [], userUnmasked: !mask })}

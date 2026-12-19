@@ -7,6 +7,7 @@ import type { ElementMeta } from '../browser/injected';
 import { maskedUrl } from '../mask';
 import { t } from '../i18n';
 import { vaultKeyToEnvVar } from '../vault/store';
+import { lookupUserReplacement } from '../mask/user-registry';
 import { CASE_CHECK_TIMEOUT, type CaseCheck } from './case-checks';
 import { loadAllArgs } from '../read/limits';
 
@@ -85,14 +86,14 @@ export function secretRanges(text: string, secrets: Iterable<string>): [number, 
   return out;
 }
 
-/** text with the given ranges replaced by MASK. */
+/** text with the given ranges replaced: by the user's label for a value they listed to hide, else by MASK. */
 export function applyMask(text: string, ranges: [number, number][] | undefined): string {
   if (!ranges?.length) return text;
   let out = '';
   let at = 0;
   for (const [a, b] of ranges) {
     if (a < at || b > text.length) continue;
-    out += text.slice(at, a) + MASK;
+    out += text.slice(at, a) + (lookupUserReplacement(text.slice(a, b)) ?? MASK);
     at = b;
   }
   return out + text.slice(at);

@@ -83,6 +83,26 @@ describe('CAPTCHA after an action', () => {
     expect(tabsUpdate).not.toHaveBeenCalled();
   });
 
+  it('ends the wait when an external solver fills the widget response, though the checkbox frame stays visible, and tells the model it is gone', async () => {
+    const solvedByExtension: CaptchaProbe = {
+      ...empty,
+      frames: [
+        { src: 'https://www.google.com/recaptcha/api2/anchor?k=abc&size=normal', visible: true },
+        { src: 'https://www.google.com/recaptcha/api2/bframe?k=abc', visible: false },
+      ],
+      widgets: [{ className: 'g-recaptcha', id: '', hasSitekey: true, size: '', visible: true, solved: true }],
+    };
+    const b = fakeBrowser([recaptcha, recaptcha, solvedByExtension]);
+    const closed = vi.fn();
+    const captchaNotice = vi.fn(() => ({ skipped: new Promise<void>(() => {}), close: closed }));
+    const r = await executeTool('click', { ref: 1 }, ctxFor(b, { captchaNotice }));
+    expect(b.captchaProbe.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(closed).toHaveBeenCalled();
+    expect(r.text).toMatch(/A CAPTCHA \(reCAPTCHA\) was shown; the user solved it and it is gone/);
+    expect(r.text).toMatch(/fresh page/);
+    expect(r.text).not.toMatch(/still shown/);
+  });
+
   it('says it is still shown after Skip', async () => {
     const b = fakeBrowser([recaptcha]);
     const captchaNotice = vi.fn(() => ({ skipped: Promise.resolve(), close: () => {} }));

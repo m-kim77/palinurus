@@ -1,7 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import { getLang } from '../../lib/i18n';
+import { CliPromptGuide } from './terminal-tab/CliPromptGuide';
+import { copiesOnCtrlC } from '../terminal-keys';
 import type { OutputListener } from '../terminal';
 
 export interface TerminalAdapter {
@@ -9,8 +12,13 @@ export interface TerminalAdapter {
   readonly rows: number;
   open: (container: HTMLElement) => void;
   write: (data: string | Uint8Array) => void;
+  /** Clears the screen and the scrollback, in order with what was written before. */
+  reset: () => void;
   fit: () => void;
   focus: () => void;
+  screen?: () => string;
+  onScreen?: (notify: () => void) => () => void;
+  setReadOnly?: (value: boolean) => void;
   onData: (listener: (data: string) => void) => { dispose: () => void };
   dispose: () => void;
 }
@@ -31,8 +39,39 @@ export function createXtermAdapter(): TerminalAdapter {
   });
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
+  // Ctrl+C copies a selection; without one it reaches the CLI, once, through onData.
+  term.attachCustomKeyEventHandler((e) => {
+    if (!copiesOnCtrlC(e, term.hasSelection())) return true;
+    try {
+      void Promise.resolve(navigator.clipboard?.writeText(term.getSelection())).catch(() => {});
+    } catch {
+      // No clipboard here: the selection is still cleared and nothing is sent.
+    }
+    term.clearSelection();
+    return false;
+  });
+
+  let pending = 0;
+  const write = (data: string | Uint8Array) => {
+    pending++;
+    term.write(data, () => { pending--; });
+  };
 
   return {
+    screen() {
+      const buffer = term.buffer.active;
+      if (pending || buffer.viewportY !== buffer.baseY) return '';
+      let result = '';
+      for (let i = 0; i < term.rows; i++) {
+        const line = buffer.getLine(buffer.baseY + i);
+        if (line) result += (line.isWrapped ? '' : '\n') + line.translateToString(!buffer.getLine(buffer.baseY + i + 1)?.isWrapped);
+      }
+      return result.trim();
+    },
+    onScreen(notify) {
+      const listeners = [term.onWriteParsed(notify), term.onScroll(notify), term.onResize(notify)];
+      return () => listeners.forEach((listener) => listener.dispose());
+    },
     get cols() {
       return term.cols;
     },
@@ -42,8 +81,10 @@ export function createXtermAdapter(): TerminalAdapter {
     open(container: HTMLElement) {
       term.open(container);
     },
-    write(data: string | Uint8Array) {
-      term.write(data);
+    write,
+    reset() {
+      // Through the write queue: a direct reset() would run before output still waiting in it.
+      write('\x1bc');
     },
     fit() {
       try {
@@ -52,6 +93,7 @@ export function createXtermAdapter(): TerminalAdapter {
         // Ignore fit attempts while container has zero dimensions (e.g. hidden tab)
       }
     },
+    setReadOnly(value) { term.options.disableStdin = value; },
     focus() {
       term.focus();
     },
@@ -65,8 +107,15 @@ export function createXtermAdapter(): TerminalAdapter {
   };
 }
 
+/** Below these a measurement was taken while the panel is opening or hidden; it is never sent to the PTY. */
+export const MIN_CONTAINER_PX = 100;
+export const MIN_TERMINAL_COLS = 30;
+export const MIN_TERMINAL_ROWS = 3;
+
 export interface TerminalCanvasProps {
   active: boolean;
+  autoFocus?: boolean;
+  promptAgent?: string;
   sessionId: string | null;
   drawerOpen: boolean;
   subscribeOutput: (fn: OutputListener) => () => void;
@@ -79,6 +128,8 @@ export interface TerminalCanvasProps {
 
 export function TerminalCanvas({
   active,
+  autoFocus = true,
+  promptAgent,
   sessionId,
   drawerOpen,
   subscribeOutput,
@@ -88,6 +139,7 @@ export function TerminalCanvas({
   terminalFactory,
 }: TerminalCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [liveAdapter, setLiveAdapter] = useState<TerminalAdapter | null>(null);
   const adapterRef = useRef<TerminalAdapter | null>(null);
   const lastSentRef = useRef<{ sessionId: string; cols: number; rows: number } | null>(null);
 
@@ -97,19 +149,30 @@ export function TerminalCanvas({
   const callbacksRef = useRef({ onInput, onResize, onSizeReady, active, sessionId });
   callbacksRef.current = { onInput, onResize, onSizeReady, active, sessionId };
 
-  const fitAndReport = (forceNotifyResize = true) => {
+  /** Fits and returns the size, or null while the container is hidden or too small to be a real measurement. */
+  const measure = (): { cols: number; rows: number } | null => {
     const adapter = adapterRef.current;
-    if (!adapter || !callbacksRef.current.active) return;
+    const container = containerRef.current;
+    if (!adapter || !container) return null;
+    if (container.clientWidth < MIN_CONTAINER_PX || container.clientHeight < MIN_CONTAINER_PX) return null;
     adapter.fit();
-    const cols = Math.max(1, Math.round(adapter.cols));
-    const rows = Math.max(1, Math.round(adapter.rows));
-    callbacksRef.current.onSizeReady?.({ cols, rows });
+    const cols = Math.round(adapter.cols);
+    const rows = Math.round(adapter.rows);
+    if (cols < MIN_TERMINAL_COLS || rows < MIN_TERMINAL_ROWS) return null;
+    return { cols, rows };
+  };
+
+  const fitAndReport = () => {
+    if (!callbacksRef.current.active) return;
+    const size = measure();
+    if (!size) return;
+    callbacksRef.current.onSizeReady?.(size);
     const sid = callbacksRef.current.sessionId;
-    if (!sid || !forceNotifyResize) return;
+    if (!sid) return;
     const prev = lastSentRef.current;
-    if (prev && prev.sessionId === sid && prev.cols === cols && prev.rows === rows) return;
-    lastSentRef.current = { sessionId: sid, cols, rows };
-    callbacksRef.current.onResize(cols, rows);
+    if (prev && prev.sessionId === sid && prev.cols === size.cols && prev.rows === size.rows) return;
+    lastSentRef.current = { sessionId: sid, ...size };
+    callbacksRef.current.onResize(size.cols, size.rows);
   };
 
   useEffect(() => {
@@ -118,32 +181,41 @@ export function TerminalCanvas({
     const adapter = (factoryRef.current ?? createXtermAdapter)();
     adapterRef.current = adapter;
     adapter.open(container);
-    // Initial measure: record size for `start` and seed baseline dimensions for active session.
-    adapter.fit();
-    const initCols = Math.max(1, Math.round(adapter.cols));
-    const initRows = Math.max(1, Math.round(adapter.rows));
-    callbacksRef.current.onSizeReady?.({ cols: initCols, rows: initRows });
-    if (callbacksRef.current.sessionId) {
-      lastSentRef.current = { sessionId: callbacksRef.current.sessionId, cols: initCols, rows: initRows };
-    }
+    setLiveAdapter(adapter);
+    // The PTY's size is unknown here (a reattached session keeps its old one), so nothing is
+    // recorded as sent: the first real measurement always goes out.
+    fitAndReport();
 
     const inputDisp = adapter.onData((data) => {
       callbacksRef.current.onInput(data);
     });
-    const unsubOutput = subscribeOutput((bytes) => {
-      adapter.write(bytes);
+    const unsubOutput = subscribeOutput((bytes, source) => {
+      if (source === 'reset') adapter.reset();
+      if (bytes.length > 0) adapter.write(bytes);
     });
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(() => {
-        fitAndReport(true);
+        fitAndReport();
       });
       observer.observe(container);
     }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') fitAndReport();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('resize', fitAndReport);
+    let disposed = false;
+    void document.fonts?.ready.then(() => {
+      if (!disposed) fitAndReport();
+    });
 
     return () => {
+      disposed = true;
       observer?.disconnect();
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('resize', fitAndReport);
       unsubOutput();
       inputDisp.dispose();
       adapter.dispose();
@@ -155,16 +227,24 @@ export function TerminalCanvas({
   // Re-fit when the top drawer opens/closes, when the tab becomes visible, or when a session attaches.
   useEffect(() => {
     if (!active) return;
-    fitAndReport(true);
-    const raf = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame(() => fitAndReport(true)) : 0;
+    fitAndReport();
+    const raf = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame(() => fitAndReport()) : 0;
     return () => {
       if (raf && typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(raf);
     };
   }, [drawerOpen, active, sessionId]);
 
   useEffect(() => {
-    if (active && sessionId && !drawerOpen) adapterRef.current?.focus();
-  }, [active, sessionId, drawerOpen]);
+    adapterRef.current?.setReadOnly?.(!sessionId);
+    if (autoFocus && active && sessionId && !drawerOpen) adapterRef.current?.focus();
+  }, [active, sessionId, drawerOpen, autoFocus]);
 
-  return <div className="terminal-canvas" data-testid="terminal-canvas" ref={containerRef} />;
+  return (
+    <>
+      <div className="terminal-canvas" data-testid="terminal-canvas" ref={containerRef} />
+      {active && sessionId && !drawerOpen && liveAdapter && getLang() === 'ko' && (promptAgent === 'codex' || promptAgent === 'claude') && (
+        <CliPromptGuide key={sessionId} adapter={liveAdapter} agent={promptAgent} onInput={onInput} />
+      )}
+    </>
+  );
 }

@@ -11,6 +11,9 @@ import { debuggerManager } from './debugger';
 import { policyFor, shown, type MaskContext } from '../mask';
 import { dialogs } from './dialogs';
 import { newTabs } from './newtabs';
+import { tabGuard } from './tab-guard';
+import { tabHealth } from './tab-health';
+import { t as i18n } from '../i18n';
 
 export interface ScopeTab {
   id: number;
@@ -18,6 +21,10 @@ export interface ScopeTab {
   title: string;
   url: string;
   current: boolean;
+  /** Chrome has not answered for this tab yet (list_tabs outside the queue). */
+  checking?: boolean;
+  /** Chrome no longer has the tab; it stays listed until the run's own pass removes it. */
+  closed?: boolean;
 }
 
 /** T1, T2…: assigned in the order tabs first appear in a chat and never reused. */
@@ -34,8 +41,8 @@ export class TabScope {
   private ids: number[];
   current: number;
   private controllers = new Map<number, BrowserController>();
-  /** Tabs set up for a run (dialogs answered, tabs they open joining the scope, not discarded), with their earlier autoDiscardable. */
-  private guarded = new Map<number, boolean | undefined>();
+  /** Tabs set up for a run (dialogs answered, tabs they open joining the scope, kept from being discarded by the shared tabGuard). */
+  private guarded = new Set<number>();
   private running = false;
   /** Tabs a page of the scope opened during the run, not yet reported to the model. */
   private openedByPage: number[] = [];
@@ -58,6 +65,8 @@ export class TabScope {
       onAgentTabClosed?: (tabId: number) => void;
       onTabUsed?: (tabId: number) => void;
       onTabReplaced?: (oldId: number, newId: number) => void;
+      /** Adopt a tab a page opened only when Chrome names one of this scope's tabs as its opener (MCP lanes). */
+      ownOpenerOnly?: boolean;
     } = {},
   ) {
     this.ids = [...new Set(ids)];
@@ -169,9 +178,10 @@ export class TabScope {
     }
     if (this.current === oldId) this.current = newId;
     if (this.running && this.guarded.has(oldId)) {
-      this.unguard(oldId);
-      void this.guard(newId);
+      this.unguard(oldId, false);
+      void this.guard(newId, oldId);
     }
+    tabHealth.move(oldId, newId);
     this.opts.onTabReplaced?.(oldId, newId);
     this.changed();
   }
@@ -193,7 +203,7 @@ export class TabScope {
   /** One line per tab for the model. */
   /** One line per tab; each address masked under the policy of its own site. */
   static describe(tabs: ScopeTab[], ctx: MaskContext): string {
-    return tabs.map((t) => `${t.alias} "${t.title ? shown('text', t.title, policyFor(t.url, ctx)) : '(no title)'}" — ${t.url ? shown('url', t.url, policyFor(t.url, ctx)) : '(empty)'}${t.current ? ' (current)' : ''}${isControllableUrl(t.url) ? '' : ' (cannot be controlled; navigate it to a web page first)'}`).join('\n');
+    return tabs.map((t) => (t.checking ? `${t.alias} ${i18n('(확인 중)', '(checking)')}` : t.closed ? `${t.alias} ${i18n('(닫힘)', '(closed)')}` : `${t.alias} "${t.title ? shown('text', t.title, policyFor(t.url, ctx)) : '(no title)'}" — ${t.url ? shown('url', t.url, policyFor(t.url, ctx)) : '(empty)'}${t.current ? ' (current)' : ''}${isControllableUrl(t.url) ? '' : ' (cannot be controlled; navigate it to a web page first)'}`)).join('\n');
   }
 
   /** Counts still-open agent-opened (closable) tabs in scope, pruning any closed externally. */
@@ -211,10 +221,23 @@ export class TabScope {
     return alive;
   }
 
+  /** Ends when the open before it has made its tab (or failed): the limit check and the create run one at a time. */
+  private openGate: Promise<unknown> = Promise.resolve();
+
   /** Opens url in a new background tab next to the current one; the tab joins the scope and becomes current. */
   async open(url: string): Promise<number> {
     // Checked before the tab exists, so a refused address leaves no empty tab behind.
     url = webUrl(url);
+    // The count is awaited, so two opens at limit-1 would both pass it: each waits for the one before.
+    const made = this.openGate.then(() => this.createAgentTab());
+    this.openGate = made.catch(() => undefined);
+    const id = await made;
+    await this.browser(id).navigate(url);
+    return id;
+  }
+
+  /** The limit check and the new blank tab, entered in the scope in the same step. */
+  private async createAgentTab(): Promise<number> {
     if (Number.isFinite(this.maxAgentTabs) && (await this.countAliveClosable()) >= this.maxAgentTabs) {
       throw new Error(
         `Agent tab limit reached (${this.maxAgentTabs} tabs open). Close an unused tab and try again.`,
@@ -228,7 +251,6 @@ export class TabScope {
     this.closable.add(tab.id);
     this.opts.onAgentTabOpened?.(tab.id);
     this.switchTo(tab.id);
-    await this.browser(tab.id).navigate(url);
     return tab.id;
   }
 
@@ -266,30 +288,27 @@ export class TabScope {
   end() {
     this.running = false;
     chrome.tabs.onReplaced.removeListener(this.onReplaced);
-    for (const id of [...this.guarded.keys()]) this.unguard(id);
+    for (const id of [...this.guarded]) this.unguard(id);
   }
 
-  private async guard(id: number) {
+  /** `movedFrom`: the tab replaces that one, so the discard guard moves with it instead of starting again. */
+  private async guard(id: number, movedFrom?: number) {
     if (this.guarded.has(id)) return;
-    this.guarded.set(id, undefined);
+    this.guarded.add(id);
     // Answer page dialogs, and add the tabs and windows the page opens to the scope.
     dialogs.begin(id);
-    newTabs.begin(id, (opened) => this.pageOpened(opened));
+    newTabs.begin(id, (opened) => this.pageOpened(opened), { ownOpener: this.opts.ownOpenerOnly, owner: this });
     void debuggerManager.setFocusEmulation(id, true);
-    // A background tab must not be discarded to save memory halfway through a run.
-    const tab = await chrome.tabs.get(id).catch(() => null);
-    if (!tab || !this.guarded.has(id)) return;
-    this.guarded.set(id, tab.autoDiscardable);
-    if (tab.autoDiscardable !== false) await chrome.tabs.update(id, { autoDiscardable: false }).catch(() => {});
+    // A background tab must not be discarded to save memory halfway through a run. A failure to set this is recorded by the guard and does not stop the run.
+    await (movedFrom === undefined ? tabGuard.acquire(id, this) : tabGuard.move(movedFrom, id, this));
   }
 
-  private unguard(id: number) {
-    const was = this.guarded.get(id);
+  private unguard(id: number, release = true) {
     this.guarded.delete(id);
+    if (release) tabGuard.release(id, this);
     dialogs.end(id);
-    newTabs.end(id);
+    newTabs.end(id, this);
     void debuggerManager.setFocusEmulation(id, false);
-    if (was !== false) void chrome.tabs.update(id, { autoDiscardable: true }).catch(() => {});
   }
 
   private changed() {

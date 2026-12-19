@@ -2,7 +2,7 @@
 
 [← README](../README.ko.md)
 
-`mcp-bridge/`는 Claude Code, Codex 같은 MCP 클라이언트가 이 확장의 브라우저 도구(`get_page`, `click`, `type`, `navigate`, `screenshot`, `get_html`, `load_all`, `search_text`, `run_steps`, `fill_form`, `ask_page`, `list_images`, `view_images`, `list_tabs`, `check_links`, `inspect_request`, `list_requests`, `get_request`, 켜 두면 Recon 도구 `resend_request`·`endpoint_map`·`check_security_headers`·`get_storage`·`search_sources`·`get_source`·`list_sockets`·`get_frames`·`compare_access` …)를 내 Chrome에서 쓰게 하는 MCP 서버입니다.
+`mcp-bridge/`는 Claude Code, Codex 같은 MCP 클라이언트가 이 확장의 브라우저 도구(`get_page`, `click`, `type`, `navigate`, `screenshot`, `get_html`, `load_all`, `search_text`, `run_steps`, `fill_form`, `ask_page`, `list_images`, `view_images`, `view_hidden`, `list_tabs`, `check_links`, `inspect_request`, `list_requests`, `get_request`, 켜 두면 Recon 도구 `resend_request`·`endpoint_map`·`check_security_headers`·`get_storage`·`search_sources`·`get_source`·`list_sockets`·`get_frames`·`compare_access` …)를 내 Chrome에서 쓰게 하는 MCP 서버입니다.
 
 ```
 Claude Code / Codex ─(MCP stdio)─> mcp-bridge ─(127.0.0.1 WebSocket + 토큰)─> 사이드 패널 ─> 채팅과 같은 도구
@@ -138,7 +138,7 @@ Chrome에서 **사이드 패널을 열어 둔 채로** 클라이언트를 실행
 - 사이트 제한과 링크 점검 스위치(설정 → 사이트 제한).
 - 결제·구매·삭제·전송 버튼 클릭(그런 폼에서 Enter 포함)은 **허용 / 거부**를 기다립니다. 막대는 패널의 모든 탭 위에 뜨고 시스템 알림도 옵니다. 거부하면 다시 시도하지 말라는 오류가 클라이언트에 돌아갑니다. 설정 → 에이전트의 "누르기 전에 물어보기"가 채팅과 클라이언트에 함께 적용됩니다.
 - `run_steps`와 `fill_form`은 위험한 단계마다 한 번 부를 때처럼 묻고(막대에 단계가 나옵니다), 거부된 단계가 있으면 실행 전체가 거부로 끝납니다. `ask_page`는 모델 연결이 있을 때만 넘기며, 설정 → 모델에서 고른 읽기 모델로 읽습니다.
-- 동작 뒤에 CAPTCHA나 봇 확인이 뜨면 패널에 **탭으로 가기** 버튼이 있는 알림과 시스템 알림이 뜨고, 호출은 직접 풀 때까지 최대 90초 기다린 뒤 새 페이지를 돌려주거나 아직 떠 있다고 알립니다. 클라이언트에게는 절대 풀려고 하지 말라고 알립니다.
+- 동작 뒤에 CAPTCHA나 봇 확인이 뜨면 패널에 **탭으로 가기** 버튼이 있는 알림과 시스템 알림이 뜨고, 호출은 직접 풀 때까지 최대 10분 기다린 뒤 새 페이지를 돌려주거나 아직 떠 있다고 알립니다. 클라이언트에게는 절대 풀려고 하지 말라고 알립니다.
 - 호출은 한 번에 하나씩 실행됩니다. 채팅이나 자동화 실행이 브라우저를 쓰는 동안에는 "busy"로 거절됩니다.
 - `web_search`와 `present_table`은 넘기지 않습니다. 웹 검색과 표는 클라이언트가 직접 합니다. `load_all`이 모은 글과 `list_images`의 번호는 클라이언트마다 따로 둡니다. 한 탭의 두 클라이언트는 서로의 것을 보지 못하고, 연결이 끊긴 클라이언트의 것은 지웁니다. 결과는 텍스트이며, `screenshot`(긴 페이지 전체 한 장은 `overview: true`, 긴 페이지는 여러 열로, 다음 장은 `overview_page`, 화면 높이 조각은 `part`/`parts`), `view_images`(고른 이미지를 모은 한 장), `read_file`로 읽은 이미지 파일만 이미지로 돌아갑니다.
 

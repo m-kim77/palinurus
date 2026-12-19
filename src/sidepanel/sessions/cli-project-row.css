@@ -1,0 +1,13 @@
+/* The folder-protection sign: beside a CLI project row and beside a CLI in the ＋ menu. Its reasons are its hover text. */
+.ss-protect-sign { flex: none; display: inline-flex; align-items: center; font-size: 11px; line-height: 1.4; padding: 0 3px; cursor: help; white-space: nowrap; }
+.ss-protect-sign.green { color: var(--accent-text); }
+
+/* The project row inside another bar: a chip, no row and no border of its own. */
+.ss-project-inline { flex: 0 1 auto; min-width: 0; display: inline-flex; }
+.ss-project-inline > .ss-project.ss-project { padding: 0; border: 0; gap: 4px; min-width: 0; }
+.ss-project-inline .ss-project-main { height: 24px; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+/* The one-time "terminal moved" notice as one thin line. */
+.ss-moved.ss-moved-line { align-items: center; gap: 6px; margin: 4px 10px 0; padding: 2px 4px 2px 8px; font-size: 11.5px; line-height: 1.3; border-radius: 7px; }
+/* Chips on the session line keep it one line. */
+.ss-line .ss-project-inline { flex: 0 1 auto; }
+.ss-tabs-chip { flex: none; font-size: 11px; padding: 0 5px; }

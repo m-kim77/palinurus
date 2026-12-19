@@ -64,6 +64,27 @@ beforeEach(() => {
 });
 
 describe('TabScope', () => {
+  it('two opens that start together cannot exceed the agent-tab limit by one', async () => {
+    const scope = new TabScope([1], 1, new Map(), { maxAgentTabs: 2 });
+    await scope.open('https://example.com/a');
+    const results = await Promise.allSettled([scope.open('https://example.com/b'), scope.open('https://example.com/c')]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(String(refused.reason)).toMatch(/Agent tab limit reached/);
+    expect(creates).toHaveLength(2);
+  });
+
+  it('a failed create gives its place back to the next open', async () => {
+    const scope = new TabScope([1], 1, new Map(), { maxAgentTabs: 1 });
+    const create = chrome.tabs.create;
+    chrome.tabs.create = (async () => {
+      throw new Error('boom');
+    }) as never;
+    await expect(scope.open('https://example.com/a')).rejects.toThrow('boom');
+    chrome.tabs.create = create;
+    await expect(scope.open('https://example.com/b')).resolves.toBeTypeOf('number');
+  });
+
   it('names tabs T1, T2… once per chat and resolves what the model writes', () => {
     const aliases = new Map<number, number>();
     const scope = new TabScope([1, 2], 1, aliases);
@@ -106,6 +127,23 @@ describe('TabScope', () => {
     expect(updates).toContainEqual([1, { autoDiscardable: true }]);
   });
 
+  it('shares the discard guard between scopes and moves it to the new id when Chrome replaces a tab', async () => {
+    const a = new TabScope([2], 2, new Map());
+    const b = new TabScope([2], 2, new Map());
+    await a.begin();
+    await b.begin();
+    a.end();
+    // b still uses the tab: a's cleanup must not unguard it.
+    expect(updates).not.toContainEqual([2, { autoDiscardable: true }]);
+    open.set(9, { ...open.get(2)!, id: 9, autoDiscardable: true });
+    open.delete(2);
+    b.replace(2, 9);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(updates).toContainEqual([9, { autoDiscardable: false }]);
+    b.end();
+    expect(updates).toContainEqual([9, { autoDiscardable: true }]);
+  });
+
   it('keeps a tab the page opens during a run in the background and adds it to the scope', async () => {
     const changes: number[][] = [];
     // T2 is in the background; the user looks at tab 1.
@@ -120,7 +158,8 @@ describe('TabScope', () => {
     expect(scope.all()).toEqual([1, 2, 60]);
     expect(scope.current).toBe(2);
     expect(changes.at(-1)).toEqual([1, 2, 60]);
-    // The tab the user was looking at comes back to the front; nothing is loaded into the opener.
+    // The tab the user was looking at comes back to the front (after its own switch was noted); nothing is loaded into the opener.
+    await new Promise((r) => setTimeout(r, 0));
     expect(updates).toContainEqual([1, { active: true }]);
     expect(updates.some(([, p]) => 'url' in p)).toBe(false);
     expect(await scope.takeOpened({ rawSites: [] })).toEqual(['T3 — https://example.com/popup']);
@@ -163,6 +202,43 @@ describe('TabScope', () => {
     expect(scope.has(63)).toBe(false);
     scope.end();
   });
+
+  it('an MCP lane adopts a tab whose address differs only when Chrome names one of its tabs as the opener', async () => {
+    // Tab 2 is the lane's; tab 3 is not watched (another session's, or the user's).
+    const scope = new TabScope([2], 2, new Map(), { ownOpenerOnly: true });
+    await scope.begin();
+    await new Promise((r) => setTimeout(r, 0));
+    // Tab 2 asks to open a page; a tab with another address comes, opened by tab 3: not the lane's.
+    for (const f of onDebuggerEvent) f({ tabId: 2 }, 'Page.windowOpen', { url: 'https://example.com/asked' });
+    open.set(64, { id: 64, title: '', url: 'https://example.com/other', windowId: 1, index: 3 });
+    for (const f of onCreated) f({ id: 64, openerTabId: 3, url: 'https://example.com/other', windowId: 1 });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(scope.has(64)).toBe(false);
+    // A redirected tab Chrome says tab 2 opened is the lane's.
+    open.set(65, { id: 65, title: '', url: 'https://example.com/redirected', windowId: 1, index: 4 });
+    for (const f of onCreated) f({ id: 65, openerTabId: 2, url: 'https://example.com/redirected', windowId: 1 });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(scope.has(65)).toBe(true);
+    // A blank tab with no opener (one the extension made for another session) is never paired, not even with window.open('').
+    for (const f of onDebuggerEvent) f({ tabId: 2 }, 'Page.windowOpen', { url: '' });
+    open.set(66, { id: 66, title: '', url: 'about:blank', windowId: 1, index: 5 });
+    for (const f of onCreated) f({ id: 66, url: 'about:blank', windowId: 1 });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(scope.has(66)).toBe(false);
+    scope.end();
+  });
+
+  it('a chat scope still takes a redirected tab by elimination, as before', async () => {
+    const scope = new TabScope([2], 2, new Map());
+    await scope.begin();
+    await new Promise((r) => setTimeout(r, 0));
+    for (const f of onDebuggerEvent) f({ tabId: 2 }, 'Page.windowOpen', { url: 'https://example.com/asked2' });
+    open.set(67, { id: 67, title: '', url: 'https://example.com/landed', windowId: 1, index: 6 });
+    for (const f of onCreated) f({ id: 67, openerTabId: 1, url: 'https://example.com/landed', windowId: 1 });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(scope.has(67)).toBe(true);
+    scope.end();
+  });
 });
 
 describe('tab tools', () => {
@@ -170,11 +246,11 @@ describe('tab tools', () => {
 
   it('are offered and explained only when the chat has a tab scope', () => {
     const scope = new TabScope([1], 1, new Map());
-    const names = (c: object) => getToolDefs({ folders: [], vision: false, ...c }).map((t) => t.name);
+    const names = (c: object) => getToolDefs({ vision: false, ...c }).map((t) => t.name);
     expect(names({})).not.toContain('switch_tab');
     expect(names({ tabs: scope })).toEqual(expect.arrayContaining(['list_tabs', 'switch_tab', 'open_tab']));
-    expect(buildSystemPrompt({ folders: [], vision: false })).not.toContain('switch_tab');
-    expect(buildSystemPrompt({ folders: [], vision: false, tabs: scope })).toContain('You work only in the tabs the user gave you');
+    expect(buildSystemPrompt({ vision: false })).not.toContain('switch_tab');
+    expect(buildSystemPrompt({ vision: false, tabs: scope })).toContain('You work only in the tabs the user gave you');
   });
 
   it('list_tabs shows only the scope; switch_tab refuses any other tab', async () => {

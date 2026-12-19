@@ -63,7 +63,22 @@ export function globallyMasked({ type, value }: Pick<PersonalField, 'type' | 'va
 
 /** Never let a page echo escape while a fresh panel cannot reconstruct an active text mask. */
 export const personalMasksByTab = new Map<number, Map<string, Set<string>>>();
+/**
+ * What the panel could not restore of its masks. An entry made by missingOnTab belongs to one tab's
+ * document; any other entry (a vault field that cannot be read, a failed restore) has no known
+ * scope, so it holds back every run. See masksMissingFor.
+ */
 export const missingPersonalIds = new Set<string>();
+const TAB_ENTRY = 'tab:';
+/** The entry for a failure known to concern only `tabId`'s document. */
+export const missingOnTab = (tabId: number) => `${TAB_ENTRY}${tabId}`;
+/** Whether a run working in `tabIds` must be held back: an entry of unknown scope, or one of its own tabs. */
+export function masksMissingFor(tabIds: Iterable<number>): boolean {
+  if (!missingPersonalIds.size) return false;
+  const own = new Set([...tabIds].map(missingOnTab));
+  for (const id of missingPersonalIds) if (!id.startsWith(TAB_ENTRY) || own.has(id)) return true;
+  return false;
+}
 /** Globally-masked variants of every value filled through fill_personal, by owning MCP session.
  * They outlive documents: a confirmation page or a recorded POST body still holds the value.
  * They end with the session (releasePersonalSessionMasks) or when the panel closes. */
