@@ -1,10 +1,23 @@
 // The ＋ menu's inputs, read from the settings and the terminal controller. Pure.
+import { ACCOUNT_CLIS, type AccountCli } from '../../lib/accounts';
+import type { ProtectionStatus } from '../../lib/native/protocol';
 import type { Settings } from '../../lib/settings';
+import { worstProtection } from '../terminal-protection';
 import type { TerminalController } from '../terminal-hook';
 import { openSessionsOf, type AccountOf } from './session-accounts';
 import { newSessionCandidates, type CandidateInput, type NewSessionCandidates } from './newSessionCandidates';
 
 type TerminalFacts = Pick<TerminalController, 'connectionState' | 'hello' | 'sessions'>;
+
+/** Per CLI, the worst folder protection the helper reported for its running sessions. */
+function protectionOf(sessions: TerminalFacts['sessions']): Partial<Record<AccountCli, ProtectionStatus>> {
+  return Object.fromEntries(
+    ACCOUNT_CLIS.flatMap((cli) => {
+      const worst = worstProtection(sessions.filter((s) => s.agent === cli).map((s) => s.protection));
+      return worst ? [[cli, worst]] : [];
+    }),
+  );
+}
 
 export function candidateInput(settings: Settings, terminal: TerminalFacts, accountOf?: AccountOf, chatTabs: Readonly<Record<string, number>> = {}): CandidateInput {
   return {
@@ -17,6 +30,7 @@ export function candidateInput(settings: Settings, terminal: TerminalFacts, acco
       ...Object.entries(chatTabs).flatMap(([providerId, n]) => Array.from({ length: n }, () => ({ kind: 'chat' as const, providerId }))),
       ...openSessionsOf(terminal.sessions, accountOf),
     ],
+    protectionOf: protectionOf(terminal.sessions),
   };
 }
 

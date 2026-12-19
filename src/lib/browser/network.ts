@@ -3,6 +3,30 @@ import { t } from '../i18n';
 import { maskedUrl } from '../mask/shown';
 import { FrameStore } from '../recon/frames';
 
+interface LocationHint {
+  url?: string;
+  lineNumber?: number;
+}
+
+/** Use only the passive event. Omit query strings, fragments, paths and inline code. */
+function initiatorLabels(info?: LocationHint & { type?: string; stack?: { callFrames?: LocationHint[] } }): string[] | undefined {
+  if (!info) return;
+  const labels: string[] = [];
+  for (const frame of [info, ...(info.stack?.callFrames ?? []).slice(0, 8)]) {
+    if (!frame.url) continue;
+    let location: URL;
+    try { location = new URL(frame.url); } catch { continue; }
+    if (!['http:', 'https:'].includes(location.protocol)) continue;
+    const file = location.pathname.split('/').pop() || 'document';
+    if (!/^[a-zA-Z0-9_.@-]{1,96}$/.test(file)) continue;
+    const line = frame.lineNumber;
+    const label = line != null && Number.isSafeInteger(line) && line >= 0 ? file + ':' + (line + 1) : file;
+    if (labels.at(-1) !== label) labels.push(label);
+  }
+  if (labels.length) return labels;
+  if (info.type && ['script', 'parser', 'preload', 'preflight'].includes(info.type)) return [info.type];
+}
+
 export interface NetEntry {
   key: string;
   requestId: string;
@@ -13,6 +37,8 @@ export interface NetEntry {
   method: string;
   url: string;
   resourceType: string;
+  /** Short locations already reported with the request. No source bodies or full URLs. */
+  initiator?: string[];
   startedAt: number;
   endedAt?: number;
   requestHeaders: Record<string, string>;
@@ -257,6 +283,7 @@ export class NetworkLog {
           method: p.request.method,
           url: p.request.url,
           resourceType: p.type ?? 'Other',
+          initiator: initiatorLabels(p.initiator),
           startedAt: now,
           requestHeaders: { ...(p.request.headers ?? {}), ...(this.extraReq.get(p.requestId) ?? {}) },
           postData: p.request.postData,

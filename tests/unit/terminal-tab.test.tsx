@@ -267,6 +267,18 @@ describe('TerminalTab', () => {
     expect(ctrl.startSession).toHaveBeenCalledWith(expect.objectContaining({ workspace_id: 'w-assist', agent: 'claude', resume: true }));
   });
 
+  it('in tabs mode an ended session shows its bar without the start form until the user asks for other settings', () => {
+    const { ctrl } = makeTerminalMock({ exited: { session_id: 'ended', workspace_id: 'w-assist', agent: 'claude', code: 0 } });
+    const adapter = makeFakeAdapter(96, 30);
+    act(() => root.render(<TerminalTab active settings={{ ...DEFAULT_SETTINGS, sessionScreen: true, terminal: { enabled: true } }}
+      saveSettings={vi.fn(async () => {})} terminal={ctrl} bridge={makeBridgeMock()} openSettings={vi.fn()} isMac
+      terminalFactory={() => adapter} />));
+    expect(host.querySelector('[data-testid="terminal-exited"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="terminal-start"]')).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="terminal-start-other"]')!.click());
+    expect(host.querySelector('[data-testid="terminal-start"]')).not.toBeNull();
+  });
+
   it('shows the helper error message as plain text', () => {
     const { ctrl } = makeTerminalMock({ lastError: 'claude is not installed <img src=x onerror=alert(1)>' });
     const adapter = makeFakeAdapter(96, 30);

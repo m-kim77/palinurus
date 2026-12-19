@@ -49,6 +49,11 @@ const folderSource = (id: string): FolderSource => ({ id, name: id, kind: 'handl
 let host: HTMLDivElement;
 let root: Root;
 const q = (sel: string) => host.querySelector<HTMLElement>(sel);
+const chooseLevel = (id: string, level: string) => act(async () => {
+  const select = q(`[data-testid="rights-level-${id}"]`) as HTMLSelectElement;
+  select.value = level;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+});
 const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 const render = (props: { laneId?: string; keepAs?: SessionRef | null; external?: boolean; running?: boolean }) =>
   act(async () => root.render(<ProjectRow laneId={props.laneId ?? 'lane-1'} running={props.running ?? false} connected={[]} keepAs={props.keepAs} external={props.external} />));
@@ -208,7 +213,7 @@ describe('a chat lane after a panel reload', () => {
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await flush();
-    await act(async () => q(`[data-testid="rights-${docs}-ro"]`)!.click());
+    await chooseLevel(docs, 'ro');
     await act(async () => q('[data-testid=rights-apply]')!.click());
     await flush();
     await flush();
@@ -235,7 +240,7 @@ describe('the rights sheet on an external session', () => {
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await flush();
-    await act(async () => q(`[data-testid="rights-${docs}-ro"]`)!.click());
+    await chooseLevel(docs, 'ro');
     await act(async () => q('[data-testid=rights-apply]')!.click());
     await flush();
     await flush();
@@ -263,7 +268,7 @@ describe('the rights sheet on an external session', () => {
     await flush();
     // Raising is not offered; lowering is.
     expect(q(`[data-testid="rights-${docs}-rw"]`)?.hasAttribute('disabled')).toBe(true);
-    await act(async () => q(`[data-testid="rights-${docs}-off"]`)!.click());
+    await chooseLevel(docs, 'off');
     await act(async () => q('[data-testid=rights-apply]')!.click());
     await flush();
     await flush();

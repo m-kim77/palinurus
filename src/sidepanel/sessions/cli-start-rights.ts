@@ -5,10 +5,9 @@ import { buildSessionRights } from '../terminal-protection';
 import type { AppliedProject } from './applied-project';
 import type { StartedRights } from './session-starts';
 
-/** What the start form has chosen: the project and its levels (none: no project), and the internet choice (undefined: the mode's default). */
+/** What the start form has chosen: the project and its levels (none: no project). */
 export interface CliRightsChoice {
   applied?: AppliedProject;
-  internet?: boolean;
 }
 
 const NO_FOLDERS_GRANT: LaneGrant = { projectId: '', version: 0, folders: [] };

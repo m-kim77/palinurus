@@ -20,8 +20,7 @@ describe('SessionTabs', () => {
   const onSelect = vi.fn();
   const onAdd = vi.fn();
   const onShowAll = vi.fn();
-  const render = (over: Partial<SessionTabsProps> = {}) =>
-    act(() => root.render(<SessionTabs tabs={tabs} activeId="a" onSelect={onSelect} onAdd={onAdd} onShowAll={onShowAll} {...over} />));
+  const render = (over: Partial<SessionTabsProps> = {}) => act(() => root.render(<SessionTabs tabs={tabs} activeId="a" onSelect={onSelect} onAdd={onAdd} onShowAll={onShowAll} {...over} />));
   const tab = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid=session-tab-${id}]`)!;
   const press = (el: Element, key: string) => act(() => void el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
 
@@ -144,5 +143,60 @@ describe('SessionTabs', () => {
 
     expect(host.querySelectorAll('[role=tab]')).toHaveLength(0);
     expect(host.querySelector('[data-testid=session-add]')).not.toBeNull();
+  });
+
+  describe('close button', () => {
+    const closable: SessionTabItem[] = tabs.map((item) => ({ ...item, closable: item.id !== 'd' }));
+    const x = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid=session-tab-close-${id}]`);
+
+    it('renders no ✕ without onClose, nor for tabs that are not closable', () => {
+      render({ tabs: closable });
+      expect(host.querySelectorAll('.ss-tab-x')).toHaveLength(0);
+
+      render({ tabs: closable, onClose: vi.fn() });
+      expect(x('a')).not.toBeNull();
+      expect(x('d')).toBeNull();
+    });
+
+    it('closes with the ✕ and never selects', () => {
+      const onClose = vi.fn();
+      render({ tabs: closable, onClose });
+
+      act(() => x('b')!.click());
+
+      expect(onClose).toHaveBeenCalledWith('b');
+      expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it('keeps the ✕ outside the tab button and labels it in Korean', () => {
+      render({ tabs: closable, onClose: vi.fn() });
+
+      expect(tab('b').contains(x('b'))).toBe(false);
+      expect(x('b')!.getAttribute('aria-label')).toBe('agy2 ① 닫기');
+    });
+
+    it('disables the ✕ with its reason when closeDisabled', () => {
+      const onClose = vi.fn();
+      const items = closable.map((item) => (item.id === 'a' ? { ...item, closeDisabled: true, closeTitle: '실행 중에는 닫을 수 없습니다' } : item));
+      render({ tabs: items, onClose });
+
+      expect(x('a')!.disabled).toBe(true);
+      expect(x('a')!.title).toBe('실행 중에는 닫을 수 없습니다');
+      act(() => x('a')!.click());
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('closes a focused closable tab with Delete or Backspace, but not a disabled or plain one', () => {
+      const onClose = vi.fn();
+      const items = closable.map((item) => (item.id === 'a' ? { ...item, closeDisabled: true } : item));
+      render({ tabs: items, onClose });
+
+      press(tab('b'), 'Delete');
+      press(tab('c'), 'Backspace');
+      press(tab('a'), 'Delete');
+      press(tab('d'), 'Delete');
+
+      expect(onClose.mock.calls.map((c) => c[0])).toEqual(['b', 'c']);
+    });
   });
 });

@@ -4,6 +4,7 @@ import { AllSessionsMenu } from '../../sessions/AllSessionsMenu';
 import { allSessions, helperIdOf, tabIdOf, type CliTab } from '../../sessions/cli-tabs';
 import { NewSessionMenu } from '../../sessions/NewSessionMenu';
 import type { NewSessionCandidates } from '../../sessions/newSessionCandidates';
+import { SessionPopover } from '../../sessions/SessionPopover';
 import { SessionTabs } from '../../sessions/SessionTabs';
 import type { SessionPop } from './types';
 
@@ -39,7 +40,7 @@ export function TerminalSessionTabBar({ tabs, candidates, selectedSessionId, men
         allOpen={menu === 'all'}
       />
       {menu === 'add' && (
-        <div className="ss-pop">
+        <SessionPopover onDismiss={() => setMenu(null)}>
           <NewSessionMenu
             candidates={candidates}
             hideModels
@@ -50,10 +51,10 @@ export function TerminalSessionTabBar({ tabs, candidates, selectedSessionId, men
             }}
             onClose={() => setMenu(null)}
           />
-        </div>
+        </SessionPopover>
       )}
       {menu === 'all' && (
-        <div className="ss-pop">
+        <SessionPopover onDismiss={() => setMenu(null)}>
           <AllSessionsMenu
             tabs={allSessions(tabs)}
             activeId={activeId}
@@ -64,7 +65,7 @@ export function TerminalSessionTabBar({ tabs, candidates, selectedSessionId, men
             onOpenStartSetting={openStartSetting}
             onClose={() => setMenu(null)}
           />
-        </div>
+        </SessionPopover>
       )}
     </div>
   );

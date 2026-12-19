@@ -71,13 +71,36 @@ export function Item({
           )}
         </div>
       );
-    case 'assistant':
+    case 'assistant': {
+      const rating = !item.streaming && item.runId && onRate && (
+        <div className="rating-row" data-testid="msg-rating">
+          <button
+            className={`icon-btn${item.rating === 'up' ? ' rated' : ''}`}
+            data-testid="rate-up"
+            aria-pressed={item.rating === 'up'}
+            title={t('좋아요 (사용량 대시보드에 기록)', 'Helpful (recorded in local Usage dashboard)')}
+            onClick={() => onRate(item.id, item.runId!, 'up')}
+          >
+            👍
+          </button>
+          <button
+            className={`icon-btn${item.rating === 'down' ? ' rated' : ''}`}
+            data-testid="rate-down"
+            aria-pressed={item.rating === 'down'}
+            title={t('아쉬워요 (사용량 대시보드에 기록)', 'Not helpful (recorded in local Usage dashboard)')}
+            onClick={() => onRate(item.id, item.runId!, 'down')}
+          >
+            👎
+          </button>
+        </div>
+      );
       return (
         <>
           {item.model && (
             <div className="msg-head" data-testid="msg-model">
               <b>{item.model.model || item.model.name}</b>
               <span className={`badge ${item.model.local ? 'local' : 'api'}`}>{item.model.local ? t('로컬', 'Local') : 'API'}</span>
+              {rating}
             </div>
           )}
           <div className={`msg assistant${item.streaming ? ' streaming' : ''}`} data-testid={item.streaming ? 'msg-streaming' : 'msg-assistant'}>
@@ -93,30 +116,10 @@ export function Item({
               </div>
             )}
           </div>
-          {!item.streaming && item.runId && onRate && (
-            <div className="rating-row" data-testid="msg-rating">
-              <button
-                className={`icon-btn${item.rating === 'up' ? ' rated' : ''}`}
-                data-testid="rate-up"
-                aria-pressed={item.rating === 'up'}
-                title={t('좋아요 (사용량 대시보드에 기록)', 'Helpful (recorded in local Usage dashboard)')}
-                onClick={() => onRate(item.id, item.runId!, 'up')}
-              >
-                👍
-              </button>
-              <button
-                className={`icon-btn${item.rating === 'down' ? ' rated' : ''}`}
-                data-testid="rate-down"
-                aria-pressed={item.rating === 'down'}
-                title={t('아쉬워요 (사용량 대시보드에 기록)', 'Not helpful (recorded in local Usage dashboard)')}
-                onClick={() => onRate(item.id, item.runId!, 'down')}
-              >
-                👎
-              </button>
-            </div>
-          )}
+          {!item.model && rating}
         </>
       );
+    }
     case 'tool':
       return (
         <div className={`msg tool ${item.status}`} data-testid="msg-tool" data-status={item.status}>

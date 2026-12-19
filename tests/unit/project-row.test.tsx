@@ -70,8 +70,12 @@ async function pickProject(id: string) {
     select.dispatchEvent(new Event('change', { bubbles: true }));
   });
 }
-const radio = (folder: string, level: string) => q<HTMLInputElement>(`[data-testid="rights-${folder}-${level}"]`);
-const choose = (folder: string, level: string) => click(radio(folder, level));
+const option = (folder: string, level: string) => q<HTMLOptionElement>(`[data-testid="rights-${folder}-${level}"]`);
+const choose = (folder: string, level: string) => act(async () => {
+  const select = q<HTMLSelectElement>(`[data-testid="rights-level-${folder}"]`)!;
+  select.value = level;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+});
 const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 
 /** A project "shop" with two registered folders. */
@@ -124,7 +128,7 @@ describe('the project row and the folder-rights sheet', () => {
     const { projectId, docs, photos } = await seed();
     await render();
     await openSheet(projectId);
-    expect(radio(docs, 'off')?.checked).toBe(true);
+    expect(option(docs, 'off')?.selected).toBe(true);
     await choose(docs, 'rw');
     await choose(photos, 'ro');
     await click(q('[data-testid=rights-apply]'));
@@ -150,8 +154,8 @@ describe('the project row and the folder-rights sheet', () => {
     // Another conversation tab: a fresh row, same project.
     await act(async () => root.render(<ProjectRow key="second" laneId="lane-2" running={false} connected={[]} />));
     await openSheet(projectId);
-    expect(radio(docs, 'rw')?.checked).toBe(true);
-    expect(radio(photos, 'ro')?.checked).toBe(true);
+    expect(option(docs, 'rw')?.selected).toBe(true);
+    expect(option(photos, 'ro')?.selected).toBe(true);
     // The first session keeps its own, and the second has none until it applies.
     expect(laneGrantOf('lane-1')?.folders.map((f) => f.level)).toEqual(['rw', 'ro']);
     expect(laneGrantOf('lane-2')).toBeUndefined();
@@ -244,9 +248,9 @@ describe('the project row and the folder-rights sheet', () => {
     await openSheet();
     expect(q('[data-testid=rights-running-note]')).not.toBeNull();
     expect(q<HTMLSelectElement>('[data-testid=rights-project]')?.disabled).toBe(true);
-    expect(radio(photos, 'rw')?.disabled).toBe(true);
-    expect(radio(photos, 'ro')?.disabled).toBe(false);
-    expect(radio(docs, 'rw')?.disabled).toBe(false);
+    expect(option(photos, 'rw')?.disabled).toBe(true);
+    expect(option(photos, 'ro')?.disabled).toBe(false);
+    expect(option(docs, 'rw')?.disabled).toBe(false);
     expect(q('[data-testid=rights-add-folder]')).toBeNull();
     await choose(docs, 'ro');
     await choose(photos, 'off');

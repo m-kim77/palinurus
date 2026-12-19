@@ -2,6 +2,8 @@
 // Pure: the caller reads settings, the helper's hello and the open tabs and passes them in.
 import { t } from '../../lib/i18n';
 import { ACCOUNT_CLIS, ACCOUNT_ENV_NAMES, MAX_TABS_PER_ACCOUNT, canOpenAccountTab, type Account, type AccountCli } from '../../lib/accounts';
+import type { ProtectionStatus } from '../../lib/native/protocol';
+import { isProtectionWarning } from '../terminal-protection';
 
 export const CLI_LABELS: Readonly<Record<AccountCli, string>> = {
   codex: 'Codex',
@@ -29,6 +31,8 @@ export interface CandidateInput {
   accounts: readonly Account[];
   providers: readonly { id: string; name: string; model: string }[];
   open: readonly OpenSession[];
+  /** The folder protection the helper reported for a CLI's running sessions (the worst one); absent when none was seen. */
+  protectionOf?: Readonly<Partial<Record<AccountCli, ProtectionStatus>>>;
 }
 
 export interface ModelCandidate {
@@ -55,6 +59,8 @@ export interface CliGroup {
   cli: AccountCli;
   label: string;
   accounts: AccountCandidate[];
+  /** A folder-protection warning seen on this CLI's running sessions (orange or red only): shown as a sign, explained on hover. */
+  protection?: ProtectionStatus;
 }
 
 export interface NewSessionCandidates {
@@ -95,9 +101,14 @@ export function newSessionCandidates(i: CandidateInput): NewSessionCandidates {
   if (!i.terminalEnabled || !i.helperPresent) return { models, clis: [] };
 
   const installed = new Set(i.installedClis.filter(isAccountCli));
+  const warningOf = (cli: AccountCli) => {
+    const seen = i.protectionOf?.[cli];
+    return seen && isProtectionWarning(seen.status) ? { protection: seen } : {};
+  };
   const clis = ACCOUNT_CLIS.filter((cli) => installed.has(cli)).map<CliGroup>((cli) => ({
     cli,
     label: CLI_LABELS[cli],
+    ...warningOf(cli),
     accounts: [
       candidate(cli, defaultAccountId(cli), CLI_LABELS[cli], t('기본 계정', 'Default account'), i.open),
       ...i.accounts.filter((a) => a.cli === cli).map((a) => candidate(cli, a.id, a.name, accountDetail(a), i.open)),

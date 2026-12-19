@@ -333,7 +333,7 @@ export function useChat(settings: Settings | null, target: TargetTab, folders: F
     if (!settings || running || !ready) return;
     if (runLock.busyFor(lane.id)) {
       // Chats of other workspaces no longer hold this chat's lock: only a run of the whole panel (Automation and the like) does.
-      push({ kind: 'error', text: t('자동화 탭에서 테스트가 실행 중입니다. 끝난 뒤 보내세요.', 'A test run is in progress in the Automation tab. Send again when it has finished.') });
+      push({ kind: 'error', text: t('자동화 화면에서 테스트가 실행 중입니다. 끝난 뒤 보내세요.', 'A test run is in progress in Automation. Send again when it has finished.') });
       return;
     }
     const saved = activeProvider(settings);

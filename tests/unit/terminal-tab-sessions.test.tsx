@@ -291,6 +291,8 @@ describe('TerminalTab with the session screen on', () => {
     // The start form of the same CLI shows the same choice.
     click('session-add');
     click('new-cli-default:claude');
+    expect(q('terminal-start-options')!.textContent).toContain('high');
+    click('terminal-start-options');
     expect((q('terminal-effort-select') as HTMLSelectElement).value).toBe('high');
   });
 

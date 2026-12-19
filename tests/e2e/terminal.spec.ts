@@ -145,20 +145,24 @@ test('Terminal tab renders xterm I/O and sends resize when the top drawer opens,
 
   await expect(panel.getByTestId('terminal-workspace-select')).toHaveValue('w1');
   await expect(panel.getByTestId('terminal-onboarding')).toContainText('에이전트를 선택하세요');
-  await expect(panel.getByTestId('terminal-workspace-mode-hint')).toContainText('운영체제 수준으로 보호');
+  // The folder's mode is a chip on the start bar; its description unfolds on a click.
+  await panel.getByTestId('terminal-workspace-mode-hint').click();
+  await expect(panel.getByTestId('terminal-workspace-mode-detail')).toContainText('운영체제 수준으로 보호');
+  await panel.getByTestId('terminal-workspace-mode-hint').click();
+  await panel.getByTestId('terminal-start-options').click();
   await expect(panel.getByTestId('terminal-view-mode-hint')).toContainText('접힌 그룹');
   await panel.getByTestId('terminal-tab-view-mode').selectOption('view');
   await expect(panel.getByTestId('terminal-view-mode-hint')).toContainText('앞으로 가져옵니다');
 
   const workspaceName = panel.getByTestId('terminal-tab-ws-name');
-  await panel.getByTestId('terminal-add-ws-toggle').click();
+  await panel.getByTestId('terminal-workspace-select').selectOption('__add_workspace__');
   await workspaceName.fill('유지할 이름');
   await panel.getByTestId('terminal-tab-ws-submit').click();
   await emit({ kind: 'helper', message: { type: 'workspace_add_cancelled' } });
   await expect(workspaceName).toHaveValue('유지할 이름');
   await expect(panel.getByTestId('terminal-tab-ws-submit')).toBeEnabled();
   await expect(panel.getByTestId('terminal-error')).toHaveCount(0);
-  await panel.getByTestId('terminal-add-ws-toggle').click();
+  await panel.getByTestId('terminal-add-ws-cancel').click();
   // Assistant mode follows the adapter's declared modes, not the tier: experimental Codex stays, the developer-only CLI goes.
   const assistantAgents = await panel.getByTestId('terminal-agent-select').locator('option').allTextContents();
   expect(assistantAgents.some((t) => t.includes('Claude Code'))).toBe(true);

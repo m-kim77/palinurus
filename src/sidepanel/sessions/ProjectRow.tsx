@@ -29,6 +29,8 @@ interface Props {
   keepAs?: SessionRef | null;
   /** An external MCP session: without a project it sees no folder (a chat lane without one sees all read-only). */
   external?: boolean;
+  /** Tells the host the applied project's name (undefined: none), for a folded summary line. */
+  onProject?: (name: string | undefined) => void;
 }
 
 /** What the row says about the folders the session may use: "name · 읽기 전용". */
@@ -40,7 +42,7 @@ function usedFolders(project: Project, applied: AppliedProject): { id: string; l
   });
 }
 
-export function ProjectRow({ laneId, running, connected, keepAs, external = false }: Props) {
+export function ProjectRow({ laneId, running, connected, keepAs, external = false, onProject }: Props) {
   const [projects, refreshProjects] = useProjects();
   const { applied, apply, clear } = useAppliedProject(laneId, keepAs);
   const [open, setOpen] = useState(false);
@@ -49,6 +51,8 @@ export function ProjectRow({ laneId, running, connected, keepAs, external = fals
   runningNow.current = running;
   const project = applied && projects.projects.find((p) => p.id === applied.projectId);
   const used = project && applied ? usedFolders(project, applied) : [];
+  const projectName = project?.name;
+  useEffect(() => onProject?.(projectName), [onProject, projectName]);
 
   // Chrome may take a folder's access back while the panel stays open: look again when the panel is looked at.
   const look = useCallback(async () => {
@@ -75,7 +79,9 @@ export function ProjectRow({ laneId, running, connected, keepAs, external = fals
   return (
     <div className="ss-project" data-testid="project-row">
       <button type="button" className="ss-project-main" data-testid="project-row-open" aria-haspopup="dialog" title={t('폴더 권한 보기와 바꾸기', 'See and change folder rights')} onClick={() => { void refreshProjects(); setOpen(true); }}>
-        <span aria-hidden>📁</span>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent-text)" strokeWidth="1.7">
+          <path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+        </svg>
         <span className="ell" data-testid="project-row-summary">{summary}</span>
         {external && !project && (
           <span className="ss-project-detail ell" data-testid="project-row-none">
@@ -87,6 +93,7 @@ export function ProjectRow({ laneId, running, connected, keepAs, external = fals
             {used.map((f) => `${f.label} ${f.level}`).join(', ')}
           </span>
         )}
+        <span className="ss-folder-link">{t('폴더 권한', 'Folder rights')}  ›</span>
       </button>
       {needAllow.map((f) => (
         <button key={f.id} type="button" className="ghost small-btn" data-testid="project-row-allow" title={t('Chrome이 이 폴더 접근을 거뒀습니다', 'Chrome took this folder access back')} onClick={() => void allowFolder(f.id)}>

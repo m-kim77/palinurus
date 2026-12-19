@@ -123,21 +123,45 @@ describe('session screen parts', () => {
   describe('WaitingStrip', () => {
     const items = waitingStrip([{ lane: 'l2', name: 'agy2 ①', color: 'green', facts: { activity: 'idle', pending: [{ id: 'a', kind: 'approval' }, { id: 'b', kind: 'help' }], done: false } }], undefined);
 
-    it('says who waits and offers only a way to go there', () => {
+    it('is a small chip with the count and the full summary; the list opens on click and offers only a way to go there', () => {
       const onGo = vi.fn();
       act(() => root.render(<WaitingStrip items={items} onGo={onGo} />));
 
-      expect(q('waiting-strip-label')!.textContent).toBe(stripSummary(items)!.label);
-      expect(host.querySelectorAll('button')).toHaveLength(1);
+      const chip = q('waiting-chip')!;
+      expect(chip.textContent).toBe('2');
+      expect(chip.getAttribute('aria-label')).toBe(stripSummary(items)!.label);
+      expect(chip.className).toContain('urgent');
+      expect(q('waiting-popover')).toBeNull();
+      click('waiting-chip');
+      expect(q('waiting-strip-label')!.textContent).toContain('agy2 ①');
+      expect(q('waiting-strip-label')!.textContent).toContain('승인 대기');
+      expect(host.querySelectorAll('[data-testid="waiting-popover"] button')).toHaveLength(1);
       expect(host.textContent).not.toMatch(/허용|거부|Allow|Deny/);
       click('waiting-strip-go');
       expect(onGo).toHaveBeenCalledWith('l2');
+      expect(q('waiting-popover')).toBeNull();
+    });
+
+    it('closes on Escape and on a press outside', () => {
+      act(() => root.render(<WaitingStrip items={items} onGo={vi.fn()} />));
+      click('waiting-chip');
+      act(() => void q('waiting-popover')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+      expect(q('waiting-popover')).toBeNull();
+      click('waiting-chip');
+      act(() => void document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+      expect(q('waiting-popover')).toBeNull();
+    });
+
+    it('a delegated run waiting alone is a soft (orange) chip', () => {
+      const soft = [{ lane: 'l3', name: 'A', color: 'green' as const, status: 'delegate-done' as const, count: 1 }];
+      act(() => root.render(<WaitingStrip items={soft} onGo={vi.fn()} />));
+      expect(q('waiting-chip')!.className).toContain('soft');
     });
 
     it('is empty when nothing waits', () => {
       act(() => root.render(<WaitingStrip items={[]} onGo={vi.fn()} />));
 
-      expect(q('waiting-strip')).toBeNull();
+      expect(q('waiting-chip')).toBeNull();
     });
   });
 });

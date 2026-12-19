@@ -215,7 +215,7 @@ async function until(panel: Page, step: string, done: (text: string) => boolean 
 
 async function startSession(panel: Page, mode: 'assistant' | 'developer', agent: string) {
   await expect(panel.getByTestId('terminal-setup')).toBeVisible({ timeout: 30_000 });
-  await panel.getByTestId('terminal-add-ws-toggle').click();
+  await panel.getByTestId('terminal-workspace-select').selectOption('__add_workspace__');
   await panel.getByTestId('terminal-tab-ws-name').fill(`real ${mode}`);
   await panel.getByTestId('terminal-tab-ws-mode').selectOption(mode);
   await panel.getByTestId('terminal-tab-ws-submit').click();

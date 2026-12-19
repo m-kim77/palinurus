@@ -173,7 +173,7 @@ async function type(panel: Page, text: string) {
 /** The e2e helper answers the folder dialog. */
 async function addWorkspace(panel: Page, mode: 'assistant' | 'developer') {
   await expect(panel.getByTestId('terminal-setup')).toBeVisible({ timeout: 30_000 });
-  await panel.getByTestId('terminal-add-ws-toggle').click();
+  await panel.getByTestId('terminal-workspace-select').selectOption('__add_workspace__');
   await panel.getByTestId('terminal-tab-ws-name').fill('e2e project');
   await panel.getByTestId('terminal-tab-ws-mode').selectOption(mode);
   await panel.getByTestId('terminal-tab-ws-submit').click();
@@ -209,7 +209,7 @@ test('adds a workspace with its folder name and rescans a changed shell PATH', a
   try {
     const panel = await rig.openPanel();
     await expect(panel.getByTestId('terminal-onboarding')).toBeVisible();
-    await panel.getByTestId('terminal-add-ws-toggle').click();
+    await panel.getByTestId('terminal-workspace-select').selectOption('__add_workspace__');
     const name = panel.getByTestId('terminal-tab-ws-name');
     await expect(name).toHaveValue('');
     const fillsRow = await name.evaluate(input => input.getBoundingClientRect().width >= input.parentElement!.clientWidth - 1);

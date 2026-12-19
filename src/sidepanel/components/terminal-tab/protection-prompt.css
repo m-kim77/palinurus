@@ -1,0 +1,11 @@
+/* A refused start, kept short: status, one line of risk, details folded, the two choices. */
+.ss-protect-ask.ss-protect-ask { gap: 4px; padding: 6px 10px; }
+.ss-protect-ask.ss-protect-ask[data-level='red'] { box-shadow: inset 3px 0 0 #d6453d; }
+.ss-protect-ask.ss-protect-ask[data-level='orange'] { box-shadow: inset 3px 0 0 #d9822b; }
+.ss-protect-head { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.ss-protect-cli { color: var(--muted); }
+.ss-protect-risk { margin: 0; font-size: 11.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ss-protect-more { font-size: 11.5px; }
+.ss-protect-more summary { cursor: pointer; color: var(--muted); width: max-content; }
+.ss-protect-more ul { margin: 4px 0; padding-left: 16px; color: var(--muted); }
+.ss-protect-more p { margin: 2px 0 0; }

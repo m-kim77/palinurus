@@ -1,7 +1,9 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import { getLang } from '../../lib/i18n';
+import { CliPromptGuide } from './terminal-tab/CliPromptGuide';
 import { copiesOnCtrlC } from '../terminal-keys';
 import type { OutputListener } from '../terminal';
 
@@ -14,6 +16,8 @@ export interface TerminalAdapter {
   reset: () => void;
   fit: () => void;
   focus: () => void;
+  screen?: () => string;
+  onScreen?: (notify: () => void) => () => void;
   setReadOnly?: (value: boolean) => void;
   onData: (listener: (data: string) => void) => { dispose: () => void };
   dispose: () => void;
@@ -47,7 +51,27 @@ export function createXtermAdapter(): TerminalAdapter {
     return false;
   });
 
+  let pending = 0;
+  const write = (data: string | Uint8Array) => {
+    pending++;
+    term.write(data, () => { pending--; });
+  };
+
   return {
+    screen() {
+      const buffer = term.buffer.active;
+      if (pending || buffer.viewportY !== buffer.baseY) return '';
+      let result = '';
+      for (let i = 0; i < term.rows; i++) {
+        const line = buffer.getLine(buffer.baseY + i);
+        if (line) result += (line.isWrapped ? '' : '\n') + line.translateToString(!buffer.getLine(buffer.baseY + i + 1)?.isWrapped);
+      }
+      return result.trim();
+    },
+    onScreen(notify) {
+      const listeners = [term.onWriteParsed(notify), term.onScroll(notify), term.onResize(notify)];
+      return () => listeners.forEach((listener) => listener.dispose());
+    },
     get cols() {
       return term.cols;
     },
@@ -57,12 +81,10 @@ export function createXtermAdapter(): TerminalAdapter {
     open(container: HTMLElement) {
       term.open(container);
     },
-    write(data: string | Uint8Array) {
-      term.write(data);
-    },
+    write,
     reset() {
       // Through the write queue: a direct reset() would run before output still waiting in it.
-      term.write('\x1bc');
+      write('\x1bc');
     },
     fit() {
       try {
@@ -93,6 +115,7 @@ export const MIN_TERMINAL_ROWS = 3;
 export interface TerminalCanvasProps {
   active: boolean;
   autoFocus?: boolean;
+  promptAgent?: string;
   sessionId: string | null;
   drawerOpen: boolean;
   subscribeOutput: (fn: OutputListener) => () => void;
@@ -106,6 +129,7 @@ export interface TerminalCanvasProps {
 export function TerminalCanvas({
   active,
   autoFocus = true,
+  promptAgent,
   sessionId,
   drawerOpen,
   subscribeOutput,
@@ -115,6 +139,7 @@ export function TerminalCanvas({
   terminalFactory,
 }: TerminalCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [liveAdapter, setLiveAdapter] = useState<TerminalAdapter | null>(null);
   const adapterRef = useRef<TerminalAdapter | null>(null);
   const lastSentRef = useRef<{ sessionId: string; cols: number; rows: number } | null>(null);
 
@@ -156,6 +181,7 @@ export function TerminalCanvas({
     const adapter = (factoryRef.current ?? createXtermAdapter)();
     adapterRef.current = adapter;
     adapter.open(container);
+    setLiveAdapter(adapter);
     // The PTY's size is unknown here (a reattached session keeps its old one), so nothing is
     // recorded as sent: the first real measurement always goes out.
     fitAndReport();
@@ -213,5 +239,12 @@ export function TerminalCanvas({
     if (autoFocus && active && sessionId && !drawerOpen) adapterRef.current?.focus();
   }, [active, sessionId, drawerOpen, autoFocus]);
 
-  return <div className="terminal-canvas" data-testid="terminal-canvas" ref={containerRef} />;
+  return (
+    <>
+      <div className="terminal-canvas" data-testid="terminal-canvas" ref={containerRef} />
+      {active && sessionId && !drawerOpen && liveAdapter && getLang() === 'ko' && (promptAgent === 'codex' || promptAgent === 'claude') && (
+        <CliPromptGuide key={sessionId} adapter={liveAdapter} agent={promptAgent} onInput={onInput} />
+      )}
+    </>
+  );
 }

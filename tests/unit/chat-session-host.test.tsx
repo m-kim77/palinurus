@@ -324,7 +324,7 @@ describe('with the session screen on', () => {
     await type('v2', 'gone');
     await saved();
     expect(session.has(chatKey(SURFACE, 'v2'))).toBe(true);
-    await click('session-close');
+    await click('session-tab-close-v2');
     await run();
     expect(p().views.list()).toEqual(['v1']);
     expect(viewEl('v2')).toBeNull();
@@ -341,10 +341,32 @@ describe('with the session screen on', () => {
     const p = await mount(ON);
     await click('session-add');
     await type('v2', 'typed a moment ago');
-    await click('session-close');
+    await click('session-tab-close-v2');
     await saved();
     expect(p().views.list()).toEqual(['v1']);
     expect(session.has(draftKey('v2'))).toBe(false);
+  });
+
+  it('a running conversation keeps its tab: its ✕ is disabled and says why, and closes once it stops', async () => {
+    const realFetch = globalThis.fetch;
+    // An answer that never comes, but ends when the run is stopped.
+    globalThis.fetch = ((_: unknown, init?: RequestInit) =>
+      new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))))) as typeof fetch;
+    try {
+      const p = await mount(ON);
+      await click('session-add');
+      await run(() => void p().views.get('v2')!.chat.send('x', []));
+      expect(p().views.get('v2')!.chat.running).toBe(true);
+      const x = () => host.querySelector<HTMLButtonElement>('[data-testid=session-tab-close-v2]')!;
+      expect(x().disabled).toBe(true);
+      expect(x().title).toContain('Stop it first');
+      await run(() => void p().views.get('v2')!.chat.stop());
+      expect(x().disabled).toBe(false);
+      await click('session-tab-close-v2');
+      expect(p().views.list()).toEqual(['v1']);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   it('a view the user closes right after a change does not bring its chat back', async () => {
@@ -355,7 +377,7 @@ describe('with the session screen on', () => {
       await click('session-add');
       await run(() => void p().views.get('v2')!.target.setScope([6], 'user'));
       await run(() => void p().views.get('v2')!.chat.stop());
-      await click('session-close');
+      await click('session-tab-close-v2');
       await saved();
       expect(p().views.list()).toEqual(['v1']);
       expect(session.has(chatKey(SURFACE, 'v2'))).toBe(false);
@@ -366,11 +388,11 @@ describe('with the session screen on', () => {
 
   it('the first view cannot be closed, so a reopen shows what was left', async () => {
     const p = await mount(ON);
-    expect(host.querySelector('[data-testid=session-close]')).toBeNull();
+    expect(host.querySelector('[data-testid=session-tab-close-v1]')).toBeNull();
     expect(p().views.remove('v1')).toBe(false);
     await click('session-add');
     await click('session-tab-v1');
-    expect(host.querySelector('[data-testid=session-close]')).toBeNull();
+    expect(host.querySelector('[data-testid=session-tab-close-v1]')).toBeNull();
     expect(p().views.list()).toEqual(['v1', 'v2']);
   });
 

@@ -25,10 +25,11 @@ export interface ConsoleEntry {
 }
 
 const MAX_ENTRIES = 1000;
+const MAX_SCRIPT_RUNS = 300;
 const MAX_TEXT = 400;
 type Listener = () => void;
 
-function describeRemote(o: any): string {
+export function describeRemote(o: any): string {
   if (!o) return '';
   if (o.type === 'string') return String(o.value);
   if (o.value !== undefined) return typeof o.value === 'object' ? JSON.stringify(o.value) : String(o.value);
@@ -63,7 +64,32 @@ export function shownConsoleLine(e: ConsoleEntry, ctx: MaskContext, pageUrl?: st
   return { text: (e.truncated ? `${text}…` : text) as Masked, place };
 }
 
+export interface ScriptRun {
+  id: number;
+  tabId: number;
+  source: 'AI' | 'manual';
+  code: string;
+  output?: string;
+  failed?: boolean;
+}
+
 export class ConsoleLog {
+  // Panel memory only. Never part of page logs, AI queries, exports or saved automation cases.
+  scripts: ScriptRun[] = [];
+  private scriptId = 0;
+
+  startScript(tabId: number, source: ScriptRun['source'], expression: string) {
+    const code = expression.length > 64000 ? expression.slice(0, 64000) + '…' : expression;
+    const run: ScriptRun = { id: ++this.scriptId, tabId, source, code };
+    this.scripts = [...this.scripts.slice(1 - MAX_SCRIPT_RUNS), run];
+    this.notify();
+    return (output: string, failed = false) => {
+      if (!this.scripts.includes(run)) return;
+      this.scripts = this.scripts.map(r => r === run ? { ...run, output, failed } : r);
+      this.notify();
+    };
+  }
+
   entries: ConsoleEntry[] = [];
   private listeners = new Set<Listener>();
   private nextId = 1;
@@ -88,6 +114,7 @@ export class ConsoleLog {
   }
 
   clear() {
+    this.scripts = [];
     this.entries = [];
     this.notify();
   }

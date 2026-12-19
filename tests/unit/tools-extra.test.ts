@@ -175,6 +175,16 @@ describe('get_console, find, evaluate_js, go_forward, reload, drag', () => {
     expect(errs.text).not.toContain('other tab');
   });
 
+  it('keeps the last 300 script runs and does not restore cleared pending entries', () => {
+    for (let i = 0; i <= 300; i++) consoleLog.startScript(1, 'manual', String(i))('ok');
+    expect(consoleLog.scripts).toHaveLength(300);
+    expect(consoleLog.scripts[0]?.code).toBe('1');
+    const finish = consoleLog.startScript(1, 'AI', '1+1');
+    consoleLog.clear();
+    finish('2');
+    expect(consoleLog.scripts).toHaveLength(0);
+  });
+
   it('evaluate_js requires dev group and always confirms with the user showing code', async () => {
     const b = new BrowserController(1);
     const disabled = await executeTool('evaluate_js', { expression: '1+1' }, { browser: b, vision: false });
@@ -201,6 +211,7 @@ describe('get_console, find, evaluate_js, go_forward, reload, drag', () => {
     );
     expect(seen).toEqual(['document.title']);
     expect(declined.declined).toBe(true);
+    expect(consoleLog.scripts).toHaveLength(0);
 
     const ok = await executeTool(
       'evaluate_js',
@@ -215,6 +226,7 @@ describe('get_console, find, evaluate_js, go_forward, reload, drag', () => {
     );
     expect(ok.error).toBeFalsy();
     expect(ok.text).toContain('truncated');
+    expect(consoleLog.scripts).toMatchObject([{ source: 'AI', code: 'long_str', failed: false }]);
   });
 
   it('drag uses CDP mouse steps for regular elements and dispatchDragEvent for draggable=true', async () => {

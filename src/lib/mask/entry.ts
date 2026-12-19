@@ -46,6 +46,7 @@ export function shownEntry(e: NetEntry, policy: MaskPolicy): ShownEntry {
     errorText: opt(e.errorText, text),
     bodyNote: opt(e.bodyNote, text),
     actionLabel: opt(e.actionLabel, text),
+    initiator: e.initiator?.map(text),
     resendNote: opt(e.resendNote, text),
     resentFromUrl: opt(e.resentFromUrl, url),
   };

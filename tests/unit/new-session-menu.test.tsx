@@ -237,4 +237,21 @@ describe('NewSessionMenu', () => {
     act(() => cli[0]!.click());
     expect(onPickCli).not.toHaveBeenCalled();
   });
+
+  it('marks a CLI whose folder protection failed with a red sign, and says why on hover; it can still be picked', () => {
+    const red = { status: 'red' as const, reasons: ['샌드박스를 켤 수 없습니다'], needs_confirm: true };
+    show({ protectionOf: { codex: red } });
+    const codex = item(`new-cli-${defaultAccountId('codex')}`);
+    const mark = codex.querySelector<HTMLElement>('[data-testid=new-cli-protection]')!;
+
+    expect(mark.getAttribute('data-level')).toBe('red');
+    expect(codex.title).toContain('보호 실패');
+    expect(codex.title).toContain('샌드박스를 켤 수 없습니다');
+    expect(codex.getAttribute('aria-description') ?? codex.getAttribute('aria-label') ?? '').toContain('보호 실패');
+    expect(item('new-cli-codex2').querySelector('[data-testid=new-cli-protection]')).not.toBeNull();
+    expect(item(`new-cli-${defaultAccountId('opencode')}`).querySelector('[data-testid=new-cli-protection]')).toBeNull();
+
+    act(() => codex.click());
+    expect(onPickCli).toHaveBeenCalledWith('codex', defaultAccountId('codex'));
+  });
 });

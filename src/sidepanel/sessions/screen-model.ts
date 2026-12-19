@@ -35,9 +35,10 @@ export function chatPending(c: ChatWaits): PendingItem[] {
 /**
  * What the session `id` is doing, for its dot and the strip: its own lane, plus the waits of the
  * live delegated runs it asked for (their cards show on its screen), plus `extra` waits (a chat view's).
+ * `opts.callRunning`: a call of this session is in flight (the bridge's record is 'running').
  * Undefined when no such lane exists.
  */
-export function sessionFacts(lanes: readonly Lane[], id: LaneId, extra: readonly PendingItem[] = []): SessionFacts | undefined {
+export function sessionFacts(lanes: readonly Lane[], id: LaneId, extra: readonly PendingItem[] = [], opts: { callRunning?: boolean } = {}): SessionFacts | undefined {
   const lane = lanes.find((l) => l.id === id);
   if (!lane) return undefined;
   const runs = lanes.filter((l) => l.owner.kind === 'delegate' && l.owner.parent === id && !l.done);
@@ -46,9 +47,15 @@ export function sessionFacts(lanes: readonly Lane[], id: LaneId, extra: readonly
     pending: [...lane.pending, ...runs.flatMap((r) => r.pending), ...extra],
     done: lane.done,
     delegating: runs.length > 0,
-    // An external session that lost its last tab stopped for lack of one (workspaces §4); an empty chat lane is idle, not stuck.
-    ...(lane.kind === 'mcp' && lane.awaitingTab && lane.firstTabAssigned ? { blocked: true } : {}),
+    // Blocked only when a call of an external session is in flight with no tab left (workspaces §4). An idle session
+    // without a tab is not stuck: its next call opens a new tab. An empty chat lane is idle too.
+    ...(lane.kind === 'mcp' && lane.awaitingTab && lane.firstTabAssigned && opts.callRunning ? { blocked: true } : {}),
   };
+}
+
+/** The session asks for a folder: the context line unfolds so the user can give one. */
+export function waitsForFolder(facts: SessionFacts | undefined): boolean {
+  return !!facts?.pending.some((p) => p.kind === 'folder');
 }
 
 /**

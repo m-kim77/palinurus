@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { ask, expect, mockSettings, openSettings, test } from './fixtures';
+import { openAutomation, ask, expect, mockSettings, openSettings, test } from './fixtures';
 import { startMockLLM, startSite } from './servers';
 
 let site: Awaited<ReturnType<typeof startSite>>;
@@ -151,6 +151,10 @@ test('network log records the request triggered by the click, with bodies', asyn
   await page.getByTestId('net-more').click();
 
   await row.click();
+  await expect(row.getByTestId('net-kind')).toHaveText(/Fetch|XHR/);
+  await expect(page.getByTestId('net-origin')).toBeVisible();
+  await page.getByTestId('net-origin').locator('summary').click();
+  await expect(page.getByTestId('net-origin').locator('li').first()).toBeVisible();
   await expect(page.getByTestId('net-request')).toContainText('"email": "test@example.com"');
   await page.getByTestId('net-detail').getByRole('button', { name: '응답', exact: true }).click();
   // The screen shows everything as it arrived.
@@ -251,7 +255,7 @@ test('fixed headers need a scope, go on every request to that site while on, and
 
 test('the developer tools tab is hidden on a new install and appears when switched on', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), showDevtools: false });
-  await expect(page.getByTestId('tab-auto')).toBeVisible();
+  await expect(page.getByTestId('tab-auto')).toHaveCount(0);
   await expect(page.getByTestId('tab-network')).toHaveCount(0);
   await openSettings(page, 'dev');
   await page.getByTestId('show-devtools').check();
@@ -549,7 +553,7 @@ test('settings backup exports providers and quick prompts and imports them again
   await expect(fresh.getByTestId('tab-chat')).toBeVisible();
   await openSettings(fresh, 'quick');
   await expect(fresh.getByTestId('quick-prompts')).toHaveValue(/요약/);
-  await fresh.getByTestId('tab-auto').click();
+  await openAutomation(fresh);
   await expect(fresh.getByTestId('auto-cases')).toBeVisible();
 });
 
@@ -785,7 +789,11 @@ test('uncontrollable tab shows a warning instead of crashing', async ({ context,
 
 test('the UI follows the language setting', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), language: 'en' });
-  await expect(page.getByTestId('tab-auto')).toHaveText('Automation');
+  await openAutomation(page);
+  await expect(page.getByTestId('settings-screen-auto').locator('.sub-title')).toHaveText('Automation');
+  await page.getByTestId('settings-back').click();
+  await expect(page.getByTestId('settings-group-auto')).toBeVisible();
+  await page.getByTestId('tab-chat').click();
   await expect(page.getByTestId('quick-prompt').first()).toContainText('Summarize');
   await ask(page, 'log in scenario:login');
   await expect(page.getByTestId('msg-tool').first()).toContainText('Type [');
@@ -793,7 +801,10 @@ test('the UI follows the language setting', async ({ openPanel }) => {
   // Switching back to Korean re-renders the panel without reloading it.
   await openSettings(page, 'general');
   await page.getByTestId('language').selectOption('ko');
-  await expect(page.getByTestId('tab-auto')).toHaveText('자동화');
+  await openAutomation(page);
+  await expect(page.getByTestId('settings-screen-auto').locator('.sub-title')).toHaveText('자동화');
+  await page.getByTestId('settings-back').click();
+  await expect(page.getByTestId('settings-group-auto')).toBeVisible();
   await page.getByTestId('tab-chat').click();
   await expect(page.getByTestId('quick-prompt').first()).toContainText('요약');
 });
@@ -927,4 +938,37 @@ test('site limit: another site is refused before any request; a redirect out goe
   expect(target.url()).toBe(`${allowed}/page2.html`);
   // Web search is off under the limit, in the chat's button too.
   await expect(page.getByTestId('web-toggle')).toBeDisabled();
+});
+
+test('console shows approved AI code and manual evaluations separately', async ({ openPanel }) => {
+  const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), toolGroups: { dev: true } });
+  await page.getByTestId('chat-input').fill('scenario:console-eval');
+  await page.getByTestId('chat-input').press('Enter');
+  await page.getByTestId('confirm-allow').click({ timeout: 8000 });
+  await expect(page.getByTestId('msg-assistant').last()).toContainText('evaluated');
+  await page.getByTestId('tab-network').click();
+  await page.getByTestId('devtools-console').click();
+  await expect(page.getByTestId('js-entry')).toContainText('AI › 6 * 7');
+  await expect(page.getByTestId('js-output')).toHaveText('42');
+  const input = page.getByTestId('js-input');
+  await input.fill('console.log("hello");');
+  await input.press('Shift+Enter');
+  await input.pressSequentially('Promise.resolve(21)');
+  await input.press('Enter');
+  await expect(page.getByTestId('js-output').last()).toHaveText('hello 21');
+  await input.fill('console.log("hello");\nPromise.resolve(21)');
+  await input.press('Enter');
+  await expect(page.getByTestId('js-count')).toHaveText('2');
+  await input.fill('for (let i=0;i<6;i++) console.warn("repeat test")');
+  await input.press('Enter');
+  await expect(page.getByTestId('console-row').filter({ hasText: 'repeat test' })).toHaveCount(1);
+  await expect(page.getByTestId('console-count').last()).toHaveText('6');
+  await input.fill('throw new Error("test error")');
+  await page.getByTestId('js-run').click();
+  await expect(page.getByTestId('js-output').last()).toContainText('test error');
+  await page.getByTestId('tab-chat').click();
+  await page.getByTestId('tab-network').click();
+  await expect(page.getByTestId('js-entry')).toHaveCount(4);
+  await page.getByTestId('console-clear').click();
+  await expect(page.getByTestId('js-entry')).toHaveCount(0);
 });

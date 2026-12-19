@@ -2,7 +2,8 @@
 // replaced, so what the panel sends can be read and helper messages (pick answers, protection refusals) can be played back.
 import type { Page } from '@playwright/test';
 import type { ExtToHelperMessage, HelperToExtMessage, PanelToSwMessage, ProtectionStatus } from '../../src/lib/native/protocol';
-import { expect, mockSettings, test } from './fixtures';
+import { unfoldContext } from './context-line';
+import { expect, mockSettings, openSettings, test } from './fixtures';
 import { startMockLLM, startSite } from './servers';
 
 let site: Awaited<ReturnType<typeof startSite>>;
@@ -110,15 +111,33 @@ test('a red status does not launch the CLI until the user confirms, and the conf
   expect((await sentOf('start'))[2]).not.toHaveProperty('confirm_unprotected');
 });
 
-test('folders come from the helper dialog; assistant mode starts with the internet off; the rights go out with start', async ({ openPanel }) => {
+test('Permissions can restrict terminal internet for new sessions', async ({ openPanel }) => {
+  const { page, sentOf, connect } = await open(openPanel);
+  await openSettings(page, 'autoallow');
+  const toggle = page.getByTestId('terminal-allow-internet');
+  await expect(toggle).toBeChecked();
+  await toggle.uncheck();
+  await expect(toggle).not.toBeChecked();
+  await page.reload();
+  await connect();
+  await page.getByTestId('new-cli-default:codex').click();
+  await page.getByTestId('terminal-workspace-select').selectOption('w-dev');
+  await page.getByTestId('terminal-start').click();
+  await expect.poll(async () => (await sentOf('start'))[0]?.rights?.internet).toBe(false);
+});
+
+test('folders come from the helper dialog; assistant mode permits internet by default; the rights go out with start', async ({ openPanel }) => {
   const { page, helper, sentOf, connect } = await open(openPanel);
   await connect();
   await page.getByTestId('new-cli-default:codex').click();
   await page.getByTestId('terminal-workspace-select').selectOption('w-asst');
-  await expect(page.getByTestId('cli-project-internet')).toHaveText('인터넷 끔');
+  await expect(page.getByTestId('terminal-mode-internet')).toHaveCount(0);
+  // No project yet: no project chip; other folders are offered from the 📁 menu.
+  await expect(page.getByTestId('cli-project-open')).toHaveCount(0);
 
-  await page.getByTestId('cli-project-open').click();
+  await page.getByTestId('terminal-workspace-select').selectOption('__other_folders__');
   const sheet = page.getByTestId('cli-rights-sheet');
+  await sheet.getByTestId('rights-create').click();
   await sheet.getByTestId('rights-new-project-input').fill('shop');
   await sheet.getByTestId('rights-new-project-submit').click();
   await sheet.getByTestId('rights-add-folder').click();
@@ -128,12 +147,12 @@ test('folders come from the helper dialog; assistant mode starts with the intern
   await helper({ type: 'folder_picked', request_id: pick!.request_id, path: '/Users/me/shop', name: 'shop' });
   const row = sheet.getByTestId('rights-folder');
   await expect(row).toHaveCount(1);
-  await row.locator('input[type=radio]').nth(2).check(); // 읽기 및 쓰기
-  await sheet.getByTestId('rights-internet-on').check();
+  await row.locator('select').selectOption('rw'); // 읽기 및 쓰기
+  await expect(sheet.getByTestId('rights-internet')).toHaveCount(0);
   await sheet.getByTestId('rights-apply').click();
   await expect(page.getByTestId('cli-rights-sheet')).toHaveCount(0);
   await expect(page.getByTestId('cli-project-summary')).toHaveText('shop · 폴더 1개');
-  await expect(page.getByTestId('cli-project-internet')).toHaveText('인터넷 켬');
+  await expect(page.getByTestId('terminal-mode-internet')).toHaveCount(0);
 
   await page.getByTestId('terminal-start').click();
   await expect.poll(async () => (await sentOf('start')).length).toBe(1);
@@ -169,6 +188,7 @@ test('a direct chat never shows a protection status', async ({ openPanel }) => {
   await page.getByTestId('chat-view-switcher').getByTestId('new-model-mock').click();
   const chat = page.getByTestId('chat-view-v1');
   await expect(chat).toBeVisible();
+  await unfoldContext(chat);
   await expect(chat.getByTestId('project-row')).toBeVisible();
   await expect(chat.locator('[data-testid="protection-status"], [data-testid^="cli-project"], [data-testid="project-protection"]')).toHaveCount(0);
   await chat.getByTestId('project-row-open').click();
@@ -178,14 +198,15 @@ test('a direct chat never shows a protection status', async ({ openPanel }) => {
 
 /** Makes the project "shop" with one folder at `path` (read and write) in the start form of Codex, as the other tests do. */
 async function applyShop(page: Page, helper: (m: HelperToExtMessage) => Promise<unknown>, sentOf: (t: 'pick_folder') => Promise<Array<{ request_id?: string }>>, path: string) {
-  await page.getByTestId('cli-project-open').click();
+  await page.getByTestId('terminal-workspace-select').selectOption('__other_folders__');
   const sheet = page.getByTestId('cli-rights-sheet');
+  await sheet.getByTestId('rights-create').click();
   await sheet.getByTestId('rights-new-project-input').fill('shop');
   await sheet.getByTestId('rights-new-project-submit').click();
   await sheet.getByTestId('rights-add-folder').click();
   await expect.poll(async () => (await sentOf('pick_folder')).length).toBe(1);
   await helper({ type: 'folder_picked', request_id: (await sentOf('pick_folder'))[0]!.request_id, path, name: 'shop' });
-  await sheet.getByTestId('rights-folder').locator('input[type=radio]').nth(2).check();
+  await sheet.getByTestId('rights-folder').locator('select').selectOption('rw');
   await sheet.getByTestId('rights-apply').click();
   await expect(page.getByTestId('cli-rights-sheet')).toHaveCount(0);
 }
@@ -241,9 +262,9 @@ test('a folder the helper cannot find is picked again, and the start goes out wi
   await expect(page.getByTestId('protection-prompt')).toHaveCount(0);
   const sheet = page.getByTestId('cli-rights-sheet');
   await expect(sheet).toBeVisible();
-  await expect(sheet.getByTestId('rights-folder').locator('input[type=radio]').nth(0)).toBeChecked();
+  await expect(sheet.getByTestId('rights-folder').locator('select')).toHaveValue('off');
   expect(await sentOf('start')).toHaveLength(1);
-  await sheet.getByTestId('rights-folder').locator('input[type=radio]').nth(2).check();
+  await sheet.getByTestId('rights-folder').locator('select').selectOption('rw');
   await sheet.getByTestId('rights-apply').click();
   await page.getByTestId('terminal-start').click();
 
@@ -291,8 +312,8 @@ test('stored folders are checked before a start: a stale one goes to the re-pick
   await helper({ type: 'folder_picked', request_id: (await sentOf('pick_folder'))[1]!.request_id, path: '/Users/me/work/shop', name: 'shop' });
   await page.getByTestId('protection-start-again').click();
   const sheet = page.getByTestId('cli-rights-sheet');
-  await expect(sheet.getByTestId('rights-folder').locator('input[type=radio]').nth(0)).toBeChecked();
-  await sheet.getByTestId('rights-folder').locator('input[type=radio]').nth(2).check();
+  await expect(sheet.getByTestId('rights-folder').locator('select')).toHaveValue('off');
+  await sheet.getByTestId('rights-folder').locator('select').selectOption('rw');
   await sheet.getByTestId('rights-apply').click();
   await page.getByTestId('terminal-start').click();
 

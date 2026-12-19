@@ -45,6 +45,7 @@ test('a recorded request is edited and sent again by the panel, with headers a p
   const { page, target } = await openPanel(site.url + '/', mockSettings(llm.url));
   await target.evaluate(() => (document.cookie = 'real=browser'));
   await page.getByTestId('tab-network').click();
+  await page.getByTestId('net-ai-only').click();
   await page.getByTestId('net-start').click();
   await pageFetch(target, 'first', '/api/echo?n=1', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-From': 'page' }, body: '{"n":1}' });
   await result(target, 'first');

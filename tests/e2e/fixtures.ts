@@ -114,7 +114,14 @@ export async function openSettings(panel: Page, section: keyof typeof SETTINGS_G
   }
 }
 
-/** Automation tab: unfolds "Run options" (start URL, stop at a failure, reset) on the cases screen. */
+export async function openAutomation(panel: Page) {
+  await panel.getByTestId('tab-settings').click();
+  if (await panel.getByTestId('settings-back').count()) await panel.getByTestId('settings-back').click();
+  await panel.getByTestId('settings-group-auto').click();
+  await expect(panel.getByTestId('tab-settings')).toHaveAttribute('aria-selected', 'true');
+}
+
+/** Automation screen: unfolds "Run options" (start URL, stop at a failure, reset) on the cases screen. */
 export async function openAutoOptions(panel: Page) {
   await panel.getByTestId('auto-view-cases').click();
   const fold = panel.getByTestId('auto-options');

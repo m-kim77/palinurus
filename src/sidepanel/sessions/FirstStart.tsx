@@ -39,7 +39,8 @@ export function FirstStart({ candidates, choice, onPickModel, onPickCli, onOpenM
   };
   return (
     <div className="ss-first" data-testid="first-start">
-      <h3>{t('무엇으로 시작할까요?', 'What do you want to start with?')}</h3>
+      <h3>{t('어떤 AI로 시작할까요?', 'What do you want to start with?')}</h3>
+      <p className="ss-first-hint">{t('설정에서 언제든 바꿀 수 있습니다.', 'You can change this anytime in Settings.')}</p>
       {choice.state === 'missing' && (
         <p className="ss-first-warn" role="status" data-testid="first-start-missing">
           {t('시작할 AI로 고른 것을 지금 쓸 수 없습니다(삭제·꺼짐·미설치). 다시 골라 주세요.', 'The AI chosen to start with is not available now (removed, off, or not installed). Choose again.')}
@@ -50,7 +51,7 @@ export function FirstStart({ candidates, choice, onPickModel, onPickCli, onOpenM
           {choice.state === 'ready' ? t(`${label}로 시작`, `Start with ${label}`) : t(`마지막으로 쓴 ${label}로 시작`, `Start with ${label}, used last`)}
         </button>
       )}
-      <NewSessionMenu candidates={candidates} onPickModel={onPickModel} onPickCli={onPickCli} onOpenModelSettings={onOpenModelSettings} />
+      <NewSessionMenu first candidates={candidates} onPickModel={onPickModel} onPickCli={onPickCli} onOpenModelSettings={onOpenModelSettings} />
       {onOpenStartSetting && (
         <button type="button" className="ghost small-btn" data-testid="first-start-setting" onClick={onOpenStartSetting}>
           {t('시작할 AI 설정', 'Set the AI to start with')}

@@ -7,6 +7,8 @@ import type { PanelLanes } from '../../src/sidepanel/lanes';
 import type { ChatViews } from '../../src/sidepanel/sessions/chat-views';
 import type { Settings } from '../../src/lib/settings';
 import type { TerminalController } from '../../src/sidepanel/terminal-hook';
+import type { CliView } from '../../src/sidepanel/sessions/ChatSessionHost';
+import type { CliTab } from '../../src/sidepanel/sessions/cli-tabs';
 
 // Several conversation tabs in the Chat top tab (session-screen §2, §8; workspaces §3.1): one
 // useChat and one Chat per view, each in its own lane, with its own saved chat and draft, and the
@@ -85,7 +87,12 @@ let probe: { views: ChatViews; lanes: PanelLanes } | undefined;
 const saves: Settings[] = [];
 const startCli = vi.fn();
 const openSettings = vi.fn();
-type Cli = { terminal: Pick<TerminalController, 'connectionState' | 'hello' | 'sessions'>; accountOf: ReadonlyMap<string, string>; onStart: typeof startCli };
+type Cli = {
+  terminal: Pick<TerminalController, 'connectionState' | 'hello' | 'sessions'> & Partial<Pick<TerminalController, 'dismissEnded'>>;
+  accountOf: ReadonlyMap<string, string>;
+  onStart: typeof startCli;
+  view?: CliView;
+};
 function Panel({ settings, cli }: { settings: Settings; cli?: Cli }) {
   const lanes = usePanelLanes();
   const views = useChatViews();
@@ -287,5 +294,64 @@ describe('the first-start screen', () => {
   it('is never shown with the session screen off', async () => {
     await mount(two({ ...TERMINAL_ON, sessionScreen: false, startWith: { kind: 'account', id: 'default:codex' } }), helper(['codex']));
     expect(item('first-start')).toBeNull();
+  });
+});
+
+describe('the session row: tabs with a ✕, and the new-session tab', () => {
+  const RUNNING: CliTab = { id: 's-run', name: 'Codex ①', color: 'blue', dot: 'orange', status: '작업 중', facts: { activity: 'running', pending: [], done: false }, ended: false };
+  const ENDED: CliTab = { id: 's-end', name: 'Claude ①', color: 'green', dot: 'none', facts: { activity: 'idle', pending: [], done: true }, ended: true };
+  const withView = (view: Partial<CliView>, dismissEnded = vi.fn()): Cli => {
+    const base = helper(['codex', 'claude']);
+    return {
+      ...base,
+      terminal: { ...base.terminal, dismissEnded },
+      view: { tabs: [RUNNING, ENDED], shown: false, activeTabId: undefined, show: vi.fn(), hide: vi.fn(), ...view },
+    };
+  };
+  const closeOf = (id: string) => item(`session-tab-close-${id}`) as HTMLButtonElement | null;
+
+  it('a CLI picked in ＋ shows as its own tab, selected, while the running session keeps its tab', async () => {
+    const showDraft = vi.fn();
+    await mount(two(TERMINAL_ON), withView({ shown: true, activeTabId: 's-run', drafts: [{ id: 'd1', cli: 'codex', accountId: 'default:codex' }], shownDraftId: 'd1', showDraft }));
+    const tab = item('session-tab-new-cli:d1')!;
+    expect(tab.textContent).toContain('New Codex');
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+    expect(item('session-tab-cli:s-run')!.getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('every CLI picked in ＋ is a tab of its own; two of the same CLI are numbered', async () => {
+    const drafts = [
+      { id: 'd1', cli: 'codex' as const, accountId: 'default:codex' },
+      { id: 'd2', cli: 'claude' as const, accountId: 'default:claude' },
+      { id: 'd3', cli: 'codex' as const, accountId: 'default:codex' },
+    ];
+    await mount(two(TERMINAL_ON), withView({ shown: true, activeTabId: 's-run', drafts, shownDraftId: 'd2' }));
+    expect(item('session-tab-new-cli:d1')!.textContent).toContain('New Codex ①');
+    expect(item('session-tab-new-cli:d2')!.textContent).toContain('New Claude Code');
+    expect(item('session-tab-new-cli:d3')!.textContent).toContain('New Codex ②');
+    expect(item('session-tab-new-cli:d2')!.getAttribute('aria-selected')).toBe('true');
+    expect(item('session-tab-cli:s-run')).not.toBeNull();
+  });
+
+  it('the new-session tab shows again on a click, and its ✕ takes it away without ending anything', async () => {
+    const showDraft = vi.fn();
+    const closeDraft = vi.fn();
+    const dismissEnded = vi.fn();
+    const cli = withView({ shown: true, activeTabId: 's-run', drafts: [{ id: 'd1', cli: 'codex', accountId: 'default:codex' }], showDraft, closeDraft }, dismissEnded);
+    await mount(two(TERMINAL_ON), cli);
+    await click('session-tab-new-cli:d1');
+    expect(showDraft).toHaveBeenCalledWith('d1');
+    await click('session-tab-close-new-cli:d1');
+    expect(closeDraft).toHaveBeenCalledWith('d1');
+    expect(dismissEnded).not.toHaveBeenCalled();
+    expect(cli.view!.show).not.toHaveBeenCalled();
+  });
+
+  it('an ended CLI session closes from its ✕; a running one and an external one have no ✕', async () => {
+    const dismissEnded = vi.fn();
+    await mount(two(TERMINAL_ON), withView({}, dismissEnded));
+    expect(closeOf('cli:s-run')).toBeNull();
+    await click('session-tab-close-cli:s-end');
+    expect(dismissEnded).toHaveBeenCalledWith('s-end');
   });
 });

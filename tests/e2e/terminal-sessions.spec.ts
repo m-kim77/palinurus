@@ -158,6 +158,26 @@ test('ending a session asks first and stops only that session', async ({ openPan
   await expect(page.locator('.xterm-rows')).toContainText('ALPHA first session');
 });
 
+test('session menu uses panel width and fits narrow and wide panels', async ({ openPanel }) => {
+  const { page } = await openTwoSessions(openPanel);
+  await page.getByTestId('session-menu-button').click();
+  const menu = page.getByTestId('session-menu');
+  for (const width of [320, 420, 980]) {
+    await page.setViewportSize({ width, height: 720 });
+    await expect(menu).toBeVisible();
+    const bounds = await menu.evaluate((el) => {
+      const { width, left, right } = el.getBoundingClientRect();
+      return { width, left, right, overflow: el.scrollWidth - el.clientWidth };
+    });
+    expect(bounds.width).toBe(Math.min(width - 16, 320));
+    expect(bounds.left).toBeGreaterThanOrEqual(0);
+    expect(bounds.right).toBeLessThanOrEqual(width);
+    expect(bounds.overflow).toBe(0);
+  }
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+});
+
 test('the session menu shows this session’s limits (orange and red) and no photo row until a photo is attached', async ({ openPanel }) => {
   const { page, helper, emit, sentOf } = await openTwoSessions(openPanel);
   await helper({ type: 'limits', session_id: 's-two', windows: [{ window: '5h', used_percent: 72 }, { window: 'weekly', used_percent: 97 }] });

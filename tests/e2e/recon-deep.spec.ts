@@ -216,6 +216,7 @@ test('list_sockets and get_frames show a WebSocket and its frames in both direct
 
     // The user sees them in the Network view too.
     await panel.page.getByTestId('tab-network').click();
+    await panel.page.getByTestId('net-ai-only').click();
     await panel.page.getByTestId('net-row').filter({ hasText: '/live' }).first().click();
     await panel.page.getByTestId('net-frames-tab').click();
     await expect(panel.page.getByTestId('net-frames')).toContainText('echo:plain hello');

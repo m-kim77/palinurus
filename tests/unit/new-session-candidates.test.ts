@@ -138,4 +138,13 @@ describe('newSessionCandidates', () => {
 
     expect(newSessionCandidates(input({ open })).clis.flatMap((g) => g.accounts).some((a) => a.disabled)).toBe(false);
   });
+
+  it('carries a CLI’s seen folder-protection warning (orange or red) to its group, and nothing when it is protected or unknown', () => {
+    const red = { status: 'red' as const, reasons: ['샌드박스를 켤 수 없습니다'], needs_confirm: true };
+    const c = newSessionCandidates(input({ protectionOf: { codex: red, claude: { status: 'green', reasons: [], needs_confirm: false } } }));
+
+    expect(c.clis.find((g) => g.cli === 'codex')?.protection).toEqual(red);
+    expect(c.clis.find((g) => g.cli === 'claude')?.protection).toBeUndefined();
+    expect(c.clis.find((g) => g.cli === 'agy')?.protection).toBeUndefined();
+  });
 });

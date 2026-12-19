@@ -56,6 +56,7 @@ const SECTION_GROUP: Record<string, SettingsGroup> = {
 const FOLDED_SECTIONS = new Set(['mcp', 'dev']);
 
 interface SettingsViewProps {
+  onOpenAutomation: () => void;
   settings: Settings;
   save: (s: Settings) => Promise<void>;
   bridge?: BridgeState;
@@ -70,15 +71,15 @@ interface SettingsViewProps {
   onSectionScrolled?: () => void;
 }
 
-interface GroupRowProps {
-  group: SettingsGroup;
+interface GroupRowProps<G extends SettingsGroup | 'auto'> {
+  group: G;
   title: string;
   desc: string;
   badge?: { kind: 'ok' | 'warn' | 'plain'; text: string };
-  onOpen: (g: SettingsGroup) => void;
+  onOpen: (g: G) => void;
 }
 
-function GroupRow({ group, title, desc, badge, onOpen }: GroupRowProps) {
+function GroupRow<G extends SettingsGroup | 'auto'>({ group, title, desc, badge, onOpen }: GroupRowProps<G>) {
   return (
     <button className="set-row" data-testid={`settings-group-${group}`} onClick={() => onOpen(group)}>
       <span className="set-main">
@@ -110,7 +111,7 @@ function groupTitle(g: SettingsGroup): string {
   }
 }
 
-export function SettingsView({ settings, save, bridge, terminal, target, folders = [], lanes, reloadFolders, initialSection, onSectionScrolled }: SettingsViewProps) {
+export function SettingsView({ onOpenAutomation, settings, save, bridge, terminal, target, folders = [], lanes, reloadFolders, initialSection, onSectionScrolled }: SettingsViewProps) {
   const [screen, setScreen] = useState<Screen>('home');
   const [editing, setEditing] = useState<ProviderConfig | null>(null);
   const [autoDetect, setAutoDetect] = useState(false);
@@ -211,8 +212,8 @@ export function SettingsView({ settings, save, bridge, terminal, target, folders
           <GroupRow group="chat" title={groupTitle('chat')} desc={chatDesc} onOpen={open} />
           <GroupRow group="tools" title={groupTitle('tools')} desc={toolsDesc} onOpen={open} />
           <GroupRow group="data" title={groupTitle('data')} desc={[lang, t('사용량', 'usage'), t('백업', 'backup')].join(' · ')} onOpen={open} />
+          <GroupRow group="auto" title={t('자동화', 'Automation')} desc={t('오토파일럿 · 사이트 테스트', 'Autopilot · Site tests')} onOpen={onOpenAutomation} />
         </div>
-        <p className="hint small center">{t('설정은 바꾸는 즉시 저장됩니다.', 'Changes are saved as you make them.')}</p>
       </div>
     );
   }

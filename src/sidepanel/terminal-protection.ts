@@ -7,7 +7,6 @@ import {
   type ProtectionLevel,
   type ProtectionStatus,
   type SessionRights,
-  type WorkspaceMode,
 } from '../lib/native/protocol';
 import { t } from '../lib/i18n';
 import { own } from '../lib/projects/validate';
@@ -79,6 +78,21 @@ const MARKS: Readonly<Record<ProtectionLevel, string>> = { none: '', green: '�
 /** 🟢🟠🔴; nothing for a session that asked for no protection (and so never for a direct chat). */
 export const protectionMark = (level: ProtectionLevel): string => MARKS[level];
 
+/** A warning level: the user should know before relying on the CLI's folder protection. */
+export const isProtectionWarning = (level: ProtectionLevel): boolean => level === 'orange' || level === 'red';
+
+const LEVEL_RANK: Readonly<Record<ProtectionLevel, number>> = { none: 0, green: 1, orange: 2, red: 3 };
+
+/** The worst of the statuses (red over orange over green); undefined for none. */
+export function worstProtection(statuses: readonly (ProtectionStatus | undefined)[]): ProtectionStatus | undefined {
+  return statuses.reduce<ProtectionStatus | undefined>((worst, s) => (s && LEVEL_RANK[s.status] > LEVEL_RANK[worst?.status ?? 'none'] ? s : worst), undefined);
+}
+
+/** The hover text of a protection sign: its title, then each reason on its own line. */
+export function protectionTooltip(status: ProtectionStatus, cliName: string): string {
+  return [protectionTitle(status.status, cliName), ...status.reasons].filter(Boolean).join('\n');
+}
+
 /** The status line's title, with the CLI's own name (session-screen §6.3). */
 export function protectionTitle(level: ProtectionLevel, cliName: string): string {
   switch (level) {
@@ -92,12 +106,6 @@ export function protectionTitle(level: ProtectionLevel, cliName: string): string
       return '';
   }
 }
-
-/** Internet use starts on for developer mode and off for assistant mode (cli-sandbox §6). */
-export const defaultInternet = (mode: WorkspaceMode | undefined): boolean => mode === 'developer';
-
-/** These two CLIs call their model from the same process the sandbox holds, so "off" cannot be applied to them as chosen (cli-sandbox §10). */
-export const INTERNET_OFF_UNAPPLIABLE: readonly string[] = ['agy', 'opencode'];
 
 /** A folder with a path can be given to a CLI; one without (a chat folder) cannot. */
 export const hasCliPath = <F extends { path?: string }>(folder: F): folder is F & { path: string } => !!folder.path;

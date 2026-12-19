@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, mockSettings, newChatOnScreen, test } from './fixtures';
 import { startMockLLM, startSite } from './servers';
+import { unfoldContext } from './context-line';
 
 // Several conversation tabs in Chat (session-screen §2, §8; workspaces §3.1), behind the hidden
 // sessionScreen setting. The switcher used here is a stand-in for tests; the session tab row
@@ -22,7 +23,10 @@ const groupOf = (panel: Page, id: number) => panel.evaluate(async (i) => (await 
 const groupTitle = (panel: Page, group: number) => panel.evaluate(async (g) => (await chrome.tabGroups.get(g)).title, group);
 const tabIdOf = (panel: Page, url: string) => panel.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)!.id!, url);
 /** The number of tabs the view's work-target row shows (`N개`). */
-const tabCount = (view: ReturnType<Page['getByTestId']>, n: number) => expect(view.getByTestId('work-target-current')).toContainText(`${n}개`);
+const tabCount = async (view: ReturnType<Page['getByTestId']>, n: number) => {
+  await unfoldContext(view);
+  await expect(view.getByTestId('work-target-current')).toContainText(`${n}개`);
+};
 
 test('two conversation tabs keep their own tabs, tab group, chat and draft', async ({ context, openPanel }) => {
   const { page, tabId, target } = await openPanel(site.url + '/', { ...mockSettings(llm.url), sessionScreen: true });
@@ -48,6 +52,7 @@ test('two conversation tabs keep their own tabs, tab group, chat and draft', asy
   await target.bringToFront();
   await expect(page.getByTestId('session-tab-v1')).toHaveAttribute('aria-selected', 'true');
   await page.getByTestId('session-tab-v2').click();
+  await unfoldContext(two);
   await two.getByTestId('work-target-add').click();
   await expect(page.getByTestId('move-tab-sheet')).toHaveAttribute('data-kind', 'taken');
   await expect(page.getByTestId('move-tab-owner')).toContainText('Mock ①');

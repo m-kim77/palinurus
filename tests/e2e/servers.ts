@@ -425,6 +425,10 @@ export async function startMockLLM() {
         if (step === 2) return reply('', [call('click', { ref: refFor(snap, 'button', 'Log in') })]);
         return reply(`저장된 로그인: ${snap.includes('Welcome saved@example.com') ? '성공' : '실패'}`);
       }
+      if (firstUser.includes('scenario:console-eval')) {
+        if (step === 0) return reply('', [call('evaluate_js', { expression: '6 * 7' })]);
+        return reply('evaluated');
+      }
       if (firstUser.includes('scenario:login')) {
         if (step === 0) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Email'), text: 'test@example.com' })]);
         if (step === 1) return reply('', [call('type', { ref: refFor(snap, 'textbox', 'Password'), text: 'hunter2' })]);

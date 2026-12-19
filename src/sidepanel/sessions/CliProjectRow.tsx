@@ -5,43 +5,49 @@
  */
 import { t } from '../../lib/i18n';
 import type { ProtectionStatus } from '../../lib/native/protocol';
-import { protectionMark } from '../terminal-protection';
-import { ProtectionLine } from './ProtectionLine';
+import { protectionMark, protectionTooltip } from '../terminal-protection';
+import './cli-project-row.css';
 
 interface Props {
   compact?: boolean;
+  /** Inside another bar (the start bar, the session line): no row of its own. */
+  inline?: boolean;
   /** False for a session this panel did not start (after a reload): its project and rights are not known, only its protection status. */
   known: boolean;
   /** The project's name, or undefined for "프로젝트 없음". */
   projectName?: string;
   folderCount: number;
-  internet: boolean;
   protection?: ProtectionStatus;
   agentName: string;
   /** Absent: the row only shows (a started session). */
   onOpen?: () => void;
 }
 
-export function CliProjectRow({ compact, known, projectName, folderCount, internet, protection, agentName, onOpen }: Props) {
+/**
+ * The protection sign: 🟢🟠🔴 (compact green: a short "✓ 폴더 보호 적용"). It stays on screen; its title and reasons are its hover
+ * text and its accessible name, so a warning costs no lines under the row. The full warning is in the rights sheet and in a refused start.
+ */
+function ProtectionSign({ status, agentName, compact }: { status: ProtectionStatus; agentName: string; compact?: boolean }) {
+  const tooltip = protectionTooltip(status, agentName);
+  const quietGreen = compact && status.status === 'green';
+  return (
+    <span className={`ss-protect-sign ${status.status}`} data-testid="cli-project-protection" data-level={status.status} role="img" title={tooltip} aria-label={tooltip}>
+      {quietGreen ? t('✓ 폴더 보호 적용', '✓ Folder protection on') : protectionMark(status.status)}
+    </span>
+  );
+}
+
+export function CliProjectRow({ compact, inline, known, projectName, folderCount, protection, agentName, onOpen }: Props) {
+  const shown = protection && protection.status !== 'none' ? protection : undefined;
   const summary = !known ? t('폴더 보호', 'Folder protection') : projectName ? t(`${projectName} · 폴더 ${folderCount}개`, `${projectName} · ${folderCount} folders`) : t('프로젝트 없음', 'No project');
   const detail = (
     <>
       {!compact && <span aria-hidden>📁</span>}
       {(!compact || known || protection?.status !== 'green') && <span className="ell" data-testid="cli-project-summary">{summary}</span>}
-      {known && (
-        <span className="ss-project-detail ell" data-testid="cli-project-internet">
-          {internet ? t('인터넷 켬', 'Internet on') : t('인터넷 끔', 'Internet off')}
-        </span>
-      )}
-      {protection && protection.status !== 'none' && (
-        <span className="ss-project-detail" data-testid="cli-project-protection" data-level={protection.status}>
-          {compact && protection.status === 'green' ? <span style={{ color: 'var(--accent-text)' }}>{t('✓ 폴더 보호 적용', '✓ Folder protection on')}</span> : protectionMark(protection.status)}
-        </span>
-      )}
     </>
   );
   return (
-    <div className="ss-project-col" data-testid="cli-project-row">
+    <div className={inline ? 'ss-project-inline' : 'ss-project-col'} data-testid="cli-project-row">
       <div className="ss-project">
         {onOpen ? (
           <button type="button" className="ss-project-main" data-testid="cli-project-open" aria-haspopup="dialog" title={t('폴더 권한 보기와 바꾸기', 'See and change folder rights')} onClick={onOpen}>
@@ -50,8 +56,8 @@ export function CliProjectRow({ compact, known, projectName, folderCount, intern
         ) : (
           <span className="ss-project-main">{detail}</span>
         )}
+        {shown && <ProtectionSign status={shown} agentName={agentName} compact={compact} />}
       </div>
-      {protection && protection.status !== 'none' && !(compact && protection.status === 'green') && <ProtectionLine status={protection} cliName={agentName} testId="cli-project-protection-detail" />}
     </div>
   );
 }

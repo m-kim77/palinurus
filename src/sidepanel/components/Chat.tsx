@@ -405,8 +405,29 @@ export function Chat({
       {t('웹 검색', 'Web search')}
     </button>
   );
+  const promptsInMenu = sessionScreen && chat.items.length > 0;
+  const quickButtons = quickPrompts.length > 0 && !chat.running && (
+    <div className="quick" data-testid="chat-quick-prompts">
+      {quickPrompts.map((p) => (
+        <button
+          key={p}
+          className="chip-btn"
+          title={p}
+          data-testid="quick-prompt"
+          onClick={() => {
+            setMoreOpen(false);
+            setInput(p);
+            inputEl.current?.focus();
+          }}
+        >
+          {p.length > 26 ? p.slice(0, 25) + '…' : p}
+        </button>
+      ))}
+    </div>
+  );
   const morePopover = moreOpen && (
     <div className="popover-panel" data-testid="chat-more-popover">
+      {promptsInMenu && quickButtons}
       {sessionScreen ? (
         <div className="row tight chat-more-items">
           {newChatBtn}
@@ -678,24 +699,7 @@ export function Chat({
       )}
       {attachError && <div className="attach-error">{attachError}</div>}
 
-      {quickPrompts.length > 0 && !chat.running && (
-        <div className="quick" data-testid="chat-quick-prompts">
-          {quickPrompts.map((p) => (
-            <button
-              key={p}
-              className="chip-btn"
-              title={p}
-              data-testid="quick-prompt"
-              onClick={() => {
-                setInput(p);
-                inputEl.current?.focus();
-              }}
-            >
-              {p.length > 26 ? p.slice(0, 25) + '…' : p}
-            </button>
-          ))}
-        </div>
-      )}
+      {!promptsInMenu && quickButtons}
       {filesOpen && reloadFolders && (
         <div className="popover-panel files-popover" data-testid="chat-files-popover">
           <div className="history-head">
@@ -813,7 +817,7 @@ export function Chat({
           ref={inputEl}
           data-testid="chat-input"
           value={input}
-          placeholder={sessionScreen ? t('무엇을 할까요? (사진은 붙여넣기·끌어 놓기도 됨)', 'What should I do? (paste or drop photos too)') : t('무엇을 할까요?', 'What should I do?')}
+          placeholder={sessionScreen ? t('메시지 입력…', 'Message…') : t('무엇을 할까요?', 'What should I do?')}
           title={t('Enter 전송, Shift+Enter 줄바꿈, 파일은 끌어다 놓기', 'Enter to send, Shift+Enter for a new line, drop files to attach')}
           onChange={(e) => setInput(e.target.value)}
           onPaste={(e) => {
@@ -829,7 +833,7 @@ export function Chat({
               submit();
             }
           }}
-          rows={2}
+          rows={sessionScreen ? 1 : 2}
         />
         <div className={`composer-actions${sessionScreen ? ' ss-composer' : ''}`}>
           <input ref={fileRef} type="file" multiple hidden data-testid="attach-input" onChange={(e) => e.target.files && addFiles(e.target.files)} />
@@ -872,7 +876,7 @@ export function Chat({
               aria-label={t('보내기', 'Send')}
               onClick={submit}
               disabled={!input.trim() || chat.locked || !chat.ready}
-              title={chat.locked ? t('자동화 탭에서 실행 중', 'Running in the Automation tab') : sessionScreen ? t('보내기', 'Send') : ''}
+              title={chat.locked ? t('자동화 화면에서 실행 중', 'Running in Automation') : sessionScreen ? t('보내기', 'Send') : ''}
             >
               {sessionScreen ? <Icon name="up" /> : t('보내기', 'Send')}
             </button>

@@ -28,7 +28,6 @@ import {
 import { describeHelperError } from '../terminal-errors';
 import { STOP_KEY } from '../terminal-keys';
 import { startExtras } from '../terminal-start';
-import { defaultInternet } from '../terminal-protection';
 import { candidatesFor } from '../sessions/candidates-input';
 import { CliProjectRow } from '../sessions/CliProjectRow';
 import { CliRightsSheet } from '../sessions/CliRightsSheet';
@@ -51,7 +50,9 @@ import { TerminalProtectionPrompt } from './terminal-tab/TerminalProtectionPromp
 import { TerminalSessionLine } from './terminal-tab/TerminalSessionLine';
 import { TerminalSessionTabBar } from './terminal-tab/TerminalSessionTabBar';
 import { TerminalStartForm } from './terminal-tab/TerminalStartForm';
-import { TerminalAgentTabsBar, TerminalStatusBar } from './terminal-tab/TerminalStatusBars';
+import { useDraftStarts } from './terminal-tab/useDraftStarts';
+import type { CliDraft } from '../sessions/useCliScreen';
+import { AgentTabsChip, TerminalAgentTabsBar, TerminalStatusBar } from './terminal-tab/TerminalStatusBars';
 import { TerminalStopPrompt } from './terminal-tab/TerminalStopPrompt';
 import type { SessionPop } from './terminal-tab/types';
 import { useProtectionFlow, type LastStart } from './terminal-tab/useProtectionFlow';
@@ -87,8 +88,14 @@ export interface TerminalTabProps {
   /**
    * Shown inside the Chat tab (the session screen, G1): the chat's session row lists the CLI sessions,
    * so this tab has no row of its own. `selectNonce` changes when the user picks a CLI tab in that row.
+   * `draft`: the row's new-session tab on show (a CLI picked in ＋): only its own start form is shown,
+   * and the running session under it stays as it is, out of sight.
    */
-  embedded?: { selectNonce: number };
+  embedded?: { selectNonce: number; draft?: CliDraft };
+  /** A session started from that new-session tab is running: the tab gives way to the session's own. */
+  onDraftStarted?: (id: string) => void;
+  /** The start form of that new-session tab was cancelled: the tab goes, nothing was started. */
+  onDraftClosed?: (id: string) => void;
   /** Optional override for tests; defaults to navigator platform detection. */
   isMac?: boolean;
   /** Optional xterm factory override for unit tests. */
@@ -126,6 +133,8 @@ export function TerminalTab({
   onStartRequestHandled,
   laneOf,
   embedded,
+  onDraftStarted,
+  onDraftClosed,
   isMac = isMacPlatform(),
   terminalFactory,
 }: TerminalTabProps) {
@@ -174,6 +183,9 @@ export function TerminalTab({
   const detectedAgents = terminal.hello?.agents ?? [];
   const starting = savingStartSettings || !!terminal.starting;
   const tabsMode = !!settings.sessionScreen;
+  // The new-session tab is on show: its start form only; the selected session's screen waits, untouched, out of sight.
+  const shownDraft = tabsMode ? embedded?.draft : undefined;
+  const drafting = !!shownDraft;
   const connected = terminal.connectionState === 'connected' && !!terminal.hello;
   const sessions = terminal.sessions;
   const session = sessions.find((s) => s.session_id === terminal.selectedSessionId) ?? null;
@@ -205,6 +217,24 @@ export function TerminalTab({
   useEffect(() => {
     if (selectNonce) setNewOpen(false);
   }, [selectNonce]);
+
+  // Each new-session tab keeps its own form and its own start (useDraftStarts).
+  const draftStarts = useDraftStarts({
+    draft: shownDraft,
+    form: { wsId: selectedWsId, agentId: selectedAgentId, accountId: selectedAccountId, rights: rightsChoice },
+    applyForm: (f) => {
+      setSelectedWsId(f.wsId);
+      setSelectedAgentId(f.agentId);
+      setSelectedAccountId(f.accountId);
+      setRightsChoice(f.rights);
+      setRightsOpen(false);
+      setStartError(undefined);
+    },
+    sessions,
+    onDraftStarted,
+  });
+  // A refused start's prompt shows only where that start came from: its own new-session tab, or the session screen.
+  const ownPrompt = tabsMode && terminal.protectionPrompt && draftStarts.startOwner === shownDraft?.id ? terminal.protectionPrompt : undefined;
 
   // A CLI picked outside this tab opens the start form on it.
   useEffect(() => {
@@ -258,7 +288,7 @@ export function TerminalTab({
 
   // A new session goes into the workspace picked in the setup form, whatever the shown session uses.
   const setupWorkspace = useMemo(() => workspaces.find((w) => w.workspace_id === effectiveWsId), [workspaces, effectiveWsId]);
-  const internet = rightsChoice.internet ?? defaultInternet(setupWorkspace?.mode);
+  const internet = settings.terminal?.allowInternet !== false;
   const compatibleAgents = useMemo(() => {
     if (!setupWorkspace) return [];
     return filterAgentsForWorkspace(detectedAgents, setupWorkspace.mode);
@@ -362,6 +392,7 @@ export function TerminalTab({
       const { cols, rows } = termSizeRef.current;
       sessionAccounts.expectStart(accountId, agentId);
       lastStartRef.current = { accountId, agentId, resume, started };
+      draftStarts.noteStart(agentId);
       if (started) expectStarted(agentId, started);
       terminal.startSession({
         workspace_id: wsId,
@@ -384,7 +415,7 @@ export function TerminalTab({
 
   const protection = useProtectionFlow({
     terminal,
-    prompt: tabsMode ? terminal.protectionPrompt : undefined,
+    prompt: ownPrompt,
     lastStartRef,
     projects,
     refreshProjects,
@@ -394,7 +425,10 @@ export function TerminalTab({
       setRightsChoice((now) => (now.applied ? { ...now, applied: withoutFolderRights(now.applied, folderIds) } : now));
       setRightsOpen(true);
     },
-    onDecline: () => setNewOpen(true),
+    onDecline: () => {
+      draftStarts.declined();
+      setNewOpen(true);
+    },
   });
 
   if (!isMac) {
@@ -509,7 +543,22 @@ export function TerminalTab({
   const agentTabStatusText = formatAgentTabStatus(agentTabs.count, agentTabs.max, agentTabs.discardedCount);
   const showCollapseNotice = viewMode === 'background' && collapseDeferred && (!!session || !!terminal.exited);
 
-  const startFormShown = connected && (!session || newOpen);
+  // An ended session (tabs mode) shows its bar only; the full start form comes when the user asks for other settings.
+  const endedBarOnly = tabsMode && !session && !!terminal.exited && !newOpen;
+  // A tab whose start waits on a refused-start prompt shows the prompt in place of its form.
+  const startFormShown = connected && (drafting ? !ownPrompt : (!session || newOpen) && !endedBarOnly);
+  // The selected session's own screen (its line, rows, prompts and terminal); hidden, not ended, on the new-session tab.
+  const sessionUi = !drafting;
+
+  const viewSwitch = sessionUi && session && (
+    <div className="cli-switch">
+      <button type="button" data-testid="cli-chat" aria-pressed={chatting} disabled={!connected}
+        title={supportsChat ? t('이 세션의 최근 대화 보기', 'View recent messages for this session') : t('터미널 아래에서 메시지 작성', 'Compose below the terminal')}
+        onClick={() => switchView(true)}>{supportsChat ? t('대화', 'Chat') : t('대화 입력', 'Compose')}</button>
+      <button type="button" data-testid="cli-raw" aria-pressed={!chatting} onClick={() => switchView(false)}>{t('터미널', 'Terminal')}</button>
+      {!supportsChat && <span>{!terminal.hello?.conversation ? t('대화 기록은 helper 업데이트 필요', 'Update helper for chat history') : t('답변은 터미널에 표시', 'Replies appear in Terminal')}</span>}
+    </div>
+  );
 
   return (
     <div className="terminal-tab" data-testid="terminal-tab">
@@ -532,8 +581,9 @@ export function TerminalTab({
         />
       )}
 
-      {tabsMode && (
+      {tabsMode && sessionUi && (
         <TerminalSessionLine
+          viewSwitch={viewSwitch}
           session={session}
           chatting={chatting}
           terminal={terminal}
@@ -552,18 +602,24 @@ export function TerminalTab({
           onEnd={handleStopClick}
           onAttach={(files) => void handleAddPhotos(files)}
           onRemovePhoto={handleRemovePhoto}
-        />
-      )}
-
-      {tabsMode && session && (startedOf.has(session.session_id) || (session.protection && session.protection.status !== 'none')) && (
-        <CliProjectRow
-          compact={chatting}
-          known={startedOf.has(session.session_id)}
-          projectName={startedOf.get(session.session_id)?.projectName}
-          folderCount={startedOf.get(session.session_id)?.rights.folders.filter((f) => f.access !== 'off').length ?? 0}
-          internet={startedOf.get(session.session_id)?.rights.internet ?? false}
-          protection={session.protection}
-          agentName={agentNameOf(session.agent)}
+          extras={
+            <>
+              {session && (startedOf.has(session.session_id) || (session.protection && session.protection.status !== 'none')) && (
+                <CliProjectRow
+                  compact
+                  inline
+                  known={startedOf.has(session.session_id)}
+                  projectName={startedOf.get(session.session_id)?.projectName}
+                  folderCount={startedOf.get(session.session_id)?.rights.folders.filter((f) => f.access !== 'off').length ?? 0}
+                  protection={session.protection}
+                  agentName={agentNameOf(session.agent)}
+                />
+              )}
+              {((session && !chatting) || agentTabs.count > 0) && (
+                <AgentTabsChip statusText={agentTabStatusText} cleaningUp={cleaningUp} agentTabCount={agentTabs.count} max={agentTabs.max} onCleanup={() => void handleCleanupTabs()} />
+              )}
+            </>
+          }
         />
       )}
 
@@ -577,7 +633,7 @@ export function TerminalTab({
           onStop={handleStopClick}
         />
       )}
-      {((session && !chatting) || agentTabs.count > 0) && (
+      {!tabsMode && sessionUi && ((session && !chatting) || agentTabs.count > 0) && (
         <TerminalAgentTabsBar statusText={agentTabStatusText} cleaningUp={cleaningUp} agentTabCount={agentTabs.count} onCleanup={() => void handleCleanupTabs()} />
       )}
 
@@ -589,7 +645,7 @@ export function TerminalTab({
         </div>
       )}
 
-      {session && stopPromptSessionId === session.session_id && (
+      {sessionUi && session && stopPromptSessionId === session.session_id && (
         <TerminalStopPrompt
           sessionId={session.session_id}
           running={session.activity !== 'idle'}
@@ -628,7 +684,7 @@ export function TerminalTab({
 
       <TerminalVersionNotice helperVersion={terminal.hello?.version} mismatch={terminal.versionMismatch} testId="terminal-tab-version-mismatch" />
 
-      {!session && terminal.exited && (
+      {sessionUi && !session && terminal.exited && (
         <div className="terminal-exited-bar" data-testid="terminal-exited">
           <span className="small grow">
             {terminal.exited.reason === 'user_stopped'
@@ -652,6 +708,11 @@ export function TerminalTab({
             {starting ? t('시작 중…', 'Starting…') : t('이어서 하기', 'Resume')}
           </button>
           {tabsMode && (
+            <button className="ghost small-btn" data-testid="terminal-start-other" disabled={!connected} onClick={() => setNewOpen(true)}>
+              {t('설정 바꿔 시작', 'Start with other settings')}
+            </button>
+          )}
+          {tabsMode && (
             <button className="ghost small-btn" data-testid="terminal-dismiss-ended" onClick={() => terminal.dismissEnded(terminal.exited!.session_id)}>
               {t('닫기', 'Close')}
             </button>
@@ -663,7 +724,7 @@ export function TerminalTab({
         <TerminalStartForm
           workspaces={workspaces}
           workspaceId={effectiveWsId}
-          activeWorkspace={activeWorkspace}
+          activeWorkspace={setupWorkspace}
           onWorkspaceChange={handleWorkspaceChange}
           addingWorkspace={!!terminal.addingWorkspace}
           addFormOpen={addingWs}
@@ -677,6 +738,7 @@ export function TerminalTab({
           agentId={effectiveAgentId}
           agentUnsupported={unsupportedAgentId !== ''}
           onAgentChange={setSelectedAgentId}
+          fixedAgent={shownDraft ? { name: agentNameOf(shownDraft.cli), accountName: savedAccounts.find((a) => a.id === shownDraft.accountId)?.name } : undefined}
           accounts={agentAccounts}
           accountId={effectiveAccountId}
           onAccountChange={setSelectedAccountId}
@@ -690,11 +752,10 @@ export function TerminalTab({
           confirmRequired={requiresConfirmation(effectiveWsId) || (!!terminal.exited && requiresConfirmation(resumeWsId))}
           onOpenConfirmSettings={() => openSettings('confirm')}
           onStart={() => void handleStart(false)}
-          onCancelNew={newOpen && sessions.length > 0 ? () => setNewOpen(false) : undefined}
+          onCancelNew={shownDraft ? () => onDraftClosed?.(shownDraft.id) : newOpen && sessions.length > 0 ? () => setNewOpen(false) : undefined}
           showProject={tabsMode}
           projectName={rightsProject ? rightsProject.name : undefined}
           folderCount={rightsFolderCount}
-          internet={internet}
           agentName={agentNameOf(effectiveAgentId)}
           onOpenRights={() => {
             void refreshProjects();
@@ -712,9 +773,9 @@ export function TerminalTab({
         </div>
       )}
 
-      {tabsMode && terminal.protectionPrompt && (
+      {ownPrompt && (
         <TerminalProtectionPrompt
-          prompt={terminal.protectionPrompt}
+          prompt={ownPrompt}
           flow={protection}
           cliName={agentNameOf(lastStartRef.current?.agentId ?? effectiveAgentId)}
           starting={starting}
@@ -725,12 +786,10 @@ export function TerminalTab({
         <CliRightsSheet
           projects={projects}
           applied={rightsChoice.applied}
-          internet={internet}
-          agent={effectiveAgentId}
           agentName={agentNameOf(effectiveAgentId)}
-          protection={terminal.protectionPrompt?.status}
+          protection={ownPrompt?.status}
           pickFolder={() => terminal.pickFolder('project')}
-          onApplied={(applied, nextInternet) => setRightsChoice({ applied, internet: nextInternet })}
+          onApplied={(applied) => setRightsChoice({ applied })}
           onProjectsChanged={refreshProjects}
           onClose={() => setRightsOpen(false)}
         />
@@ -742,24 +801,15 @@ export function TerminalTab({
         </div>
       )}
 
-      {session && <SessionPhotoRow key={session.session_id} photos={shownPhotos} onRemove={(id) => handleRemovePhoto(session.session_id, id)} />}
+      {sessionUi && session && <SessionPhotoRow key={session.session_id} photos={shownPhotos} onRemove={(id) => handleRemovePhoto(session.session_id, id)} />}
 
-      {session && (
-        <div className="cli-switch">
-          <button type="button" data-testid="cli-chat" aria-pressed={chatting} disabled={!connected}
-            title={supportsChat ? t('이 세션의 최근 대화 보기', 'View recent messages for this session') : t('터미널 아래에서 메시지 작성', 'Compose below the terminal')}
-            onClick={() => switchView(true)}>{supportsChat ? t('대화', 'Chat') : t('대화 입력', 'Compose')}</button>
-          <button type="button" data-testid="cli-raw" aria-pressed={!chatting} onClick={() => switchView(false)}>{t('터미널', 'Terminal')}</button>
-          {structured && <span>{t('로그인·선택은 터미널에서', 'Use Terminal for prompts')}</span>}
-          {!supportsChat && <span>{!terminal.hello?.conversation ? t('대화 기록은 helper 업데이트 필요', 'Update helper for chat history') : t('답변은 터미널에 표시', 'Replies appear in Terminal')}</span>}
-        </div>
-      )}
-      {structured && view && session && (
+      {!tabsMode && viewSwitch}
+      {sessionUi && structured && view && session && (
         <CliConversation key={session.session_id} id={session.session_id} name={activeAgentLabel}
           view={view} terminal={terminal} photos={shownPhotos} onAttach={(files) => void handleAddPhotos(files)} active={active} blocked={drawerOpen || !connected}
           onUnavailable={() => { view.rawOnly = true; refreshView((n) => n + 1); }} onRaw={() => switchView(false)} onStop={handleInterrupt} />
       )}
-      <div style={structured ? { display: 'none' } : undefined} className={`terminal-viewport${!session && !terminal.exited ? ' terminal-viewport-idle' : ''}`}>
+      <div style={structured || drafting ? { display: 'none' } : undefined} className={`terminal-viewport${!session && !terminal.exited ? ' terminal-viewport-idle' : ''}`}>
         {!session && !terminal.exited && connected && (
           <div className="terminal-onboarding" data-testid="terminal-onboarding">
             <ol>
@@ -772,6 +822,7 @@ export function TerminalTab({
         <TerminalCanvas
           active={active && !structured}
           autoFocus={!chatting}
+          promptAgent={connected && sessionUi ? session?.agent : undefined}
           sessionId={session?.session_id ?? null}
           drawerOpen={drawerOpen}
           subscribeOutput={terminal.subscribeOutput}
@@ -783,7 +834,7 @@ export function TerminalTab({
           terminalFactory={terminalFactory}
         />
       </div>
-      {chatting && !structured && view && session && (
+      {sessionUi && chatting && !structured && view && session && (
         <CliConversation key={session.session_id} composeOnly id={session.session_id} name={activeAgentLabel}
           view={view} terminal={terminal} photos={shownPhotos} onAttach={(files) => void handleAddPhotos(files)} active={active}
           blocked={drawerOpen || !connected} onRaw={() => switchView(false)} onStop={handleInterrupt} />

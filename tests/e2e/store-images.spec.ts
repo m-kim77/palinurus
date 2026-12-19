@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Page } from '@playwright/test';
-import { ask, expect, openAutoOptions, openSettings, test } from './fixtures';
+import { openAutomation, ask, expect, openAutoOptions, openSettings, test } from './fixtures';
 
 test.skip(!process.env.STORE_IMAGES, 'set STORE_IMAGES=1');
 const OUT = join(import.meta.dirname, '../../store/images');
@@ -255,7 +255,7 @@ test('store screenshots', async ({ context, openPanel }) => {
   await compose(helper, '2-network', target, panel);
 
   // 3) Plain-language test cases with PASS/FAIL and evidence.
-  await panel.getByTestId('tab-auto').click();
+  await openAutomation(panel);
   await panel.getByTestId('auto-cases').fill(CASES);
   await openAutoOptions(panel);
   await panel.getByTestId('auto-use-url').check();

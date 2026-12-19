@@ -152,7 +152,7 @@ test('recent conversations are in the ▾ list: an open one goes to its tab, a c
   await recent.first().click();
   await expect(page.getByTestId('chat-view-v1')).toBeVisible();
   await expect(page.getByTestId('chat-view-v1').getByTestId('msg-user')).toContainText('first conversation');
-  await expect(page.locator('[data-testid^=session-tab-]')).toHaveCount(2);
+  await expect(page.getByTestId('session-tabs').getByRole('tab')).toHaveCount(2);
 
   // v1 starts a new conversation: the first one is now only a record.
   await newChatOnScreen(page.getByTestId('chat-view-v1'));
@@ -161,7 +161,7 @@ test('recent conversations are in the ▾ list: an open one goes to its tab, a c
   await expect(page.getByTestId('recent-chats').locator('[data-testid^=recent-chat-]')).toHaveCount(2);
   await page.getByTestId('recent-chats').locator('[data-testid^=recent-chat-]', { hasText: 'first conversation' }).click();
   // v2 is empty and was not shown: the record opens in a new third tab, v1 is left alone.
-  await expect(page.locator('[data-testid^=session-tab-]')).toHaveCount(3);
+  await expect(page.getByTestId('session-tabs').getByRole('tab')).toHaveCount(3);
   await expect(page.getByTestId('chat-view-v3').getByTestId('msg-user')).toContainText('first conversation');
   await expect(page.getByTestId('chat-view-v1').getByTestId('msg-user')).toContainText('second conversation');
 
@@ -169,7 +169,7 @@ test('recent conversations are in the ▾ list: an open one goes to its tab, a c
   await page.getByTestId('session-all').click();
   await expect(page.getByTestId('recent-chats').locator('[data-testid^=recent-chat-]', { hasText: 'first conversation' })).toContainText('열림');
   await page.getByTestId('recent-chats').locator('[data-testid^=recent-chat-]', { hasText: 'first conversation' }).click();
-  await expect(page.locator('[data-testid^=session-tab-]')).toHaveCount(3);
+  await expect(page.getByTestId('session-tabs').getByRole('tab')).toHaveCount(3);
 });
 
 test('a message sent while it works is not sent: the notice shows and the draft stays', async ({ openPanel }) => {

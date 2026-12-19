@@ -1,0 +1,25 @@
+.ss-tab-cell {
+  position: relative; flex: none; display: flex; align-items: center; border-radius: 8px 8px 0 0;
+  border: 1px solid transparent; border-bottom: 0; --ss-lane: var(--muted);
+}
+.ss-tab-cell:hover,
+.ss-tab-cell:focus-within { background: color-mix(in srgb, var(--ss-lane) 16%, transparent); }
+.ss-tab-cell.on { background: var(--bg); border-color: var(--border); color: var(--fg); }
+
+.ss-strip .ss-tab-cell > button.ss-tab {
+  margin-bottom: 0; border: 0; border-radius: 6px; background: transparent; padding: 4px 10px; gap: 6px;
+}
+.ss-strip .ss-tab-cell > button.ss-tab:hover { background: transparent; }
+.ss-strip .ss-tab-cell.on > button.ss-tab { background: transparent; color: var(--fg); }
+.ss-strip .ss-tab-cell > button.ss-tab:hover,
+.ss-strip .ss-tab-cell > button.ss-tab:focus-visible { color: var(--fg); }
+
+/* ✕ keeps its space so tab widths do not jump; it shows on hover or keyboard focus. */
+.ss-tab-cell > button.ss-tab-x {
+  visibility: hidden; flex: none; width: 16px; height: 16px; margin: 0 4px 0 -6px; padding: 0; display: grid; place-items: center;
+  background: transparent; color: var(--muted); border: 0; border-radius: 4px; font-size: 10px; line-height: 1;
+}
+.ss-tab-cell:hover > button.ss-tab-x,
+.ss-tab-cell:focus-within > button.ss-tab-x { visibility: visible; }
+.ss-tab-cell > button.ss-tab-x:hover:not(:disabled) { background: color-mix(in srgb, var(--ss-lane) 32%, transparent); color: var(--fg); }
+.ss-tab-cell > button.ss-tab-x:disabled { opacity: 0.4; cursor: not-allowed; }

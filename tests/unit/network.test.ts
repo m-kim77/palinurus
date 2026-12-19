@@ -132,3 +132,16 @@ describe('socket frames in the network log', () => {
     expect(log.frames.list(4)).toEqual([]);
   });
 });
+
+it('retains only short one-based locations from the request event', () => {
+  const log = new NetworkLog();
+  (log as any).handle(1, 'Network.requestWillBeSent', {
+    requestId: 'source', type: 'Fetch', request: { method: 'GET', url: 'https://example.test/', headers: {} },
+    initiator: { stack: { callFrames: [
+      { url: 'https://example.test/assets/app.js?key=private#x', lineNumber: 0 },
+      { url: 'data:text/javascript,private', lineNumber: 4 },
+      { url: 'https://example.test/main.js', lineNumber: 7 },
+    ] } },
+  });
+  expect(log.entries[0].initiator).toEqual(['app.js:1', 'main.js:8']);
+});

@@ -181,6 +181,8 @@ describe('TerminalTab start messages', () => {
   it('sends the thinking depth only when one is chosen and the CLI takes it', async () => {
     const terminal = makeTerminal();
     show(terminal, [], { cli: 'codex', accountId: 'default:codex', nonce: 1 });
+    // The depth is a start option behind ⚙.
+    act(() => q('terminal-start-options')!.click());
     expect([...q('terminal-effort-select')!.querySelectorAll('option')].map((o) => o.value)).toEqual(['', 'minimal', 'low', 'medium', 'high', 'xhigh']);
     await start();
     expect(vi.mocked(terminal.startSession).mock.calls[0]![0].effort).toBeUndefined();
@@ -192,6 +194,7 @@ describe('TerminalTab start messages', () => {
 
   it('hides the thinking depth for a CLI that has none', () => {
     show(makeTerminal(), [], { cli: 'opencode', accountId: 'default:opencode', nonce: 1 });
+    act(() => q('terminal-start-options')!.click());
     expect(q('terminal-effort-select')).toBeNull();
   });
 

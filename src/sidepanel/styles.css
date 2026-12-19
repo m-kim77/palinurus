@@ -328,7 +328,7 @@ pre { font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; word-b
 .n-tools button { flex: none; white-space: nowrap; }
 button.rec { width: 26px; padding: 0; background: var(--bg); color: var(--muted); border: 1px solid var(--border-control); }
 button.rec.on { color: var(--bad); border-color: var(--bad); }
-button.rec.start { width: auto; padding: 0 8px; color: var(--fg); }
+button.rec.start { color: var(--fg); }
 .fixed-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 5px 10px; background: var(--warn-bg); border-bottom: 1px solid var(--warn-border); color: var(--warn); font-size: 12px; font-weight: 600; }
 .fixed-edit { display: flex; flex-direction: column; gap: 6px; }
 .fixed-edit .field { margin: 0; }
@@ -387,7 +387,10 @@ button.rec.start { width: auto; padding: 0 8px; color: var(--fg); }
 .mask-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); white-space: nowrap; cursor: pointer; }
 .mask-toggle input { margin: 0; accent-color: var(--accent); }
 .grid { flex: 1; min-height: 80px; overflow-y: auto; }
-.g-head, .g-row { display: grid; grid-template-columns: 40px 30px minmax(0, 1fr) 46px 44px; gap: 6px; padding: 0 8px; align-items: center; }
+.g-head, .g-row { display: grid; grid-template-columns: 40px 30px minmax(0, 1fr) clamp(42px, 13vw, 88px) 46px 44px; gap: 4px; padding: 0 8px; align-items: center; }
+.net-origin { flex: none; max-height: 12vh; overflow: auto; border-bottom: 1px solid var(--border); font-size: 12px; overflow-wrap: anywhere; }
+.net-origin summary { cursor: pointer; padding: 4px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.net-origin ol { margin: 0 0 6px; padding-left: 32px; }
 .g-head { position: sticky; top: 0; z-index: 1; height: 22px; background: var(--bg2); border-bottom: 1px solid var(--border); color: var(--muted); font-size: 11px; font-weight: 600; }
 .g-row { width: 100%; height: 22px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; color: var(--fg); text-align: left; font-weight: 400; }
 .g-row:hover { background: var(--bg2); }
@@ -408,6 +411,13 @@ button.rec.start { width: auto; padding: 0 8px; color: var(--fg); }
 .raw { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 8px; white-space: pre-wrap; word-break: break-all; }
 .d-foot { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-top: 1px solid var(--border); }
 .d-foot button.ghost { padding: 1px 8px; font-size: 11.5px; }
+.console-count { display: inline-block; padding: 0 6px; margin-right: 6px; border-radius: 10px; background: var(--user); color: var(--accent-text); font: 600 11px/17px system-ui; }
+.js-console { flex: none; border-top: 1px solid var(--border-control); }
+.js-results { max-height: min(32vh, 280px); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.js-results > div { padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.js-prompt { display: flex; align-items: center; gap: 6px; padding: 5px 8px; }
+.js-prompt span { max-width: 25%; }
+.js-prompt textarea { flex: 1; min-width: 0; font-size: 12px; line-height: 1.5; padding: 4px 6px; resize: none; }
 .c-row { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 6px; padding: 3px 8px; border-bottom: 1px solid var(--border); line-height: 1.45; }
 .c-row.error { background: var(--bad-bg); }
 .c-row.error .c-mark, .c-row.error .c-text { color: var(--bad); }
@@ -812,3 +822,41 @@ details.fold[open] > summary { border-bottom: 1px solid var(--border); }
 .delegate-report-text { width: 100%; font-family: monospace; font-size: 11.5px; }
 a.ghost-link { display: inline-block; padding: 3px 10px; border: 1px solid var(--border-control); border-radius: 6px; color: var(--fg); text-decoration: none; font-size: 12px; }
 a.ghost-link:hover { background: var(--bg2); }
+
+/* Session navigation and composer */
+.app[data-sessions] .tabbar { background: var(--bg); padding-left: 4px; }
+.app[data-sessions] .tabs { overflow-x: auto; scrollbar-width: none; }
+.app[data-sessions] .tabs button {
+  flex: none; position: relative; padding: 7px 9px; border: 0; line-height: 20px; font-weight: 550;
+}
+.app[data-sessions] .tabs button.active { color: var(--accent-text); font-weight: 700; }
+.app[data-sessions] .tabs button.active::after {
+  content: ''; position: absolute; inset: auto 8px 0; height: 2px; border-radius: 2px; background: var(--accent);
+}
+.app[data-sessions] .mcp-pill { padding: 2px 8px; color: var(--muted); font-weight: 650; }
+.app[data-sessions] .composer { margin: 0 8px 5px; border-radius: 14px; padding: 6px 8px; gap: 3px; }
+.app[data-sessions] .composer textarea { field-sizing: content; min-height: 1.5em; max-height: min(8lh, 24dvh); padding-inline: 2px; }
+.app[data-sessions] .chat-usage { margin: 0 10px 4px; }
+.app[data-sessions] .chat > .messages { padding: 8px 12px; gap: 6px; }
+.app[data-sessions] .msg.user { padding: 7px 10px; }
+.app[data-sessions] .msg.user > div:first-child { display: inline; }
+.app[data-sessions] .msg-actions { display: inline-flex; vertical-align: middle; margin: 0 0 0 6px; }
+.app[data-sessions] .msg-head { margin: 0; font-size: 12px; }
+.app[data-sessions] .msg-head b { color: var(--fg); overflow-wrap: anywhere; }
+.msg-head .rating-row { margin: 0 0 0 auto; }
+.app[data-sessions] .msg.info { font-size: 11.5px; padding: 0; }
+.app[data-sessions] .msg.assistant { padding: 0; line-height: 1.55; }
+.app[data-sessions] .chat .popover-panel .quick { padding: 0 0 6px; }
+.app[data-sessions] .ss-composer:has(.stop) { flex-wrap: wrap; }
+.app[data-sessions] .ss-composer:has(.stop) button.ghost { padding: 4px 6px; font-size: 12px; }
+.ss-composer select { background-color: var(--bg2); border-color: transparent; border-radius: 7px; font-weight: 550; }
+.ss-composer button.tool-btn { border: 0; background: transparent; }
+.ss-composer button.tool-btn:hover { background: var(--bg2); }
+.app[data-sessions] .terminal-viewport:not(.terminal-viewport-idle) {
+  margin: 6px 8px; padding: 6px; border-radius: 12px; border: 2px solid transparent;
+}
+.app[data-sessions] .terminal-viewport:focus-within { border-color: var(--accent); }
+@media (max-width: 360px) {
+  .app[data-sessions] .tabs button { padding-inline: 6px; }
+  .app[data-sessions] .terminal-viewport:not(.terminal-viewport-idle) { margin: 8px; padding: 6px; }
+}

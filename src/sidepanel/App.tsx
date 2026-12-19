@@ -48,7 +48,6 @@ type Tab = 'chat' | 'terminal' | 'auto' | 'network' | 'settings';
 const tabs = (showTerminal: boolean, showDevtools: boolean): { key: Tab; label: string }[] => [
   { key: 'chat', label: t('채팅', 'Chat') },
   ...(showTerminal ? [{ key: 'terminal' as const, label: t('터미널', 'Terminal') }] : []),
-  { key: 'auto', label: t('자동화', 'Automation') },
   ...(showDevtools ? [{ key: 'network' as const, label: t('개발자 도구', 'Dev tools') }] : []),
   { key: 'settings', label: t('설정', 'Settings') },
 ];
@@ -82,10 +81,13 @@ export function App() {
   const cliScreen = useCliScreen({ embedded: !!settings?.sessionScreen && !!settings?.terminal?.enabled, showTop: setTab, selectSession: terminal.selectSession });
   const openTerminal = cliScreen.open;
   const [startRequest, setStartRequest] = useState<StartRequest>();
+  const startDraft = cliScreen.startDraft;
+  // With the terminal in the Chat tab, a CLI picked in ＋ gets a new-session tab of its own; else the Terminal tab's start form opens on it.
   const startCli = useCallback((cli: AccountCli, accountId: string) => {
+    if (cliScreen.embedded) return startDraft(cli, accountId);
     setStartRequest((prev) => ({ cli, accountId, nonce: (prev?.nonce ?? 0) + 1 }));
     openTerminal();
-  }, [openTerminal]);
+  }, [cliScreen.embedded, startDraft, openTerminal]);
   const startHandled = useCallback(() => setStartRequest(undefined), []);
   useEffect(() => {
     const storage = chrome.storage.session;
@@ -240,16 +242,19 @@ export function App() {
         openSettings={openSettingsAt}
         cardFilter={screen?.cardsFor(laneOfTerminalSession(bridge.records, terminal.selectedSessionId, (s) => lanes.store.laneOfTerminalSession(s)))}
         sessionAccounts={sessionAccounts}
-        startRequest={startRequest}
+        startRequest={cliScreen.embedded ? undefined : startRequest}
         onStartRequestHandled={startHandled}
         laneOf={cliLaneOf}
-        embedded={cliScreen.embedded ? { selectNonce: cliScreen.selectNonce } : undefined}
+        embedded={cliScreen.embedded ? { selectNonce: cliScreen.selectNonce, draft: cliScreen.shownDraft } : undefined}
+        onDraftStarted={cliScreen.draftStarted}
+        onDraftClosed={cliScreen.closeDraft}
       />
     </Suspense>
   );
 
+  const selectedTab = tab === 'auto' ? 'settings' : tab;
   return (
-    <div className="app" key={lang}>
+    <div className="app" data-sessions={settings.sessionScreen || undefined} key={lang}>
       <div className="tabbar">
         <nav className="tabs" role="tablist">
           {tabs(showTerminal && !cliScreen.embedded, showDevtools).map((item) => (
@@ -257,8 +262,8 @@ export function App() {
               key={item.key}
               role="tab"
               data-testid={`tab-${item.key}`}
-              aria-selected={tab === item.key}
-              className={tab === item.key ? 'active' : ''}
+              aria-selected={selectedTab === item.key}
+              className={selectedTab === item.key ? 'active' : ''}
               onClick={() => {
                 setTab(item.key);
                 // Saved requests are a visit from a result row; any tab press ends it and Developer tools is live again.
@@ -270,6 +275,7 @@ export function App() {
             </button>
           ))}
         </nav>
+        {screen && <WaitingStrip items={screen.strip} onGo={screen.goTo} />}
         {bridge.enabled && (
           <button
             className="mcp-pill"
@@ -282,8 +288,8 @@ export function App() {
           </button>
         )}
       </div>
-      {/* With the session screen on a card is answered only on its own session's screen; the strip just goes there (workspaces §7.1). */}
-      {screen ? <WaitingStrip items={screen.strip} onGo={screen.goTo} /> : tab !== 'terminal' && <BridgeConfirmBar bridge={bridge} />}
+      {/* With the session screen on a card is answered only on its own session's screen; the top bar's chip just goes there (workspaces §7.1). */}
+      {!screen && tab !== 'terminal' && <BridgeConfirmBar bridge={bridge} />}
       {!screen && tab !== 'chat' && chats.map((v) => <ChatApproval key={v.view} chat={v.chat} />)}
       <ActivityBar work={work} tabs={[...chatTarget.scope, ...(chatTarget.viewing ? [chatTarget.viewing] : [])]} />
       <InterceptBar
@@ -308,7 +314,10 @@ export function App() {
               accountOf: sessionAccounts.accountOf,
               onStart: startCli,
               view: cliScreen.embedded
-                ? { tabs: cliTabs, shown: cliScreen.shown, activeTabId: terminal.selectedSessionId == null ? undefined : tabIdOf(terminal.selectedSessionId), show: cliScreen.openSession, hide: cliScreen.hide }
+                ? {
+                    tabs: cliTabs, shown: cliScreen.shown, activeTabId: terminal.selectedSessionId == null ? undefined : tabIdOf(terminal.selectedSessionId), show: cliScreen.openSession, hide: cliScreen.hide,
+                    drafts: cliScreen.drafts, shownDraftId: cliScreen.shownDraft?.id, showDraft: cliScreen.showDraft, closeDraft: cliScreen.closeDraft,
+                  }
                 : undefined,
             }}
             active={tab === 'chat'}
@@ -329,12 +338,19 @@ export function App() {
             {terminalEl}
           </div>
         )}
-        <div className="panel" style={{ display: tab === 'auto' ? 'contents' : 'none' }}>
+        <div className="settings sub" data-testid="settings-screen-auto" style={{ display: tab === 'auto' ? 'flex' : 'none' }}>
+          {tab === 'auto' && (
+            <div className="sub-head">
+              <button className="back" data-testid="settings-back" onClick={() => openSettingsAt()}>‹ {t('설정', 'Settings')}</button>
+              <h3 className="sub-title">{t('자동화', 'Automation')}</h3>
+            </div>
+          )}
           <AutomationTab tabVisible={tab === 'auto'} settings={settings} target={target} folders={folders} onViewRequests={viewSavedRequests} onOpenModels={() => openSettingsAt('models')} />
         </div>
         {tab === 'network' && <DevTools target={target.tab} settings={settings} save={saveSettings} saved={savedRequests} onCloseSaved={closeSavedRequests} view={devView} onView={setDevView} />}
         {tab === 'settings' && (
           <SettingsView
+            onOpenAutomation={() => setTab('auto')}
             settings={settings}
             save={saveSettings}
             bridge={bridge}

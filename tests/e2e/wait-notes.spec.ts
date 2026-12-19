@@ -47,6 +47,7 @@ test('a session that waits for an approval is counted on the badge, marks its gr
     await expect.poll(() => redGroups(page)).toEqual([expect.stringContaining('Claude Code ①')]);
 
     // The session's own screen answers it; the wait is over everywhere.
+    await page.getByTestId('waiting-chip').click();
     await page.getByTestId('waiting-strip-go').click();
     await page.getByTestId('bridge-confirm-allow').click();
     expect((await call).isError).toBeUndefined();
@@ -67,6 +68,7 @@ test('with the notification setting off the badge and the group mark stay, and n
     await expect.poll(() => redGroups(page)).toHaveLength(1);
     expect(await laneNotes(page)).toEqual([]);
 
+    await page.getByTestId('waiting-chip').click();
     await page.getByTestId('waiting-strip-go').click();
     await page.getByTestId('bridge-confirm-deny').click();
     await call;

@@ -27,11 +27,14 @@ import { FirstStart } from './FirstStart';
 import { ProjectRow } from './ProjectRow';
 import { NewSessionMenu } from './NewSessionMenu';
 import type { AccountOf } from './session-accounts';
-import type { CliTab } from './cli-tabs';
+import { helperIdOf, type CliTab } from './cli-tabs';
+import type { NewSessionCandidates } from './newSessionCandidates';
 import { ExternalSessionScreen } from './ExternalSessionScreen';
 import { AllSessionsMenu, type RecentChat } from './AllSessionsMenu';
 import { orderSessions, sessionDot, sessionStatus, statusLabel, type SessionFacts } from './model';
-import { chatPending, sessionFacts } from './screen-model';
+import { chatPending, sessionFacts, waitsForFolder } from './screen-model';
+import { SessionContextLine } from './SessionContextLine';
+import { SessionPopover } from './SessionPopover';
 import { SessionTabs, type SessionTabItem } from './SessionTabs';
 import type { SessionScreen } from './useSessionScreen';
 import { WorkTargetBar } from './WorkTargetBar';
@@ -59,7 +62,8 @@ interface ViewProps {
 
 /** The terminal side of the ＋ menu: the helper's state, the account of each session, and starting a CLI (which opens the Terminal tab's form). */
 export interface CliStart {
-  terminal: Pick<TerminalController, 'connectionState' | 'hello' | 'sessions'>;
+  /** `dismissEnded` closes an ended CLI session's tab (never a running one); absent, an ended tab has no ✕. */
+  terminal: Pick<TerminalController, 'connectionState' | 'hello' | 'sessions'> & Partial<Pick<TerminalController, 'dismissEnded'>>;
   accountOf: AccountOf;
   onStart: (cli: AccountCli, accountId: string) => void;
   /** The CLI sessions in the session row (G1: the Terminal top tab is gone with the session screen on). Absent: the row has none. */
@@ -77,11 +81,29 @@ export interface CliView {
   show: (tabId: string) => void;
   /** Leaves the terminal screen (a conversation or an external session is shown instead). */
   hide: () => void;
+  /** The new-session tabs: CLIs picked in ＋ that have not started; each has its own start form, on its own tab. */
+  drafts?: readonly CliDraftTab[];
+  /** The new-session tab on show, if one is. */
+  shownDraftId?: string;
+  showDraft?: (id: string) => void;
+  /** Takes that new-session tab away; nothing had started. */
+  closeDraft?: (id: string) => void;
 }
 
 /** Row ids of CLI sessions carry a prefix: a CLI session id must not be taken for a view or a lane. */
 const CLI_ROW = 'cli:';
 const cliRowId = (tabId: string): string => `${CLI_ROW}${tabId}`;
+/** A new-session tab as the row needs it. */
+export interface CliDraftTab {
+  id: string;
+  cli: AccountCli;
+  accountId: string;
+}
+
+/** Row ids of new-session tabs carry their own prefix: they are neither a view, a lane nor a CLI session. */
+const DRAFT_ROW = 'new-cli:';
+const draftRowId = (id: string): string => `${DRAFT_ROW}${id}`;
+const CIRCLED = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨'];
 
 const draftRef = (surface: ChatSurface | null, view: string): SessionRef | null => (surface ? { kind: 'chat', conversationId: surfaceId(surface), viewId: view } : null);
 
@@ -116,9 +138,16 @@ function ChatSessionView({ view, shown, surface, onOpenRecent, ...p }: ViewProps
   useEffect(() => changed(), [key, changed]);
   return (
     <div className="chat-view" data-testid={`chat-view-${view}`} style={{ display: shown ? 'contents' : 'none' }}>
-      {enabled && <ProjectRow laneId={lane.id} running={chat.running} connected={p.folders} keepAs={draftRef(surface, view)} />}
-      {/* Under the project row, as in the mock-up: the work-target row of this conversation's lane. */}
-      {enabled && shown && <WorkTargetBar key={lane.id} lanes={lanes} lane={lane.id} />}
+      {/* Keep the project and tab count on one line until expanded. */}
+      {enabled && (
+        <SessionContextLine
+          lanes={lanes}
+          lane={lane.id}
+          needsAction={waitsForFolder(sessionFacts(lanes.store.list({ live: true }), lane.id))}
+          projectRow={(onProject) => <ProjectRow laneId={lane.id} running={chat.running} connected={p.folders} keepAs={draftRef(surface, view)} onProject={onProject} />}
+          targetBar={shown ? <WorkTargetBar key={lane.id} lanes={lanes} lane={lane.id} /> : undefined}
+        />
+      )}
       <Chat
         active={p.active && shown}
         shown={shown}
@@ -143,23 +172,79 @@ const READY_POLL_MS = 50;
 
 type RowEntry = SessionTabItem & { facts: SessionFacts };
 
-/** The row's sessions: the chat views in order, the CLI sessions, then the sessions started outside the panel (view only). */
-function rowEntries(views: ChatViews, store: PanelLanes['store'], screen: SessionScreen | undefined, cli: CliView | undefined, hideFirst: boolean): RowEntry[] {
+const IDLE_FACTS: SessionFacts = { activity: 'idle', pending: [], done: false };
+
+/** The base of a new-session tab's name: the CLI, or the account's name when the CLI has more than one account. */
+function draftBase(draft: CliDraftTab, candidates: NewSessionCandidates): string {
+  const group = candidates.clis.find((g) => g.cli === draft.cli);
+  const account = group?.accounts.find((a) => a.accountId === draft.accountId);
+  return (group && group.accounts.length > 1 ? account?.name : group?.label) ?? draft.cli;
+}
+
+/** Each new-session tab's name: "새 Codex", numbered ("새 Codex ②") when several tabs would read the same. */
+function draftLabels(drafts: readonly CliDraftTab[], candidates: NewSessionCandidates): DraftLabel[] {
+  const bases = drafts.map((d) => draftBase(d, candidates));
+  return drafts.map((d, i) => {
+    const same = bases.filter((b) => b === bases[i]);
+    const place = bases.slice(0, i + 1).filter((b) => b === bases[i]).length;
+    const name = same.length > 1 ? `${bases[i]} ${CIRCLED[place - 1] ?? place}` : bases[i]!;
+    return { id: d.id, name: t(`새 ${name}`, `New ${name}`) };
+  });
+}
+
+interface DraftLabel {
+  id: string;
+  name: string;
+}
+
+/**
+ * The row's sessions: the chat views in order, the CLI sessions, the new-session tab, then the sessions started outside the panel.
+ * A ✕ only where closing already ends nothing that runs: a conversation (not while it runs, never the first),
+ * an ended CLI session, the new-session tab. A running CLI session is ended from its own menu, and an external one is not the panel's to close.
+ */
+function rowEntries(views: ChatViews, store: PanelLanes['store'], screen: SessionScreen | undefined, cli: CliView | undefined, hideFirst: boolean, canDismiss: boolean, drafts: readonly DraftLabel[]): RowEntry[] {
   const live = store.list({ live: true });
   const chats = views.list().filter((view) => !(hideFirst && view === FIRST_VIEW)).map((view): RowEntry => {
     const handle = views.get(view);
     const lane = handle && store.get(handle.lane.id);
-    const facts = (handle && sessionFacts(live, handle.lane.id, chatPending(handle.chat))) ?? { activity: 'idle' as const, pending: [], done: false };
-    return { id: view, name: lane?.name ?? view, color: lane?.color ?? 'grey', dot: sessionDot(facts), status: statusLabel(sessionStatus(facts)), facts };
+    const facts = (handle && sessionFacts(live, handle.lane.id, chatPending(handle.chat))) ?? IDLE_FACTS;
+    const running = !!handle?.chat.running;
+    return {
+      id: view, name: lane?.name ?? view, color: lane?.color ?? 'grey', dot: sessionDot(facts), status: statusLabel(sessionStatus(facts)), facts,
+      closable: view !== FIRST_VIEW, closeDisabled: running,
+      ...(running ? { closeTitle: t('실행 중에는 닫을 수 없습니다. 먼저 멈추세요.', 'Cannot close while it runs. Stop it first.') } : {}),
+    };
   });
   const external = (screen?.externalRows ?? []).map((r): RowEntry => ({ id: r.id, name: r.name, color: r.color, dot: sessionDot(r.facts), status: r.status, external: true, facts: r.facts }));
-  const clis = (cli?.tabs ?? []).map((c): RowEntry => ({ id: cliRowId(c.id), name: c.name, color: c.color, dot: c.dot, status: c.status, facts: c.facts }));
-  return [...chats, ...clis, ...external];
+  const clis = (cli?.tabs ?? []).map((c): RowEntry => ({ id: cliRowId(c.id), name: c.name, color: c.color, dot: c.dot, status: c.status, facts: c.facts, closable: c.ended && canDismiss }));
+  const draftTabs = drafts.map((d): RowEntry => ({ id: draftRowId(d.id), name: d.name, color: 'grey', dot: 'none', status: t('시작 전', 'Not started'), facts: IDLE_FACTS, closable: true }));
+  return [...chats, ...clis, ...draftTabs, ...external];
 }
 
-/** The session tab row (D1): `■ name ●` per session, ＋ and ▾ on the right, and a close for the shown conversation. */
-function SessionRow({ views, store, screen, cli, hideFirst, canAdd, onAdd, addMenu, onClose, onOpenStartSetting, onOpenRecent }: { views: ChatViews; store: PanelLanes['store']; screen: SessionScreen | undefined; cli: CliView | undefined; hideFirst: boolean; canAdd: boolean; onAdd: () => void; addMenu?: ReactNode; onClose: (view: string) => void; onOpenStartSetting: () => void; onOpenRecent?: (id: string) => void }) {
-  const [allOpen, setAllOpen] = useState(false);
+interface SessionRowProps {
+  views: ChatViews;
+  store: PanelLanes['store'];
+  screen: SessionScreen | undefined;
+  cli: CliView | undefined;
+  hideFirst: boolean;
+  canAdd: boolean;
+  onAdd: () => void;
+  addMenu?: ReactNode;
+  allOpen: boolean;
+  onShowAll: () => void;
+  onDismiss: () => void;
+  /** Closes a conversation view (its lane ends; never while it runs). */
+  onClose: (view: string) => void;
+  /** Closes an ended CLI session's tab; absent, ended tabs have no ✕. */
+  onDismissEnded?: (helperId: string) => void;
+  /** The new-session tabs' names. */
+  draftLabels?: readonly DraftLabel[];
+  onOpenStartSetting: () => void;
+  onOpenRecent?: (id: string) => void;
+}
+
+/** The session tab row (D1): `■ name ●` per session with a ✕ on hover where closing is safe, ＋ and ▾ on the right. */
+function SessionRow({ views, store, screen, cli, hideFirst, canAdd, onAdd, addMenu, allOpen, onShowAll, onDismiss, onClose, onDismissEnded, draftLabels: drafts = [], onOpenStartSetting, onOpenRecent }: SessionRowProps) {
   const [saved, setSaved] = useState<Awaited<ReturnType<typeof listChatSessions>>>([]);
   // The saved direct chats are read when the list opens: another tab of the panel may have saved since.
   useEffect(() => {
@@ -174,13 +259,18 @@ function SessionRow({ views, store, screen, cli, hideFirst, canAdd, onAdd, addMe
     };
   }, [allOpen, onOpenRecent]);
   const recent: RecentChat[] | undefined = onOpenRecent ? saved.map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt, open: !!views.viewOfSession(s.id) })) : undefined;
-  const entries = rowEntries(views, store, screen, cli, hideFirst);
+  const entries = rowEntries(views, store, screen, cli, hideFirst, !!onDismissEnded, drafts);
   const shown = views.shown;
   const openLane = screen?.openLane;
   const cliShown = !!cli?.shown;
-  const activeId = cliShown ? (cli.activeTabId === undefined ? undefined : cliRowId(cli.activeTabId)) : (openLane ?? shown);
-  const running = !!views.active()?.chat.running;
+  const cliActive = cli?.shownDraftId ? draftRowId(cli.shownDraftId) : cli?.activeTabId === undefined ? undefined : cliRowId(cli.activeTabId);
+  const activeId = cliShown ? cliActive : (openLane ?? shown);
   const select = (id: string) => {
+    if (id.startsWith(DRAFT_ROW)) {
+      screen?.closeExternal();
+      cli?.showDraft?.(id.slice(DRAFT_ROW.length));
+      return;
+    }
     if (id.startsWith(CLI_ROW)) {
       screen?.closeExternal();
       cli?.show(id.slice(CLI_ROW.length));
@@ -192,19 +282,20 @@ function SessionRow({ views, store, screen, cli, hideFirst, canAdd, onAdd, addMe
       views.show(id);
     } else screen?.openExternal(id);
   };
+  // Only what rowEntries made closable reaches here; each kind closes the way it already could.
+  const closeTab = (id: string) => {
+    if (id.startsWith(DRAFT_ROW)) return cli?.closeDraft?.(id.slice(DRAFT_ROW.length));
+    if (id.startsWith(CLI_ROW)) return onDismissEnded?.(helperIdOf(id.slice(CLI_ROW.length)));
+    if (views.list().includes(id)) onClose(id);
+  };
   return (
-    <div className="ss-anchor ss-with-close" data-testid="chat-view-switcher">
-      <SessionTabs tabs={entries} activeId={activeId} onSelect={select} onAdd={onAdd} onShowAll={() => setAllOpen((o) => !o)} addOpen={!!addMenu} allOpen={allOpen} hideAdd={!canAdd} />
-      {!openLane && !cliShown && shown !== FIRST_VIEW && (
-        <button type="button" className="ss-close" data-testid="session-close" title={t('이 대화 탭 닫기', 'Close this conversation tab')} aria-label={t('이 대화 탭 닫기', 'Close this conversation tab')} disabled={running} onClick={() => onClose(shown)}>
-          ✕
-        </button>
-      )}
-      {addMenu && <div className="ss-pop">{addMenu}</div>}
+    <div className="ss-anchor" data-testid="chat-view-switcher">
+      <SessionTabs tabs={entries} activeId={activeId} onSelect={select} onClose={closeTab} onAdd={onAdd} onShowAll={onShowAll} addOpen={!!addMenu} allOpen={allOpen} hideAdd={!canAdd} />
+      {addMenu && <SessionPopover onDismiss={onDismiss}>{addMenu}</SessionPopover>}
       {allOpen && (
-        <div className="ss-pop">
-          <AllSessionsMenu tabs={orderSessions(entries.map((e) => ({ ...e, ...e.facts })))} activeId={activeId} onSelect={select} onOpenStartSetting={onOpenStartSetting} recent={recent} onOpenRecent={onOpenRecent} onClose={() => setAllOpen(false)} />
-        </div>
+        <SessionPopover onDismiss={onDismiss}>
+          <AllSessionsMenu tabs={orderSessions(entries.map((e) => ({ ...e, ...e.facts })))} activeId={activeId} onSelect={select} onOpenStartSetting={onOpenStartSetting} recent={recent} onOpenRecent={onOpenRecent} onClose={onDismiss} />
+        </SessionPopover>
       )}
     </div>
   );
@@ -338,7 +429,8 @@ export function ChatSessionHost(p: ViewProps) {
   const shownLane = openLane ?? views.active()?.lane.id;
 
   // The ＋ menu and the first-start screen offer connected models and, when the helper has them, CLIs with their accounts.
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menu, setMenu] = useState<'add' | 'all' | null>(null);
+  const dismissMenu = () => setMenu(null);
   const [picked, setPicked] = useState(false);
   const modelId = activeProvider(settings)?.id;
   const candidates = useMemo(
@@ -365,7 +457,7 @@ export function ChatSessionHost(p: ViewProps) {
   const hideFirst = enabled && untouched && cliStarted;
 
   const pickModel = (providerId: string) => {
-    setMenuOpen(false);
+    dismissMenu();
     setPicked(true);
     // Every conversation tab uses the connection chosen for the panel: picking another one makes it the panel's.
     if (providerId !== modelId) void saveSettings({ ...settings, activeProviderId: providerId });
@@ -376,24 +468,26 @@ export function ChatSessionHost(p: ViewProps) {
     } else if (!firstStart) void add();
   };
   const pickCli = (c: AccountCli, accountId: string) => {
-    setMenuOpen(false);
+    dismissMenu();
     cli?.onStart(c, accountId);
   };
   const onAdd = () => {
     // One model and no terminal: nothing to choose, so a tab is added at once.
-    if (candidates.models.length <= 1 && !hasCli) void add();
-    else setMenuOpen((o) => !o);
+    if (candidates.models.length <= 1 && !hasCli) {
+      dismissMenu();
+      void add();
+    } else setMenu((m) => m === 'add' ? null : 'add');
   };
-  const addMenu = menuOpen ? (
+  const addMenu = menu === 'add' ? (
     <NewSessionMenu
       candidates={candidates}
       onPickModel={pickModel}
       onPickCli={pickCli}
       onOpenModelSettings={() => {
-        setMenuOpen(false);
+        dismissMenu();
         p.openSettings('models');
       }}
-      onClose={() => setMenuOpen(false)}
+      onClose={dismissMenu}
     />
   ) : undefined;
 
@@ -410,11 +504,12 @@ export function ChatSessionHost(p: ViewProps) {
         />
       ) : (
         <>
-          {(enabled || list.length > 1) && <SessionRow views={views} store={lanes.store} screen={screen} cli={enabled ? cli?.view : undefined} hideFirst={hideFirst} canAdd={enabled} onAdd={onAdd} addMenu={addMenu} onClose={(v) => close(v)} onOpenStartSetting={() => p.openSettings('start-with')} onOpenRecent={enabled ? openRecent : undefined} />}
-          {enabled && openLane && <WorkTargetBar key={openLane} lanes={lanes} lane={openLane} />}
+          {(enabled || list.length > 1) && <SessionRow views={views} store={lanes.store} screen={screen} cli={enabled ? cli?.view : undefined} hideFirst={hideFirst} canAdd={enabled} onAdd={onAdd} addMenu={addMenu}
+            allOpen={menu === 'all'} onShowAll={() => setMenu((m) => m === 'all' ? null : 'all')} onDismiss={dismissMenu}
+            onClose={(v) => close(v)} onDismissEnded={cli?.terminal.dismissEnded} draftLabels={enabled && cli?.view?.drafts ? draftLabels(cli.view.drafts, candidates) : undefined} onOpenStartSetting={() => p.openSettings('start-with')} onOpenRecent={enabled ? openRecent : undefined} />}
           {/* The terminal screen has its own card drawer. */}
           {enabled && screen && !cliShown && <BridgeConfirmBar bridge={screen.bridge} only={screen.cardsFor(shownLane)} />}
-          {openLane && screen && <ExternalSessionScreen screen={screen} lane={openLane} folders={p.folders} />}
+          {openLane && screen && <ExternalSessionScreen screen={screen} lanes={lanes} lane={openLane} folders={p.folders} />}
         </>
       )}
       {list.map((v) => (

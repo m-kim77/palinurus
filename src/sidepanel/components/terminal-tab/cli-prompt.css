@@ -1,0 +1,14 @@
+.cli-guide {
+  flex: none; max-height: 42%; overflow: auto; margin-top: 6px;
+  padding: 10px 12px; border-radius: 8px; background: var(--bg); color: var(--fg);
+  font-size: 12px; line-height: 1.45; word-break: keep-all; overflow-wrap: anywhere;
+}
+.cli-guide bdi { display: block; margin-top: 4px; font: 11px/1.4 var(--mono); overflow-wrap: anywhere; }
+.cli-guide strong { font-size: 13px; }
+.cli-guide p { margin: 3px 0 8px; color: var(--muted); }
+.cli-guide button { font-size: 12px; padding: 5px 8px; white-space: normal; }
+.cli-choices, .cli-confirm { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.cli-choices button { background: var(--bg); border-color: var(--border-control); color: var(--fg); }
+.cli-choices button:hover, .cli-choices button[aria-pressed=true] { background: var(--user); color: var(--accent-text); border-color: var(--accent-text); opacity: 1; }
+.cli-confirm { margin-top: 8px; justify-content: space-between; font-size: 11px; color: var(--muted); }
+.cli-confirm button { margin-left: auto; }

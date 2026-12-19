@@ -248,11 +248,22 @@ test('the recon tools are absent while the group is off', async ({ openPanel }) 
 test('Export HAR saves HAR 1.2 with the cookie masked and says so', async ({ openPanel }) => {
   const { page, target } = await openPanel(`${shop.url}/`, { showDevtools: true });
   await page.getByTestId('tab-network').click();
+  await expect(page.getByTestId('net-start')).toHaveText('●');
+  await expect(page.getByTestId('net-start')).toHaveAccessibleName(/기록 시작|Start recording/);
+  const aiOnly = page.getByTestId('net-ai-only');
+  await expect(aiOnly).toHaveText('AI');
+  await expect(aiOnly).toHaveAttribute('aria-pressed', 'true');
+  const active = await aiOnly.evaluate(el => getComputedStyle(el).backgroundColor);
   await page.getByTestId('net-start').click();
   await target.reload();
   await target.locator('#load').click();
   await expect(target.locator('#who')).toHaveText('Alice');
-  await expect(page.getByTestId('net-row').filter({ hasText: '/api/users/1' }).first()).toBeVisible();
+  const manual = page.getByTestId('net-row').filter({ hasText: '/api/users/1' });
+  await expect(manual).toHaveCount(0);
+  await aiOnly.click();
+  await expect(aiOnly).toHaveAttribute('aria-pressed', 'false');
+  await expect(aiOnly).not.toHaveCSS('background-color', active);
+  await expect(manual.first()).toBeVisible();
   await page.getByTestId('net-copy').click();
   const download = page.waitForEvent('download');
   await page.getByTestId('net-export').click();

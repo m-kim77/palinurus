@@ -12,7 +12,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { chromium, type Locator, type Page } from '@playwright/test';
-import { ask, test as base, expect, openAutoOptions, openSettings } from './fixtures';
+import { openAutomation, ask, test as base, expect, openAutoOptions, openSettings } from './fixtures';
 import { COPY, type Lang, type SceneName } from './doc-images.copy';
 import { freePort, mcpClient } from './mcp-client';
 import { startMockLLM } from './servers';
@@ -559,7 +559,7 @@ for (const language of LANGS) {
 
   picture('qa', async (openPanel) => {
     const { panel, target, helper } = await stage(openPanel, `${site.cloud}/`);
-    await panel.getByTestId('tab-auto').click();
+    await openAutomation(panel);
     await panel.getByTestId('auto-cases').fill(COPY[lang].qa.cases.map((c) => `${c.title}\n${c.steps}`).join('\n\n'));
     await openAutoOptions(panel);
     await panel.getByTestId('auto-use-url').check();
@@ -578,7 +578,7 @@ for (const language of LANGS) {
     const { panel, target, helper } = await stage(openPanel, `${site.store}/products`);
     const key = `openai|${model.url.toLowerCase()}|${MODEL}`;
     await panel.evaluate((record) => chrome.storage.local.set({ aptitude: { [record.key]: record } }), { key, version: 1, model: MODEL, at: Date.now(), verdict: 'autopilot', tasks: [] });
-    await panel.getByTestId('tab-auto').click();
+    await openAutomation(panel);
     await panel.getByTestId('auto-mode-autopilot').click();
     const plan = COPY[lang].autopilot;
     await panel.getByTestId('ap-goal').fill(plan.goal);

@@ -90,3 +90,59 @@ describe('withThinking', () => {
     expect(withThinking(settings, 'b', undefined).providers[1].thinking).toBeUndefined();
   });
 });
+
+describe('useCliScreen: new-session tabs (＋ → a CLI)', () => {
+  it('each CLI picked in ＋ opens a tab of its own and shows it; earlier ones stay as they were', () => {
+    const showTop = vi.fn();
+    mount({ embedded: true, showTop, selectSession: vi.fn() });
+    expect(latest.drafts).toEqual([]);
+    act(() => latest.startDraft('codex', 'acc-1'));
+    const first = latest.drafts[0]!;
+    expect(first).toMatchObject({ cli: 'codex', accountId: 'acc-1' });
+    expect(latest.shownDraft).toEqual(first);
+    expect(latest.shown).toBe(true);
+    expect(showTop).toHaveBeenLastCalledWith('chat');
+    act(() => latest.startDraft('claude', 'acc-2'));
+    expect(latest.drafts.map((d) => d.cli)).toEqual(['codex', 'claude']);
+    expect(latest.drafts[0]).toEqual(first);
+    expect(latest.shownDraft?.cli).toBe('claude');
+    expect(new Set(latest.drafts.map((d) => d.id)).size).toBe(2);
+  });
+
+  it('picking a running session keeps every new-session tab, and a tab shows its own draft again', () => {
+    mount({ embedded: true, showTop: vi.fn(), selectSession: vi.fn() });
+    act(() => latest.startDraft('codex', 'acc-1'));
+    act(() => latest.startDraft('claude', 'acc-2'));
+    const [codex] = latest.drafts;
+    act(() => latest.openSession('s-one'));
+    expect(latest.shownDraft).toBeUndefined();
+    expect(latest.drafts).toHaveLength(2);
+    act(() => latest.hide());
+    act(() => latest.showDraft(codex!.id));
+    expect(latest.shownDraft).toEqual(codex);
+    expect(latest.shown).toBe(true);
+  });
+
+  it('closing or starting one new-session tab takes only that one away and starts nothing else', () => {
+    const selectSession = vi.fn();
+    mount({ embedded: true, showTop: vi.fn(), selectSession });
+    act(() => latest.startDraft('codex', 'acc-1'));
+    act(() => latest.startDraft('claude', 'acc-2'));
+    act(() => latest.startDraft('agy', 'acc-3'));
+    const [codex, claude, agy] = latest.drafts;
+    act(() => latest.closeDraft(codex!.id));
+    expect(latest.drafts).toEqual([claude, agy]);
+    expect(latest.shownDraft).toEqual(agy);
+    act(() => latest.draftStarted(agy!.id));
+    expect(latest.drafts).toEqual([claude]);
+    expect(latest.shownDraft).toBeUndefined();
+    expect(selectSession).not.toHaveBeenCalled();
+  });
+
+  it('showing a closed new-session tab does nothing', () => {
+    mount({ embedded: true, showTop: vi.fn(), selectSession: vi.fn() });
+    act(() => latest.showDraft('gone'));
+    expect(latest.shownDraft).toBeUndefined();
+    expect(latest.shown).toBe(false);
+  });
+});

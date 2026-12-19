@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { expect, mockSettings, test } from './fixtures';
 import { freePort, mcpClient, textOf } from './mcp-client';
 import { startMockLLM, startSite } from './servers';
+import { unfoldContext } from './context-line';
 
 // The project row and the folder-rights sheet of a direct chat (workspaces §3.5, session-screen
 // §6.3), behind the sessionScreen setting. The browser's folder picker cannot be driven, so the
@@ -56,6 +57,7 @@ const pickerWill = (page: Page, name: string) =>
 const projectsInStorage = (page: Page) => page.evaluate(async () => (await chrome.storage.local.get('projects')).projects);
 
 async function openSheetFor(page: Page, view = 'chat-view-v1') {
+  await unfoldContext(page.getByTestId(view));
   const row = page.getByTestId(view).getByTestId('project-row');
   await row.getByTestId('project-row-open').click();
   await expect(page.getByTestId('rights-project').locator('option[value="shop"]')).toHaveCount(1);
@@ -66,13 +68,14 @@ async function openSheetFor(page: Page, view = 'chat-view-v1') {
 test('the same project prefills its last rights in a new session, and a cancel leaves no trace', async ({ openPanel }) => {
   const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), sessionScreen: true });
   const folder = await seedProject(page);
+  await unfoldContext(page.getByTestId('chat-view-v1'));
   const row = page.getByTestId('chat-view-v1').getByTestId('project-row');
   await expect(row.getByTestId('project-row-summary')).toHaveText('프로젝트 없음');
 
   // First session: docs starts as "사용 안 함"; read only is applied.
   await openSheetFor(page);
-  await expect(page.getByTestId(`rights-${folder}-off`)).toBeChecked();
-  await page.getByTestId(`rights-${folder}-ro`).check();
+  await expect(page.getByTestId(`rights-level-${folder}`)).toHaveValue('off');
+  await page.getByTestId(`rights-level-${folder}`).selectOption('ro');
   await page.getByTestId('rights-apply').click();
   await expect(page.getByTestId('rights-sheet')).toHaveCount(0);
   await expect(row.getByTestId('project-row-summary')).toHaveText('shop · 폴더 1개');
@@ -83,11 +86,11 @@ test('the same project prefills its last rights in a new session, and a cancel l
   await expect(page.getByTestId('chat-view-v2')).toBeVisible();
   await expect(page.getByTestId('chat-view-v2').getByTestId('project-row-summary')).toHaveText('프로젝트 없음');
   await openSheetFor(page, 'chat-view-v2');
-  await expect(page.getByTestId(`rights-${folder}-ro`)).toBeChecked();
+  await expect(page.getByTestId(`rights-level-${folder}`)).toHaveValue('ro');
 
   // Change it, pick another folder, then cancel: the stored projects, the picked folder and both rows stay as they were.
   const before = await projectsInStorage(page);
-  await page.getByTestId(`rights-${folder}-rw`).check();
+  await page.getByTestId(`rights-level-${folder}`).selectOption('rw');
   await pickerWill(page, 'extra');
   await page.getByTestId('rights-add-folder').click();
   await expect(page.getByTestId('rights-folder')).toHaveCount(2);
@@ -99,7 +102,7 @@ test('the same project prefills its last rights in a new session, and a cancel l
 
   // Opening it again shows the last applied choice, not the cancelled one.
   await openSheetFor(page, 'chat-view-v2');
-  await expect(page.getByTestId(`rights-${folder}-ro`)).toBeChecked();
+  await expect(page.getByTestId(`rights-level-${folder}`)).toHaveValue('ro');
   await expect(page.getByTestId('rights-folder')).toHaveCount(1);
 });
 
@@ -118,7 +121,7 @@ test('a picked folder is registered only on Apply, and the same folder is refuse
   await page.getByTestId('rights-add-folder').click();
   await expect(page.getByTestId('rights-folder')).toHaveCount(2);
   expect((await projectsInStorage(page)).projects[0].folders).toHaveLength(1);
-  await page.getByTestId('rights-new-1-ro').check();
+  await page.getByTestId('rights-level-new-1').selectOption('ro');
   await page.getByTestId('rights-apply').click();
   await expect(page.getByTestId('project-row-summary').first()).toHaveText('shop · 폴더 1개');
   expect((await projectsInStorage(page)).projects[0].folders.map((f: { name: string }) => f.name)).toEqual(['docs', 'extra']);
@@ -130,12 +133,13 @@ test('a chat view keeps its project and rights across a panel reload, and a clos
   const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), sessionScreen: true });
   const folder = await seedProject(page);
   await openSheetFor(page);
-  await page.getByTestId(`rights-${folder}-ro`).check();
+  await page.getByTestId(`rights-level-${folder}`).selectOption('ro');
   await page.getByTestId('rights-apply').click();
   await expect(page.getByTestId('chat-view-v1').getByTestId('project-row-summary')).toHaveText('shop · 폴더 1개');
   expect(await sessionKeys(page)).toHaveLength(1);
 
   await page.reload();
+  await unfoldContext(page.getByTestId('chat-view-v1'));
   const row = page.getByTestId('chat-view-v1').getByTestId('project-row');
   await expect(row.getByTestId('project-row-summary')).toHaveText('shop · 폴더 1개');
   await expect(row.getByTestId('project-row-rights')).toContainText('docs 읽기 전용');
@@ -143,11 +147,13 @@ test('a chat view keeps its project and rights across a panel reload, and a clos
   // A second view with its own rights; closing it removes its entry and leaves the first's.
   await page.getByTestId('session-add').click();
   await openSheetFor(page, 'chat-view-v2');
-  await page.getByTestId(`rights-${folder}-rw`).check();
+  await page.getByTestId(`rights-level-${folder}`).selectOption('rw');
   await page.getByTestId('rights-apply').click();
   await expect(page.getByTestId('chat-view-v2').getByTestId('project-row-rights')).toContainText('docs 읽기 및 쓰기');
   expect(await sessionKeys(page)).toHaveLength(2);
-  await page.getByTestId('session-close').click();
+  // The ✕ shows on hover, as on a Chrome tab.
+  await page.getByTestId('session-tab-cell-v2').hover();
+  await page.getByTestId('session-tab-close-v2').click();
   await expect(page.getByTestId('chat-view-v2')).toHaveCount(0);
   expect(await sessionKeys(page)).toHaveLength(1);
 });
@@ -165,11 +171,12 @@ test('an external MCP session sees no folder until the user gives it one in its 
 
     await page.getByRole('tab', { name: /Claude Code ①/ }).click();
     const external = page.getByTestId('external-session');
+    await unfoldContext(external);
     await expect(external.getByTestId('project-row-none')).toBeVisible();
     await external.getByTestId('project-row-open').click();
     await expect(page.getByTestId('rights-project').locator('option[value="shop"]')).toHaveCount(1);
     await page.getByTestId('rights-project').selectOption('shop');
-    await page.getByTestId(`rights-${folder}-ro`).check();
+    await page.getByTestId(`rights-level-${folder}`).selectOption('ro');
     await page.getByTestId('rights-apply').click();
     await expect(external.getByTestId('project-row-summary')).toHaveText('shop · 폴더 1개');
     await expect(page.getByTestId('rights-sheet')).toHaveCount(0);
@@ -189,8 +196,8 @@ test('an external MCP session sees no folder until the user gives it one in its 
 
     // Taking the right back works on the session's very next call.
     await external.getByTestId('project-row-open').click();
-    await expect(page.getByTestId(`rights-${folder}-ro`)).toBeChecked();
-    await page.getByTestId(`rights-${folder}-off`).check();
+    await expect(page.getByTestId(`rights-level-${folder}`)).toHaveValue('ro');
+    await page.getByTestId(`rights-level-${folder}`).selectOption('off');
     await page.getByTestId('rights-apply').click();
     await expect(page.getByTestId('rights-sheet')).toHaveCount(0);
     expect(textOf(await claude.callTool({ name: 'list_files', arguments: {} }))).not.toContain('a.txt');
@@ -204,7 +211,7 @@ for (const level of ['rw', 'ro']) {
     const { page } = await openPanel(site.url + '/', { ...mockSettings(llm.url), sessionScreen: true });
     const folder = await seedProject(page);
     await openSheetFor(page);
-    await page.getByTestId('rights-' + folder + '-' + level).check();
+    await page.getByTestId('rights-level-' + folder).selectOption(level);
     await page.getByTestId('rights-apply').click();
     await expect(page.getByTestId('rights-sheet')).toHaveCount(0);
     await page.getByTestId('chat-input').fill('scenario:project-write');

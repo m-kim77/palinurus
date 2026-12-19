@@ -37,7 +37,6 @@ import { laneGrantOf, setLaneGrant } from '../../src/lib/files/rights';
 import { claimTerminalLane, grantProvenTerminalLane, setTerminalGrant } from '../../src/lib/files/terminal-grants';
 import {
   buildSessionRights,
-  defaultInternet,
   promptFromError,
   staleFoldersPrompt,
   protectionMark,
@@ -67,9 +66,6 @@ describe('protection status mapping', () => {
   });
   it('marks the levels, and nothing for none', () => {
     expect(['green', 'orange', 'red', 'none'].map((l) => protectionMark(l as ProtectionStatus['status']))).toEqual(['🟢', '🟠', '🔴', '']);
-  });
-  it('defaults the internet on for developer mode and off for assistant mode', () => {
-    expect([defaultInternet('developer'), defaultInternet('assistant'), defaultInternet(undefined)]).toEqual([true, false, false]);
   });
   it('has a Korean message for each protection code', () => {
     setLang('ko');

@@ -55,6 +55,32 @@ interface AgentTabsBarProps {
 }
 
 /** How many tabs the agent has open, and the button that cleans them up. */
+interface AgentTabsChipProps {
+  statusText: string;
+  cleaningUp: boolean;
+  agentTabCount: number;
+  max: number;
+  onCleanup: () => void;
+}
+
+/** The agent tabs on the session line: 🗂 n/max, a click cleans them up; the full status is its label and title. */
+export function AgentTabsChip({ statusText, cleaningUp, agentTabCount, max, onCleanup }: AgentTabsChipProps) {
+  return (
+    <button
+      type="button"
+      className="ghost small-btn ss-tabs-chip"
+      data-testid="terminal-cleanup-tabs"
+      disabled={cleaningUp || agentTabCount === 0}
+      title={t(`${statusText} · 누르면 정리합니다`, `${statusText} · click to clean up`)}
+      aria-label={t(`에이전트 탭 정리 (${statusText})`, `Clean up agent tabs (${statusText})`)}
+      onClick={onCleanup}
+    >
+      <span aria-hidden>🗂 {agentTabCount}/{max}</span>
+      <span className="sr-only" data-testid="terminal-agent-tabs-status">{statusText}</span>
+    </button>
+  );
+}
+
 export function TerminalAgentTabsBar({ statusText, cleaningUp, agentTabCount, onCleanup }: AgentTabsBarProps) {
   return (
     <div className="terminal-tabs-bar" data-testid="terminal-tabs-bar">

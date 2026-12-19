@@ -68,7 +68,7 @@ export function resentWords(e: Pick<NetEntry, 'resentFrom' | 'resendNote'>): str
 function listLine(shown: ShownEntry): Masked {
   return entryText(shown, (e) => {
     const status = e.failed ? `FAILED ${e.errorText ?? ''}`.trim() : String(e.status ?? 'pending');
-    const extras = [e.resourceType, formatBytes(e.encodedSize), formatDuration(e), e.actionLabel ? `during: ${e.actionLabel}` : '', resentWords(e)].filter(Boolean);
+    const extras = [e.resourceType, e.initiator?.[0] && `from ${e.initiator[0]}`, formatBytes(e.encodedSize), formatDuration(e), e.actionLabel ? `during: ${e.actionLabel}` : '', resentWords(e)].filter(Boolean);
     return `[${e.key}] ${e.method} ${status} ${e.url} · ${extras.join(' · ')}`;
   });
 }
@@ -111,6 +111,7 @@ export function requestDetailText(entry: NetEntry, opts: RequestDetailOptions): 
       plain(policy.raw ? 'Shown unmasked: the user allowed it for this site.' : 'Cookies, tokens and passwords are hidden.'),
       joinMasked([plain(e.resourceType), timing ? joinMasked([plain(' · '), timing]) : '']),
       '',
+      ...(e.initiator?.length ? [entryText(e, x => 'Initiator: ' + x.initiator?.join(' ← '))] : []),
       plain('--- Request ---'),
       entryText(cutBodies, requestText),
       '',

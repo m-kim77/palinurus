@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { expect, mockSettings, test } from './fixtures';
 import { freePort, mcpClient, textOf } from './mcp-client';
 import { startMockLLM, startSite } from './servers';
+import { unfoldContext } from './context-line';
 
 // The session screen's work-target row and waiting strip (session-screen §2; workspaces §6.3,
 // §7.1), behind the hidden sessionScreen setting: a session lists only its own tabs, a tab goes to
@@ -24,6 +25,7 @@ const tabIdOf = (panel: Page, url: string) => panel.evaluate(async (u) => (await
 
 /** The tab ids the shown session's work-target list has: opens the list and closes it again. */
 async function listed(page: Page): Promise<number[]> {
+  await unfoldContext(page);
   const current = page.getByTestId('work-target-current');
   if (await current.isDisabled()) return [];
   await current.click();
@@ -48,6 +50,7 @@ async function twoViews(context: import('@playwright/test').BrowserContext, open
   const otherId = await tabIdOf(page, other.url());
   // The tab in front goes into v2 through its work-target row (a free tab: the sheet just confirms).
   const two = page.getByTestId('chat-view-v2');
+  await unfoldContext(two);
   await expect(two.getByTestId('work-target-add')).toBeEnabled();
   await two.getByTestId('work-target-add').click();
   await page.getByTestId('move-tab-confirm').click();
@@ -65,6 +68,7 @@ test('a session lists only its own tabs, and clicking one only brings it to the 
 
   // Choosing a tab of the list changes the browser's front tab and nothing else: the session stays v1, with its tab.
   await page.getByTestId('session-tab-v2').click();
+  await unfoldContext(page);
   await page.getByTestId('work-target-current').click();
   await page.getByTestId(`work-target-item-${otherId}`).click();
   await expect.poll(() => page.evaluate(async (id) => (await chrome.tabs.get(id)).active, otherId)).toBe(true);
@@ -111,6 +115,7 @@ test('putting the tab in front into another session asks first, naming its owner
   await other.bringToFront();
   await expect(page.getByTestId('session-tab-v2')).toHaveAttribute('aria-selected', 'true');
   await page.getByTestId('session-tab-v1').click();
+  await unfoldContext(page);
   await expect(page.getByTestId('work-target-add')).toBeEnabled();
   await page.getByTestId('work-target-add').click();
 
@@ -157,8 +162,10 @@ test('an approval waiting in another session is reached from the strip, but can 
     const waiting = claude.callTool({ name: 'click', arguments: { ref: pay } });
 
     // The conversation's screen has no card of the session's: only the strip says it waits, and it can only go there.
-    const strip = page.getByTestId('waiting-strip');
-    await expect(strip).toBeVisible();
+    const chip = page.getByTestId('waiting-chip');
+    await expect(chip).toBeVisible();
+    await chip.click();
+    const strip = page.getByTestId('waiting-popover');
     await expect(page.getByTestId('waiting-strip-label')).toContainText('Claude Code ①');
     await expect(page.getByTestId('waiting-strip-label')).toContainText('승인 대기');
     await expect(page.getByTestId('bridge-confirm-bar')).toHaveCount(0);
@@ -167,11 +174,12 @@ test('an approval waiting in another session is reached from the strip, but can 
 
     // Other top tabs: the same, no card to answer there either.
     await page.getByTestId('tab-settings').click();
-    await expect(strip).toBeVisible();
+    await expect(chip).toBeVisible();
     await expect(page.getByTestId('bridge-confirm-bar')).toHaveCount(0);
     await expect(page.getByTestId('bridge-confirm-allow')).toHaveCount(0);
 
     // Going there only switches the screen: the call still waits, and nothing was clicked.
+    await chip.click();
     await page.getByTestId('waiting-strip-go').click();
     await expect(page.getByTestId('external-session')).toBeVisible();
     await expect(page.getByTestId('bridge-confirm-bar')).toContainText('Pay now');
@@ -191,6 +199,6 @@ test('with the setting off the panel has no work-target row and no strip', async
   const { page } = await openPanel(site.url + '/', mockSettings(llm.url));
 
   await expect(page.getByTestId('work-target')).toHaveCount(0);
-  await expect(page.getByTestId('waiting-strip')).toHaveCount(0);
+  await expect(page.getByTestId('waiting-chip')).toHaveCount(0);
   await expect(page.getByTestId('session-tabs')).toHaveCount(0);
 });

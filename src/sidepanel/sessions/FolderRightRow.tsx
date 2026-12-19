@@ -41,17 +41,15 @@ export function FolderRightRow({ rowId, label, level, current, running, status, 
   const usable = status === 'ok';
   const allowed = levelsAllowed(current, running);
   return (
-    <fieldset className="ss-frow" data-testid="rights-folder" data-folder={rowId}>
-      <legend className="ell">📁 {label}</legend>
+    <div className="ss-folder-row" data-testid="rights-folder" data-folder={rowId}>
+      <span className="ell" title={label}>{label}</span>
       {usable ? (
-        <div className="ss-frow-levels" role="radiogroup" aria-label={label}>
+        <select aria-label={label} value={level} data-testid={`rights-level-${rowId}`}
+          onChange={(e) => onChange(e.target.value as FolderRightLevel)}>
           {LEVELS.map(({ level: l, label: text }) => (
-            <label key={l} className={l === level ? 'on' : ''}>
-              <input type="radio" name={`rights-${rowId}`} checked={l === level} disabled={!allowed.includes(l)} data-testid={`rights-${rowId}-${l}`} onChange={() => onChange(l)} />
-              {text()}
-            </label>
+            <option key={l} value={l} disabled={!allowed.includes(l)} data-testid={`rights-${rowId}-${l}`}>{text()}</option>
           ))}
-        </div>
+        </select>
       ) : (
         <div className="ss-frow-levels">
           <span className="muted small" data-testid="rights-folder-unavailable">
@@ -64,6 +62,6 @@ export function FolderRightRow({ rowId, label, level, current, running, status, 
           )}
         </div>
       )}
-    </fieldset>
+    </div>
   );
 }

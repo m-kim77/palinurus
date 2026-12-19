@@ -80,13 +80,14 @@ export function useSessionScreen({ enabled, lanes, views, bridge, terminal, top,
     const facts = h && sessionFacts(live, h.lane.id, chatPending(h.chat));
     return lane && facts ? [rowOf(lane, view, facts, 'chat')] : [];
   });
+  const callRunning = (lane: LaneId) => bridge.records.some((r) => r.lane === lane && r.status === 'running');
   const externalRows = live.flatMap((lane): ScreenRow[] => {
     if (lane.kind !== 'mcp' || lanes.terminal.has(lane.id)) return [];
-    const facts = sessionFacts(live, lane.id);
+    const facts = sessionFacts(live, lane.id, [], { callRunning: callRunning(lane.id) });
     return facts ? [rowOf(lane, lane.id, facts, 'external')] : [];
   });
   const terminalSources = live.flatMap((lane): StripSource[] => {
-    const facts = lane.kind === 'mcp' && lanes.terminal.has(lane.id) ? sessionFacts(live, lane.id) : undefined;
+    const facts = lane.kind === 'mcp' && lanes.terminal.has(lane.id) ? sessionFacts(live, lane.id, [], { callRunning: callRunning(lane.id) }) : undefined;
     return facts ? [{ lane: lane.id, name: lane.name, color: lane.color, facts }] : [];
   });
 
