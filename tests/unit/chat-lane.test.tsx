@@ -493,7 +493,7 @@ describe('a chat run, driven through useChat.send', () => {
     try {
       expect(p().chat.locked).toBe(true);
       await run(() => void p().chat.send('hello', []));
-      expect(p().chat.items.at(-1)).toMatchObject({ kind: 'error', text: expect.stringMatching(/자동화 탭|Automation tab/) });
+      expect(p().chat.items.at(-1)).toMatchObject({ kind: 'error', text: expect.stringMatching(/자동화 화면|in Automation/) });
       expect(store(p()).get(p().lane.id)?.activity).toBe('idle');
     } finally {
       runLock.set(false);
